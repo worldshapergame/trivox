@@ -20,7 +20,11 @@ struct Settings {
   int lodKm = 16;
 #endif
   float guiScale = 1.0f;
+#if defined(__ANDROID__)
+  float fov = 50;             // a phone is held further from the eye than its size suggests: a narrower view
+#else
   float fov = 70;
+#endif
   float sensitivity = 1.0f;
   bool invertY = false;
   bool crouchToggle = false;

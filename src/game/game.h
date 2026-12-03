@@ -87,6 +87,15 @@ class Game {
   // keyboard state mirrored onto the on-screen controls
   bool keyW_ = false, keyA_ = false, keyS_ = false, keyD_ = false, keyUp_ = false, keyDown_ = false;
   uint64_t lightBodiesSig_ = 0;
+  // auto exposure: a few rays from the camera each frame read the light where they land (log average of the
+  // last 96), and the exposure follows it slowly, as eyes adapt
+  void meterExposure(float dt);
+  float expLog_[96] = {};
+  int expCount_ = 0;
+  uint32_t expSeq_ = 0;
+ public:
+  float exposure = 1.0f, exposureTarget = 1.0f, exposureAvg = 1.0f;
+ private:
   bool keyUpTap_ = false, keyDownTap_ = false;
   bool arrowUp_ = false, arrowDown_ = false, arrowUpPrev_ = false, arrowDownPrev_ = false;
   vec2 stick_;

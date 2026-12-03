@@ -50,6 +50,10 @@ class UI {
   uint64_t frame = 0;
   double time = 0;
   float guiScale = 1.0f;
+  // the display's density (1 on a typical PC monitor, ~2-3.5 on phones): small text never gets smaller than this
+  // many screen pixels per font pixel, so it stays readable on dense phone screens
+  float density = 1.0f;
+  float textMin = 1.0f;    // worked out per frame from density and fontScale
 
   bool init() { return d.init(); }
   // events
@@ -87,6 +91,12 @@ class UI {
   bool textField(WidgetId wid, Rect r, std::string& value, const std::string& placeholder = "", size_t maxLen = 64);
   void panel(Rect r, Color c);
   void label(float x, float y, const std::string& t, Color c, float scaleMul = 1);
+  // the pixel size of a font pixel for text drawn scaleMul times the normal size (small text: never below textMin)
+  float textPx(float scaleMul = 1) const;
+  // text wrapped at spaces to width w; returns the height it took (lines of at least 8 units)
+  // (back: a backing behind each line, for text over the 3D view)
+  float paragraph(float x, float y, float w, const std::string& t, Color c, float scaleMul = 0.5f, Color back = Color(0, 0, 0, 0));
+  std::vector<std::string> wrap(const std::string& t, float w, float px) const;
   void labelCentered(Rect r, const std::string& t, Color c, float scaleMul = 1);
   // vertical scroll region: returns content offset; call scrollEnd afterwards
   struct Scroll { float offset = 0, velocity = 0, contentH = 0; WidgetId dragging = 0; };

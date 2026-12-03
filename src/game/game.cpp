@@ -71,7 +71,9 @@ bool Game::start(const std::string& d, const std::string& n, const GenParams& pa
   bodies.toast = [this](const std::string& s) { toast(s); };
   world->onChange = [this](ivec3 p, uint32_t o, uint32_t nw, int flags) {
     bodies.onWorldChange(p, o, nw, flags);
-    lighting.onBlockChanged(p);
+    const Registry& reg = world->reg();
+    bool glow = (o && (reg.state(o).flags & SF_EMISSIVE)) || (nw && (reg.state(nw).flags & SF_EMISSIVE));
+    lighting.onBlockChanged(p, glow);  // only the light near it is worked out again (all a lamp reaches)
     sim->wake(p);
   };
   auto prevBulk = bodies.onBulkEdit;
@@ -82,7 +84,17 @@ bool Game::start(const std::string& d, const std::string& n, const GenParams& pa
   sim->onEdits = [this](const std::vector<std::pair<ivec3, uint32_t>>& edits, const std::vector<uint32_t>& old,
                         const std::vector<ivec3>& chunks) {
     bodies.onSimEdits(edits, old);
-    for (ivec3 c : chunks) lighting.onBlockChanged(c * CS + ivec3(CS / 2, CS / 2, CS / 2));
+    (void)chunks;
+    // the light near what moved is worked out again; flowing lava (or anything that glows) reaches further
+    const Registry& reg = world->reg();
+    std::vector<ivec3> plain, glow;
+    for (size_t i = 0; i < edits.size(); i++) {
+      uint32_t a = i < old.size() ? old[i] : 0u, b = edits[i].second;
+      bool g = (a && (reg.state(a).flags & SF_EMISSIVE)) || (b && (reg.state(b).flags & SF_EMISSIVE));
+      (g ? glow : plain).push_back(edits[i].first);
+    }
+    if (!plain.empty()) lighting.onBlocksChanged(plain);
+    if (!glow.empty()) lighting.onBlocksChanged(glow, 28.0f);
     if (onSimEdits) onSimEdits(edits);
   };
   defaultHotbar();
@@ -114,6 +126,44 @@ bool Game::start(const std::string& d, const std::string& n, const GenParams& pa
   g_modHooks.hotbarSet = [this](int i, uint32_t s) { if (i >= 0 && i < 9) hotbar[i] = s; };
   if (g_mods) g_mods->lua.worldLoaded();
   return true;
+}
+
+// Auto exposure. Eight rays a frame from the camera through spread-out points of the screen (a different set
+// every frame) read the light on the faces they land on (the sky's own brightness where they land on nothing).
+// The exposure brings the log average of the last 96 readings toward what a sunny day gives, partly (eyes do
+// not make night into day): a sealed room has no light at all and stays black at any exposure.
+void Game::meterExposure(float dt) {
+  if (!world) return;
+  const int kRays = 8;
+  for (int i = 0; i < kRays; i++) {
+    uint32_t n = expSeq_++;
+    // R2 low-discrepancy points over the middle 90% of the screen
+    float fx = std::fmod(0.5f + (float)n * 0.7548776662f, 1.0f), fy = std::fmod(0.5f + (float)n * 0.5698402910f, 1.0f);
+    vec3 d = cam.rayDir((0.05f + 0.9f * fx) * (float)cam.w, (0.05f + 0.9f * fy) * (float)cam.h);
+    RayHit h = world->raycast(cam.pos, d, 320.0f, true);
+    float y;
+    if (h.hit) {
+      vec3 L;
+      if (!lighting.lightAt(h.cell, h.face, L)) continue;  // not lit yet
+      y = L.x * 0.3f + L.y * 0.59f + L.z * 0.11f;
+    } else {
+      vec3 sc = sky.skyColor(d);
+      vec3 lin(sc.x * sc.x, sc.y * sc.y, sc.z * sc.z);
+      y = (lin.x * 0.3f + lin.y * 0.59f + lin.z * 0.11f) * 1.6f * (d.y < 0 ? 0.25f : 1.0f);
+    }
+    expLog_[(size_t)(expCount_++ % 96)] = std::log(std::max(y, 1e-4f));
+  }
+  int m = std::min(expCount_, 96);
+  if (m < 8) return;
+  float sum = 0;
+  for (int i = 0; i < m; i++) sum += expLog_[i];
+  exposureAvg = std::exp(sum / (float)m);
+  // a sunny day reads about 0.85 (lit ground, shade and sky together): exposure 1 there, partly more where it is darker
+  const float kKey = 0.85f;
+  exposureTarget = std::clamp(std::pow(kKey / std::max(exposureAvg, 1e-4f), 0.7f), 0.6f, 5.0f);
+  // eyes adapt to bright light faster than to the dark
+  float rate = exposureTarget < exposure ? 2.5f : 0.9f;
+  exposure += (exposureTarget - exposure) * (1.0f - std::exp(-std::min(dt, 0.25f) * rate));
 }
 
 void Game::stop() {
@@ -509,6 +559,8 @@ void Game::frame(float dt, UI& ui) {
   lighting.setGuard(g_settings.lightGuard);
   occlusion.update(cam, g_settings.caveCull);
   lighting.update(cam, sky, dt);
+  meterExposure(dt);
+  ren.exposure = exposure;
   lod.update(cam, sky, g_settings.lod, g_settings.lodDetail, (float)g_settings.lodKm * 1000.0f * VOXELS_PER_METER,
              (float)(R + 1) * CS);
   if (g_settings.lightDetailAuto) g_settings.lightDetail = lighting.stats.autoDetail;  // the slider shows Auto's pick
@@ -678,7 +730,7 @@ void Game::drawHUD(UI& ui) {
     d.rectOutline(mb, std::max(1.0f, s * 0.6f), modeMenu ? ui.theme.accent : Color(255, 255, 255, 110));
     Rect gl{mb.x + ui.u(2), mb.y, mb.h, mb.h};
     drawGlyph(gl, (int)mode, Color(255, 255, 255));
-    d.text(gl.r() + ui.u(1), mb.cy() - 4 * ui.fontScale * 0.5f, kModeNames[(int)mode], std::max(1.0f, ui.fontScale * 0.5f), ui.theme.text);
+    d.text(gl.r() + ui.u(1), mb.cy() - 4 * ui.textPx(0.5f), kModeNames[(int)mode], ui.textPx(0.5f), ui.theme.text);
     // caret
     d.triangle(vec2(mb.r() - ui.u(7), mb.cy() + ui.u(2)), vec2(mb.r() - ui.u(3), mb.cy() + ui.u(2)), vec2(mb.r() - ui.u(5), mb.cy() - ui.u(2)),
                Color(255, 255, 255, 180));
@@ -797,35 +849,38 @@ void Game::drawHUD(UI& ui) {
       ui.labelCentered(r, t.text, ui.theme.text);
       y += ui.u(18);
     }
-    if (g_settings.showStats) {
+    if (g_settings.showStats && !creative->open) {  // (not over the creative menu)
       LightingStats ls = lighting.stats;
+      // wrapped to the screen and stacked, so the lines stay readable at a phone's text size
+      float sx = ui.u(64), sy = ui.u(10), sw = W - sx - ui.u(4);
+      auto line = [&](const std::string& t, Color c) { sy += ui.paragraph(sx, sy, sw, t, c, 0.5f, Color(0, 0, 0, 110)); };
       std::string st = strFormat("%.0f fps  chunks %d  meshing %d  bodies %d (%d falling)  sim %d  light jobs %d  rays/s %.1fM", fps_,
                                  view.meshedCount(), view.pending(), (int)bodies.list().size(), bodies.fallingCount(), sim->activeCount(),
                                  ls.jobs, ls.raysPerSec / 1e6);
-      ui.label(ui.u(64), ui.u(10), st, ui.theme.text, 0.5f);
+      line(st, ui.theme.text);
       std::string pos = strFormat("x %.1f  y %.1f  z %.1f m  %s", player.pos.x / 3, player.pos.y / 3, player.pos.z / 3, player.flying ? "flying" : "");
-      ui.label(ui.u(64), ui.u(18), pos, ui.theme.textDim, 0.5f);
-      std::string lt = strFormat("light detail %dx%d%s  chunks in view %d (%d detailed)  faces in view %d  %s  jobs<=%d  %.0fk texels/s",
-                                 ls.autoDetail, ls.autoDetail, g_settings.lightDetailAuto ? " auto" : "", ls.inView, ls.detailChunks,
-                                 ls.visibleFaces, ls.viewDone ? "view lit" : "lighting", ls.jobLimit, ls.evalRate / 1000);
-      ui.label(ui.u(64), ui.u(26), lt, ui.theme.textDim, 0.5f);
+      line(pos, ui.theme.textDim);
+      std::string lt = strFormat("light detail %dx%d%s  chunks in view %d (%d detailed, %d unlit)  faces in view %d  %s  jobs<=%d  %.0fk texels/s  exposure %.2f",
+                                 ls.autoDetail, ls.autoDetail, g_settings.lightDetailAuto ? " auto" : "", ls.inView, ls.detailChunks, ls.unlit,
+                                 ls.visibleFaces, ls.viewDone ? "view lit" : "lighting", ls.jobLimit, ls.evalRate / 1000, exposure);
+      line(lt, ui.theme.textDim);
       const RenderStats& rs = ren.stats;
       std::string dr = strFormat("drawn %d chunks, %d draw calls, %dk quads, %dk tris  cave culling %s: %d hidden, search %d chunks %.2f ms",
                                  rs.chunksDrawn, rs.drawCalls, rs.quads / 1000, rs.tris / 1000, g_settings.caveCull ? "on" : "off",
                                  rs.occluded, occlusion.reached(), occlusion.searchMs());
-      ui.label(ui.u(64), ui.u(34), dr, ui.theme.textDim, 0.5f);
+      line(dr, ui.theme.textDim);
       double gms = gpuTimer_.ms();
       std::string pf = strFormat("3D %dx%d (%.0f%%%s)  frame %.1f ms  CPU %.1f ms  GPU %s", scene_.width(), scene_.height(),
                                  resAuto_.scale * 100, g_settings.resAuto ? " auto" : "", resAuto_.frameAvg, resAuto_.cpuAvg,
                                  gms >= 0 ? strFormat("%.1f ms", resAuto_.gpuAvg).c_str() : (gpuTimer_.available() ? "..." : "n/a"));
-      ui.label(ui.u(64), ui.u(42), pf, ui.theme.textDim, 0.5f);
+      line(pf, ui.theme.textDim);
       if (lod.active()) {
         const LodStats& L = lod.stats();
         std::string ls2 = strFormat("distant terrain: %d levels to %.1f km, %d columns, %d tiles (%d drawn, %dk quads), %d jobs, %d waiting, "
                                     "%.0f ms per column, GPU %.1f MB, CPU %.1f MB",
                                     L.levels, lod.reach() / VOXELS_PER_METER / 1000, L.columns, L.tiles, L.drawn, rs.lodQuads / 1000,
                                     L.jobs, L.queued, L.genMs, L.gpuBytes / 1048576.0, L.cpuBytes / 1048576.0);
-        ui.label(ui.u(64), ui.u(50), ls2, ui.theme.textDim, 0.5f);
+        line(ls2, ui.theme.textDim);
       }
     }
   }

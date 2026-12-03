@@ -37,4 +37,9 @@ class WorldView {
   std::unordered_set<ivec3, IVec3Hash> meshed_;    // meshed at least once (empty meshes included)
   std::unordered_map<ivec3, int, IVec3Hash> groupCount_;
   std::shared_ptr<int> alive_ = std::make_shared<int>(1);
+  // moving bodies are lit again at most every kRelightEvery seconds (and once more when they stop)
+  static constexpr double kRelightEvery = 0.2;
+  struct Relit { double t = 0; vec3 mn, mx; bool pending = false; };
+  std::unordered_map<uint32_t, Relit> relit_;
+  void relightBody(struct Body& b);
 };

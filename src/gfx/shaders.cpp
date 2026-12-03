@@ -548,6 +548,8 @@ uniform vec3 uCamRel;        // the camera relative to the anchor (uViewProj mov
 uniform uint uLightBase;
 uniform uint uLightSub;      // >1: N x N light texels per voxel face, read from uDetailBase
 uniform uint uDetailBase;
+uniform uint uGreedy;        // faces below this index are block faces: (N+1)^2 light corners each, then model faces N^2
+uniform float uExposure;     // auto exposure
 uniform vec3 uFogColor; uniform float uFogStart; uniform float uFogEnd;
 uniform int uPass;           // 0 opaque, 1 cutout, 2 translucent
 uniform float uFlatLight;    // >0: ignore light atlas (icons)
@@ -582,27 +584,37 @@ void main(){
     L = vec3(0.55 + 0.45 * max(0.0, dot(normalize(nf), normalize(uFlatDir)))) * uFlatLight;
   } else {
     uint idx = vLight;
+    vec2 fr = vec2(0.5);
     if (vGreedy == 1u) {
       uint cu = min(uint(floor(vCells.x)), vW - 1u), cv = min(uint(floor(vCells.y)), vH - 1u);
       idx += cv * vW + cu;
+      fr = clamp(vCells - vec2(float(cu), float(cv)), 0.0, 1.0);  // where in the voxel face
     }
+    uint N = uLightSub, base = N > 1u ? uDetailBase : uLightBase;
     if (uLodLight != 0) {
       uint i = idx + uLightBase;
       vec2 sv = texelFetch(uLight, ivec2(int(i & 1023u), int(i >> 10u)), 0).rg;
       L = uSunCol * (max(0.0, dot(nf, uSunDir)) * sv.x) + uAmb * (0.08 + 0.92 * sv.y);
-    } else if (uLightSub > 1u) {
-      // which of the N x N light texels of this voxel face: from the texture texel across the face
+    } else if (idx < uGreedy) {
+      // block face: blend the four light corners around this point (smooth across faces; see lighting.h)
+      vec2 g = fr * float(N);
+      uvec2 g0 = min(uvec2(g), uvec2(N - 1u));
+      vec2 w = g - vec2(g0);
+      uint M = N + 1u, c = base + idx * M * M + g0.y * M + g0.x;
+      L = mix(mix(decodeLight(c), decodeLight(c + 1u), w.x), mix(decodeLight(c + M), decodeLight(c + M + 1u), w.x), w.y);
+    } else if (N > 1u) {
+      // model face: which of its N x N light texels, from the texture texel across the face
       // (axes: x faces use z,y; y faces x,z; z faces x,y)
       ivec2 t = vN.x != 0 ? lt.zy : (vN.y != 0 ? lt.xz : lt.xy);
-      uvec2 sc = (uvec2(t & 15) * uLightSub) >> 4u;
-      L = decodeLight(uDetailBase + idx * uLightSub * uLightSub + sc.y * uLightSub + sc.x);
+      uvec2 sc = (uvec2(t & 15) * N) >> 4u;
+      L = decodeLight(base + uGreedy * (N + 1u) * (N + 1u) + (idx - uGreedy) * N * N + sc.y * N + sc.x);
     } else {
-      L = decodeLight(idx + uLightBase);
+      L = decodeLight(base + uGreedy * 4u + (idx - uGreedy));
     }
   }
   vec3 lin = c.rgb * c.rgb;
   vec3 col = lin * L + lin * emis;
-  col = toneMap(col);
+  col = toneMap(col * uExposure);
   float dist = length(vView);
   float fog = clamp((dist - uFogStart) / max(1.0, uFogEnd - uFogStart), 0.0, 1.0);
   col = mix(col, uFogColor, fog * fog);

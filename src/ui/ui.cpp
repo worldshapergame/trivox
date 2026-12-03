@@ -47,6 +47,13 @@ void UI::beginFrame(int w, int h, Rect safe, double t) {
   frame++;
   s = std::max(1.0f, std::min(sw, sh) / 360.0f * guiScale);
   fontScale = std::max(1.0f, std::floor(s + 0.25f));
+  // small text: at least one screen pixel per font pixel per unit of display density (about 1.5 mm tall glyphs on
+  // a phone), and on phones at least three quarters of the normal size
+  textMin = std::max(1.0f, std::round(density));
+#if defined(__ANDROID__)
+  textMin = std::max(textMin, std::ceil(fontScale * 0.75f));
+#endif
+  textMin = std::min(textMin, fontScale);
   d.begin(w, h, ox, oy);
 }
 
@@ -91,8 +98,41 @@ void UI::panel(Rect r, Color c) {
   d.rect(r, c);
   d.rectOutline(r, std::max(1.0f, std::floor(s * 0.5f)), theme.border);
 }
-void UI::label(float x, float y, const std::string& t, Color c, float mul) { d.text(x, y, t, std::max(1.0f, std::floor(fontScale * mul)), c); }
-void UI::labelCentered(Rect r, const std::string& t, Color c, float mul) { d.textCentered(r, t, std::max(1.0f, std::floor(fontScale * mul)), c); }
+float UI::textPx(float mul) const {
+  float p = std::max(1.0f, std::floor(fontScale * mul));
+  return mul < 1 ? std::max(p, textMin) : p;
+}
+void UI::label(float x, float y, const std::string& t, Color c, float mul) { d.text(x, y, t, textPx(mul), c); }
+void UI::labelCentered(Rect r, const std::string& t, Color c, float mul) { d.textCentered(r, t, textPx(mul), c); }
+std::vector<std::string> UI::wrap(const std::string& t, float w, float px) const {
+  std::vector<std::string> out;
+  std::string line;
+  size_t i = 0;
+  while (i <= t.size()) {
+    size_t sp = t.find(' ', i);
+    if (sp == std::string::npos) sp = t.size();
+    std::string word = t.substr(i, sp - i);
+    std::string cand = line.empty() ? word : line + " " + word;
+    if (!line.empty() && d.textWidth(cand, px) > w) {
+      out.push_back(line);
+      line = word;
+    } else {
+      line = cand;
+    }
+    i = sp + 1;
+  }
+  if (!line.empty() || out.empty()) out.push_back(line);
+  return out;
+}
+float UI::paragraph(float x, float y, float w, const std::string& t, Color c, float mul, Color back) {
+  float px = textPx(mul), lineH = std::max(10 * px, u(8));
+  auto lines = wrap(t, w, px);
+  for (size_t k = 0; k < lines.size(); k++) {
+    if (back.a) d.rect({x - px * 2, y + k * lineH - px, d.textWidth(lines[k], px) + px * 4, lineH}, back);
+    d.text(x, y + k * lineH, lines[k], px, c);
+  }
+  return lines.size() * lineH;
+}
 
 bool UI::button(WidgetId wid, Rect r, const std::string& lbl, bool enabled, bool highlighted) {
   if (enabled) hit(wid, r);

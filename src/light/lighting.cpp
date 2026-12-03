@@ -196,7 +196,7 @@ struct Tracer {
   }
 };
 
-struct Emitter { vec3 pos; vec3 em; };
+struct Emitter { vec3 pos; vec3 em; vec3 cell; };  // centre, light, the corner of its cell
 namespace {
 
 vec3 cosineSample(vec3 n, Rng& rng) {
@@ -222,8 +222,34 @@ uint8_t faceDirs(const LightFace& f) {
   if (f.nz < -1) b |= 32;
   return b ? b : 0x3f;
 }
-constexpr long kUploadBudget = 98304;  // light texels uploaded per frame at most (~384 KB)
+constexpr long kUploadBudget = 131072;      // light texels uploaded per frame at most (~512 KB)
 constexpr long long kRaiseBudget = 262144;  // detail texels newly given out per balance tick
+#if defined(__ANDROID__)
+constexpr long long kCpuDetailTexels = 3LL << 20;  // texels of detail held in memory at most (18 bytes each)
+#else
+constexpr long long kCpuDetailTexels = 12LL << 20;
+#endif
+// the axes across each face direction (as the mesher and the shader use them): x faces z,y; y faces x,z; z faces x,y
+constexpr int kAxU[6] = {2, 2, 0, 0, 0, 0};
+constexpr int kAxV[6] = {1, 1, 2, 2, 1, 1};
+
+// where a block face lies: direction, slice along the normal, cell across it
+struct FaceGeo { int f, s, u, v; };
+inline int faceDir(const LightFace& lf) {
+  return lf.nx > 1 ? 0 : lf.nx < -1 ? 1 : lf.ny > 1 ? 2 : lf.ny < -1 ? 3 : lf.nz > 1 ? 4 : 5;
+}
+inline FaceGeo blockFaceGeo(const LightFace& lf) {
+  FaceGeo g;
+  g.f = faceDir(lf);
+  int n = g.f >> 1;
+  const int c[3] = {lf.x, lf.y, lf.z};
+  g.s = c[n] / 16 - ((g.f & 1) == 0 ? 1 : 0);
+  g.u = (c[kAxU[g.f]] - 8) / 16;
+  g.v = (c[kAxV[g.f]] - 8) / 16;
+  return g;
+}
+inline int floorDiv(int a, int b) { return a >= 0 ? a / b : -((-a + b - 1) / b); }
+inline float lum(vec3 c) { return c.x * 0.3f + c.y * 0.59f + c.z * 0.11f; }
 }  // namespace
 
 void Lighting::init(World* w, Renderer* r) {
@@ -242,7 +268,7 @@ void Lighting::clear() {
 }
 
 void Lighting::releaseDetail(LightChunk& lc) {
-  if (lc.detailBase >= 0 && ren_) ren_->light.free(lc.detailBase, (int)(lc.faces.size() * (size_t)(lc.sub * lc.sub)));
+  if (lc.detailBase >= 0 && ren_) ren_->light.free(lc.detailBase, (int)lc.blockSize(lc.sub));
   lc.detailBase = -1;
 }
 
@@ -253,20 +279,44 @@ void Lighting::pushDetail(const LightChunk& lc) {
   else ren_->setLightDetail(lc.cpos, base, sub);
 }
 
-// Change a chunk's light detail (main thread, chunk not busy). Coarser: the old texels are merged (their
-// samples add up, nothing is traced again). Finer: each new texel starts from the old one under it and is
-// refined by the next sweeps. The picture never flashes.
+void Lighting::markDirty(LightChunk& lc, size_t i) {
+  lc.dirty[i >> 6].fetch_or(1ull << (i & 63), std::memory_order_relaxed);
+}
+
+// Change a chunk's light detail (main thread, chunk not busy). Coarser: the old texels are merged (their samples
+// add up, nothing is traced again). Finer: each new texel starts from the old one under it, with its share of the
+// old one's samples, and is refined by the next sweeps. What is drawn is resampled from what was drawn (the corners
+// at their new places), so the picture never flashes.
 void Lighting::applySub(LightChunk& lc, int ns) {
   size_t n = lc.faces.size();
   int os = lc.sub;
-  if (ns == os || n == 0) return;
-  size_t nss = (size_t)(ns * ns), oss = (size_t)(os * os);
+  if (ns == os || n == 0 || !lc.disp) return;
   int newBase = -1;
   if (ns > 1) {
-    newBase = ren_->light.alloc((int)(n * nss));
+    newBase = ren_->light.alloc((int)lc.blockSize(ns));
     if (newBase < 0) return;  // atlas full: keep what it has
   }
+  size_t nss = (size_t)(ns * ns), oss = (size_t)(os * os);
   const bool pt = mode_ == 1;
+  {
+    // priors out first (texels that have new samples keep only those)
+    std::lock_guard<std::mutex> l(lc.priMu);
+    for (auto& kv : lc.priors) {
+      size_t i = kv.first;
+      for (size_t k = 0; k < oss && k < kv.second.k.size(); k++) {
+        size_t t = i * oss + k;
+        int kk = kv.second.k[k], sN = lc.samples[t];
+        if (kk > 0 && sN > kk) {
+          vec3 c = (lc.acc[t] * (float)sN - kv.second.val[k] * (float)kk) / (float)(sN - kk);
+          lc.acc[t] = vec3(std::max(c.x, 0.0f), std::max(c.y, 0.0f), std::max(c.z, 0.0f));
+          lc.samples[t] = (uint16_t)(sN - kk);
+        } else if (kk > 0) {
+          lc.samples[t] = 0;  // nothing new yet: worked out from scratch (its old light is only drawn meanwhile)
+        }
+      }
+    }
+    lc.priors.clear();
+  }
   std::vector<vec3> acc(n * nss);
   std::vector<uint16_t> smp(n * nss);
   for (size_t i = 0; i < n; i++)
@@ -290,25 +340,44 @@ void Lighting::applySub(LightChunk& lc, int ns) {
       } else {
         size_t ok = (size_t)(((2 * sy + 1) * os) / (2 * ns)) * (size_t)os + (size_t)(((2 * sx + 1) * os) / (2 * ns));
         acc[d] = lc.acc[i * oss + ok];
-        smp[d] = (uint16_t)std::min<int>(lc.samples[i * oss + ok], keep(2));
+        int ps = lc.samples[i * oss + ok];
+        smp[d] = (uint16_t)(pt ? std::max(std::min(ps, keep(2)), (int)((long)ps * (long)oss / (long)nss)) : 0);
       }
     }
+  // what is drawn, resampled: block faces read the old corners at the new corners' places, model faces their texels
+  const size_t bs = lc.blockSize(ns);
+  std::vector<uint32_t> d(bs);
+  const int om = os + 1, nm = ns + 1;
+  for (size_t i = 0; i < n; i++) {
+    size_t no = lc.blockOffset(i, ns);
+    if (i < lc.greedy) {
+      size_t oo = lc.blockOffset(i, os);
+      for (int gy = 0; gy <= ns; gy++)
+        for (int gx = 0; gx <= ns; gx++) {
+          float fx = (float)gx * os / ns, fy = (float)gy * os / ns;
+          int x0 = std::min((int)fx, os - 1), y0 = std::min((int)fy, os - 1);
+          float tx = fx - x0, ty = fy - y0;
+          auto c = [&](int x, int y) { return decodeLight(lc.disp[oo + (size_t)(y * om + x)].load(std::memory_order_relaxed)); };
+          vec3 v = (c(x0, y0) * (1 - tx) + c(x0 + 1, y0) * tx) * (1 - ty) + (c(x0, y0 + 1) * (1 - tx) + c(x0 + 1, y0 + 1) * tx) * ty;
+          d[no + (size_t)(gy * nm + gx)] = encodeLight(v);
+        }
+    } else {
+      for (size_t k = 0; k < nss; k++) d[no + k] = encodeLight(acc[i * nss + k]);
+    }
+  }
   releaseDetail(lc);
   lc.acc = std::move(acc);
   lc.samples = std::move(smp);
   lc.sub = ns;
   lc.detailBase = newBase;
-  if (ns > 1) {
-    lc.encD.reset(new std::atomic<uint32_t>[n * nss]);
-    std::vector<uint32_t> d(n * nss);
-    for (size_t k = 0; k < n * nss; k++) {
-      d[k] = encodeLight(lc.acc[k]);
-      lc.encD[k].store(d[k], std::memory_order_relaxed);
-    }
-    ren_->light.upload(newBase, d.data(), (int)d.size());
+  lc.disp.reset(new std::atomic<uint32_t>[bs]);
+  for (size_t k = 0; k < bs; k++) lc.disp[k].store(d[k], std::memory_order_relaxed);
+  lc.dirty.reset(new std::atomic<uint64_t>[(n + 63) / 64]);
+  for (size_t k = 0; k < (n + 63) / 64; k++) lc.dirty[k].store(0, std::memory_order_relaxed);
+  int base = ns > 1 ? newBase : lc.lightBase;
+  if (base >= 0) {
+    ren_->light.upload(base, d.data(), (int)d.size());
     uploaded_ += d.size();
-  } else {
-    lc.encD.reset();
   }
   lc.cursor = 0;
   lc.converged = false;
@@ -321,19 +390,19 @@ void Lighting::balanceDetail(const std::vector<std::shared_ptr<LightChunk>>& lis
   struct E { float d; LightChunk* lc; bool vis; int cap; long long seen, hidden; };
   std::vector<E> es;
   es.reserve(list.size());
-  long long held = 0, heldNow = 0;
+  long long held = 0, heldNow = 0, cpuHeld = 0;
   float focal = (float)cam.h * 0.5f / std::tan(cam.fovDeg * PI / 360.0f);
   for (auto& lc : list) {
     if (lc->faces.empty()) continue;
-    if (lc->detailBase >= 0) held += (long long)lc->faces.size() * lc->sub * lc->sub;
-    E e{lc->dist, lc.get(), true, 8, 0, 0};
+    if (lc->detailBase >= 0) held += (long long)lc->blockSize(lc->sub);
+    E e{lc->dist, lc.get(), true, kMaxDetail, 0, 0};
     uint8_t v = 0x3f;
     if (cull_) {
       e.vis = lc->inView;
-      e.cap = std::clamp((int)(focal / std::max(lc->dist, 1.0f) / 4.0f), 1, 8);
+      e.cap = std::clamp((int)(focal / std::max(lc->dist, 1.0f) / 4.0f), 1, kMaxDetail);
       v = lc->view.load(std::memory_order_relaxed);
     } else {
-      e.cap = lc->dist <= 96.0f ? 8 : 1;
+      e.cap = lc->dist <= 96.0f ? kMaxDetail : 1;
     }
     for (int b = 1; b < 64; b++) {
       if (!lc->dirCount[b]) continue;
@@ -346,6 +415,7 @@ void Lighting::balanceDetail(const std::vector<std::shared_ptr<LightChunk>>& lis
   // Auto: the largest N whose extra work for what is in view (the faces that can be seen get N x N texels;
   // hidden ones and the plain light cost the same at any N) the device gets through in about 3 s at its
   // measured rate. Fewer faces in view -> more detail for each.
+  const int tgt0 = mode_ == 1 ? baseTarget() : 1;
   if (auto_) {
     const double rate = evalRate_ > 0 ? evalRate_ : 30000.0, goal = 3.0;  // seconds to light the view in detail
     auto secs = [&](int N) {
@@ -355,10 +425,10 @@ void Lighting::balanceDetail(const std::vector<std::shared_ptr<LightChunk>>& lis
         int m = std::min(N, e.cap);
         texels += (double)e.seen * (m * m - 1);
       }
-      return texels * target() / rate;
+      return texels * tgt0 / rate;
     };
     int best = 1;
-    for (int N = 8; N > 1; N--)
+    for (int N = kMaxDetail; N > 1; N--)
       if (secs(N) <= goal * 0.8) { best = N; break; }
     if (best > autoN_) {
       if (++autoUp_ >= 3) { autoN_ = best; autoUp_ = 0; }  // raise after ~0.75 s with room to spare
@@ -375,13 +445,17 @@ void Lighting::balanceDetail(const std::vector<std::shared_ptr<LightChunk>>& lis
   const int N = auto_ ? autoN_ : detail_;
   long long reserve = std::max<long long>((long long)ren_->light.totalTexels() / 5, 512LL * LightAtlas::W);
   long long budget = (long long)ren_->light.freeTexels() + held - reserve;
+  long long cpuBudget = kCpuDetailTexels;
   int count = 0, visFaces = 0;
   for (E& e : es) {
     int want = e.vis ? std::min(N, e.cap) : e.lc->sub;  // out of view: never raised
     if (want > e.lc->sub && e.lc->passes.load() == 0) want = e.lc->sub;  // first the plain light, then detail
     long long nf = (long long)e.lc->faces.size();
-    while (want > 1 && nf * want * want > budget) want--;
-    if (want > 1) budget -= nf * want * want;
+    while (want > 1 && ((long long)e.lc->blockSize(want) > budget || nf * want * want > cpuBudget)) want--;
+    if (want > 1) {
+      budget -= (long long)e.lc->blockSize(want);
+      cpuBudget -= nf * want * want;
+    }
     e.lc->want = want;
     if (want > 1) count++;
     if (e.vis) visFaces += (int)e.seen;
@@ -392,13 +466,17 @@ void Lighting::balanceDetail(const std::vector<std::shared_ptr<LightChunk>>& lis
   long long raise = kRaiseBudget;
   for (E& e : es) {
     if (e.lc->want <= e.lc->sub || e.lc->busy.load()) continue;
-    long long cost = (long long)e.lc->faces.size() * e.lc->want * e.lc->want;
+    long long cost = (long long)e.lc->blockSize(e.lc->want);
     if (cost > raise && raise < kRaiseBudget) break;
     applySub(*e.lc, e.lc->want);
     raise -= cost;
   }
   for (auto& lc : list)
-    if (lc->detailBase >= 0) heldNow += (long long)lc->faces.size() * lc->sub * lc->sub;
+    if (lc->detailBase >= 0) {
+      heldNow += (long long)lc->blockSize(lc->sub);
+      cpuHeld += (long long)lc->faces.size() * lc->sub * lc->sub;
+    }
+  (void)cpuHeld;
   stats.detailChunks = count;
   stats.detailTexels = heldNow;
   stats.visibleFaces = visFaces;
@@ -409,14 +487,53 @@ void Lighting::setMode(int m) {
   mode_ = m;
   stamp_++;
   std::shared_lock<std::shared_mutex> lk(mu_);
-  for (auto& kv : chunks_) kv.second->requestReset(0);
-  for (auto& kv : parts_) kv.second->requestReset(0);
+  for (auto& kv : chunks_) { kv.second->requestReset(0); kv.second->refine = 0; }
+  for (auto& kv : parts_) { kv.second->requestReset(0); kv.second->refine = 0; }
 }
 
 std::shared_ptr<LightChunk> Lighting::get(ivec3 c) const {
   std::shared_lock<std::shared_mutex> lk(mu_);
   auto it = chunks_.find(c);
   return it == chunks_.end() ? nullptr : it->second;
+}
+
+bool Lighting::lightAt(ivec3 c, int face, vec3& out) const {
+  auto lc = get(ivec3(c.x >> CS_BITS, c.y >> CS_BITS, c.z >> CS_BITS));
+  if (!lc || lc->passes.load() == 0) return false;
+  int32_t i = lc->find(cidx(c.x & (CS - 1), c.y & (CS - 1), c.z & (CS - 1)), face);
+  if (i < 0) return false;
+  out = decodeLight(lc->enc[(size_t)i].load(std::memory_order_relaxed));
+  return true;
+}
+
+std::string Lighting::debugFace(ivec3 c, int face) const {
+  auto lc = get(ivec3(c.x >> CS_BITS, c.y >> CS_BITS, c.z >> CS_BITS));
+  if (!lc) return "no chunk";
+  int32_t i = lc->find(cidx(c.x & (CS - 1), c.y & (CS - 1), c.z & (CS - 1)), face);
+  if (i < 0) return "no face";
+  uint32_t e = lc->enc[(size_t)i].load();
+  vec3 v = decodeLight(e);
+  std::string r = strFormat("face %d/%zu enc %.4f %.4f %.4f a%u sub %d passes %d conv %d", i, lc->greedy, v.x, v.y, v.z, e >> 24, lc->sub,
+                            lc->passes.load(), (int)lc->converged.load());
+  size_t ss = (size_t)(lc->sub * lc->sub);
+  for (size_t k = 0; k < ss && k < 4; k++) {
+    vec3 a = lc->acc[(size_t)i * ss + k];
+    r += strFormat(" | t%zu %.4f s%d", k, (a.x + a.y + a.z) / 3, lc->samples[(size_t)i * ss + k]);
+  }
+  {
+    std::lock_guard<std::mutex> l(const_cast<std::mutex&>(lc->priMu));
+    auto it = lc->priors.find((uint32_t)i);
+    if (it != lc->priors.end()) r += strFormat(" prior k0 %d", it->second.k.empty() ? -1 : it->second.k[0]);
+  }
+  if ((size_t)i < lc->greedy) {
+    size_t o = lc->blockOffset((size_t)i, lc->sub);
+    r += " corners";
+    for (size_t k = 0; k < 4; k++) {
+      vec3 d = decodeLight(lc->disp[o + k].load());
+      r += strFormat(" %.4f", (d.x + d.y + d.z) / 3);
+    }
+  }
+  return r;
 }
 
 std::shared_ptr<LightChunk> Lighting::makeLC(const MeshData& md, int lightBase, std::shared_ptr<LightChunk> old) {
@@ -427,73 +544,134 @@ std::shared_ptr<LightChunk> Lighting::makeLC(const MeshData& md, int lightBase, 
   lc->lookup = md.lookup;
   lc->lightBase = lightBase;
   size_t n = lc->faces.size();
+  while (lc->greedy < n && lc->faces[lc->greedy].kind == 0) lc->greedy++;
   lc->fdirs.resize(n);
   for (size_t i = 0; i < n; i++) {
     lc->fdirs[i] = faceDirs(lc->faces[i]);
     lc->dirCount[lc->fdirs[i]]++;
   }
+  // planes of block faces (the mesher emits them direction by direction, slice by slice)
+  lc->planeOf.resize(lc->greedy);
+  for (size_t i = 0; i < lc->greedy; i++) {
+    FaceGeo g = blockFaceGeo(lc->faces[i]);
+    if (lc->planes.empty() || lc->planes.back().f != g.f || lc->planes.back().s != g.s)
+      lc->planes.push_back({(uint32_t)i, (uint32_t)i, (uint8_t)g.f, (uint8_t)g.s});
+    lc->planes.back().end = (uint32_t)i + 1;
+    lc->planeOf[i] = (uint16_t)(lc->planes.size() - 1);
+  }
+  // keep the light detail the chunk had (edits re-mesh it; texels carry over by cell and face)
+  int sub = 1;
+  if (old && old->sub > 1 && old->detailBase >= 0 && n) {
+    int base = ren_->light.alloc((int)lightBlockSize(n, lc->greedy, old->sub));
+    if (base >= 0) {
+      sub = old->sub;
+      lc->detailBase = base;
+    }
+  }
+  lc->sub = sub;
+  lc->want = sub;
+  const size_t ss = (size_t)(sub * sub);
   lc->enc.reset(new std::atomic<uint32_t>[n ? n : 1]);
-  lc->acc.assign(n, vec3(0, 0, 0));
-  lc->samples.assign(n, 0);
-  bool lit = old && old->passes.load() > 0;
-  // initial values: carry over light from the previous mesh (no flashing on edits)
-  std::vector<uint32_t> init(n, encodeLight(vec3(0.35f, 0.38f, 0.45f) * exposureAmbient));
+  lc->acc.assign(n * ss, vec3(0, 0, 0));
+  lc->samples.assign(n * ss, 0);
+  const size_t bs = lc->blockSize(sub);
+  lc->disp.reset(new std::atomic<uint32_t>[bs ? bs : 1]);
+  lc->dirty.reset(new std::atomic<uint64_t>[(n + 63) / 64 + 1]);
+  for (size_t k = 0; k < (n + 63) / 64 + 1; k++) lc->dirty[k].store(0, std::memory_order_relaxed);
+  // first values: what the face had before (no flashing on edits), else a neighbour's typical level (no dark
+  // flashes while streaming)
+  // A face starts with a guess until it is lit: what faces facing the same way have in the chunk it replaces, or
+  // in the chunks around it (streaming in, it then shows about the light it will get instead of a flat grey).
+  // Bounce rays do not use guesses (alpha 0).
+  vec3 dsum[7];
+  int dcnt[7] = {};
+  for (int k = 0; k < 7; k++) dsum[k] = vec3(0, 0, 0);
+  auto gather = [&](const LightChunk& src) {
+    size_t m = std::min<size_t>(src.faces.size(), src.greedy + 4096), step = std::max<size_t>(1, m / 2048);
+    for (size_t j = 0; j < m; j += step) {
+      uint32_t e = src.enc[j].load(std::memory_order_relaxed);
+      if ((e >> 24) <= 1) continue;
+      int dir = src.faces[j].kind >= 2 ? 6 : faceDir(src.faces[j]);
+      vec3 v = decodeLight(e);
+      dsum[dir] += v;
+      dcnt[dir]++;
+      dsum[6] += v;
+      dcnt[6]++;
+    }
+  };
+  if (old) gather(*old);
+  else
+    for (int f = 0; f < 6; f++) {
+      auto nb = get(md.cpos + DIRS[f]);
+      if (nb && !nb->faces.empty() && nb->passes.load() > 0) gather(*nb);
+    }
+  vec3 fallback = dcnt[6] ? dsum[6] / (float)dcnt[6] : vec3(0.35f, 0.38f, 0.45f) * exposureAmbient;
+  uint32_t guess[7];
+  for (int k = 0; k < 7; k++) guess[k] = encodeLight(dcnt[k] ? dsum[k] / (float)dcnt[k] : fallback);
+  auto guessOf = [&](size_t i) { return guess[lc->faces[i].kind >= 2 ? 6 : faceDir(lc->faces[i])]; };
+  const bool oldSame = old && old->sub == sub && old->disp;
+  std::vector<uint32_t> d(bs, guess[6]);
+  for (size_t i = 0; i < n; i++) {
+    uint32_t g = guessOf(i);
+    lc->enc[i].store(g & 0x00ffffffu, std::memory_order_relaxed);
+    vec3 v = decodeLight(g);
+    for (size_t k = 0; k < ss; k++) lc->acc[i * ss + k] = v;
+    size_t o = lc->blockOffset(i, sub), cnt = i < lc->greedy ? (size_t)((sub + 1) * (sub + 1)) : ss;
+    for (size_t k = 0; k < cnt; k++) d[o + k] = g;
+  }
   if (old) {
     for (auto key : lc->lookup) {
       int cell = (int)(key >> 35), face = (int)((key >> 32) & 7);
       uint32_t ni = (uint32_t)(key & 0xffffffffu);
       int32_t oi = old->find(cell, face);
-      if (oi >= 0 && ni < n) init[ni] = old->enc[(size_t)oi].load(std::memory_order_relaxed);
-    }
-  } else {
-    // new chunk: borrow a neighbour's typical level if available (avoids dark flashes when streaming)
-    for (int f = 0; f < 6; f++) {
-      auto nb = get(md.cpos + DIRS[f]);
-      if (nb && !nb->faces.empty() && nb->passes.load() > 0) {
-        uint32_t v = nb->enc[nb->faces.size() / 2].load(std::memory_order_relaxed);
-        std::fill(init.begin(), init.end(), v);
-        break;
+      if (oi < 0 || ni >= n) continue;
+      size_t o = (size_t)oi;
+      uint32_t e = old->enc[o].load(std::memory_order_relaxed);
+      lc->enc[ni].store(e, std::memory_order_relaxed);
+      if (oldSame && old->acc.size() >= (o + 1) * ss) {
+        // the texels and their samples go on (the edit's own event says which of them to work out again)
+        for (size_t k = 0; k < ss; k++) {
+          lc->acc[ni * ss + k] = old->acc[o * ss + k];
+          lc->samples[ni * ss + k] = old->samples[o * ss + k];
+        }
+        if (!old->priors.empty()) {
+          std::lock_guard<std::mutex> l(old->priMu);
+          auto it = old->priors.find((uint32_t)o);
+          if (it != old->priors.end()) lc->priors[ni] = it->second;
+        }
+        bool sameKind = (ni < lc->greedy) == (o < old->greedy);
+        if (sameKind) {
+          size_t cnt = ni < lc->greedy ? (size_t)((sub + 1) * (sub + 1)) : ss;
+          size_t no = lc->blockOffset(ni, sub), oo = old->blockOffset(o, sub);
+          for (size_t k = 0; k < cnt; k++) d[no + k] = old->disp[oo + k].load(std::memory_order_relaxed);
+          continue;
+        }
+      } else {
+        // other detail: the face's light goes on as a start worth a couple of samples
+        vec3 v = decodeLight(e);
+        for (size_t k = 0; k < ss; k++) {
+          lc->acc[ni * ss + k] = v;
+          lc->samples[ni * ss + k] = (uint16_t)((e >> 24) ? keep(2) : 0);
+        }
       }
+      size_t no = lc->blockOffset(ni, sub), cnt = ni < lc->greedy ? (size_t)((sub + 1) * (sub + 1)) : ss;
+      for (size_t k = 0; k < cnt; k++) d[no + k] = ni < lc->greedy ? e : encodeLight(lc->acc[ni * ss + k]);
     }
+    lc->passes = old->passes.load();
+    lc->refine = old->refine;
+    lc->sceneStamp = old->sceneStamp;
+    std::lock_guard<std::mutex> l(old->evMu);
+    // changes the old mesh had not applied yet, and those it applied lately (its job may still be applying them
+    // to the texels copied above)
+    for (const LightEvent& e : old->events) lc->addEvent(e);
+    double now = nowSeconds();
+    for (auto& r : old->recent)
+      if (now - r.first < 3.0) lc->addEvent(r.second);
+    lc->pendingEv = !lc->events.empty();
   }
-  for (size_t i = 0; i < n; i++) {
-    lc->enc[i].store(init[i], std::memory_order_relaxed);
-    lc->acc[i] = decodeLight(init[i]);
-  }
-  if (lit) {
-    lc->passes = 1;
-    for (auto& s : lc->samples) s = (uint16_t)keep(1);
-  }
-  if (lightBase >= 0 && n) ren_->light.upload(lightBase, init.data(), (int)n);
-  // keep the light detail the chunk had (edits re-mesh it; its sub-texels carry over by cell and face)
-  if (old && old->sub > 1 && old->encD && n) {
-    int s2 = old->sub;
-    size_t ss2 = (size_t)(s2 * s2);
-    int base = ren_->light.alloc((int)(n * ss2));
-    if (base >= 0) {
-      lc->sub = s2;
-      lc->want = s2;
-      lc->detailBase = base;
-      lc->acc.assign(n * ss2, vec3(0, 0, 0));
-      lc->samples.assign(n * ss2, (uint16_t)(lit ? keep(1) : 0));
-      for (size_t i = 0; i < n; i++)
-        for (size_t k = 0; k < ss2; k++) lc->acc[i * ss2 + k] = decodeLight(init[i]);
-      for (auto key : lc->lookup) {
-        int cell = (int)(key >> 35), face = (int)((key >> 32) & 7);
-        uint32_t ni = (uint32_t)(key & 0xffffffffu);
-        int32_t oi = old->find(cell, face);
-        if (oi < 0 || ni >= n) continue;
-        for (size_t k = 0; k < ss2; k++) lc->acc[ni * ss2 + k] = decodeLight(old->encD[(size_t)oi * ss2 + k].load(std::memory_order_relaxed));
-      }
-      lc->encD.reset(new std::atomic<uint32_t>[n * ss2]);
-      std::vector<uint32_t> d(n * ss2);
-      for (size_t k = 0; k < n * ss2; k++) {
-        d[k] = encodeLight(lc->acc[k]);
-        lc->encD[k].store(d[k], std::memory_order_relaxed);
-      }
-      ren_->light.upload(base, d.data(), (int)d.size());
-    }
-  }
+  for (size_t k = 0; k < bs; k++) lc->disp[k].store(d[k], std::memory_order_relaxed);
+  int base = sub > 1 ? lc->detailBase : lightBase;
+  if (base >= 0 && bs) ren_->light.upload(base, d.data(), (int)bs);
   return lc;
 }
 
@@ -506,6 +684,11 @@ void Lighting::onChunkMeshed(const MeshData& md, int lightBase) {
     chunks_[md.cpos] = lc;
   }
   if (old) releaseDetail(*old);  // a job still running on it only touches its own arrays
+  // the faces around it changed shape: their corners may now meet these faces
+  for (int f = 0; f < 6; f++) {
+    auto nb = get(md.cpos + DIRS[f]);
+    if (nb) nb->borderDirty.fetch_or((uint8_t)(1u << (f ^ 1)));
+  }
 }
 
 void Lighting::onPartMeshed(uint64_t key, const MeshData& md, int lightBase, vec3 origin) {
@@ -539,7 +722,7 @@ void Lighting::onPartMoved(uint64_t key, vec3 origin) {
   auto it = parts_.find(key);
   if (it == parts_.end()) return;
   it->second->origin = origin;  // read by the next job (a running job uses the old origin)
-  it->second->requestReset(keep(1));
+  it->second->requestReset(keep(2));
 }
 
 void Lighting::setBodies(std::vector<LightBody> b) {
@@ -548,17 +731,42 @@ void Lighting::setBodies(std::vector<LightBody> b) {
   bodies_ = std::move(p);
 }
 
-void Lighting::onRegionChanged(vec3 mn, vec3 mx) {
-  ivec3 c0(ifloor(mn.x - 2) >> CS_BITS, ifloor(mn.y - 2) >> CS_BITS, ifloor(mn.z - 2) >> CS_BITS);
-  ivec3 c1(ifloor(mx.x + 2) >> CS_BITS, ifloor(mx.y + 2) >> CS_BITS, ifloor(mx.z + 2) >> CS_BITS);
-  std::shared_lock<std::shared_mutex> lk(mu_);
+// An event goes to the chunks it can change: those within reach of the box, and those along the shadow the box
+// casts away from the sun.
+void Lighting::eventToChunks(const LightEvent& e) {
+  const float R = e.reach + 32;
+  ivec3 c0(ifloor(e.mn.x - R) >> CS_BITS, ifloor(e.mn.y - R) >> CS_BITS, ifloor(e.mn.z - R) >> CS_BITS);
+  ivec3 c1(ifloor(e.mx.x + R) >> CS_BITS, ifloor(e.mx.y + R) >> CS_BITS, ifloor(e.mx.z + R) >> CS_BITS);
+  std::vector<ivec3> cs;
   for (int z = c0.z; z <= c1.z; z++)
-    for (int y = c0.y - 1; y <= c1.y; y++)  // shadows fall below
-      for (int x = c0.x; x <= c1.x; x++) {
-        auto it = chunks_.find(ivec3(x, y, z));
-        if (it != chunks_.end()) it->second->requestReset(keep(1));
-      }
+    for (int y = c0.y; y <= c1.y; y++)
+      for (int x = c0.x; x <= c1.x; x++) cs.push_back(ivec3(x, y, z));
+  if (e.sunDir.y > 0.02f) {
+    vec3 c = (e.mn + e.mx) * 0.5f;
+    for (float t = 16; t < 220; t += 16) {
+      vec3 p = c - e.sunDir * t;
+      ivec3 cp(ifloor(p.x) >> CS_BITS, ifloor(p.y) >> CS_BITS, ifloor(p.z) >> CS_BITS);
+      for (int dz = -1; dz <= 1; dz++)
+        for (int dy = -1; dy <= 1; dy++)
+          for (int dx = -1; dx <= 1; dx++) cs.push_back(cp + ivec3(dx, dy, dz));
+    }
+  }
+  std::sort(cs.begin(), cs.end(), [](const ivec3& a, const ivec3& b) { return a.x != b.x ? a.x < b.x : a.y != b.y ? a.y < b.y : a.z < b.z; });
+  cs.erase(std::unique(cs.begin(), cs.end()), cs.end());
+  std::shared_lock<std::shared_mutex> lk(mu_);
+  for (ivec3 c : cs) {
+    auto it = chunks_.find(c);
+    if (it != chunks_.end()) it->second->addEvent(e);
+  }
+  vec3 bmn = e.mn - vec3(R, R, R), bmx = e.mx + vec3(R, R, R);
+  for (auto& kv : parts_) {
+    vec3 o = kv.second->origin;
+    if (o.x > bmx.x || o.y > bmx.y || o.z > bmx.z || o.x + CS < bmn.x || o.y + CS < bmn.y || o.z + CS < bmn.z) continue;
+    kv.second->addEvent(e);
+  }
 }
+
+void Lighting::onRegionChanged(vec3 mn, vec3 mx, float reach) { eventToChunks({mn, mx, sunNow_, reach}); }
 
 void Lighting::onChunkRemoved(ivec3 c) {
   std::unique_lock<std::shared_mutex> lk(mu_);
@@ -568,23 +776,107 @@ void Lighting::onChunkRemoved(ivec3 c) {
   chunks_.erase(it);
 }
 
-void Lighting::onBlockChanged(ivec3 p) {
-  ivec3 c(p.x >> CS_BITS, p.y >> CS_BITS, p.z >> CS_BITS);
-  std::shared_lock<std::shared_mutex> lk(mu_);
-  for (int dz = -1; dz <= 1; dz++)
-    for (int dy = -1; dy <= 1; dy++)
-      for (int dx = -1; dx <= 1; dx++) {
-        auto it = chunks_.find(c + ivec3(dx, dy, dz));
-        if (it != chunks_.end()) it->second->requestReset(keep(1));  // the job applies it (it owns samples)
+void Lighting::onBlockChanged(ivec3 p, bool glow) {
+  vec3 a = p.f();
+  eventToChunks({a, a + vec3(1, 1, 1), sunNow_, glow ? 28.0f : 0.0f});
+}
+
+void Lighting::onBlocksChanged(const std::vector<ivec3>& cells, float reach) {
+  // one box per chunk the cells are in
+  std::unordered_map<ivec3, std::pair<ivec3, ivec3>, IVec3Hash> boxes;
+  for (ivec3 p : cells) {
+    ivec3 c(p.x >> CS_BITS, p.y >> CS_BITS, p.z >> CS_BITS);
+    auto it = boxes.find(c);
+    if (it == boxes.end()) boxes.emplace(c, std::make_pair(p, p));
+    else {
+      ivec3& a = it->second.first;
+      ivec3& b = it->second.second;
+      a = ivec3(std::min(a.x, p.x), std::min(a.y, p.y), std::min(a.z, p.z));
+      b = ivec3(std::max(b.x, p.x), std::max(b.y, p.y), std::max(b.z, p.z));
+    }
+  }
+  for (auto& kv : boxes) eventToChunks({kv.second.first.f(), (kv.second.second + ivec3(1, 1, 1)).f(), sunNow_, reach});
+}
+
+// The changes near a chunk, applied by its job (it owns the samples). Every face within reach of what changed
+// (32 voxels past its box, plus what its light reaches) or whose sun ray passes it is worked out again. Path
+// tracing keeps what each texel had as a "prior" worth two samples: it is what is drawn while new samples come in,
+// so nothing flashes, and it is taken out again exactly once the texel has its new samples (a room that was sealed
+// goes all the way to black, not to some of the light it had). Faces further away keep everything.
+void Lighting::applyEvents(LightChunk& lc, int tgt) {
+  (void)tgt;
+  std::vector<LightEvent> evs;
+  {
+    std::lock_guard<std::mutex> l(lc.evMu);
+    lc.pendingEv = false;
+    if (lc.events.empty()) return;
+    evs.swap(lc.events);
+    // kept a while: if the chunk is meshed again while this job works, the new mesh applies them too
+    double now = nowSeconds();
+    lc.recent.erase(std::remove_if(lc.recent.begin(), lc.recent.end(), [&](const std::pair<double, LightEvent>& r) { return now - r.first > 3.0; }),
+                    lc.recent.end());
+    for (const LightEvent& e : evs)
+      if (lc.recent.size() < 64) lc.recent.push_back({now, e});
+  }
+  const bool pt = mode_ == 1;
+  const size_t n = lc.faces.size(), ss = (size_t)(lc.sub * lc.sub);
+  bool any = false;
+  for (size_t i = 0; i < n; i++) {
+    const LightFace& f = lc.faces[i];
+    vec3 p = lc.origin + vec3(f.x, f.y, f.z) / 16.0f;
+    bool hit = false;
+    for (const LightEvent& e : evs) {
+      vec3 q(std::max(std::max(e.mn.x - p.x, p.x - e.mx.x), 0.0f), std::max(std::max(e.mn.y - p.y, p.y - e.mx.y), 0.0f),
+             std::max(std::max(e.mn.z - p.z, p.z - e.mx.z), 0.0f));
+      if (length(q) < 32 + e.reach) { hit = true; break; }
+      if (e.sunDir.y > 0.02f) {
+        vec3 mid = (e.mn + e.mx) * 0.5f, w = mid - p;
+        float t = dot(w, e.sunDir);
+        if (t > 0 && t < 220 && length(w - e.sunDir * t) < length(e.mx - e.mn) * 0.5f + 1.5f) { hit = true; break; }
       }
+    }
+    if (!hit) continue;
+    any = true;
+    uint32_t e0 = lc.enc[i].load(std::memory_order_relaxed);
+    if (!pt) {
+      for (size_t k = 0; k < ss; k++) lc.samples[i * ss + k] = 0;
+      lc.enc[i].store(e0 & 0x00ffffffu, std::memory_order_relaxed);
+      continue;
+    }
+    LightChunk::Prior P;
+    bool has = false;
+    for (size_t k = 0; k < ss; k++) {
+      uint16_t& sk = lc.samples[i * ss + k];
+      uint16_t kk = (uint16_t)std::min<int>(sk, 2);
+      sk = kk;
+      has = has || kk > 0;
+    }
+    if (has) {
+      P.val.assign(lc.acc.begin() + (long)(i * ss), lc.acc.begin() + (long)((i + 1) * ss));
+      P.k.assign(lc.samples.begin() + (long)(i * ss), lc.samples.begin() + (long)((i + 1) * ss));
+      std::lock_guard<std::mutex> l(lc.priMu);
+      lc.priors[(uint32_t)i] = std::move(P);
+    } else {
+      std::lock_guard<std::mutex> l(lc.priMu);
+      lc.priors.erase((uint32_t)i);
+    }
+    // alpha 1: only the prior so far (bounce rays count it as dark), 0: nothing at all (they wait)
+    lc.enc[i].store((e0 & 0x00ffffffu) | (has ? 0x01000000u : 0u), std::memory_order_relaxed);
+  }
+  if (any) {
+    lc.converged = false;
+    if (lc.cursor != 0) lc.sweepNeed = true;
+  }
 }
 
 // One slice of a sweep over a chunk's faces: every texel that still needs samples gets one more. Faces that
 // can be seen refine all their N x N texels; hidden ones refine one texel at a time and stop once the face
 // as a whole has the samples a plain texel would get, which is all bounce rays need of them.
 // A light job: works through a batch of chunks (nearest first) for about a frame and a half, so workers stay
-// busy between frames even when the game runs slowly, then hands the rest back to the scheduler.
-void Lighting::runJob(std::vector<std::shared_ptr<LightChunk>> batch, SkyState sky, int mode, int tgt, double budgetSec) {
+// busy between frames even when the game runs slowly, then hands the rest back to the scheduler. While some
+// chunks have not been lit at all, a chunk lit once makes way for the next: light is everywhere first, then
+// refined.
+void Lighting::runJob(std::vector<std::shared_ptr<LightChunk>> batch, SkyState sky, int mode, int tgt0, double budgetSec) {
   double tStart = nowSeconds();
   std::shared_ptr<const std::vector<LightBody>> allBodies;
   {
@@ -597,6 +889,13 @@ void Lighting::runJob(std::vector<std::shared_ptr<LightChunk>> batch, SkyState s
   std::vector<Emitter> ems;
   for (auto& lc : batch) {
     if (nowSeconds() - tStart < budgetSec) {
+      const int tgt = mode == 1 ? std::min(4000, tgt0 << lc->refine) : 1;
+      uint8_t bd = lc->borderDirty.exchange(0);
+      if (bd) refreshBorder(*lc, bd, tgt);
+      if (lc->converged.load() && lc->events.empty() && lc->resetKeep.load() < 0) {
+        lc->busy.store(false, std::memory_order_release);
+        continue;
+      }
       near.clear();
       if (allBodies) {
         vec3 c0 = lc->origin - vec3(64, 64, 64), c1 = lc->origin + vec3(CS + 64, CS + 64, CS + 64);
@@ -625,12 +924,15 @@ void Lighting::runJob(std::vector<std::shared_ptr<LightChunk>> batch, SkyState s
               if (!(st.flags & SF_EMISSIVE)) continue;
               vec3 em = (st.flags & SF_EMIT_VARIES) ? emitterLight(s, cp * CS + ivec3(x, y, z)) : st.emission;
               if (em.x + em.y + em.z < 1e-4f) continue;  // this block of the mix shows none of what glows
-              ems.push_back({(cp * CS).f() + vec3(x + 0.5f, y + 0.5f, z + 0.5f), em});
+              vec3 c0 = (cp * CS).f() + vec3((float)x, (float)y, (float)z);
+              ems.push_back({c0 + vec3(0.5f, 0.5f, 0.5f), em, c0});
             }
           }
+      const int p0 = lc->passes.load();
       for (;;) {
         bool more = runSlice(*lc, tr, ems, sky, mode, tgt);
         if (!more || lc->converged.load() || nowSeconds() - tStart > budgetSec) break;
+        if (p0 == 0 && lc->passes.load() > 0 && unlit_.load() > 0) break;  // lit once: the others first
       }
     }
     lc->busy.store(false, std::memory_order_release);
@@ -665,14 +967,22 @@ bool Lighting::runSlice(LightChunk& lc, Tracer& tr, const std::vector<Emitter>& 
   int keepN = lc.resetKeep.exchange(-1);
   if (keepN >= 0)
     for (auto& s : lc.samples) s = std::min<uint16_t>(s, (uint16_t)keepN);
+  if (keepN >= 0) {  // starting over (the sun moved, the mode changed): priors no longer apply
+    std::lock_guard<std::mutex> l(lc.priMu);
+    lc.priors.clear();
+  }
+  if (keepN == 0)
+    for (size_t i = 0; i < lc.faces.size(); i++) lc.enc[i].store(lc.enc[i].load(std::memory_order_relaxed) & 0x00ffffffu, std::memory_order_relaxed);
   if (lc.cursor == 0) {
     lc.sweepMask = 0x3f;
     lc.sweepNeed = false;
   } else if (keepN >= 0) {
     lc.sweepNeed = true;  // faces before the cursor were reset too: sweep again
   }
+  applyEvents(lc, tgt);
   const uint8_t view = lc.view.load();
   if (lc.sub > 1) lc.sweepMask &= view;  // one texel per face: every face is refined in full anyway
+  const bool firstPass = lc.passes.load() == 0;
   Rng rng(mix64(((uint64_t)(uint32_t)ccen.x * 73856093u) ^ ((uint64_t)(uint32_t)ccen.y * 19349663u) ^
                 ((uint64_t)(uint32_t)ccen.z * 83492791u) ^ ((uint64_t)lc.passes.load() << 40) ^ ((uint64_t)lc.cursor << 20) ^
                 (uint64_t)(uintptr_t)&lc));
@@ -696,13 +1006,31 @@ bool Lighting::runSlice(LightChunk& lc, Tracer& tr, const std::vector<Emitter>& 
   long done = 0;
   uint32_t lo = UINT32_MAX, hi = 0;
   size_t i = lc.cursor;
+  std::vector<int> ks;
+  ks.reserve((size_t)ss);
   for (; i < n && done < budget; i++) {
     const size_t b0 = i * (size_t)ss;
     const bool seen = ss == 1 || (lc.fdirs[i] & view);
-    int ks[64], nk = 0;
+    // the very first path-traced pass lights every other block face (a checkerboard): the corners in between
+    // come from the faces around them, so the whole chunk shows light twice as soon; the next pass does the rest
+    if (pt && firstPass && i < lc.greedy) {
+      FaceGeo g = blockFaceGeo(lc.faces[i]);
+      if ((g.u + g.v) & 1) {
+        lc.sweepNeed = true;
+        continue;
+      }
+    }
+    // the old light this face keeps until its new samples are in (see applyEvents)
+    LightChunk::Prior* pr = nullptr;
+    if (pt && !lc.priors.empty()) {
+      std::lock_guard<std::mutex> l(lc.priMu);
+      auto it = lc.priors.find((uint32_t)i);
+      if (it != lc.priors.end()) pr = &it->second;
+    }
+    ks.clear();
     if (seen) {
       for (int k = 0; k < ss; k++)
-        if (lc.samples[b0 + (size_t)k] < tgt) ks[nk++] = k;
+        if (lc.samples[b0 + (size_t)k] < tgt || (pr && pr->k[(size_t)k] > 0)) ks.push_back(k);
     } else {
       int tot = 0, best = 0, bs = INT_MAX, c0 = (sub / 2) * sub + sub / 2;
       for (int j = 0; j < ss; j++) {
@@ -710,9 +1038,9 @@ bool Lighting::runSlice(LightChunk& lc, Tracer& tr, const std::vector<Emitter>& 
         tot += sk;
         if (sk < bs) { bs = sk; best = k; }
       }
-      if (tot < tgt) ks[nk++] = best;
+      if (tot < tgt) ks.push_back(best);
     }
-    if (!nk) continue;
+    if (ks.empty()) continue;
     const LightFace& f = lc.faces[i];
     vec3 nrm = normalize(vec3(f.nx, f.ny, f.nz));
     vec3 offs = nrm * (f.kind != 0 ? 0.05f : 0.02f);
@@ -726,8 +1054,7 @@ bool Lighting::runSlice(LightChunk& lc, Tracer& tr, const std::vector<Emitter>& 
     int ua = ax == 0 ? 2 : 0, va = ax == 1 ? 2 : 1;
     float cellU = std::floor(lc0[ua] + 1e-4f), cellV = std::floor(lc0[va] + 1e-4f);
     float eU = std::fabs(tu[ua]) + std::fabs(tv[ua]), eV = std::fabs(tu[va]) + std::fabs(tv[va]);
-    for (int q = 0; q < nk; q++) {
-    const int k = ks[q];
+    for (int k : ks) {
     const size_t si = b0 + (size_t)k;
     const uint16_t s0 = lc.samples[si];
     // the texel stands for its whole area: path tracing samples a random point of it each pass, shadows mode
@@ -741,8 +1068,8 @@ bool Lighting::runSlice(LightChunk& lc, Tracer& tr, const std::vector<Emitter>& 
         for (int c = 0; c < 4; c++) pts[c] = centre + tu * ((c & 1) ? 0.5f : -0.5f) + tv * ((c & 2) ? 0.5f : -0.5f);
     } else {
       int sx = k % sub, sy = k / sub;
-      float u0 = std::ceil(sx * 16.0f / sub) / 16.0f, u1 = std::ceil((sx + 1) * 16.0f / sub) / 16.0f;
-      float v0 = std::ceil(sy * 16.0f / sub) / 16.0f, v1 = std::ceil((sy + 1) * 16.0f / sub) / 16.0f;
+      float u0 = (float)sx / sub, u1 = (float)(sx + 1) / sub;
+      float v0 = (float)sy / sub, v1 = (float)(sy + 1) / sub;
       float fu = pt ? u0 + (u1 - u0) * rng.nextf() : (u0 + u1) * 0.5f;
       float fv = pt ? v0 + (v1 - v0) * rng.nextf() : (v0 + v1) * 0.5f;
       float U = std::clamp(cellU + fu, lc0[ua] - eU, lc0[ua] + eU), V = std::clamp(cellV + fv, lc0[va] - eV, lc0[va] + eV);
@@ -772,6 +1099,7 @@ bool Lighting::runSlice(LightChunk& lc, Tracer& tr, const std::vector<Emitter>& 
     }
     vec3 p = pts[0];
     vec3 Lsum(0, 0, 0);
+    bool skip = false;  // the bounce hit a face not lit yet: no sample this time (it would only add a guess)
     // --- sun / moon
     float cs = dot(nrm, sunDir);
     if (sunUp && cs > 0) {
@@ -781,26 +1109,29 @@ bool Lighting::runSlice(LightChunk& lc, Tracer& tr, const std::vector<Emitter>& 
         cs = std::max(0.0f, dot(nrm, d));
       }
       int lit = 0;
-      for (int k = 0; k < np; k++) lit += !tr.trace(pts[k], d, 220.0f);
+      for (int k2 = 0; k2 < np; k2++) lit += !tr.trace(pts[k2], d, 220.0f);
       Lsum += sky.sunColor * (cs * lit / (float)np);
     }
     // --- sky + bounce
-    if (!pt || s0 == 0) {
-      // shadows mode / first PT pass: fixed sky rays in front of the face (ambient occlusion + sky light);
-      // occluded directions still return a little bounced light so overhangs are dim, never pitch black
+    // the first sample, and the first after a change (no bounce: it would wait on faces that changed too)
+    const bool fresh = s0 == 0 || (pr && s0 <= pr->k[(size_t)k]);
+    if (!pt || fresh) {
+      // shadows mode / first PT sample: fixed sky rays in front of the face (ambient occlusion + sky light).
+      // Shadows mode lets occluded directions return a little light so overhangs are dim, never pitch black;
+      // path tracing adds nothing that is not there (its bounces bring the light in).
       float vis = 0, wsum = 0;
-      int si = 0;
+      int si2 = 0;
       for (const vec3& sd : kSkyDirs) {
         float c = dot(sd, nrm);
         if (c <= 0.05f) continue;
         float wgt = c * (0.6f + 0.4f * sd.y);
         wsum += wgt;
-        if (!tr.trace(pts[(si++) % np], sd, 28.0f)) vis += wgt;
+        if (!tr.trace(pts[(si2++) % np], sd, 28.0f)) vis += wgt;
       }
       if (wsum > 0) vis /= wsum;
       else vis = 0;
       if (nrm.y < -0.5f) vis *= 0.5f;  // undersides only see light bounced off the ground
-      Lsum += sky.ambient * (0.08f + 0.92f * vis) * exposureAmbient;
+      Lsum += sky.ambient * ((pt ? 0.0f : 0.08f) + (pt ? 1.0f : 0.92f) * vis) * exposureAmbient;
     } else {
       vec3 d = cosineSample(nrm, rng);
       ivec3 hc;
@@ -813,22 +1144,35 @@ bool Lighting::runSlice(LightChunk& lc, Tracer& tr, const std::vector<Emitter>& 
         float horizon = d.y < 0 ? 0.25f : 1.0f;
         Lsum += lin * (1.6f * horizon) * exposureAmbient * (0.15f + 0.85f * sky.daylight) + vec3(0.004f, 0.005f, 0.008f);
       } else if (onBody) {
-        Lsum += sky.ambient * 0.12f;  // bounce off a rigid body: rough estimate
+        Lsum += lc.acc[si] * 0.4f;  // bounce off a rigid body: about as lit as this face is
       } else {
         uint32_t hs = tr.stateAt(hc);
         vec3 alb = hs ? reg.state(hs).albedo : vec3(0.3f, 0.3f, 0.3f);
         ivec3 hcp(hc.x >> CS_BITS, hc.y >> CS_BITS, hc.z >> CS_BITS);
-        vec3 Lh;
         std::shared_ptr<LightChunk> otherSp;
         const LightChunk* other = &lc;
         if (lc.body || hcp != lc.cpos) {
           otherSp = get(hcp);
           other = otherSp.get();
         }
-        int32_t li = other ? other->find(cidx(hc.x & (CS - 1), hc.y & (CS - 1), hc.z & (CS - 1)), hf) : -1;
-        if (li >= 0) Lh = decodeLight(other->enc[(size_t)li].load(std::memory_order_relaxed));
-        else Lh = sky.ambient * 0.15f;
-        Lsum += alb * Lh;
+        if (!other) {
+          // a neighbour whose light isn't there yet (being rebuilt): wait for it, so nothing leaks into a sealed
+          // room; past the loaded edge, guess
+          ivec3 dc = hcp - lc.cpos;
+          if (!lc.body && std::abs(dc.x) <= 1 && std::abs(dc.y) <= 1 && std::abs(dc.z) <= 1) skip = true;
+          else Lsum += alb * sky.ambient * (0.15f * sky.daylight);
+        } else if (other->passes.load() == 0 && other != &lc) {
+          skip = true;
+        } else {
+          int32_t li = other->find(cidx(hc.x & (CS - 1), hc.y & (CS - 1), hc.z & (CS - 1)), hf);
+          if (li >= 0) {
+            uint32_t e = other->enc[(size_t)li].load(std::memory_order_relaxed);
+            // nothing known there yet, or only light from before a change (it may be gone: a sealed room goes
+            // black): wait for it
+            if ((e >> 24) <= 1 || (other != &lc && other->pendingEv.load(std::memory_order_relaxed))) skip = true;
+            else Lsum += alb * decodeLight(e);
+          }
+        }
       }
     }
     // --- emitters (direct, shadowed)
@@ -848,9 +1192,21 @@ bool Lighting::runSlice(LightChunk& lc, Tracer& tr, const std::vector<Emitter>& 
       float att = 9.0f / (1.0f + d2) * fall * fall;
       vec3 contrib = e.em * (c * att);
       if (contrib.x + contrib.y + contrib.z < 0.01f) continue;
-      // shadow ray: stop half a voxel before the emitter cell
-      if (d > 0.9f && tr.trace(pe, l, d - 0.7f, nullptr, nullptr, false)) continue;
+      // shadow ray: up to where it enters the emitter's own cell (whatever is right next to the light, a table
+      // top under a lantern, still casts its shadow); faces of the glowing cell itself need none
+      vec3 rel = pe - e.cell;
+      bool inside = rel.x > -1e-3f && rel.y > -1e-3f && rel.z > -1e-3f && rel.x < 1.001f && rel.y < 1.001f && rel.z < 1.001f;
+      if (!inside) {
+        float tEnter;
+        int fc;
+        float maxT = rayBox(pe, l, e.cell, e.cell + vec3(1, 1, 1), tEnter, fc) ? tEnter - 1e-3f : d;
+        if (maxT > 1e-3f && tr.trace(pe, l, maxT, nullptr, nullptr, false)) continue;
+      }
       Lsum += contrib;
+    }
+    if (skip) {
+      lc.sweepNeed = true;
+      continue;
     }
     // --- accumulate (the first path-traced sample is the fixed sky estimate, worth two)
     vec3 out;
@@ -858,26 +1214,73 @@ bool Lighting::runSlice(LightChunk& lc, Tracer& tr, const std::vector<Emitter>& 
       out = Lsum;
       lc.samples[si] = 1;
     } else {
-      float wNew = s0 == 0 ? 2.0f : 1.0f;
+      float wNew = fresh ? 2.0f : 1.0f;
       out = (lc.acc[si] * (float)s0 + Lsum * wNew) / ((float)s0 + wNew);
       lc.samples[si] = (uint16_t)std::min<int>(s0 + (int)wNew, 4000);
     }
     lc.acc[si] = out;
-    if (ss > 1) lc.encD[si].store(encodeLight(out), std::memory_order_relaxed);
+    // enough new samples: the prior comes out again
+    if (pr && seen && pr->k[(size_t)k] > 0 && lc.samples[si] >= tgt) {
+      int kk = pr->k[(size_t)k], sN = lc.samples[si];
+      vec3 c = (lc.acc[si] * (float)sN - pr->val[(size_t)k] * (float)kk) / (float)(sN - kk);
+      lc.acc[si] = vec3(std::max(c.x, 0.0f), std::max(c.y, 0.0f), std::max(c.z, 0.0f));
+      lc.samples[si] = (uint16_t)(sN - kk);
+      pr->k[(size_t)k] = 0;
+    }
     }  // sub-texels
-    // the face texel (drawn without detail, read by bounce rays) is the average of the sub-texels with light
+    // the face texel (read by bounce rays) is the average of the sub-texels with light, without priors
+    auto cleanOf = [&](int k, vec3& c) -> bool {
+      size_t t = b0 + (size_t)k;
+      int sk = lc.samples[t], kk = pr ? pr->k[(size_t)k] : 0;
+      if (kk == 0) { c = lc.acc[t]; return sk > 0 || ss == 1; }
+      if (sk <= kk) return false;
+      c = (lc.acc[t] * (float)sk - pr->val[(size_t)k] * (float)kk) / (float)(sk - kk);
+      c = vec3(std::max(c.x, 0.0f), std::max(c.y, 0.0f), std::max(c.z, 0.0f));
+      return true;
+    };
+    if (pr && !seen) {
+      // a face out of view (one texel at a time): once it has its samples, every prior comes out together
+      int tot = 0;
+      for (int k = 0; k < ss; k++) tot += lc.samples[b0 + (size_t)k];
+      if (tot >= tgt) {
+        vec3 avg(0, 0, 0);
+        int na = 0;
+        for (int k = 0; k < ss; k++) {
+          vec3 c;
+          if (cleanOf(k, c)) { avg += c; na++; }
+        }
+        if (na) avg = avg / (float)na;
+        for (int k = 0; k < ss; k++) {
+          size_t t = b0 + (size_t)k;
+          int kk = pr->k[(size_t)k];
+          if (!kk) continue;
+          vec3 c;
+          if (cleanOf(k, c)) { lc.acc[t] = c; lc.samples[t] = (uint16_t)(lc.samples[t] - kk); }
+          else { lc.acc[t] = avg; lc.samples[t] = 0; }
+          pr->k[(size_t)k] = 0;
+        }
+      }
+    }
     vec3 sum(0, 0, 0);
     int cnt = 0, tot = 0;
-    bool need = false;
+    bool need = false, left = false;
     for (int k = 0; k < ss; k++) {
       int sk = lc.samples[b0 + (size_t)k];
       tot += sk;
-      need = need || sk < tgt;
-      if (sk > 0 || ss == 1) { sum += lc.acc[b0 + (size_t)k]; cnt++; }
+      bool kp = pr && pr->k[(size_t)k] > 0;
+      left = left || kp;
+      need = need || sk < tgt || kp;
+      vec3 c;
+      if (cleanOf(k, c)) { sum += c; cnt++; }
     }
     if (cnt) lc.enc[i].store(encodeLight(sum / (float)cnt), std::memory_order_relaxed);
-    if (seen ? need : tot < tgt) lc.sweepNeed = true;
-    done += nk;
+    if (pr && !left) {
+      std::lock_guard<std::mutex> l(lc.priMu);
+      lc.priors.erase((uint32_t)i);
+      pr = nullptr;
+    }
+    if (seen ? need : (tot < tgt || left)) lc.sweepNeed = true;
+    done += (long)ks.size();
     lo = std::min(lo, (uint32_t)i);
     hi = (uint32_t)i + 1;
   }
@@ -885,13 +1288,7 @@ bool Lighting::runSlice(LightChunk& lc, Tracer& tr, const std::vector<Emitter>& 
   jobEvals_ += (uint64_t)done;
   rays_ += tr.steps / 8 + 1;
   tr.steps = 0;
-  if (done) {
-    uint32_t cur = lc.dirtyLo.load();
-    while (lo < cur && !lc.dirtyLo.compare_exchange_weak(cur, lo)) {}
-    cur = lc.dirtyHi.load();
-    while (hi > cur && !lc.dirtyHi.compare_exchange_weak(cur, hi)) {}
-    lc.uploadPending.store(true, std::memory_order_release);
-  }
+  if (lo < hi) updateDisplay(lc, lo, hi, tgt, true);
   bool more = true;
   if (i >= n) {
     lc.cursor = 0;
@@ -900,6 +1297,10 @@ bool Lighting::runSlice(LightChunk& lc, Tracer& tr, const std::vector<Emitter>& 
       lc.viewDone = lc.sweepMask;
       lc.converged = true;
       if (lc.resetKeep.load() >= 0) lc.converged = false;  // reset requested meanwhile
+      {
+        std::lock_guard<std::mutex> l(lc.evMu);
+        if (!lc.events.empty()) lc.converged = false;
+      }
       more = !lc.converged;
     }
   } else {
@@ -908,9 +1309,175 @@ bool Lighting::runSlice(LightChunk& lc, Tracer& tr, const std::vector<Emitter>& 
   return more;
 }
 
+// ------------------------------------------------------------------------------------- what is drawn
+// The corners of the block faces of plane P (see the top of lighting.h). A corner averages the texels around it:
+// 2 x 2, or 4 x 4 while any of the nearest four still has few samples, tent weighted, each weighted by how sure it
+// is (its samples). Texels of the neighbouring chunks count as settled. Faces that have no light of their own yet
+// (the first pass skips every other one) take the average of their corners for bounce rays.
+// onlySides: recompute only the faces on these chunk sides (a neighbour changed), 0 = all.
+void Lighting::computePlane(LightChunk& lc, const LightChunk::Plane& P, int tgt, uint8_t* sidesTouched, uint8_t onlySides) {
+  const int N = lc.sub, M = N + 1;
+  const size_t ss = (size_t)(N * N);
+  const int f = P.f, n = f >> 1, U = kAxU[f], V = kAxV[f];
+  const bool pt = mode_ == 1;
+  const int thr = pt ? std::max(3, tgt / 3) : 1;
+  const float tgtHalf = pt ? std::max(1.0f, tgt * 0.5f) : 1.0f;
+  // the plane: 36 x 36 cells (two beyond the chunk on every side). Entries: -1 nothing, -2 not looked up yet,
+  // >= 0 a face of this chunk; a neighbour chunk's face is slot * 2^24 + index + 2^30
+  static thread_local std::vector<int32_t> grid;
+  grid.assign(36 * 36, -1);
+  for (int y = 0; y < 36; y++)
+    for (int x = 0; x < 36; x++)
+      if (x < 2 || x >= 34 || y < 2 || y >= 34) grid[(size_t)(y * 36 + x)] = lc.body ? -1 : -2;
+  for (uint32_t i = P.start; i < P.end; i++) {
+    FaceGeo g = blockFaceGeo(lc.faces[i]);
+    grid[(size_t)((g.v + 2) * 36 + g.u + 2)] = (int32_t)i;
+  }
+  std::shared_ptr<LightChunk> nbs[9];
+  bool fetched[9] = {};
+  auto cellAt = [&](int cu, int cv) -> int32_t {
+    if (cu < -2 || cu > 33 || cv < -2 || cv > 33) return -1;
+    int32_t& e = grid[(size_t)((cv + 2) * 36 + cu + 2)];
+    if (e != -2) return e;
+    int du = cu < 0 ? -1 : cu >= CS ? 1 : 0, dv = cv < 0 ? -1 : cv >= CS ? 1 : 0;
+    int slot = (dv + 1) * 3 + (du + 1);
+    if (!fetched[slot]) {
+      ivec3 o(0, 0, 0);
+      o[U] = du;
+      o[V] = dv;
+      nbs[slot] = get(lc.cpos + o);
+      fetched[slot] = true;
+    }
+    e = -1;
+    if (nbs[slot] && nbs[slot]->passes.load() > 0) {
+      int c[3];
+      c[n] = P.s;
+      c[U] = cu - du * CS;
+      c[V] = cv - dv * CS;
+      int32_t j = nbs[slot]->find(cidx(c[0], c[1], c[2]), f);
+      if (j >= 0 && (size_t)j < nbs[slot]->greedy) e = (1 << 30) + (slot << 24) + j;
+    }
+    return e;
+  };
+  // texel (a, b) in sub-texel units across the plane: value and how sure it is
+  auto texel = [&](int a, int b, vec3& v, float& conf, int& smp) -> bool {
+    int fa = floorDiv(a, N), fb = floorDiv(b, N);
+    int32_t e = cellAt(fa, fb);
+    if (e == -1) return false;
+    if (e < (1 << 30)) {
+      size_t k = (size_t)e * ss + (size_t)((b - fb * N) * N + (a - fa * N));
+      v = lc.acc[k];
+      smp = lc.samples[k];
+      conf = smp == 0 ? 0.08f : std::min(1.0f, 0.25f + smp / tgtHalf);
+    } else {
+      const LightChunk& o = *nbs[(e >> 24) & 63];
+      uint32_t en = o.enc[(size_t)(e & 0xffffff)].load(std::memory_order_relaxed);
+      v = decodeLight(en);
+      conf = (en >> 24) ? 1.0f : 0.08f;
+      smp = 1 << 14;
+    }
+    return true;
+  };
+  for (uint32_t i = P.start; i < P.end; i++) {
+    FaceGeo g = blockFaceGeo(lc.faces[i]);
+    uint8_t sides = 0;
+    if (g.u == 0) sides |= (uint8_t)(1u << (U * 2 + 1));
+    if (g.u == CS - 1) sides |= (uint8_t)(1u << (U * 2));
+    if (g.v == 0) sides |= (uint8_t)(1u << (V * 2 + 1));
+    if (g.v == CS - 1) sides |= (uint8_t)(1u << (V * 2));
+    if (onlySides && !(sides & onlySides)) continue;
+    if (sidesTouched) *sidesTouched |= sides;
+    const size_t o = lc.blockOffset(i, N);
+    vec3 cornerSum(0, 0, 0);
+    for (int gy = 0; gy <= N; gy++)
+      for (int gx = 0; gx <= N; gx++) {
+        const int X = g.u * N + gx, Y = g.v * N + gy;
+        // the nearest four decide how wide to look
+        int r = 1;
+        if (pt) {
+          for (int b = Y - 1; b <= Y && r == 1; b++)
+            for (int a = X - 1; a <= X; a++) {
+              vec3 v;
+              float c;
+              int sm;
+              if (texel(a, b, v, c, sm) && sm < thr) { r = 2; break; }
+            }
+        }
+        vec3 sum(0, 0, 0);
+        float wsum = 0;
+        for (int b = Y - r; b < Y + r; b++) {
+          float wb = (b == Y - 1 || b == Y) ? 2.0f : 1.0f;
+          for (int a = X - r; a < X + r; a++) {
+            float wa = (a == X - 1 || a == X) ? 2.0f : 1.0f;
+            vec3 v;
+            float c;
+            int sm;
+            if (!texel(a, b, v, c, sm)) continue;
+            if (r == 2 && (wa < 2 || wb < 2)) {
+              // an outer texel counts only when the face between it and the corner is there (no light through walls)
+              vec3 v2;
+              float c2;
+              int s2;
+              if (!texel(std::clamp(a, X - 1, X), std::clamp(b, Y - 1, Y), v2, c2, s2)) continue;
+            }
+            float w = wa * wb * c;
+            sum += v * w;
+            wsum += w;
+          }
+        }
+        vec3 val = wsum > 0 ? sum / wsum : lc.acc[(size_t)i * ss];
+        lc.disp[o + (size_t)(gy * M + gx)].store(encodeLight(val), std::memory_order_relaxed);
+        if ((gx == 0 || gx == N) && (gy == 0 || gy == N)) cornerSum += val;
+      }
+    if (pt && lc.passes.load() == 0) {
+      // skipped by the first pass (every other face): the faces around it say what it gets, for bounce rays
+      int tot = 0;
+      for (size_t k = 0; k < ss; k++) tot += lc.samples[(size_t)i * ss + k];
+      if (tot == 0) lc.enc[i].store((encodeLight(cornerSum * 0.25f) & 0x00ffffffu) | 0x02000000u, std::memory_order_relaxed);
+    }
+    markDirty(lc, i);
+  }
+}
+
+void Lighting::updateDisplay(LightChunk& lc, uint32_t lo, uint32_t hi, int tgt, bool notify) {
+  if (lo >= hi || !lc.disp) return;
+  const int N = lc.sub;
+  const size_t ss = (size_t)(N * N);
+  for (size_t i = std::max<size_t>(lo, lc.greedy); i < hi; i++) {
+    size_t o = lc.blockOffset(i, N);
+    for (size_t k = 0; k < ss; k++) lc.disp[o + k].store(encodeLight(lc.acc[i * ss + k]), std::memory_order_relaxed);
+    markDirty(lc, i);
+  }
+  if (lo < lc.greedy) {
+    uint8_t sides = 0;
+    int p0 = lc.planeOf[lo], p1 = lc.planeOf[std::min<size_t>(hi, lc.greedy) - 1];
+    for (int p = p0; p <= p1; p++) computePlane(lc, lc.planes[(size_t)p], tgt, &sides);
+    if (notify && sides && !lc.body)
+      for (int f = 0; f < 6; f++)
+        if (sides & (1u << f)) {
+          auto nb = get(lc.cpos + DIRS[f]);
+          if (nb) nb->borderDirty.fetch_or((uint8_t)(1u << (f ^ 1)));
+        }
+  }
+  lc.uploadPending.store(true, std::memory_order_release);
+}
+
+void Lighting::refreshBorder(LightChunk& lc, uint8_t sides, int tgt) {
+  if (!lc.disp || lc.body) return;
+  bool any = false;
+  for (const auto& P : lc.planes) {
+    int U = kAxU[P.f], V = kAxV[P.f];
+    uint8_t across = (uint8_t)((3u << (U * 2)) | (3u << (V * 2)));
+    if (!(sides & across)) continue;
+    computePlane(lc, P, tgt, nullptr, (uint8_t)(sides & across));
+    any = true;
+  }
+  if (any) lc.uploadPending.store(true, std::memory_order_release);
+}
 
 void Lighting::update(const Camera& cam, const SkyState& sky, float frameDt) {
   if (!world_) return;
+  sunNow_ = sky.sunDir;
   // environment change (sun moved / day-night) -> everything needs another look
   if (lastDaylight_ < 0 || length(sky.sunDir - lastSun_) > 0.05f || std::fabs(sky.daylight - lastDaylight_) > 0.05f) {
     lastSun_ = sky.sunDir;
@@ -926,7 +1493,7 @@ void Lighting::update(const Camera& cam, const SkyState& sky, float frameDt) {
   }
   double now = nowSeconds();
   // what the camera can see of each chunk: frustum, and which face directions can face it
-  int inView = 0;
+  int inView = 0, unlit = 0;
   for (auto& lc : list) {
     vec3 mn = lc->origin - cam.pos, mx = mn + vec3(CS, CS, CS);
     vec3 dv(std::max(std::max(mn.x, -mx.x), 0.0f), std::max(std::max(mn.y, -mx.y), 0.0f), std::max(std::max(mn.z, -mx.z), 0.0f));
@@ -935,6 +1502,7 @@ void Lighting::update(const Camera& cam, const SkyState& sky, float frameDt) {
     if (fr && occ_ && !lc->body && !occ_->visible(lc->cpos)) fr = false;  // behind solid ground
     lc->inView = fr;
     inView += fr;
+    if (lc->passes.load() == 0 && !lc->faces.empty()) unlit++;
     uint8_t v = 0x3f;
     if (cull_) {
       v = 0;
@@ -951,35 +1519,49 @@ void Lighting::update(const Camera& cam, const SkyState& sky, float frameDt) {
     // faces that were refined only to one texel came into view: refine them in detail
     if (lc->sub > 1 && (v & ~lc->viewDone.load()) && lc->converged.load() && !lc->busy.load()) lc->converged = false;
   }
-  // uploads, within a per-frame budget (big detail blocks would otherwise stall a phone's frame)
+  unlit_ = unlit;
+  // uploads of what changed, within a per-frame budget (big detail blocks would otherwise stall a phone's frame)
   std::vector<uint32_t> buf;
   long ub = kUploadBudget;
   size_t L = list.size();
-  for (size_t j = 0; j < L; j++) {
+  for (size_t j = 0; j < L && ub > 0; j++) {
     auto& lc = list[(uploadRot_ + j) % L];
-    if (!lc->uploadPending.load(std::memory_order_acquire)) continue;
-    size_t n = lc->faces.size();
-    uint32_t lo = lc->dirtyLo.load(), hi = std::min<uint32_t>(lc->dirtyHi.load(), (uint32_t)n);
-    size_t ss = (size_t)(lc->sub * lc->sub);
-    bool det = lc->sub > 1 && lc->detailBase >= 0 && lc->encD;
-    long cost = lo < hi ? (long)(hi - lo) * (long)(1 + (det ? ss : 0)) : 0;
-    if (cost > ub && ub < kUploadBudget) continue;  // next frame
-    if (lo < hi) {
-      buf.resize(hi - lo);
-      for (uint32_t k = lo; k < hi; k++) buf[k - lo] = lc->enc[k].load(std::memory_order_relaxed);
-      if (lc->lightBase >= 0) ren_->light.upload(lc->lightBase + (int)lo, buf.data(), (int)(hi - lo));
-      if (det) {
-        buf.resize((size_t)(hi - lo) * ss);
-        for (size_t k = 0; k < buf.size(); k++) buf[k] = lc->encD[(size_t)lo * ss + k].load(std::memory_order_relaxed);
-        ren_->light.upload(lc->detailBase + (int)((size_t)lo * ss), buf.data(), (int)buf.size());
+    if (!lc->uploadPending.exchange(false, std::memory_order_acquire)) continue;
+    const int N = lc->sub;
+    const int base = N > 1 ? lc->detailBase : lc->lightBase;
+    const size_t n = lc->faces.size(), words = (n + 63) / 64;
+    size_t runA = 0, runB = 0;  // faces [runA, runB) waiting to go up as one range
+    auto flush = [&]() {
+      if (runB <= runA) return;
+      size_t ta = lc->blockOffset(runA, N), tb = lc->blockOffset(runB, N);
+      buf.resize(tb - ta);
+      for (size_t k = ta; k < tb; k++) buf[k - ta] = lc->disp[k].load(std::memory_order_relaxed);
+      if (base >= 0) ren_->light.upload(base + (int)ta, buf.data(), (int)buf.size());
+      ub -= (long)buf.size();
+      uploaded_ += buf.size();
+      runA = runB = 0;
+    };
+    for (size_t w = 0; w < words; w++) {
+      if (ub <= 0) {  // out of budget: the rest goes next frame
+        for (size_t w2 = w; w2 < words; w2++)
+          if (lc->dirty[w2].load(std::memory_order_relaxed)) { lc->uploadPending = true; break; }
+        break;
       }
-      ub -= cost;
-      uploaded_ += (uint64_t)cost;
+      uint64_t bits = lc->dirty[w].exchange(0, std::memory_order_acquire);
+      while (bits) {
+        int b = __builtin_ctzll(bits);
+        bits &= bits - 1;
+        size_t i = w * 64 + (size_t)b;
+        if (i >= n) break;
+        if (runB == i && runB > runA) runB = i + 1;
+        else {
+          flush();
+          runA = i;
+          runB = i + 1;
+        }
+      }
     }
-    // a running job may mark more meanwhile: it sets uploadPending again after widening the range
-    lc->uploadPending = false;
-    lc->dirtyLo = UINT32_MAX;
-    lc->dirtyHi = 0;
+    flush();
   }
   uploadRot_ = L ? (uploadRot_ + 1) % L : 0;
   // light detail and Auto
@@ -1013,18 +1595,34 @@ void Lighting::update(const Camera& cam, const SkyState& sky, float frameDt) {
     }
   }
   evalsTotal_ += evals_.exchange(0);
-  // schedule: in view and nearest first
+  // schedule: never lit first (everywhere gets light soon), then in view and nearest first
   if (running_ < jobLimit_) {
     struct Cand { float d; std::shared_ptr<LightChunk> lc; };
     std::vector<Cand> cands;
     for (auto& lc : list) {
       if (lc->busy.load() || lc->faces.empty()) continue;
       bool stale = lc->sceneStamp != stamp_;
-      if (lc->converged && !stale) continue;
+      bool border = lc->borderDirty.load() != 0;
+      if (lc->converged && !stale && !border) continue;
       float d = lc->dist;
       if (cull_ && !lc->inView) d += 64;     // out of view: after what you look at
+      if (lc->passes.load() > 0) d += 2000;  // lit once already: after the chunks that have no light at all
       if (stale && lc->converged) d += 40;   // re-lighting for sun movement is less urgent than new chunks
+      if (lc->converged && !stale) d -= 1000;  // only its corners again (cheap)
       cands.push_back({d, lc});
+    }
+    // Unlimited: with nothing else to do, the nearest settled chunks in view double their samples
+    if (cands.empty() && running_ == 0 && mode_ == 1 && quality_ == 3) {
+      std::shared_ptr<LightChunk> best;
+      for (auto& lc : list)
+        if (lc->inView && lc->converged && !lc->busy.load() && !lc->faces.empty() && baseTarget() << lc->refine < 4000 &&
+            (!best || lc->refine < best->refine || (lc->refine == best->refine && lc->dist < best->dist)))
+          best = lc;
+      if (best) {
+        best->refine++;
+        best->converged = false;
+        cands.push_back({best->dist, best});
+      }
     }
     const int slots = jobLimit_ - running_, kBatch = 8;
     size_t take = std::min(cands.size(), (size_t)(slots * kBatch));
@@ -1044,10 +1642,10 @@ void Lighting::update(const Camera& cam, const SkyState& sky, float frameDt) {
         batch.push_back(lc);
       }
       running_++;
-      int mode = mode_, tgt = target();
+      int mode = mode_, tgt = mode_ == 1 ? baseTarget() : 1;
       SkyState sk = sky;
       g_jobs.submit([this, batch = std::move(batch), sk, mode, tgt, budgetSec]() mutable { runJob(std::move(batch), sk, mode, tgt, budgetSec); },
-                    30 + (int)(cands[(size_t)j].d / 16));
+                    30 + (int)(std::max(0.0f, cands[(size_t)j].d) / 16));
     }
   }
   // stats
@@ -1070,6 +1668,7 @@ void Lighting::update(const Camera& cam, const SkyState& sky, float frameDt) {
   stats.chunks = (int)list.size();
   stats.converged = conv;
   stats.inView = inView;
+  stats.unlit = unlit;
   stats.viewDone = viewDone;
   stats.allDone = allDone;
   stats.jobs = running_;

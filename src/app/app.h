@@ -57,6 +57,7 @@ class App {
   // the part of the framebuffer clear of system bars, notches and gesture edges (pixels)
   Rect safeArea() const;
   int testInsets_[4] = {0, 0, 0, 0};
+  float testDensity_ = 0;
   double lastTime = 0;
   bool quitting = false;
 

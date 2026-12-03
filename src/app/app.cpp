@@ -141,6 +141,7 @@ bool App::init(int argc, char** argv) {
     else if (a == "--gles") forceES = true;
     else if (a == "--insets" && i + 1 < argc)  // left,top,right,bottom pixels: test a phone's notch / bars on a PC
       sscanf(argv[++i], "%d,%d,%d,%d", &testInsets_[0], &testInsets_[1], &testInsets_[2], &testInsets_[3]);
+    else if (a == "--density" && i + 1 < argc) testDensity_ = (float)atof(argv[++i]);  // test a phone's dense screen
   }
   SDL_SetHint(SDL_HINT_TOUCH_MOUSE_EVENTS, "0");
   SDL_SetHint(SDL_HINT_MOUSE_TOUCH_EVENTS, "0");
@@ -419,6 +420,10 @@ bool App::iterate() {
   if (g_jobs.threadCount() == 0) g_jobs.runInline(0.008);
   SDL_GetWindowSizeInPixels(window, &pw, &ph);
   ui.guiScale = g_settings.guiScale;
+  {
+    float ds = SDL_GetWindowDisplayScale(window);
+    ui.density = testDensity_ > 0 ? testDensity_ : (ds > 0 ? ds : 1.0f);
+  }
   ui.beginFrame(pw, ph, safeArea(), now);
   glViewport(0, 0, pw, ph);
   ren.syncMaterials(reg);  // new block states (icons, mixing) need their material rows on the GPU
@@ -690,25 +695,27 @@ void App::drawSettings() {
       if (ui.button(ui.id("s_resa"), {list.x + w - aw, y, aw, rowH}, s.resAuto ? "Auto: on" : "Auto", true, s.resAuto))
         s.resAuto = !s.resAuto;
       y += rowH + ui.u(2);
-      ui.label(list.x, y, s.resAuto ? "Auto: as sharp as keeps 60 fps" : "Lower is faster on phones. Auto picks the sharpest that keeps 60 fps",
-               ui.theme.textDim, 0.5f);
-      y += ui.u(10) + gap;
+      y += ui.paragraph(list.x, y, w, s.resAuto ? "Auto: as sharp as keeps 60 fps" : "Lower is faster on phones. Auto picks the sharpest that keeps 60 fps", ui.theme.textDim) + gap;
     }
     ui.cycle(ui.id("s_lm"), {list.x, y, w, rowH}, "Lighting", s.lightMode, {"Shadows", "Path traced"});
     y += rowH + gap;
-    ui.cycle(ui.id("s_lq"), {list.x, y, w, rowH}, "Light quality", s.lightQuality, {"Low", "Medium", "High"});
-    y += rowH + gap;
+    ui.cycle(ui.id("s_lq"), {list.x, y, w, rowH}, "Light quality", s.lightQuality, {"Low", "Medium", "High", "Unlimited"});
+    y += rowH + ui.u(2);
+    if (s.lightQuality == 3)
+      y += ui.paragraph(list.x, y, w, "Unlimited: path-traced light keeps getting smoother while there is nothing else to light", ui.theme.textDim);
+    y += gap;
     // light detail: N x N light texels per voxel face; Auto keeps it as high as the device holds 60 fps with
     float aw = ui.u(64);
     std::string dl = strFormat("Light detail: %dx%d per face", s.lightDetail, s.lightDetail);
-    if (ui.sliderInt(ui.id("s_ld"), {list.x, y, w - aw - gap, rowH}, dl, s.lightDetail, 1, 8, "")) s.lightDetailAuto = false;
+    if (ui.sliderInt(ui.id("s_ld"), {list.x, y, w - aw - gap, rowH}, dl, s.lightDetail, 1, Lighting::kMaxDetail, "")) s.lightDetailAuto = false;
     if (ui.button(ui.id("s_lda"), {list.x + w - aw, y, aw, rowH}, s.lightDetailAuto ? "Auto: on" : "Auto", true, s.lightDetailAuto))
       s.lightDetailAuto = !s.lightDetailAuto;
     y += rowH + ui.u(2);
-    ui.label(list.x, y, s.lightDetailAuto ? "Auto: as much detail as keeps 60 fps; more when fewer faces are in view"
-                                          : "Finer light and shadow on each face. Auto picks the most that keeps 60 fps",
-             ui.theme.textDim, 0.5f);
-    y += ui.u(10) + gap;
+    y += ui.paragraph(list.x, y, w,
+                      s.lightDetailAuto ? "Auto: as much detail as keeps 60 fps; more when fewer faces are in view"
+                                        : "Finer light and shadow on each face. Auto picks the most that keeps 60 fps",
+                      ui.theme.textDim) +
+         gap;
     ui.toggle(ui.id("s_lod"), {list.x, y, w, rowH}, "Unlimited view distance", s.lod);
     y += rowH + gap;
     if (s.lod) {
@@ -721,9 +728,9 @@ void App::drawSettings() {
       y += rowH + gap;
       ui.cycle(ui.id("s_loddet"), {list.x, y, w, rowH}, "Distant detail", s.lodDetail, {"Low", "Medium", "High", "Ultra"});
       y += rowH + ui.u(2);
-      ui.label(list.x, y, "Render distance sets the full-detail chunks; past them the terrain continues in coarser voxels",
-               ui.theme.textDim, 0.5f);
-      y += ui.u(10) + gap;
+      y += ui.paragraph(list.x, y, w, "Render distance sets the full-detail chunks; past them the terrain continues in coarser voxels",
+                        ui.theme.textDim) +
+           gap;
     }
     ui.slider(ui.id("s_fov"), {list.x, y, w, rowH}, "Field of view", s.fov, 50, 110, "%.0f");
     y += rowH + gap;
@@ -749,8 +756,7 @@ void App::drawSettings() {
     ui.label(list.x, y + ui.u(6), "Name", ui.theme.textDim);
     ui.textField(ui.id("s_name"), {list.x + ui.u(60), y, w - ui.u(60), rowH}, s.playerName, "Player", 24);
     y += rowH + gap;
-    ui.label(list.x, y + ui.u(4), "Optional TURN relay (only for very strict networks)", ui.theme.textDim, 0.5f);
-    y += ui.u(12);
+    y += ui.paragraph(list.x, y + ui.u(4), w, "Optional TURN relay (only for very strict networks)", ui.theme.textDim) + ui.u(6);
     ui.textField(ui.id("s_turn"), {list.x, y, w, rowH}, s.turnServer, "turn:host:3478", 120);
     y += rowH + gap;
     ui.textField(ui.id("s_turnu"), {list.x, y, w * 0.5f - gap, rowH}, s.turnUser, "user", 64);
@@ -778,7 +784,12 @@ void App::drawMods() {
     ui.d.rect(row, m.enabled ? Color(255, 255, 255, 22) : Color(0, 0, 0, 60));
     ui.label(row.x + ui.u(5), row.y + ui.u(4), m.name + "  " + m.version, m.enabled ? ui.theme.text : ui.theme.textDim);
     std::string sub = !m.error.empty() ? m.error : (m.description.empty() ? m.id : m.description);
-    ui.label(row.x + ui.u(5), row.y + ui.u(18), sub.substr(0, 60), m.error.empty() ? ui.theme.textDim : Color(255, 120, 100), 0.5f);
+    {
+      // as much as fits left of the buttons
+      float avail = row.w - ui.u(m.builtin ? 10 : 130);
+      while (!sub.empty() && ui.d.textWidth(sub, ui.textPx(0.5f)) > avail) sub.pop_back();
+      ui.label(row.x + ui.u(5), row.y + ui.u(18), sub, m.error.empty() ? ui.theme.textDim : Color(255, 120, 100), 0.5f);
+    }
     if (m.builtin) continue;
     float bx = row.r() - ui.u(4);
     auto btn = [&](const char* label, float w, int k) {
@@ -792,7 +803,8 @@ void App::drawMods() {
   }
   ui.scrollEnd(list, modsScroll_, (rowH + ui.u(3)) * mods.mods.size());
   float by = panel.b() - ui.u(50);
-  ui.label(panel.x + ui.u(8), by, "Import a .lua file, a mod .zip or a .zip with many mods (or drop files on the window)", ui.theme.textDim, 0.5f);
+  ui.paragraph(panel.x + ui.u(8), by, panel.w - ui.u(16), "Import a .lua file, a mod .zip or a .zip with many mods (or drop files on the window)",
+               ui.theme.textDim);
   by += ui.u(16);
   if (ui.button(ui.id("m_back"), {panel.x + ui.u(6), by, ui.u(100), ui.u(26)}, "Back")) {
     if (contentDirty_) {
@@ -1079,7 +1091,7 @@ void App::testStep() {
       if (k == "lod") g_settings.lod = f(2) != 0;
       if (k == "lodkm") g_settings.lodKm = std::clamp((int)f(2), 1, 64);
       if (k == "loddetail") g_settings.lodDetail = std::clamp((int)f(2), 0, 3);
-      if (k == "detail") g_settings.lightDetail = std::clamp((int)f(2), 1, 8), g_settings.lightDetailAuto = false;
+      if (k == "detail") g_settings.lightDetail = std::clamp((int)f(2), 1, Lighting::kMaxDetail), g_settings.lightDetailAuto = false;
       if (k == "detailauto") g_settings.lightDetailAuto = f(2) != 0;
       if (k == "lightcull") g_settings.lightCull = f(2) != 0;
       if (k == "cavecull") g_settings.caveCull = f(2) != 0;
@@ -1097,6 +1109,7 @@ void App::testStep() {
       continue;
     }
     if (c == "creative" && game) { game->creative->open = a.size() > 1 && a[1] == "on"; continue; }
+    if (c == "search" && game) { game->creative->setSearch(line.size() > 7 ? line.substr(7) : ""); continue; }
     if (c == "mixing" && game) { game->creative->mixing = a.size() > 1 && a[1] == "on"; game->creative->settings = a.size() > 2 && a[2] == "settings"; continue; }
     if (c == "lua") {
       std::string code = line.substr(4), err;
@@ -1104,6 +1117,12 @@ void App::testStep() {
       continue;
     }
     if (c == "save" && game) { game->save(); continue; }
+    if (c == "probe" && game) {  // probe dx dy dz face: the light of one face, relative to the player's feet
+      ivec3 o(ifloor(game->player.pos.x), ifloor(game->player.pos.y), ifloor(game->player.pos.z));
+      ivec3 p = o + ivec3((int)f(1), (int)f(2), (int)f(3));
+      logInfo("[test] probe %d %d %d face %d: %s", p.x, p.y, p.z, (int)f(4), game->lighting.debugFace(p, (int)f(4)).c_str());
+      continue;
+    }
     if (c == "quit") {
       if (g_shaderErrors) {
         logError("[test] FAILED: %d shader(s) did not compile on %s", g_shaderErrors, g_glES ? "OpenGL ES" : "OpenGL");

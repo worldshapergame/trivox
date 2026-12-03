@@ -155,7 +155,7 @@ void main(){
 static const char* kSkyFS = R"(
 in vec2 vNdc;
 uniform mat4 uInvViewProj;
-uniform vec3 uZenith; uniform vec3 uHorizon; uniform vec3 uSunDir; uniform float uDaylight; uniform float uTime;
+uniform vec3 uZenith; uniform vec3 uHorizon; uniform vec3 uSunDir; uniform float uDaylight; uniform float uTime; uniform float uExposure;
 out vec4 oColor;
 uint hsh(uint x){ x ^= x >> 16; x *= 0x7feb352du; x ^= x >> 15; x *= 0x846ca68bu; x ^= x >> 16; return x; }
 void main(){
@@ -174,6 +174,8 @@ void main(){
     uint hh = hsh(uint(q.x + 512.0) * 73856093u ^ uint(q.y + 512.0) * 19349663u ^ uint(q.z + 512.0) * 83492791u);
     if ((hh & 1023u) < 2u) col += vec3(0.8) * (1.0 - uDaylight / 0.6);
   }
+  col *= uExposure;
+  col = col / (1.0 + 0.25 * max(vec3(0.0), col - 1.0));
   oColor = vec4(sqrt(clamp(col, 0.0, 1.0)), 1.0);
 }
 )";
@@ -186,6 +188,15 @@ static const char* kLineFS = R"(
 uniform vec4 uColor; out vec4 oColor;
 void main(){ oColor = uColor; }
 )";
+
+// the world shader's tone map (toneMap in shaders.cpp), for colours set from the CPU (fog)
+static vec3 toneMapCpu(vec3 c) {
+  auto f = [](float v) {
+    v = v / (1.0f + 0.25f * std::max(0.0f, v - 1.0f));
+    return std::sqrt(std::clamp(v, 0.0f, 1.0f));
+  };
+  return vec3(f(c.x), f(c.y), f(c.z));
+}
 
 void Renderer::loadProg(Prog& p, GLuint id) {
   p.id = id;
@@ -213,6 +224,8 @@ void Renderer::loadProg(Prog& p, GLuint id) {
   p.uCamRel = glGetUniformLocation(id, "uCamRel");
   p.uSeaRel = glGetUniformLocation(id, "uSeaRel");
   p.uRuns = glGetUniformLocation(id, "uRuns");
+  p.uGreedy = glGetUniformLocation(id, "uGreedy");
+  p.uExposure = glGetUniformLocation(id, "uExposure");
   glUseProgram(id);
   // chunk drawing unless a LOD pass sets otherwise (and puts these back)
   glUniform2f(p.uScale, 1, 1);
@@ -277,11 +290,15 @@ bool Renderer::init() {
     glTexParameteri(GL_TEXTURE_3D, GL_TEXTURE_WRAP_R, GL_REPEAT);
   }
   {
-    // light atlas: 1024 wide, as tall as the GPU allows up to 4096 rows (16 MB): finer per-face light
-    // ("light detail") is budgeted inside it, nearest chunks first
+    // light atlas: 1024 wide, as tall as the GPU allows up to 4096 rows on phones (16 MB) and 8192 on PCs
+    // (32 MB): finer per-face light ("light detail") is budgeted inside it, nearest chunks first
     GLint maxTex = 2048;
     glGetIntegerv(GL_MAX_TEXTURE_SIZE, &maxTex);
+#ifdef __ANDROID__
     light.init(std::max(2048, std::min(4096, (int)maxTex)));
+#else
+    light.init(std::max(2048, std::min(8192, (int)maxTex)));
+#endif
     // LOD tiles: sun and sky visibility per coarse face, two bytes a texel
 #ifdef __ANDROID__
     lodLight.init(std::max(1024, std::min(4096, (int)maxTex)), true);
@@ -528,7 +545,10 @@ bool Renderer::buildGPU(ChunkGPU& g, const MeshData& md) {
     setupTriVAO(g.triVao, g.triVbo);
     g.nTris = (int)md.tris.size();
   }
-  g.lightCount = (int)md.faces.size();
+  // the light block: (N+1)^2 = 4 corners for each block face (they come first), one texel for each model face
+  g.greedy = 0;
+  while ((size_t)g.greedy < md.faces.size() && md.faces[(size_t)g.greedy].kind == 0) g.greedy++;
+  g.lightCount = (int)md.faces.size() + 3 * g.greedy;
   g.lightBase = light.alloc(g.lightCount);
   return true;
 }
@@ -627,6 +647,7 @@ void Renderer::renderSky(const Camera& cam, const SkyState& sky) {
   glUniformMatrix4fv(glGetUniformLocation(skyProg_, "uInvViewProj"), 1, GL_FALSE, inv.m);
   glUniform3f(glGetUniformLocation(skyProg_, "uZenith"), sky.skyZenith.x, sky.skyZenith.y, sky.skyZenith.z);
   glUniform3f(glGetUniformLocation(skyProg_, "uHorizon"), sky.skyHorizon.x, sky.skyHorizon.y, sky.skyHorizon.z);
+  glUniform1f(glGetUniformLocation(skyProg_, "uExposure"), exposure);
   vec3 sd = sky.daylight > 0.05f ? sky.sunDir : sky.sunDir;
   glUniform3f(glGetUniformLocation(skyProg_, "uSunDir"), sd.x, sd.y, sd.z);
   glUniform1f(glGetUniformLocation(skyProg_, "uDaylight"), sky.daylight);
@@ -650,7 +671,7 @@ void Renderer::render(const Camera& cam, const SkyState& sky, float fogStart, fl
   glCullFace(GL_BACK);
   glFrontFace(GL_CCW);
   vec3 fogc = sky.skyHorizon;
-  fogc = vec3(std::sqrt(clampf(fogc.x, 0, 1)), std::sqrt(clampf(fogc.y, 0, 1)), std::sqrt(clampf(fogc.z, 0, 1)));
+  fogc = toneMapCpu(fogc * exposure);
 
   std::vector<Vis> vis;
   vis.reserve(chunks_.size() + parts_.size());
@@ -681,6 +702,7 @@ void Renderer::render(const Camera& cam, const SkyState& sky, float fogStart, fl
     glUniform1f(p.uFogStart, fogStart);
     glUniform1f(p.uFogEnd, fogEnd);
     glUniform1f(p.uFlatLight, 0);
+    glUniform1f(p.uExposure, exposure);
     glUniform1f(p.uTime, t);
   };
   auto setChunk2 = [&](Prog& p, ChunkGPU* g) {
@@ -692,6 +714,7 @@ void Renderer::render(const Camera& cam, const SkyState& sky, float fogStart, fl
     bool det = g->lightSub > 1 && g->detailBase >= 0;
     glUniform1ui(p.uLightSub, det ? (unsigned)g->lightSub : 1u);
     glUniform1ui(p.uDetailBase, det ? (unsigned)g->detailBase : 0u);
+    glUniform1ui(p.uGreedy, (unsigned)g->greedy);
   };
 
   // opaque quads, nearest first, with a program that never discards: hidden pixels are rejected before shading
@@ -749,7 +772,7 @@ void Renderer::renderTranslucent(const Camera& cam, const SkyState& sky, float f
   for (auto& kv : parts_) consider(kv.second, false);
   std::sort(vis.begin(), vis.end(), [](const Vis& a, const Vis& b) { return a.d > b.d; });
   vec3 fogc = sky.skyHorizon;
-  fogc = vec3(std::sqrt(clampf(fogc.x, 0, 1)), std::sqrt(clampf(fogc.y, 0, 1)), std::sqrt(clampf(fogc.z, 0, 1)));
+  fogc = toneMapCpu(fogc * exposure);
   glEnable(GL_DEPTH_TEST);
   glEnable(GL_BLEND);
   glBlendFuncSeparate(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA, GL_ONE, GL_ONE_MINUS_SRC_ALPHA);
@@ -763,6 +786,7 @@ void Renderer::renderTranslucent(const Camera& cam, const SkyState& sky, float f
   glUniform1f(p.uFogStart, fogStart);
   glUniform1f(p.uFogEnd, fogEnd);
   glUniform1f(p.uFlatLight, 0);
+  glUniform1f(p.uExposure, exposure);
   glUniform1f(p.uTime, (float)std::fmod(nowSeconds(), 3600.0));
   glUniform1i(p.uPass, 2);
   for (auto& v : vis) {
@@ -774,6 +798,7 @@ void Renderer::renderTranslucent(const Camera& cam, const SkyState& sky, float f
     bool det = v.g->lightSub > 1 && v.g->detailBase >= 0;
     glUniform1ui(p.uLightSub, det ? (unsigned)v.g->lightSub : 1u);
     glUniform1ui(p.uDetailBase, det ? (unsigned)v.g->detailBase : 0u);
+    glUniform1ui(p.uGreedy, (unsigned)v.g->greedy);
     glBindVertexArray(v.g->vao[2]);
     glDrawArraysInstanced(GL_TRIANGLES, 0, 6, v.g->count[2]);
     stats.drawCalls++;
@@ -843,7 +868,7 @@ void Renderer::removeLod(uint64_t key) {
 
 void Renderer::lodPass(Prog& p, const Camera& cam, const SkyState& sky, float fogStart, float fogEnd, int pass) {
   vec3 fogc = sky.skyHorizon;
-  fogc = vec3(std::sqrt(clampf(fogc.x, 0, 1)), std::sqrt(clampf(fogc.y, 0, 1)), std::sqrt(clampf(fogc.z, 0, 1)));
+  fogc = toneMapCpu(fogc * exposure);
   glUseProgram(p.id);
   const Anchored an = anchored(cam);
   setCamera(p, an);
@@ -852,6 +877,7 @@ void Renderer::lodPass(Prog& p, const Camera& cam, const SkyState& sky, float fo
   glUniform1f(p.uFogStart, fogStart);
   glUniform1f(p.uFogEnd, fogEnd);
   glUniform1f(p.uFlatLight, 0);
+  glUniform1f(p.uExposure, exposure);
   glUniform1f(p.uTime, (float)std::fmod(time_, 3600.0));
   glUniform1i(p.uPass, pass);
   glUniform1ui(p.uLightSub, 1u);
@@ -1066,6 +1092,7 @@ void Renderer::drawStateIcon(Draw2D& d2, Rect r, uint32_t state, float angle, fl
     glUniform1ui(p.uLightBase, 0);
     glUniform1ui(p.uLightSub, 1u);
     glUniform1f(p.uFlatLight, 1.15f);
+    glUniform1f(p.uExposure, 1.0f);
     glUniform3f(p.uFlatDir, 0.4f, 0.9f, 0.6f);
     glUniform3f(p.uFogColor, 0, 0, 0);
     glUniform1f(p.uFogStart, 1e6f);

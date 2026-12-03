@@ -11,14 +11,14 @@ void Settings::load(const std::string& path) {
   Json j = Json::parse(text);
   renderDistance = std::max(2, std::min(32, j["renderDistance"].i(renderDistance)));
   lightMode = j["lightMode"].i(lightMode);
-  lightQuality = j["lightQuality"].i(lightQuality);
-  lightDetail = std::clamp(j["lightDetail"].i(lightDetail), 1, 8);
+  lightQuality = std::clamp(j["lightQuality"].i(lightQuality), 0, 3);
+  lightDetail = std::clamp(j["lightDetail"].i(lightDetail), 1, 32);
   lightDetailAuto = j["lightDetailAuto"].boolean(lightDetailAuto);
   lod = j["lod2"].boolean(lod);  // (lod2: on by default since distant terrain exists, whatever older settings said)
   lodDetail = std::clamp(j["lodDetail"].i(lodDetail), 0, 3);
   lodKm = std::clamp(j["lodKm"].i(lodKm), 1, 64);
   guiScale = (float)j["guiScale"].num(guiScale);
-  fov = (float)j["fov"].num(fov);
+  fov = (float)j["fov2"].num(fov);  // (fov2: phones start at 50, whatever older settings said)
   sensitivity = (float)j["sensitivity"].num(sensitivity);
   invertY = j["invertY"].boolean(invertY);
   crouchToggle = j["crouchToggle"].boolean(crouchToggle);
@@ -43,7 +43,7 @@ void Settings::save(const std::string& path) const {
   j["lodDetail"] = lodDetail;
   j["lodKm"] = lodKm;
   j["guiScale"] = guiScale;
-  j["fov"] = fov;
+  j["fov2"] = fov;
   j["sensitivity"] = sensitivity;
   j["invertY"] = invertY;
   j["crouchToggle"] = crouchToggle;

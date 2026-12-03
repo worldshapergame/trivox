@@ -67,6 +67,7 @@ struct ChunkGPU {
   int nTris = 0;
   int lightBase = -1, lightCount = 0;
   int detailBase = -1, lightSub = 1;  // N x N light texels per face (block owned by Lighting)
+  int greedy = 0;  // its first `greedy` faces are block faces: (N+1)^2 light corners each (see lighting.h)
   uint32_t version = 0;
 };
 
@@ -130,6 +131,7 @@ class Renderer {
   void beginFrame() { stats = RenderStats(); }
   size_t lodQuadBytes() const { return lodQuadPages_.size() * (size_t)LightAtlas::W * kLodQuadRows * 16; }
   LightAtlas lodLight;
+  float exposure = 1.0f;  // auto exposure: light is multiplied by it before tone mapping (world, sky, fog)
   float seaTop = 0;  // height of the sea's surface (voxels): LOD tiles draw it there at every level
   const Occlusion* occlusion = nullptr;  // cave culling for world chunks (null: frustum only)
   void renderTranslucent(const Camera& cam, const SkyState& sky, float fogStart, float fogEnd);
@@ -152,7 +154,7 @@ class Renderer {
   struct Prog {
     GLuint id = 0;
     GLint uViewProj, uChunkOffset, uChunkTexel, uLightBase, uLightSub, uDetailBase, uFogColor, uFogStart, uFogEnd, uPass, uFlatLight, uFlatDir, uTime, uCamWorld;
-    GLint uScale, uLodLight, uSunDir, uSunCol, uAmb, uCamFwd, uZMin, uCamRel, uSeaRel, uRuns;
+    GLint uScale, uLodLight, uSunDir, uSunCol, uAmb, uCamFwd, uZMin, uCamRel, uSeaRel, uRuns, uGreedy, uExposure;
   };
   // Meshes are placed relative to an anchor, the camera position snapped to 1024 voxels, instead of the camera
   // itself: every vertex position is then exact, so meshes that share an edge put it on exactly the same pixels

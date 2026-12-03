@@ -20,6 +20,7 @@ void WorldView::init(World* w, Renderer* r, Lighting* l, Bodies* b, Occlusion* o
     }
     body.partKeys.clear();
     light_->onRegionChanged(body.mn(), body.mx());  // its shadow is gone
+    relit_.erase(body.id);
   };
   b->onMoved = [this](Body& body) {
     ivec3 np = body.parts();
@@ -28,19 +29,36 @@ void WorldView::init(World* w, Renderer* r, Lighting* l, Bodies* b, Occlusion* o
       ivec3 part(idx % np.x, idx / (np.x * np.z), (idx / np.x) % np.z);
       ren_->setPartOrigin(k, body.pos + (part * CS).f());
     }
+    // its light (and the shadow it casts) follows it while it falls or is carried, a few times a second
+    Relit& r = relit_[body.id];
+    r.pending = true;
+    if (nowSeconds() - r.t >= kRelightEvery) relightBody(body);
   };
-  b->onRest = [this](Body& body) {
-    ivec3 np = body.parts();
-    for (uint64_t k : body.partKeys) {
-      int idx = (int)(k & 0xffffffffu);
-      ivec3 part(idx % np.x, idx / (np.x * np.z), (idx / np.x) % np.z);
-      light_->onPartMoved(k, body.pos + (part * CS).f());
-    }
-    light_->onRegionChanged(body.mn(), body.mx());  // shadow at its new place
+  b->onRest = [this](Body& body) { relightBody(body); };
+  b->onBulkEdit = [this](const std::vector<std::pair<ivec3, uint32_t>>& edits, const std::vector<ivec3>&) {
+    std::vector<ivec3> cells;
+    cells.reserve(edits.size());
+    for (auto& e : edits) cells.push_back(e.first);
+    light_->onBlocksChanged(cells);
   };
-  b->onBulkEdit = [this](const std::vector<std::pair<ivec3, uint32_t>>&, const std::vector<ivec3>& chunks) {
-    for (ivec3 c : chunks) light_->onBlockChanged(c * CS + ivec3(CS / 2, CS / 2, CS / 2));
-  };
+}
+
+// A body's light at its current place: its own faces are lit again (keeping a little of what they had), and so
+// is everything near where it was and where it is now (the shadow it left and the one it casts).
+void WorldView::relightBody(Body& body) {
+  ivec3 np = body.parts();
+  for (uint64_t k : body.partKeys) {
+    int idx = (int)(k & 0xffffffffu);
+    ivec3 part(idx % np.x, idx / (np.x * np.z), (idx / np.x) % np.z);
+    light_->onPartMoved(k, body.pos + (part * CS).f());
+  }
+  Relit& r = relit_[body.id];
+  if (r.t > 0) light_->onRegionChanged(r.mn, r.mx);
+  light_->onRegionChanged(body.mn(), body.mx());
+  r.t = nowSeconds();
+  r.mn = body.mn();
+  r.mx = body.mx();
+  r.pending = false;
 }
 
 void WorldView::shutdown() {
@@ -121,6 +139,16 @@ void WorldView::update(vec3 cam, int radius) {
   ivec3 pc(ifloor(cam.x) >> CS_BITS, ifloor(cam.y) >> CS_BITS, ifloor(cam.z) >> CS_BITS);
   // chunks the world dropped: their meshes and light go too
   for (ivec3 c : w_->takeUnloaded()) dropChunk(c);
+  // bodies that moved since their light was last worked out (a carried one held still, say)
+  if (!relit_.empty()) {
+    double now = nowSeconds();
+    for (auto it = relit_.begin(); it != relit_.end();) {
+      Body* b = bodies_ ? bodies_->find(it->first) : nullptr;
+      if (!b) { it = relit_.erase(it); continue; }
+      if (it->second.pending && now - it->second.t >= kRelightEvery) relightBody(*b);
+      ++it;
+    }
+  }
   // chunks flagged for meshing since the last frame (only those are looked at, not every loaded chunk)
   for (ivec3 c : w_->takeMeshDirty()) pending_.insert(c);
   int maxInflight = std::max(2, g_jobs.threadCount() * 2);

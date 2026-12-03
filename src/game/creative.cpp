@@ -1,6 +1,16 @@
 #include "game/creative.h"
 #include "game/game.h"
 #include "gfx/renderer.h"
+#include <cctype>
+
+namespace {
+// lower case, underscores as spaces: "Stone br" finds stone_bricks
+std::string searchKey(const std::string& s) {
+  std::string r(s);
+  for (char& c : r) c = c == '_' ? ' ' : (char)std::tolower((unsigned char)c);
+  return r;
+}
+}  // namespace
 
 uint32_t CreativeMenu::previewState(Registry& reg) const {
   int m = model >= 0 ? model : reg.modelFull;
@@ -40,6 +50,7 @@ void CreativeMenu::grid(UI& ui, Renderer& ren, Registry& reg, Rect r, UI::Scroll
       ren.drawStateIcon(d, cr.shrink(ui.u(3)), st, ang, 0.5f);
     }
   ui.scrollEnd(r, sc, rows * cell);
+  if (items.empty()) ui.labelCentered({r.x, r.y + ui.u(4), r.w, ui.u(12)}, "no match", ui.theme.textDim, 0.5f);
 }
 
 void CreativeMenu::draw(UI& ui, Game& g, Renderer& ren) {
@@ -63,6 +74,11 @@ void CreativeMenu::draw(UI& ui, Game& g, Renderer& ren) {
   }
   if (mixing && ui.button(ui.id("cr_mixset"), {hdr.x + ui.u(84), hdr.y, ui.u(110), hh}, "Mix settings", true, settings)) settings = !settings;
   if (ui.button(ui.id("cr_close"), {hdr.r() - hh, hdr.y, hh, hh}, "X")) open = false;
+  // search: narrows the texture and model lists to the names containing what is typed
+  {
+    float sx = hdr.x + (mixing ? ui.u(198) : ui.u(84)), sr = hdr.r() - hh - ui.u(4);
+    if (sr - sx > ui.u(40)) ui.textField(ui.id("cr_search"), {sx, hdr.y, sr - sx, hh}, search_, "Search", 32);
+  }
 
   // right column: big spinning preview of the exact block that goes into the hotbar
   float pw = std::min(ui.u(96), panel.w * 0.28f);
@@ -101,16 +117,35 @@ void CreativeMenu::draw(UI& ui, Game& g, Renderer& ren) {
     cachedT = reg.textureCount();
     cachedM = reg.modelCount();
   }
+  // the lists, narrowed by the search
+  static std::vector<int> texShown, modelShown;
+  static std::string shownFor = "\x01";
+  static int shownT = -1, shownM = -1;
+  if (shownFor != search_ || shownT != cachedT || shownM != cachedM) {
+    shownFor = search_;
+    shownT = cachedT;
+    shownM = cachedM;
+    std::string q = searchKey(search_);
+    while (!q.empty() && q.back() == ' ') q.pop_back();
+    while (!q.empty() && q.front() == ' ') q.erase(q.begin());
+    texShown.clear();
+    modelShown.clear();
+    for (int t : texList)
+      if (q.empty() || searchKey(reg.tex(t).name).find(q) != std::string::npos) texShown.push_back(t);
+    for (int m : modelList)
+      if (q.empty() || searchKey(reg.model(m).name).find(q) != std::string::npos) modelShown.push_back(m);
+    scrollA_.offset = scrollB_.offset = scrollM_.offset = 0;
+  }
   float gap = ui.u(4);
   if (!mixing) {
     float lw = (lists.w - gap) * 0.5f;
-    grid(ui, ren, reg, {lists.x, lists.y, lw, lists.h}, scrollA_, "cr_tex", texList, texA, false);
-    grid(ui, ren, reg, {lists.x + lw + gap, lists.y, lw, lists.h}, scrollM_, "cr_models", modelList, model, true);
+    grid(ui, ren, reg, {lists.x, lists.y, lw, lists.h}, scrollA_, "cr_tex", texShown, texA, false);
+    grid(ui, ren, reg, {lists.x + lw + gap, lists.y, lw, lists.h}, scrollM_, "cr_models", modelShown, model, true);
   } else {
     float lw = (lists.w - 2 * gap) / 3.0f;
-    grid(ui, ren, reg, {lists.x, lists.y, lw, lists.h}, scrollA_, "cr_texA", texList, texA, false);
-    grid(ui, ren, reg, {lists.x + lw + gap, lists.y, lw, lists.h}, scrollB_, "cr_texB", texList, texB, false);
-    grid(ui, ren, reg, {lists.x + 2 * (lw + gap), lists.y, lw, lists.h}, scrollM_, "cr_models", modelList, model, true);
+    grid(ui, ren, reg, {lists.x, lists.y, lw, lists.h}, scrollA_, "cr_texA", texShown, texA, false);
+    grid(ui, ren, reg, {lists.x + lw + gap, lists.y, lw, lists.h}, scrollB_, "cr_texB", texShown, texB, false);
+    grid(ui, ren, reg, {lists.x + 2 * (lw + gap), lists.y, lw, lists.h}, scrollM_, "cr_models", modelShown, model, true);
   }
 
   // mixing settings: mode + 4 sliders over the lists, preview stays visible on the right
