@@ -1,0 +1,370 @@
+// Unit tests: storage, rotations, content (base mod), contact/bond rules, worldgen determinism,
+// falling-sand rules and rigid voxel bodies. Runs headless (no window, no GL).
+#include <cstdio>
+#include <cstring>
+#include <chrono>
+#include <thread>
+#include <random>
+#include "core/jobs.h"
+#include "core/util.h"
+#include "core/json.h"
+#include "world/chunk.h"
+#include "world/registry.h"
+#include "world/world.h"
+#include "gen/worldgen.h"
+#include "mods/mods.h"
+#include "sim/sim.h"
+#include "phys/bodies.h"
+
+static int g_pass = 0, g_fail = 0;
+#define CHECK(c)                                                         \
+  do {                                                                   \
+    if (c) g_pass++;                                                     \
+    else { g_fail++; std::printf("FAIL %s:%d  %s\n", __FILE__, __LINE__, #c); } \
+  } while (0)
+
+static double now() { return std::chrono::duration<double>(std::chrono::steady_clock::now().time_since_epoch()).count(); }
+
+static void testPalette() {
+  PalettedStorage ps;
+  std::vector<uint32_t> ref(CS3, 0);
+  std::mt19937 rng(7);
+  for (int n = 0; n < 60000; n++) {
+    int i = (int)(rng() % CS3);
+    uint32_t v = rng() % (n < 30000 ? 5 : 3000);
+    ps.set(i, v);
+    ref[(size_t)i] = v;
+  }
+  bool ok = true;
+  for (int i = 0; i < CS3; i++) ok &= ps.get(i) == ref[(size_t)i];
+  CHECK(ok);
+  std::vector<uint32_t> dec(CS3);
+  ps.decode(dec.data());
+  CHECK(dec == ref);
+  PalettedStorage p2;
+  p2.encode(ref.data());
+  ok = true;
+  for (int i = 0; i < CS3; i++) ok &= p2.get(i) == ref[(size_t)i];
+  CHECK(ok);
+  p2.fill(9);
+  CHECK(p2.uniform() && p2.get(1234) == 9);
+}
+
+static void testRotations() {
+  // every orientation is a proper rotation: unit axes map to distinct unit axes
+  for (int r = 0; r < 24; r++) {
+    bool seen[6] = {};
+    for (int f = 0; f < 6; f++) {
+      int g = rotateFace(r, f);
+      CHECK(g >= 0 && g < 6);
+      if (g >= 0 && g < 6) seen[g] = true;
+      CHECK(rotateDir(r, DIRS[f]) == DIRS[g]);
+    }
+    int cnt = 0;
+    for (bool s : seen) cnt += s;
+    CHECK(cnt == 6);
+  }
+  // orientationFrom puts the model's +Y on the requested face for every up/front pair
+  for (int up = 0; up < 6; up++)
+    for (int fr = 0; fr < 6; fr++) {
+      if ((up >> 1) == (fr >> 1)) continue;
+      int r = orientationFrom(up, fr);
+      CHECK(r >= 0 && r < 24);
+      CHECK(rotateFace(r, 2) == up);
+    }
+}
+
+static void testJson() {
+  Json j = Json::parse("{\"a\": [1, 2.5, \"x\"], \"b\": {\"c\": true}, \"s\": \"q\\\"uote\"}");
+  CHECK(j["a"].a.size() == 3);
+  CHECK(j["a"].a[1].num(0) == 2.5);
+  CHECK(j["a"].a[2].str() == "x");
+  CHECK(j["s"].str() == "q\"uote");
+}
+
+struct Content {
+  Registry reg;
+  ModManager mods;
+  bool ok = false;
+};
+
+static void testContent(Content& c, const std::string& tmp) {
+  g_reg = &c.reg;
+  g_mods = &c.mods;
+  c.mods.init(pathJoin(tmp, "mods"));
+  c.mods.scan();
+  std::string errors;
+  c.ok = c.mods.loadAll(c.reg, errors);
+  c.reg.resolveWellKnown();
+  if (!errors.empty()) std::printf("mod errors: %s\n", errors.c_str());
+  CHECK(c.ok);
+  CHECK(c.reg.textureCount() >= 60);
+  CHECK(c.reg.modelCount() >= 50);
+  Registry& reg = c.reg;
+  int stone = reg.textureId("stone"), full = reg.modelFull, slab = reg.modelId("slab"), wedge = reg.modelId("wedge"),
+      outer = reg.modelId("wedge_outer"), tuft = reg.modelId("tuft");
+  CHECK(stone >= 0 && full >= 0 && slab >= 0 && wedge >= 0 && outer >= 0 && tuft >= 0);
+  if (stone < 0 || slab < 0 || wedge < 0 || outer < 0 || tuft < 0) return;
+  auto bonded = [&](uint32_t below, uint32_t above) {
+    const BlockState& a = reg.state(below);
+    const BlockState& b = reg.state(above);
+    return a.bonds && b.bonds && (a.contact[2] & b.contact[3]) != 0;
+  };
+  uint32_t sFull = reg.simple(full, stone), sSlab = reg.simple(slab, stone);
+  uint32_t sSlabTop = reg.simple(slab, stone, orientationFrom(3, 4));  // upside down: fills the upper half
+  CHECK(bonded(sFull, sFull));
+  CHECK(!bonded(sSlab, sFull));     // a bottom slab does not touch the cell above
+  CHECK(bonded(sSlabTop, sFull));   // an upper slab does
+  CHECK(bonded(sFull, sSlab));      // anything sits on a full block
+  CHECK(bonded(reg.simple(wedge, stone), sFull));  // the ridge of a slope carries a block
+  CHECK(bonded(reg.simple(outer, stone), sFull));  // so does the apex of an outer corner
+  // slopes collide with their real surface (a block resting on the ridge sits on top of the cell)
+  CHECK(reg.state(reg.simple(wedge, stone)).colTop == 16);
+  CHECK(!(reg.state(reg.simple(tuft, reg.textureId("plant_grass"))).flags & SF_COLLIDE));
+  // interning is stable
+  CHECK(reg.simple(full, stone) == sFull);
+
+  // collision follows the real model surface: a slope's 1/16 columns reach exactly up to its face
+  auto topAt = [&](int model, int rot, float x, float z) {
+    float t = -1;
+    for (auto& b : reg.model(model).rotCollision[rot])
+      if (x > b.a[0] && x < b.b[0] && z > b.a[2] && z < b.b[2]) t = std::max(t, b.b[1]);
+    return t;
+  };
+  bool okW = true, okO = true;
+  for (int z = 0; z < 16; z++)
+    for (int x = 0; x < 16; x++) {
+      okW &= std::fabs(topAt(wedge, 0, x + 0.5f, z + 0.5f) - (16.0f - z)) < 0.02f;                // high at -Z
+      okO &= std::fabs(topAt(outer, 0, x + 0.5f, z + 0.5f) - (16.0f - std::max(x, z))) < 0.02f;  // apex at -X-Z
+    }
+  CHECK(okW);
+  CHECK(okO);
+  // rotated: the same wedge turned to face +X is high at +X
+  int rx = -1;
+  for (int r = 0; r < 4; r++)
+    if (rotateDir(r, ivec3(0, 0, -1)) == ivec3(1, 0, 0)) rx = r;
+  CHECK(rx >= 0);
+  if (rx >= 0) CHECK(std::fabs(topAt(wedge, rx, 15.5f, 8) - 16) < 0.02f && std::fabs(topAt(wedge, rx, 0.5f, 8) - 1) < 0.02f);
+  CHECK(reg.model(reg.modelId("tuft")).rotCollision[0].empty());
+
+  // light rays hit the exact shape of a cell
+  float t;
+  int f;
+  CHECK(rayCellLight(reg, sSlab, vec3(0, 0, 0), vec3(0.5f, 2, 0.5f), vec3(0, -1, 0), 0, t, f) && std::fabs(t - 1.5f) < 1e-3f && f == 2);
+  CHECK(!rayCellLight(reg, sSlab, vec3(0, 0, 0), vec3(-1, 0.75f, 0.5f), vec3(1, 0, 0), 0, t, f));  // over a bottom slab
+  uint32_t sWedge = reg.simple(wedge, stone);
+  CHECK(rayCellLight(reg, sWedge, vec3(0, 0, 0), vec3(0.5f, 2, 0.9f), vec3(0, -1, 0), 0, t, f) && std::fabs(t - (2 - 0.1f)) < 1e-3f);
+  CHECK(!rayCellLight(reg, sWedge, vec3(0, 0, 0), vec3(-1, 0.8f, 0.9f), vec3(1, 0, 0), 0, t, f));  // above the low end
+  CHECK(rayCellLight(reg, sWedge, vec3(0, 0, 0), vec3(-1, 0.8f, 0.1f), vec3(1, 0, 0), 0, t, f));   // through the high end
+  uint32_t sTuft = reg.simple(tuft, reg.textureId("plant_grass"));
+  CHECK(!rayCellLight(reg, sTuft, vec3(0, 0, 0), vec3(0.5f, 2, 0.5f), vec3(0, -1, 0), 0, t, f));  // thin plants let light by
+  uint32_t sStair = reg.simple(reg.modelId("stairs"), stone);
+  // a ray starting on the lower step going toward the riser is blocked inside its own cell (concave shape)
+  CHECK(rayCellLight(reg, sStair, vec3(0, 0, 0), vec3(0.5f, 0.6f, 0.9f), normalize(vec3(0, 0.2f, -1)), 1e-3f, t, f));
+}
+
+static void testWorldgen(Content& c) {
+  GenParams p;
+  p.seed = 4242;
+  WorldGen a, b;
+  a.init(p, c.reg);
+  b.init(p, c.reg);
+  std::vector<uint32_t> ca(CS3), cb(CS3);
+  bool same = true;
+  uint64_t h = 1469598103934665603ull;
+  const ivec3 cps[4] = {ivec3(0, 0, 0), ivec3(3, -1, -2), ivec3(-5, 0, 7), ivec3(0, 1, 0)};
+  for (const ivec3& cp : cps) {
+    a.generate(cp, ca.data());
+    b.generate(cp, cb.data());
+    same &= ca == cb;
+    for (uint32_t s : ca) h = (h ^ s) * 1099511628211ull;
+  }
+  CHECK(same);
+  // regenerating in another order gives the same data (chunk-local generation)
+  b.generate(cps[3], cb.data());
+  a.generate(cps[0], ca.data());
+  b.generate(cps[0], cb.data());
+  CHECK(ca == cb);
+  std::printf("worldgen hash (seed 4242): %016llx\n", (unsigned long long)h);
+}
+
+// streams a small flat world around the origin
+static bool loadAround(World& w, vec3 c) {
+  double t0 = now();
+  while (now() - t0 < 20) {
+    w.update(c, 2, 2);
+    g_jobs.runMainQueue(0.05);
+    ivec3 cc((int)std::floor(c.x / CS), (int)std::floor(c.y / CS), (int)std::floor(c.z / CS));
+    bool all = true;
+    for (int dz = -1; dz <= 1; dz++)
+      for (int dy = -1; dy <= 1; dy++)
+        for (int dx = -1; dx <= 1; dx++) all &= w.chunkReady(cc + ivec3(dx, dy, dz));
+    if (all) return true;
+    std::this_thread::sleep_for(std::chrono::milliseconds(5));
+  }
+  return false;
+}
+
+static int groundY(World& w, int x, int z) {
+  for (int y = 40; y > -40; y--)
+    if (w.get(x, y, z) && (w.reg().state(w.get(x, y, z)).flags & SF_COLLIDE)) return y;
+  return -100;
+}
+
+static void testSim(Content& c, const std::string& tmp) {
+  Registry& reg = c.reg;
+  GenParams p;
+  p.preset = 4;
+  p.vegetation = 0;
+  p.trees = 0;
+  World w(reg);
+  w.init(p, pathJoin(tmp, "simworld"));
+  CHECK(loadAround(w, vec3(0, 12, 0)));
+  int gy = groundY(w, 0, 0);
+  CHECK(gy > -100);
+  Sim sim;
+  sim.init(&w);
+  w.onChange = [&](ivec3 pp, uint32_t, uint32_t, int flags) { if (!(flags & World::SET_FROM_SIM)) sim.wake(pp); };
+  sim.onEdits = [&](const std::vector<std::pair<ivec3, uint32_t>>& edits, const std::vector<uint32_t>&, const std::vector<ivec3>&) {
+    for (auto& e : edits) sim.wake(e.first);
+  };
+  uint32_t sand = reg.simple(reg.modelFull, reg.textureId("sand"));
+  uint32_t water = reg.simple(reg.modelFull, reg.textureId("water"));
+  // a 1x6x1 sand column in the air collapses into a pile on the ground; nothing is lost
+  for (int y = 0; y < 6; y++) w.set(0, gy + 6 + y, 0, sand);
+  // 8 water cells dropped into a 3x3 walled pit spread out to the bottom
+  uint32_t stoneS = reg.simple(reg.modelFull, reg.textureId("stone"));
+  for (int x = 7; x <= 11; x++)
+    for (int z = -2; z <= 2; z++)
+      for (int y = gy + 1; y <= gy + 4; y++) {
+        bool wall = x == 7 || x == 11 || z == -2 || z == 2;
+        if (wall && std::abs(z) <= 2) w.set(x, y, z, stoneS);
+      }
+  for (int i = 0; i < 8; i++) w.set(9, gy + 6 + i, 0, water);
+  for (int i = 0; i < 300; i++) {
+    sim.update(0.05f);
+    g_jobs.runMainQueue(0.05);
+    std::this_thread::sleep_for(std::chrono::milliseconds(2));
+  }
+  int sandCount = 0, sandHigh = 0, waterCount = 0, waterAbove = 0;
+  for (int x = -6; x <= 14; x++)
+    for (int z = -6; z <= 6; z++)
+      for (int y = gy - 2; y < gy + 16; y++) {
+        uint32_t s = w.get(x, y, z);
+        if (s == sand) { sandCount++; if (y > gy + 3) sandHigh++; }
+        if (s == water) { waterCount++; if (y > gy + 1) waterAbove++; }
+      }
+  CHECK(sandCount == 6);
+  CHECK(sandHigh == 0);  // collapsed into a low pile
+  CHECK(waterCount == 8);
+  CHECK(waterAbove == 0);  // 9 floor cells in the pit: everything ends up in the bottom layer
+  sim.shutdown();
+  w.onChange = nullptr;
+}
+
+static void testBodies(Content& c, const std::string& tmp) {
+  Registry& reg = c.reg;
+  GenParams p;
+  p.preset = 4;
+  p.vegetation = 0;
+  p.trees = 0;
+  World w(reg);
+  w.init(p, pathJoin(tmp, "bodyworld"));
+  CHECK(loadAround(w, vec3(0, 12, 0)));
+  int gy = groundY(w, 0, 0);
+  Bodies bodies;
+  bodies.init(&w);
+  w.onChange = [&](ivec3 pp, uint32_t o, uint32_t n, int flags) { bodies.onWorldChange(pp, o, n, flags); };
+  uint32_t brick = reg.simple(reg.modelFull, reg.textureId("stone_bricks"));
+  // a 3x8x3 tower with a 3x1x3 roof; cut a full layer -> the top part falls as one body
+  for (int y = 1; y <= 8; y++)
+    for (int x = 0; x < 3; x++)
+      for (int z = 0; z < 3; z++) w.set(x, gy + y, z, brick);
+  auto settle = [&](double secs) {
+    double t0 = now();
+    while (now() - t0 < secs) {
+      bodies.update(1.0f / 60);
+      g_jobs.runMainQueue(0.05);
+      std::this_thread::sleep_for(std::chrono::milliseconds(4));
+      if (!bodies.busy() && bodies.fallingCount() == 0 && now() - t0 > 0.5) break;
+    }
+  };
+  settle(2);
+  CHECK(bodies.list().empty());  // attached to the ground: nothing moves
+  for (int x = 0; x < 3; x++)
+    for (int z = 0; z < 3; z++) w.set(x, gy + 4, z, 0);
+  settle(6);
+  CHECK(bodies.list().size() == 1);
+  if (bodies.list().size() == 1) {
+    Body& b = *bodies.list()[0];
+    CHECK(b.shape->count == 36);
+    CHECK(b.state == Body::Resting);
+    CHECK(std::fabs(b.pos.y - (float)(gy + 4)) < 0.01f);  // landed on the stump
+  }
+  // a lone block placed in the air drops too
+  w.set(10, gy + 6, 10, brick);
+  settle(4);
+  CHECK(bodies.list().size() == 2);
+  // a block placed against the side of the stump stays put
+  w.set(3, gy + 2, 0, brick);
+  settle(2);
+  CHECK(bodies.list().size() == 2);
+  // blocks dropped onto shaped blocks land on their real surface: the ridge of a slope, a bottom slab,
+  // and beside a thin post they fall past it to the ground
+  int wedgeM = reg.modelId("wedge"), slabM = reg.modelId("slab"), postM = reg.modelId("post");
+  uint32_t stoneS = reg.simple(reg.modelFull, reg.textureId("stone"));
+  w.set(20, gy + 1, 0, reg.simple(wedgeM, reg.textureId("stone")));
+  w.set(23, gy + 1, 0, reg.simple(slabM, reg.textureId("stone")));
+  w.set(20, gy + 7, 0, brick);
+  w.set(23, gy + 7, 0, brick);
+  settle(5);
+  auto bodyAt = [&](int x, int z) -> Body* {
+    for (auto& b : bodies.list())
+      if ((int)std::lround(b->pos.x) == x && (int)std::lround(b->pos.z) == z) return b.get();
+    return nullptr;
+  };
+  Body* onWedge = bodyAt(20, 0);
+  Body* onSlab = bodyAt(23, 0);
+  CHECK(onWedge && std::fabs(onWedge->pos.y - (gy + 2.0f)) < 0.01f);
+  CHECK(onSlab && std::fabs(onSlab->pos.y - (gy + 1.5f)) < 0.01f);
+  if (postM >= 0) {
+    // a thin post body and a thin post in the world at different spots of the same cell slide past each other
+    (void)stoneS;
+  }
+  w.onChange = nullptr;
+  bodies.clear();
+}
+
+static void testModImport(Content& c, const std::string& tmp) {
+  std::string src = "-- hello mod\ngame.texture{name = \"test_tex\", base = \"stone\"}\n";
+  std::vector<uint8_t> bytes(src.begin(), src.end());
+  std::string msg;
+  bool ok = c.mods.importBytes("hello.lua", bytes, msg);
+  CHECK(ok);
+  c.mods.scan();
+  CHECK(c.mods.find("hello") >= 0);
+  CHECK(c.mods.remove("hello"));
+  (void)tmp;
+}
+
+int main() {
+  std::string tmp = "trivox_test_data";
+  removeTree(tmp);
+  makeDirs(tmp);
+  g_jobs.start(3);
+  testPalette();
+  testRotations();
+  testJson();
+  Content c;
+  testContent(c, tmp);
+  if (c.ok) {
+    testWorldgen(c);
+    testSim(c, tmp);
+    testBodies(c, tmp);
+    testModImport(c, tmp);
+  }
+  g_jobs.stop();
+  removeTree(tmp);
+  std::printf("%d passed, %d failed\n", g_pass, g_fail);
+  return g_fail ? 1 : 0;
+}

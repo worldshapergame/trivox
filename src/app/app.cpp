@@ -1,0 +1,915 @@
+#include "app/app.h"
+#include <algorithm>
+#include <ctime>
+#include "app/settings.h"
+#include "core/jobs.h"
+#include "core/json.h"
+#include "core/util.h"
+#include "game/creative.h"
+#include "game/game.h"
+#include "gfx/shaders.h"
+#include "stb_image_write.h"
+
+App* g_app = nullptr;
+
+namespace {
+void* glProc(const char* n) { return (void*)SDL_GL_GetProcAddress(n); }
+
+std::string sanitizeName(const std::string& s) {
+  std::string r;
+  for (char c : s) {
+    if (isalnum((unsigned char)c) || c == '-' || c == '_') r += c;
+    else if (c == ' ') r += '_';
+  }
+  if (r.empty()) r = "world";
+  return r.substr(0, 40);
+}
+
+uint64_t parseSeed(const std::string& s) {
+  if (s.empty()) return ((uint64_t)SDL_GetTicksNS() * 0x9E3779B97F4A7C15ull) >> 16;
+  bool num = !s.empty() && std::all_of(s.begin(), s.end(), [](char c) { return isdigit((unsigned char)c) || c == '-'; });
+  if (num) return (uint64_t)std::strtoll(s.c_str(), nullptr, 10);
+  return hash64(s.data(), s.size(), 7);
+}
+
+struct ParamSlider { const char* label; float GenParams::*field; float mn, mx; };
+const ParamSlider kParamSliders[] = {
+    {"Sea level (m)", &GenParams::seaLevel, -40, 60},     {"Height", &GenParams::heightScale, 0.2f, 3},
+    {"Continent size", &GenParams::continentScale, 0.25f, 4}, {"Mountains", &GenParams::mountains, 0, 3},
+    {"Roughness", &GenParams::roughness, 0, 3},           {"Erosion", &GenParams::erosion, 0, 3},
+    {"Overhangs", &GenParams::overhangs, 0, 1},           {"Biome size", &GenParams::biomeScale, 0.25f, 4},
+    {"Temperature", &GenParams::temperature, -1, 1},      {"Humidity", &GenParams::humidity, -1, 1},
+    {"Rivers", &GenParams::rivers, 0, 3},                 {"Caves", &GenParams::caves, 0, 3},
+    {"Cave size", &GenParams::caveSize, 0.3f, 3},         {"Ores", &GenParams::ores, 0, 3},
+    {"Trees", &GenParams::trees, 0, 3},                   {"Vegetation", &GenParams::vegetation, 0, 3},
+    {"Structures", &GenParams::structures, 0, 3},         {"Smoothing", &GenParams::smoothing, 0, 2},
+    {"Snow line (m)", &GenParams::snowLine, 20, 300},     {"Beaches", &GenParams::beachWidth, 0, 3},
+    {"Flat height (m)", &GenParams::flatHeight, 1, 64},
+};
+}  // namespace
+
+// ------------------------------------------------------------------ previews
+void GenPreview::request(const GenParams& p, Registry& reg) {
+  uint64_t ver = ++version;
+  float rng = range;
+  vec2 la = a, lb = b;
+  for (int pass = 0; pass < 2; pass++) {
+    int n = pass == 0 ? 64 : 192, sw = pass == 0 ? 96 : 256, sh = pass == 0 ? 48 : 128;
+    running++;
+    g_jobs.submit(
+        [this, p, &reg, ver, n, sw, sh, rng, la, lb]() {
+          if (version.load() != ver) { running--; return; }
+          WorldGen gen;
+          gen.init(p, reg);
+          Result r{ver, n, sw, sh, {}, {}};
+          r.map.resize((size_t)n * n);
+          for (int j = 0; j < n; j++) {
+            if (version.load() != ver) { running--; return; }
+            for (int i = 0; i < n; i++) {
+              int x = (int)((i / (float)(n - 1) - 0.5f) * rng), z = (int)((j / (float)(n - 1) - 0.5f) * rng);
+              r.map[(size_t)j * n + i] = gen.previewColor(x, z, gen.column(x, z));
+            }
+          }
+          r.slice.resize((size_t)sw * sh);
+          float sea = (float)gen.seaLevelVox();
+          float top = sea + std::max(480.0f, 200.0f * p.heightScale), bottom = sea - 200.0f;
+          for (int i = 0; i < sw; i++) {
+            if (version.load() != ver) { running--; return; }
+            float t = i / (float)(sw - 1);
+            vec2 q = la + (lb - la) * t;
+            int x = (int)(q.x * rng), z = (int)(q.y * rng);
+            for (int j = 0; j < sh; j++) {
+              int y = (int)(top - (top - bottom) * (j + 0.5f) / sh);
+              r.slice[(size_t)j * sw + i] = gen.sliceColor(x, y, z);
+            }
+          }
+          {
+            std::lock_guard<std::mutex> l(mu);
+            ready.push_back(std::move(r));
+          }
+          running--;
+        },
+        pass == 0 ? 3 : 4);
+  }
+}
+
+void GenPreview::upload() {
+  std::vector<Result> rs;
+  {
+    std::lock_guard<std::mutex> l(mu);
+    rs.swap(ready);
+  }
+  for (auto& r : rs) {
+    if (r.ver != version.load()) continue;
+    if (!mapTex) glGenTextures(1, &mapTex);
+    if (!sliceTex) glGenTextures(1, &sliceTex);
+    auto up = [](GLuint t, int w, int h, const std::vector<uint32_t>& px) {
+      glBindTexture(GL_TEXTURE_2D, t);
+      glPixelStorei(GL_UNPACK_ALIGNMENT, 1);
+      glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA8, w, h, 0, GL_RGBA, GL_UNSIGNED_BYTE, px.data());
+      glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
+      glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
+      glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
+      glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+    };
+    // keep the fine pass if a coarse one arrives late
+    if (r.n >= mapN || r.n > 64) {
+      up(mapTex, r.n, r.n, r.map);
+      mapN = r.n;
+      up(sliceTex, r.sw, r.sh, r.slice);
+      sliceW = r.sw;
+      sliceH = r.sh;
+    }
+  }
+}
+
+// ------------------------------------------------------------------ init / shutdown
+App::App() = default;
+App::~App() = default;
+
+bool App::init(int argc, char** argv) {
+  g_app = this;
+  int winW = 1280, winH = 720;
+  std::string testScript, dataOverride;
+  for (int i = 1; i < argc; i++) {
+    std::string a = argv[i];
+    if (a == "--test" && i + 1 < argc) testScript = argv[++i];
+    else if (a == "--shots" && i + 1 < argc) shotDir_ = argv[++i];
+    else if (a == "--data" && i + 1 < argc) dataOverride = argv[++i];
+    else if (a == "--size" && i + 1 < argc) sscanf(argv[++i], "%dx%d", &winW, &winH);
+  }
+  SDL_SetHint(SDL_HINT_TOUCH_MOUSE_EVENTS, "0");
+  SDL_SetHint(SDL_HINT_MOUSE_TOUCH_EVENTS, "0");
+  SDL_SetHint(SDL_HINT_ORIENTATIONS, "LandscapeLeft LandscapeRight");
+  SDL_SetHint(SDL_HINT_ANDROID_TRAP_BACK_BUTTON, "1");
+  if (!SDL_Init(SDL_INIT_VIDEO | SDL_INIT_EVENTS)) {
+    logError("SDL_Init: %s", SDL_GetError());
+    return false;
+  }
+#if defined(__ANDROID__)
+  SDL_GL_SetAttribute(SDL_GL_CONTEXT_PROFILE_MASK, SDL_GL_CONTEXT_PROFILE_ES);
+  SDL_GL_SetAttribute(SDL_GL_CONTEXT_MAJOR_VERSION, 3);
+  SDL_GL_SetAttribute(SDL_GL_CONTEXT_MINOR_VERSION, 0);
+  g_glES = true;
+#else
+  SDL_GL_SetAttribute(SDL_GL_CONTEXT_PROFILE_MASK, SDL_GL_CONTEXT_PROFILE_CORE);
+  SDL_GL_SetAttribute(SDL_GL_CONTEXT_MAJOR_VERSION, 3);
+  SDL_GL_SetAttribute(SDL_GL_CONTEXT_MINOR_VERSION, 3);
+#endif
+  SDL_GL_SetAttribute(SDL_GL_DEPTH_SIZE, 24);
+  SDL_GL_SetAttribute(SDL_GL_DOUBLEBUFFER, 1);
+  window = SDL_CreateWindow(TRIVOX_NAME, winW, winH, SDL_WINDOW_OPENGL | SDL_WINDOW_RESIZABLE | SDL_WINDOW_HIGH_PIXEL_DENSITY);
+  if (!window) {
+    logError("SDL_CreateWindow: %s", SDL_GetError());
+    return false;
+  }
+  gl = SDL_GL_CreateContext(window);
+  if (!gl) {
+    logError("GL context: %s", SDL_GetError());
+    return false;
+  }
+  SDL_GL_MakeCurrent(window, gl);
+  SDL_GL_SetSwapInterval(testScript.empty() ? 1 : 0);
+  if (!glLoadFunctions(glProc)) {
+    logError("missing OpenGL functions");
+    return false;
+  }
+  logInfo("GL: %s / %s", (const char*)glGetString(GL_VERSION), (const char*)glGetString(GL_RENDERER));
+
+  // folders
+  if (!dataOverride.empty()) dataDir = dataOverride;
+  else {
+    char* pp = SDL_GetPrefPath("Trivox", "Trivox");
+    dataDir = pp ? pp : "./trivox-data/";
+    SDL_free(pp);
+  }
+  makeDirs(dataDir);
+  worldsDir = pathJoin(dataDir, "worlds");
+  makeDirs(worldsDir);
+  g_settings.load(pathJoin(dataDir, "settings.json"));
+
+  int cores = SDL_GetNumLogicalCPUCores();
+  g_jobs.start(std::max(1, std::min(12, cores - 1)));
+
+  // content: the base game is itself a Lua mod
+  g_reg = &reg;
+  g_mods = &mods;
+  mods.init(pathJoin(dataDir, "mods"));
+  std::string errors;
+  if (!reloadContent(errors)) message(errors);
+  if (!ui.init()) {
+    logError("UI init failed");
+    return false;
+  }
+  g_ui = &ui;
+  ui.guiScale = g_settings.guiScale;
+  newParams_ = GenParams();
+  lastTime = SDL_GetTicks() / 1000.0;
+  refreshWorlds();
+
+  if (!testScript.empty()) {
+    std::string text;
+    if (!readTextFile(testScript, text)) { logError("cannot read test script %s", testScript.c_str()); return false; }
+    script_ = strSplit(text, '\n');
+    testMode_ = true;
+    makeDirs(shotDir_);
+  }
+  return true;
+}
+
+bool App::reloadContent(std::string& errors) {
+  if (game) return false;
+  reg.clearContent();
+  reg.resetStates();
+  mods.scan();
+  bool ok = mods.loadAll(reg, errors);
+  reg.resolveWellKnown();
+  setModPatterns(reg);
+  static bool rendererReady = false;
+  if (!rendererReady) {
+    if (!ren.init()) { errors += "renderer init failed\n"; return false; }
+    rendererReady = true;
+  } else {
+    ren.recompileWorld();
+  }
+  ren.uploadTexDefs(reg);
+  ren.clearIconCache();
+  contentDirty_ = false;
+  logInfo("content: %d textures, %d models%s", reg.textureCount(), reg.modelCount(), errors.empty() ? "" : " (with errors)");
+  if (!errors.empty()) logError("%s", errors.c_str());
+  return ok;
+}
+
+void App::quit() {
+  if (game) leaveWorld();
+  g_settings.save(pathJoin(dataDir, "settings.json"));
+  g_jobs.stop();
+  if (gl) SDL_GL_DestroyContext(gl);
+  if (window) SDL_DestroyWindow(window);
+  SDL_Quit();
+}
+
+// ------------------------------------------------------------------ worlds
+void App::refreshWorlds() {
+  worlds_.clear();
+  for (auto& d : listDir(worldsDir, true)) {
+    WorldEntry e;
+    e.dir = pathJoin(worldsDir, d);
+    e.name = d;
+    std::string text;
+    if (readTextFile(pathJoin(e.dir, "world.json"), text)) {
+      Json j = Json::parse(text);
+      e.name = j["name"].str(d);
+      e.lastPlayed = j["lastPlayed"].num(0);
+    }
+    worlds_.push_back(e);
+  }
+  std::sort(worlds_.begin(), worlds_.end(), [](const WorldEntry& a, const WorldEntry& b) { return a.lastPlayed > b.lastPlayed; });
+}
+
+bool App::startWorld(const std::string& dir, const std::string& name, const GenParams& p, bool isNew) {
+  if (contentDirty_) {
+    std::string err;
+    reloadContent(err);
+  }
+  game = std::make_unique<Game>(reg, ren);
+  if (!game->start(dir, name, p, isNew)) {
+    game.reset();
+    message("Could not open the world");
+    return false;
+  }
+  screen = Screen::Playing;
+  return true;
+}
+
+void App::leaveWorld() {
+  if (!game) return;
+  game->stop();
+  game.reset();
+  screen = Screen::Title;
+  refreshWorlds();
+}
+
+void App::importMods(const std::vector<std::string>& paths) {
+  std::string all;
+  for (auto& p : paths) {
+    std::string m;
+    mods.importFile(p, m);
+    all += m + " ";
+  }
+  contentDirty_ = true;
+  message(all);
+}
+
+// ------------------------------------------------------------------ events
+bool App::event(const SDL_Event& e) {
+  float sx = 1, sy = 1;
+  {
+    int ww, wh;
+    SDL_GetWindowSize(window, &ww, &wh);
+    SDL_GetWindowSizeInPixels(window, &pw, &ph);
+    if (ww > 0 && wh > 0) { sx = (float)pw / ww; sy = (float)ph / wh; }
+  }
+  switch (e.type) {
+    case SDL_EVENT_QUIT: return false;
+    case SDL_EVENT_WILL_ENTER_BACKGROUND:
+    case SDL_EVENT_TERMINATING:
+      if (game) game->save();
+      g_settings.save(pathJoin(dataDir, "settings.json"));
+      break;
+    case SDL_EVENT_FINGER_DOWN: ui.pointerDown((int64_t)e.tfinger.fingerID + 16, e.tfinger.x * pw, e.tfinger.y * ph); break;
+    case SDL_EVENT_FINGER_MOTION: ui.pointerMove((int64_t)e.tfinger.fingerID + 16, e.tfinger.x * pw, e.tfinger.y * ph); break;
+    case SDL_EVENT_FINGER_UP:
+    case SDL_EVENT_FINGER_CANCELED: ui.pointerUp((int64_t)e.tfinger.fingerID + 16, e.tfinger.x * pw, e.tfinger.y * ph); break;
+    case SDL_EVENT_MOUSE_BUTTON_DOWN:
+      if (e.button.which != SDL_TOUCH_MOUSEID && e.button.button == SDL_BUTTON_LEFT) ui.pointerDown(1, e.button.x * sx, e.button.y * sy);
+      break;
+    case SDL_EVENT_MOUSE_MOTION:
+      if (e.motion.which != SDL_TOUCH_MOUSEID) ui.pointerMove(1, e.motion.x * sx, e.motion.y * sy);
+      break;
+    case SDL_EVENT_MOUSE_BUTTON_UP:
+      if (e.button.which != SDL_TOUCH_MOUSEID && e.button.button == SDL_BUTTON_LEFT) ui.pointerUp(1, e.button.x * sx, e.button.y * sy);
+      break;
+    case SDL_EVENT_MOUSE_WHEEL: {
+      float mx, my;
+      SDL_GetMouseState(&mx, &my);
+      ui.wheel(mx * sx, my * sy, e.wheel.y);
+      if (game && screen == Screen::Playing) game->wheel(e.wheel.y);
+      break;
+    }
+    case SDL_EVENT_TEXT_INPUT: ui.textInput(e.text.text); break;
+    case SDL_EVENT_KEY_DOWN: {
+      ui.keyPressed((int)e.key.key);
+      bool typing = ui.textEntryActive();
+      if (e.key.key == SDLK_ESCAPE || e.key.key == SDLK_AC_BACK) {
+        if (typing) { ui.unfocus(); if (game) game->chatOpen = false; }
+        else if (game && screen == Screen::Playing) {
+          if (game->creative->open) game->creative->open = false;
+          else game->paused = !game->paused;
+        } else if (screen != Screen::Title && screen != Screen::Playing) screen = game ? Screen::Playing : Screen::Title;
+        break;
+      }
+      if (!typing && game && screen == Screen::Playing && !game->paused) game->keyDown((int)e.key.key, e.key.repeat);
+      break;
+    }
+    case SDL_EVENT_KEY_UP:
+      if (game) game->keyUp((int)e.key.key);
+      break;
+    case SDL_EVENT_DROP_FILE:
+      if (e.drop.data) importMods({e.drop.data});
+      break;
+    default: break;
+  }
+  return true;
+}
+
+// ------------------------------------------------------------------ frame
+bool App::iterate() {
+  double now = SDL_GetTicks() / 1000.0;
+  float dt = (float)std::min(0.1, now - lastTime);
+  if (testMode_) dt = 1.0f / 30.0f;
+  lastTime = now;
+  frameNo_++;
+  if (testMode_) testStep();
+  if (quitting) return false;
+  g_jobs.runMainQueue(0.006);
+  if (g_jobs.threadCount() == 0) g_jobs.runInline(0.008);
+  SDL_GetWindowSizeInPixels(window, &pw, &ph);
+  ui.guiScale = g_settings.guiScale;
+  ui.beginFrame(pw, ph, now);
+  glViewport(0, 0, pw, ph);
+  ren.syncMaterials(reg);  // new block states (icons, mixing) need their material rows on the GPU
+
+  if (screen == Screen::Playing && game) {
+    if (game->wantsPause) { game->wantsPause = false; game->paused = true; }
+    game->frame(dt, ui);
+    if (game->paused) drawPause();
+  } else {
+    glClearColor(0.45f, 0.62f, 0.85f, 1);
+    glClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT);
+    drawBackground();
+    switch (screen) {
+      case Screen::Title: drawTitle(); break;
+      case Screen::Worlds: drawWorlds(); break;
+      case Screen::Create: drawCreate(); break;
+      case Screen::Settings: drawSettings(); break;
+      case Screen::Mods: drawMods(); break;
+      case Screen::Multiplayer: drawMultiplayer(); break;
+      default: screen = Screen::Title; break;
+    }
+  }
+  if (!msg_.empty() && now < msgUntil_) {
+    float tw = ui.d.textWidth(msg_, ui.fontScale);
+    Rect r{pw * 0.5f - tw * 0.5f - ui.u(6), ph - ui.u(64), tw + ui.u(12), ui.u(16)};
+    ui.d.rect(r, Color(0, 0, 0, 180));
+    ui.labelCentered(r, msg_, ui.theme.text);
+  }
+  // fake pointers of the test driver are drawn so screenshots show taps
+  if (testMode_)
+    for (auto& p : ui.pointers()) ui.d.ring(p.x, p.y, ui.u(6), ui.u(1), Color(255, 60, 60, 220));
+  ui.endFrame();
+
+  bool wantText = ui.textEntryActive();
+  if (wantText != textInputOn_) {
+    textInputOn_ = wantText;
+    if (wantText) SDL_StartTextInput(window);
+    else SDL_StopTextInput(window);
+  }
+  if (testMode_ && !script_.empty()) {
+    // screenshot requests are taken after the frame is complete
+  }
+  SDL_GL_SwapWindow(window);
+  return !quitting;
+}
+
+// ------------------------------------------------------------------ screens
+void App::drawBackground() {
+  float W = (float)pw, H = (float)ph;
+  ui.d.gradientRect({0, 0, W, H}, Color(92, 142, 210), Color(186, 214, 236));
+  // a few slowly spinning blocks
+  static const char* tex[] = {"grass", "stone_bricks", "planks_oak", "glass", "roof_tiles", "lamp_warm"};
+  static const char* models[] = {"full", "full", "stairs", "full", "wedge", "lantern"};
+  ren.beginIcons(pw, ph);
+  for (int i = 0; i < 6; i++) {
+    int t = reg.textureId(tex[i]), m = reg.modelId(models[i]);
+    if (t < 0 || m < 0) continue;
+    float sz = ui.u(46);
+    float x = W * (0.08f + 0.168f * i), y = H * 0.78f + std::sin((float)ui.time * 0.7f + i) * ui.u(6);
+    ren.drawStateIcon(ui.d, {x - sz / 2, y - sz / 2, sz, sz}, reg.simple(m, t), (float)ui.time * 0.4f + i, 0.45f);
+  }
+}
+
+void App::drawTitle() {
+  float W = (float)pw, H = (float)ph;
+  float ts = std::max(2.0f, std::floor(ui.fontScale * 3));
+  ui.d.textCentered({0, H * 0.10f, W, ui.u(40)}, TRIVOX_NAME, ts, Color(255, 255, 255));
+  ui.labelCentered({0, H * 0.10f + ui.u(38), W, ui.u(12)}, "creative voxel sandbox", Color(235, 240, 250), 0.75f);
+  float bw = ui.u(170), bh = ui.u(26), x = W * 0.5f - bw * 0.5f, y = H * 0.33f;
+  if (ui.button(ui.id("t_play"), {x, y, bw, bh}, "Play")) { refreshWorlds(); screen = Screen::Worlds; }
+  y += bh + ui.u(6);
+  if (ui.button(ui.id("t_mp"), {x, y, bw, bh}, "Play together")) screen = Screen::Multiplayer;
+  y += bh + ui.u(6);
+  if (ui.button(ui.id("t_mods"), {x, y, bw, bh}, "Mods")) screen = Screen::Mods;
+  y += bh + ui.u(6);
+  if (ui.button(ui.id("t_set"), {x, y, bw, bh}, "Settings")) { settingsBack = Screen::Title; screen = Screen::Settings; }
+#if !defined(__ANDROID__)
+  y += bh + ui.u(6);
+  if (ui.button(ui.id("t_quit"), {x, y, bw, bh}, "Quit")) quitting = true;
+#endif
+  ui.label(ui.u(4), H - ui.u(10), "v" TRIVOX_VERSION, Color(255, 255, 255, 180), 0.5f);
+}
+
+void App::drawWorlds() {
+  float W = (float)pw, H = (float)ph;
+  Rect panel{W * 0.5f - ui.u(200), ui.u(10), ui.u(400), H - ui.u(20)};
+  ui.panel(panel, ui.theme.panel);
+  ui.labelCentered({panel.x, panel.y + ui.u(4), panel.w, ui.u(16)}, "Worlds", ui.theme.text);
+  Rect list{panel.x + ui.u(6), panel.y + ui.u(24), panel.w - ui.u(12), panel.h - ui.u(62)};
+  float off = ui.scrollBegin(ui.id("w_scroll"), list, worldsScroll_);
+  float rowH = ui.u(30), y = list.y - off;
+  for (size_t i = 0; i < worlds_.size(); i++, y += rowH + ui.u(3)) {
+    auto& w = worlds_[i];
+    Rect row{list.x, y, list.w - ui.u(4), rowH};
+    ui.d.rect(row, Color(255, 255, 255, 18));
+    ui.label(row.x + ui.u(6), row.y + ui.u(5), w.name, ui.theme.text);
+    if (w.lastPlayed > 0) {
+      time_t t = (time_t)w.lastPlayed;
+      char buf[64];
+      strftime(buf, sizeof buf, "%Y-%m-%d %H:%M", localtime(&t));
+      ui.label(row.x + ui.u(6), row.y + ui.u(17), buf, ui.theme.textDim, 0.5f);
+    }
+    if (confirmDelete_ == w.dir) {
+      if (ui.button(ui.id("w_delyes", (int)i), {row.r() - ui.u(150), row.y + ui.u(3), ui.u(70), rowH - ui.u(6)}, "Delete!")) {
+        removeTree(w.dir);
+        confirmDelete_.clear();
+        refreshWorlds();
+        break;
+      }
+      if (ui.button(ui.id("w_delno", (int)i), {row.r() - ui.u(76), row.y + ui.u(3), ui.u(72), rowH - ui.u(6)}, "Keep")) confirmDelete_.clear();
+    } else {
+      if (ui.button(ui.id("w_play", (int)i), {row.r() - ui.u(150), row.y + ui.u(3), ui.u(70), rowH - ui.u(6)}, "Play")) {
+        std::string text;
+        GenParams p;
+        if (readTextFile(pathJoin(w.dir, "world.json"), text)) p.fromJson(Json::parse(text)["params"]);
+        startWorld(w.dir, w.name, p, false);
+        ui.scrollEnd(list, worldsScroll_, 0);
+        return;
+      }
+      if (ui.button(ui.id("w_del", (int)i), {row.r() - ui.u(76), row.y + ui.u(3), ui.u(72), rowH - ui.u(6)}, "Delete")) confirmDelete_ = w.dir;
+    }
+  }
+  if (worlds_.empty()) ui.labelCentered({list.x, list.y + ui.u(20), list.w, ui.u(12)}, "No worlds yet", ui.theme.textDim);
+  ui.scrollEnd(list, worldsScroll_, (rowH + ui.u(3)) * worlds_.size());
+  float by = panel.b() - ui.u(32);
+  if (ui.button(ui.id("w_back"), {panel.x + ui.u(6), by, ui.u(120), ui.u(26)}, "Back")) screen = Screen::Title;
+  if (ui.button(ui.id("w_new"), {panel.r() - ui.u(166), by, ui.u(160), ui.u(26)}, "Create new world", true, true)) {
+    newParams_ = GenParams();
+    newSeed_.clear();
+    newName_ = "World " + std::to_string(worlds_.size() + 1);
+    previewDirty_ = true;
+    screen = Screen::Create;
+  }
+}
+
+void App::drawCreate() {
+  float W = (float)pw, H = (float)ph;
+  Rect panel{ui.u(6), ui.u(6), W - ui.u(12), H - ui.u(12)};
+  ui.panel(panel, ui.theme.panel);
+  float lw = std::min(ui.u(230), panel.w * 0.42f);
+  Rect left{panel.x + ui.u(6), panel.y + ui.u(6), lw, panel.h - ui.u(44)};
+  float rowH = ui.u(22), gap = ui.u(4);
+  // name + seed + preset
+  float y = left.y;
+  ui.textField(ui.id("c_name"), {left.x, y, lw, rowH}, newName_, "World name", 40);
+  y += rowH + gap;
+  if (ui.textField(ui.id("c_seed"), {left.x, y, lw, rowH}, newSeed_, "Seed (empty = random)", 40) && !newSeed_.empty()) {
+    newParams_.seed = parseSeed(newSeed_);
+    previewDirty_ = true;
+  }
+  y += rowH + gap;
+  int preset = newParams_.preset;
+  if (ui.cycle(ui.id("c_preset"), {left.x, y, lw, rowH}, "Preset", preset, {"Default", "Amplified", "Islands", "Caves", "Flat"})) {
+    uint64_t seed = newParams_.seed;
+    newParams_ = GenParams();
+    newParams_.applyPreset(preset);
+    newParams_.preset = preset;
+    newParams_.seed = seed;
+    previewDirty_ = true;
+  }
+  y += rowH + gap;
+  Rect sl{left.x, y, lw, left.b() - y};
+  float off = ui.scrollBegin(ui.id("c_scroll"), sl, createScroll_);
+  float yy = sl.y - off;
+  int idx = 0;
+  for (auto& ps : kParamSliders) {
+    if (ps.field == &GenParams::flatHeight && newParams_.preset != 4) continue;
+    float v = newParams_.*(ps.field);
+    if (ui.slider(ui.id("c_sl", idx), {sl.x, yy, sl.w - ui.u(4), rowH}, ps.label, v, ps.mn, ps.mx)) {
+      newParams_.*(ps.field) = v;
+      previewDirty_ = true;
+    }
+    yy += rowH + gap;
+    idx++;
+  }
+  ui.scrollEnd(sl, createScroll_, yy + off - sl.y);
+
+  // live previews: top-down map (drag to set the slice line) + vertical slice
+  Rect right{left.r() + ui.u(8), panel.y + ui.u(6), panel.r() - left.r() - ui.u(14), panel.h - ui.u(44)};
+  float mapSize = std::min(right.w, right.h * 0.64f);
+  Rect map{right.x + (right.w - mapSize) * 0.5f, right.y, mapSize, mapSize};
+  Rect slice{right.x, map.b() + ui.u(6), right.w, right.b() - map.b() - ui.u(6)};
+  if (previewDirty_ && preview_.running.load() == 0) {
+    preview_.request(newParams_, reg);
+    previewDirty_ = false;
+  } else if (previewDirty_ && preview_.running.load() > 0) {
+    // newer request cancels the running one at its next row
+    preview_.request(newParams_, reg);
+    previewDirty_ = false;
+  }
+  preview_.upload();
+  ui.d.rect(map, Color(0, 0, 0, 120));
+  if (preview_.mapTex) ui.d.image(map, preview_.mapTex);
+  WidgetId mid = ui.id("c_map");
+  ui.hit(mid, map);
+  if (Pointer* p = ui.owned(mid)) {
+    if (p->moved) {
+      preview_.a = vec2((p->sx - map.x) / map.w - 0.5f, (p->sy - map.y) / map.h - 0.5f);
+      preview_.b = vec2(clampf((p->x - map.x) / map.w, 0, 1) - 0.5f, clampf((p->y - map.y) / map.h, 0, 1) - 0.5f);
+      if (p->released) previewDirty_ = true;
+    }
+  }
+  {
+    // slice line on the map
+    vec2 a(map.x + (preview_.a.x + 0.5f) * map.w, map.y + (preview_.a.y + 0.5f) * map.h);
+    vec2 b(map.x + (preview_.b.x + 0.5f) * map.w, map.y + (preview_.b.y + 0.5f) * map.h);
+    int n = 40;
+    for (int i = 0; i <= n; i++) {
+      vec2 q = a + (b - a) * (i / (float)n);
+      ui.d.rect({q.x - ui.u(0.7f), q.y - ui.u(0.7f), ui.u(1.4f), ui.u(1.4f)}, Color(255, 60, 60));
+    }
+    ui.d.circle(map.cx(), map.cy(), ui.u(2), Color(255, 255, 255));  // spawn
+  }
+  float km = preview_.range / VOXELS_PER_METER / 1000.0f;
+  ui.label(map.x + ui.u(3), map.y + ui.u(3), strFormat("%.1f km", km), Color(255, 255, 255), 0.5f);
+  if (ui.button(ui.id("c_zin"), {map.r() - ui.u(42), map.y + ui.u(2), ui.u(20), ui.u(18)}, "+")) {
+    preview_.range = std::max(750.0f, preview_.range * 0.5f);
+    previewDirty_ = true;
+  }
+  if (ui.button(ui.id("c_zout"), {map.r() - ui.u(21), map.y + ui.u(2), ui.u(20), ui.u(18)}, "-")) {
+    preview_.range = std::min(96000.0f, preview_.range * 2.0f);
+    previewDirty_ = true;
+  }
+  ui.d.rect(slice, Color(0, 0, 0, 120));
+  if (preview_.sliceTex) ui.d.image(slice, preview_.sliceTex);
+  if (preview_.running.load() > 0) ui.label(slice.x + ui.u(3), slice.y + ui.u(3), "updating...", Color(255, 255, 255), 0.5f);
+
+  float by = panel.b() - ui.u(32);
+  if (ui.button(ui.id("c_back"), {panel.x + ui.u(6), by, ui.u(110), ui.u(26)}, "Back")) screen = Screen::Worlds;
+  if (ui.button(ui.id("c_go"), {panel.r() - ui.u(146), by, ui.u(140), ui.u(26)}, "Create", true, true)) {
+    if (newSeed_.empty()) newParams_.seed = parseSeed("");
+    std::string base = sanitizeName(newName_), dir = pathJoin(worldsDir, base);
+    for (int k = 2; fileExists(dir); k++) dir = pathJoin(worldsDir, base + "_" + std::to_string(k));
+    startWorld(dir, newName_, newParams_, true);
+  }
+}
+
+void App::drawSettings() {
+  float W = (float)pw, H = (float)ph;
+  Rect panel{W * 0.5f - ui.u(190), ui.u(8), ui.u(380), H - ui.u(16)};
+  ui.panel(panel, ui.theme.panel);
+  ui.labelCentered({panel.x, panel.y + ui.u(4), panel.w, ui.u(14)}, "Settings", ui.theme.text);
+  Rect list{panel.x + ui.u(6), panel.y + ui.u(22), panel.w - ui.u(12), panel.h - ui.u(58)};
+  float off = ui.scrollBegin(ui.id("s_scroll"), list, settingsScroll_);
+  float y = list.y - off, rowH = ui.u(22), gap = ui.u(4), w = list.w - ui.u(6);
+  auto& s = g_settings;
+  ui.sliderInt(ui.id("s_rd"), {list.x, y, w, rowH}, "Render distance (chunks)", s.renderDistance, 3, 24);
+  y += rowH + gap;
+  ui.cycle(ui.id("s_lm"), {list.x, y, w, rowH}, "Lighting", s.lightMode, {"Shadows", "Path traced"});
+  y += rowH + gap;
+  ui.cycle(ui.id("s_lq"), {list.x, y, w, rowH}, "Light quality", s.lightQuality, {"Low", "Medium", "High"});
+  y += rowH + gap;
+  ui.toggle(ui.id("s_lod"), {list.x, y, w, rowH}, "Unlimited view distance", s.lod);
+  y += rowH + gap;
+  ui.slider(ui.id("s_fov"), {list.x, y, w, rowH}, "Field of view", s.fov, 50, 110, "%.0f");
+  y += rowH + gap;
+  ui.slider(ui.id("s_sens"), {list.x, y, w, rowH}, "Look sensitivity", s.sensitivity, 0.2f, 3);
+  y += rowH + gap;
+  ui.slider(ui.id("s_gui"), {list.x, y, w, rowH}, "Interface size", s.guiScale, 0.6f, 1.6f);
+  y += rowH + gap;
+  ui.toggle(ui.id("s_inv"), {list.x, y, w, rowH}, "Invert look", s.invertY);
+  y += rowH + gap;
+  ui.toggle(ui.id("s_crouch"), {list.x, y, w, rowH}, "Down arrow toggles crouch", s.crouchToggle);
+  y += rowH + gap;
+  ui.toggle(ui.id("s_day"), {list.x, y, w, rowH}, "Day/night cycle", s.dayCycle);
+  y += rowH + gap;
+  ui.toggle(ui.id("s_stats"), {list.x, y, w, rowH}, "Show statistics", s.showStats);
+  y += rowH + gap;
+  if (game) {
+    float t = (float)game->world->time;
+    if (ui.slider(ui.id("s_time"), {list.x, y, w, rowH}, "Time of day", t, 0, 1)) game->world->time = t;
+    y += rowH + gap;
+  }
+  ui.label(list.x, y + ui.u(6), "Name", ui.theme.textDim);
+  ui.textField(ui.id("s_name"), {list.x + ui.u(60), y, w - ui.u(60), rowH}, s.playerName, "Player", 24);
+  y += rowH + gap;
+  ui.label(list.x, y + ui.u(4), "Optional TURN relay (only for very strict networks)", ui.theme.textDim, 0.5f);
+  y += ui.u(12);
+  ui.textField(ui.id("s_turn"), {list.x, y, w, rowH}, s.turnServer, "turn:host:3478", 120);
+  y += rowH + gap;
+  ui.textField(ui.id("s_turnu"), {list.x, y, w * 0.5f - gap, rowH}, s.turnUser, "user", 64);
+  ui.textField(ui.id("s_turnp"), {list.x + w * 0.5f, y, w * 0.5f, rowH}, s.turnPass, "password", 64);
+  y += rowH + gap;
+  ui.scrollEnd(list, settingsScroll_, y + off - list.y);
+  if (ui.button(ui.id("s_back"), {panel.x + ui.u(6), panel.b() - ui.u(32), ui.u(120), ui.u(26)}, "Done")) {
+    g_settings.save(pathJoin(dataDir, "settings.json"));
+    screen = settingsBack;
+  }
+}
+
+void App::drawMods() {
+  float W = (float)pw, H = (float)ph;
+  Rect panel{W * 0.5f - ui.u(210), ui.u(8), ui.u(420), H - ui.u(16)};
+  ui.panel(panel, ui.theme.panel);
+  ui.labelCentered({panel.x, panel.y + ui.u(4), panel.w, ui.u(14)}, "Mods", ui.theme.text);
+  Rect list{panel.x + ui.u(6), panel.y + ui.u(22), panel.w - ui.u(12), panel.h - ui.u(76)};
+  float off = ui.scrollBegin(ui.id("m_scroll"), list, modsScroll_);
+  float rowH = ui.u(34), y = list.y - off;
+  for (size_t i = 0; i < mods.mods.size(); i++, y += rowH + ui.u(3)) {
+    ModInfo& m = mods.mods[i];
+    Rect row{list.x, y, list.w - ui.u(4), rowH};
+    ui.d.rect(row, m.enabled ? Color(255, 255, 255, 22) : Color(0, 0, 0, 60));
+    ui.label(row.x + ui.u(5), row.y + ui.u(4), m.name + "  " + m.version, m.enabled ? ui.theme.text : ui.theme.textDim);
+    std::string sub = !m.error.empty() ? m.error : (m.description.empty() ? m.id : m.description);
+    ui.label(row.x + ui.u(5), row.y + ui.u(18), sub.substr(0, 60), m.error.empty() ? ui.theme.textDim : Color(255, 120, 100), 0.5f);
+    if (m.builtin) continue;
+    float bx = row.r() - ui.u(4);
+    auto btn = [&](const char* label, float w, int k) {
+      bx -= w + ui.u(3);
+      return ui.button(ui.id(label, (int)i * 8 + k), {bx, row.y + ui.u(5), w, rowH - ui.u(10)}, label);
+    };
+    if (btn("Del", ui.u(34), 0)) { mods.remove(m.id); contentDirty_ = true; break; }
+    if (btn("v", ui.u(20), 1)) { mods.move((int)i, 1); contentDirty_ = true; }
+    if (btn("^", ui.u(20), 2)) { mods.move((int)i, -1); contentDirty_ = true; }
+    if (btn(m.enabled ? "On" : "Off", ui.u(34), 3)) { mods.setEnabled((int)i, !m.enabled); contentDirty_ = true; }
+  }
+  ui.scrollEnd(list, modsScroll_, (rowH + ui.u(3)) * mods.mods.size());
+  float by = panel.b() - ui.u(50);
+  ui.label(panel.x + ui.u(8), by, "Import a .lua file, a mod .zip or a .zip with many mods (or drop files on the window)", ui.theme.textDim, 0.5f);
+  by += ui.u(16);
+  if (ui.button(ui.id("m_back"), {panel.x + ui.u(6), by, ui.u(100), ui.u(26)}, "Back")) {
+    if (contentDirty_) {
+      std::string err;
+      if (!reloadContent(err)) message("Mod errors: " + err.substr(0, 120));
+      else message("Mods applied");
+    }
+    screen = Screen::Title;
+  }
+  if (ui.button(ui.id("m_import"), {panel.r() - ui.u(126), by, ui.u(120), ui.u(26)}, "Import...", true, true)) {
+    static const SDL_DialogFileFilter filters[] = {{"Mods (.lua, .zip)", "lua;zip"}};
+    SDL_ShowOpenFileDialog(
+        [](void*, const char* const* files, int) {
+          if (!files) return;
+          std::vector<std::string> paths;
+          for (int i = 0; files[i]; i++) paths.push_back(files[i]);
+          g_jobs.postMain([paths]() { if (g_app) g_app->importMods(paths); });
+        },
+        nullptr, window, filters, 1, nullptr, true);
+  }
+  if (contentDirty_)
+    ui.labelCentered({panel.x, by - ui.u(30), panel.w, ui.u(12)}, "Changes apply when you leave this screen", Color(255, 220, 120), 0.75f);
+}
+
+void App::drawPause() {
+  float W = (float)pw, H = (float)ph;
+  ui.d.rect({0, 0, W, H}, Color(0, 0, 0, 120));
+  ui.blocker({0, 0, W, H});
+  float bw = ui.u(180), bh = ui.u(26), x = W * 0.5f - bw * 0.5f, y = H * 0.25f;
+  ui.labelCentered({0, y - ui.u(24), W, ui.u(16)}, "Paused", ui.theme.text, 1.5f);
+  if (ui.button(ui.id("p_resume"), {x, y, bw, bh}, "Resume", true, true)) game->paused = false;
+  y += bh + ui.u(6);
+  if (ui.button(ui.id("p_mp"), {x, y, bw, bh}, "Play together")) { game->paused = false; screen = Screen::Multiplayer; }
+  y += bh + ui.u(6);
+  if (ui.button(ui.id("p_set"), {x, y, bw, bh}, "Settings")) { settingsBack = Screen::Playing; screen = Screen::Settings; game->paused = false; }
+  y += bh + ui.u(6);
+  if (ui.button(ui.id("p_quit"), {x, y, bw, bh}, "Save & quit")) leaveWorld();
+}
+
+void App::drawMultiplayer() {
+  float W = (float)pw, H = (float)ph;
+  Rect panel{W * 0.5f - ui.u(190), ui.u(20), ui.u(380), H - ui.u(40)};
+  ui.panel(panel, ui.theme.panel);
+  ui.labelCentered({panel.x, panel.y + ui.u(6), panel.w, ui.u(14)}, "Play together", ui.theme.text);
+  ui.labelCentered({panel.x, panel.y + ui.u(40), panel.w, ui.u(12)}, "Multiplayer is being set up in this build.", ui.theme.textDim, 0.75f);
+  if (ui.button(ui.id("mp_back"), {panel.x + ui.u(6), panel.b() - ui.u(32), ui.u(110), ui.u(26)}, "Back")) screen = game ? Screen::Playing : Screen::Title;
+}
+
+// ------------------------------------------------------------------ test driver
+bool App::screenshot(const std::string& path) {
+  std::vector<uint8_t> px((size_t)pw * ph * 4);
+  glPixelStorei(GL_PACK_ALIGNMENT, 1);
+  glReadPixels(0, 0, pw, ph, GL_RGBA, GL_UNSIGNED_BYTE, px.data());
+  std::vector<uint8_t> flipped(px.size());
+  for (int y = 0; y < ph; y++) memcpy(&flipped[(size_t)y * pw * 4], &px[(size_t)(ph - 1 - y) * pw * 4], (size_t)pw * 4);
+  for (size_t i = 3; i < flipped.size(); i += 4) flipped[i] = 255;
+  return stbi_write_png(path.c_str(), pw, ph, 4, flipped.data(), pw * 4) != 0;
+}
+
+void App::testStep() {
+  // advance synthetic pointers
+  for (auto it = fakes_.begin(); it != fakes_.end();) {
+    auto& f = *it;
+    f.frames++;
+    float t = f.total > 0 ? std::min(1.0f, f.frames / (float)f.total) : 1.0f;
+    float x = f.x0 + (f.x1 - f.x0) * t, y = f.y0 + (f.y1 - f.y0) * t;
+    if (f.frames == 1) ui.pointerDown(f.id, x, y);
+    else ui.pointerMove(f.id, x, y);
+    if (f.frames > f.total) {
+      ui.pointerUp(f.id, x, y);
+      it = fakes_.erase(it);
+    } else {
+      ++it;
+    }
+  }
+  if (waitFrames_ > 0) { waitFrames_--; return; }
+  if (waitUntil_ > 0) {
+    bool done = game && game->ready && game->view.pending() == 0;
+    if (!done && SDL_GetTicks() / 1000.0 < waitUntil_) return;
+    waitUntil_ = 0;
+  }
+  while (scriptPos_ < script_.size()) {
+    std::string line = strTrim(script_[scriptPos_++]);
+    if (line.empty() || line[0] == '#') continue;
+    auto a = strSplit(line, ' ');
+    std::string c = a[0];
+    auto f = [&](size_t i, float def = 0) { return i < a.size() ? (float)atof(a[i].c_str()) : def; };
+    logInfo("[test] %s", line.c_str());
+    if (c == "wait") { waitFrames_ = (int)f(1, 1); return; }
+    if (c == "waitready") { waitUntil_ = SDL_GetTicks() / 1000.0 + f(1, 60); return; }
+    if (c == "tap") { fakes_.push_back({200 + (int64_t)scriptPos_, f(1) * pw, f(2) * ph, f(1) * pw, f(2) * ph, 0, 2, false}); waitFrames_ = 4; return; }
+    if (c == "drag") {
+      int frames = (int)f(5, 20);
+      fakes_.push_back({200 + (int64_t)scriptPos_, f(1) * pw, f(2) * ph, f(3) * pw, f(4) * ph, 0, frames, false});
+      waitFrames_ = frames + 3;
+      return;
+    }
+    if (c == "hold") {  // hold fx fy frames (joystick / arrows)
+      int frames = (int)f(3, 30);
+      fakes_.push_back({200 + (int64_t)scriptPos_, f(1) * pw, f(2) * ph, f(1) * pw, f(2) * ph, 0, frames, false});
+      continue;
+    }
+    if (c == "shot") {
+      // render this frame first, then capture after swap preparation: capture current back buffer next iteration
+      std::string path = pathJoin(shotDir_, a.size() > 1 ? a[1] : "shot.png");
+      // draw a frame now so the capture shows the current state
+      ui.beginFrame(pw, ph, SDL_GetTicks() / 1000.0);
+      if (screen == Screen::Playing && game) { game->frame(0.0001f, ui); if (game->paused) drawPause(); }
+      else {
+        glClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT);
+        drawBackground();
+        switch (screen) {
+          case Screen::Title: drawTitle(); break;
+          case Screen::Worlds: drawWorlds(); break;
+          case Screen::Create: drawCreate(); break;
+          case Screen::Settings: drawSettings(); break;
+          case Screen::Mods: drawMods(); break;
+          default: drawMultiplayer(); break;
+        }
+      }
+      ui.endFrame();
+      logInfo("[test] screenshot %s: %s", path.c_str(), screenshot(path) ? "ok" : "FAILED");
+      continue;
+    }
+    if (c == "create") {
+      GenParams p;
+      if (a.size() > 2) p.applyPreset(atoi(a[2].c_str())), p.preset = atoi(a[2].c_str());
+      p.seed = a.size() > 1 ? parseSeed(a[1]) : 1;
+      std::string dir = pathJoin(worldsDir, "test_" + (a.size() > 1 ? a[1] : std::string("1")));
+      removeTree(dir);
+      startWorld(dir, "Test", p, true);
+      continue;
+    }
+    if (c == "open") {  // reopen an existing test world
+      std::string dir = pathJoin(worldsDir, "test_" + (a.size() > 1 ? a[1] : std::string("1")));
+      std::string text;
+      GenParams p;
+      if (readTextFile(pathJoin(dir, "world.json"), text)) p.fromJson(Json::parse(text)["params"]);
+      startWorld(dir, "Test", p, false);
+      continue;
+    }
+    if (c == "leave") { leaveWorld(); continue; }
+    if (c == "screen") {
+      std::string s = a.size() > 1 ? a[1] : "title";
+      screen = s == "worlds" ? Screen::Worlds : s == "create" ? Screen::Create : s == "settings" ? Screen::Settings : s == "mods" ? Screen::Mods
+             : s == "mp" ? Screen::Multiplayer : s == "game" ? Screen::Playing : Screen::Title;
+      continue;
+    }
+    if (c == "look" && game) { game->player.yaw = f(1) * PI / 180; game->player.pitch = f(2) * PI / 180; continue; }
+    if (c == "tp" && game) { game->player.pos = vec3(f(1), f(2), f(3)) * 3.0f; game->player.vel = vec3(0, 0, 0); continue; }
+    if (c == "fly" && game) { game->player.flying = a.size() > 1 && a[1] == "on"; continue; }
+    if (c == "mode" && game) {
+      std::string m = a.size() > 1 ? a[1] : "place";
+      game->mode = m == "break" ? ToolMode::Break : m == "inside" ? ToolMode::Inside : m == "grab" ? ToolMode::Grab : ToolMode::Place;
+      continue;
+    }
+    if (c == "slot" && game) { game->selected = std::clamp((int)f(1), 0, 8); continue; }
+    if (c == "item" && game) {  // item slot model texture [texB mix]
+      int slot = (int)f(1);
+      int m = reg.modelId(a.size() > 2 ? a[2] : "full"), t = reg.textureId(a.size() > 3 ? a[3] : "stone");
+      if (m >= 0 && t >= 0 && slot >= 0 && slot < 9) {
+        if (a.size() > 5) {
+          uint8_t p[4] = {128, 128, 128, 0};
+          game->hotbar[slot] = reg.mixed(m, t, std::max(0, reg.textureId(a[4])), atoi(a[5].c_str()), p);
+        } else {
+          game->hotbar[slot] = reg.simple(m, t);
+        }
+      }
+      continue;
+    }
+    if (c == "time" && game) { game->world->time = f(1); continue; }
+    if (c == "fill" && game) {  // fill dx0 dy0 dz0 dx1 dy1 dz1 model texture (relative to the player's feet, voxels)
+      ivec3 o(ifloor(game->player.pos.x), ifloor(game->player.pos.y), ifloor(game->player.pos.z));
+      int m = a.size() > 7 ? reg.modelId(a[7]) : reg.modelFull;
+      int t = a.size() > 8 ? reg.textureId(a[8]) : reg.texStone;
+      uint32_t st = (a.size() > 8 && a[8] == "air") ? 0u : reg.simple(std::max(0, m), std::max(0, t));
+      int x0 = (int)f(1), y0 = (int)f(2), z0 = (int)f(3), x1 = (int)f(4), y1 = (int)f(5), z1 = (int)f(6);
+      for (int y = std::min(y0, y1); y <= std::max(y0, y1); y++)
+        for (int z = std::min(z0, z1); z <= std::max(z0, z1); z++)
+          for (int x = std::min(x0, x1); x <= std::max(x0, x1); x++) game->world->set(o + ivec3(x, y, z), st);
+      continue;
+    }
+    if (c == "bodies" && game) {
+      for (auto& b : game->bodies.list())
+        logInfo("[test] body %u pos %.2f %.2f %.2f size %d %d %d cells %d state %d parts %d", b->id, b->pos.x, b->pos.y, b->pos.z, b->shape->size.x,
+                b->shape->size.y, b->shape->size.z, b->shape->count, (int)b->state, (int)b->partKeys.size());
+      logInfo("[test] player %.2f %.2f %.2f", game->player.pos.x, game->player.pos.y, game->player.pos.z);
+      continue;
+    }
+    if (c == "setting") {
+      std::string k = a.size() > 1 ? a[1] : "";
+      if (k == "light") g_settings.lightMode = (int)f(2);
+      if (k == "quality") g_settings.lightQuality = (int)f(2);
+      if (k == "distance") g_settings.renderDistance = (int)f(2);
+      if (k == "stats") g_settings.showStats = f(2) != 0;
+      if (k == "lod") g_settings.lod = f(2) != 0;
+      continue;
+    }
+    if (c == "key" && game) {
+      SDL_Keycode k = SDL_GetKeyFromName(a.size() > 1 ? a[1].c_str() : "");
+      std::string how = a.size() > 2 ? a[2] : "press";
+      if (how == "down" || how == "press") game->keyDown((int)k, false);
+      if (how == "up" || how == "press") game->keyUp((int)k);
+      continue;
+    }
+    if (c == "creative" && game) { game->creative->open = a.size() > 1 && a[1] == "on"; continue; }
+    if (c == "mixing" && game) { game->creative->mixing = a.size() > 1 && a[1] == "on"; game->creative->settings = a.size() > 2 && a[2] == "settings"; continue; }
+    if (c == "lua") {
+      std::string code = line.substr(4), err;
+      if (!mods.lua.run(code, "test", err)) logError("[test] lua: %s", err.c_str());
+      continue;
+    }
+    if (c == "save" && game) { game->save(); continue; }
+    if (c == "quit") { quitting = true; return; }
+    logError("[test] unknown command: %s", line.c_str());
+  }
+  if (scriptPos_ >= script_.size() && fakes_.empty()) quitting = true;
+}

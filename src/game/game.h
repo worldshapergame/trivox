@@ -1,0 +1,88 @@
+#pragma once
+// One running world session: world + bodies + simulation + player + HUD.
+#include <memory>
+#include <string>
+#include <deque>
+#include <functional>
+#include "world/world.h"
+#include "phys/bodies.h"
+#include "light/lighting.h"
+#include "game/worldview.h"
+#include "game/player.h"
+#include "ui/ui.h"
+
+class Sim;
+class CreativeMenu;
+class NetSession;
+
+enum class ToolMode : int { Place = 0, Break = 1, Inside = 2, Grab = 3 };
+
+struct Toast { std::string text; double until; };
+struct ChatLine { std::string text; double time; };
+
+class Game {
+ public:
+  Game(Registry& reg, Renderer& ren);
+  ~Game();
+  // dir: world folder; returns false on error
+  bool start(const std::string& dir, const std::string& name, const GenParams& params, bool isNew);
+  void stop();  // saves
+  void save();
+  void frame(float dt, UI& ui);   // update + render + HUD
+  void keyDown(int key, bool repeat);
+  void keyUp(int key);
+  void wheel(float dy);
+  void toast(const std::string& s, double secs = 2.5);
+  void addChat(const std::string& s);
+
+  bool paused = false;
+  bool wantsPause = false;      // HUD pause button pressed (the app shows its pause menu)
+  bool chatOpen = false;
+  std::string chatInput;
+  std::string name, dir;
+  Registry& reg;
+  Renderer& ren;
+  std::unique_ptr<World> world;
+  Bodies bodies;
+  Lighting lighting;
+  WorldView view;
+  Player player;
+  Camera cam;
+  SkyState sky;
+  std::unique_ptr<Sim> sim;
+  std::unique_ptr<CreativeMenu> creative;
+  NetSession* net = nullptr;    // set by the app while multiplayer is active
+  uint32_t hotbar[9] = {};
+  int selected = 0;
+  ToolMode mode = ToolMode::Place;
+  bool modeMenu = false;
+  bool ready = false;           // spawn area generated
+  double sessionTime = 0;
+  std::deque<Toast> toasts;
+  std::deque<ChatLine> chat;
+  std::function<void(ivec3, uint32_t)> onLocalEdit;  // network: local player edited a cell
+  std::function<void(const std::vector<std::pair<ivec3, uint32_t>>&)> onSimEdits;  // network (host)
+
+  // actions (also used by the network host for remote players)
+  bool placeAt(vec3 origin, vec3 dir, uint32_t item, ToolMode m);
+  uint32_t orientedState(uint32_t item, const RayHit& h, vec3 lookDir, ivec3 target) const;
+
+ private:
+  void defaultHotbar();
+  void loadPlayer();
+  void savePlayer();
+  void findSpawn();
+  void drawHUD(UI& ui);
+  void handleWorldPointers(UI& ui, WidgetId worldId);
+  void tapAt(float sx, float sy);
+  void updateInput(UI& ui, float dt);
+  // keyboard state mirrored onto the on-screen controls
+  bool keyW_ = false, keyA_ = false, keyS_ = false, keyD_ = false, keyUp_ = false, keyDown_ = false;
+  uint64_t lightBodiesSig_ = 0;
+  bool keyUpTap_ = false, keyDownTap_ = false;
+  bool arrowUp_ = false, arrowDown_ = false, arrowUpPrev_ = false, arrowDownPrev_ = false;
+  vec2 stick_;
+  bool chatFocused_ = false;
+  float fps_ = 0;
+  double lastSave_ = 0;
+};

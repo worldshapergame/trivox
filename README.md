@@ -1,0 +1,79 @@
+# Trivox
+
+Trivox is an original creative-mode voxel sandbox written in C++. Each block is a third of a metre, so a person is 6 blocks tall. The same code and the same touch-first controls run on Android, Windows and Linux, and players on all three can play together.
+
+Status: early development. The world, building, physics, lighting, the creative menu and mods all work. Multiplayer, unlimited view distance (LOD) and release builds are still in progress.
+
+## What's in it
+
+- **Everything is procedural.** There are no image files: textures are generated in world space, so they never tile.
+- **Worldgen.** Terrain is smoothed with slopes. Trees have roots, and buildings have foundations that go down to solid ground.
+- **Building with any shape.**
+  - Around 60 models: slabs, stairs, slopes, pillars, arches, furniture, plants and more.
+  - Any texture works on any model, and two textures can be mixed with patterns such as veins, spots, stripes or overlays.
+  - Up to 4 models can share one cell (the "Inside" mode).
+- **Rigid voxel physics.**
+  - Anything no longer connected to the ground breaks off and falls as one piece. Cut a roof loose and it drops.
+  - Pieces can be pushed, stacked and picked up. They move but never rotate.
+  - Whether two blocks are connected depends on their real shapes. For example, a block does not stick to the top of a bottom slab.
+  - Physics runs on worker threads, so the frame rate does not depend on how many pieces are moving or how big they are.
+- **Exact collision.** Players and falling pieces collide with each model's real shape. Slopes use a 1/16-block staircase that follows the visible surface.
+- **Falling sand.** Sand, gravel and snow pile up. Water and lava flow, fire spreads, and smoke and steam rise. It runs cheaply on a background thread.
+- **Per-face lighting.**
+  - *Shadows* mode: sun shadows, sky occlusion and lamps.
+  - *Path traced* mode: progressive multi-bounce lighting that converges, then stops working.
+  - Light rays hit the exact shape of every block, including slopes, slabs, stairs and loose pieces.
+- **Lua 5.4 mods.** The base game is itself a mod. Import a single `.lua` file, a mod `.zip`, or a zip containing many mods, and manage them in the Mods screen.
+
+## Controls (identical on every platform)
+
+| Action | Touch | Keyboard / mouse |
+|---|---|---|
+| Move | joystick, bottom left | WASD |
+| Jump / fly up | ▲ (double-tap to toggle flying) | Space |
+| Crouch (1 m) / fly down | ▼ | Shift |
+| Look | drag anywhere | drag with the mouse |
+| Use the current tool at a spot | tap it | click it |
+| Choose a tool (Place, Break, Inside, Grab) | mode button | Q cycles through them |
+| Creative menu | + at the end of the hotbar | E |
+
+There is no cursor: a tap acts exactly where you tap. Grab picks up a loose piece; tap again to drop it.
+
+## Building from source
+
+The repository uses a git submodule, so clone it with `--recursive` (or run `git submodule update --init` after cloning).
+
+```sh
+git clone --recursive https://github.com/worldshapergame/trivox
+cd trivox
+cmake -B build -G Ninja -DCMAKE_BUILD_TYPE=Release
+cmake --build build
+./build/trivox            # run the game
+./build/trivox_tests      # unit tests
+```
+
+On Linux you need the X11/Wayland, GL and audio development packages that SDL3 asks for. On Debian or Ubuntu:
+
+```sh
+sudo apt install libx11-dev libxext-dev libxrandr-dev libxcursor-dev libxi-dev libxss-dev \
+  libxkbcommon-dev libwayland-dev libegl1-mesa-dev libgl1-mesa-dev libasound2-dev libpulse-dev
+```
+
+To cross-compile for Windows with MinGW:
+
+```sh
+cmake -B build-win -G Ninja -DCMAKE_TOOLCHAIN_FILE=cmake/mingw-w64.cmake -DCMAKE_BUILD_TYPE=Release
+cmake --build build-win
+```
+
+### Third-party libraries
+
+All libraries are vendored under `third_party/`. SDL3 is a submodule.
+
+- SDL3 (zlib)
+- Lua 5.4 (MIT)
+- libjuice (MPL-2.0)
+- KCP (MIT)
+- miniz (MIT)
+- stb (public domain)
+- font8x8 (public domain)

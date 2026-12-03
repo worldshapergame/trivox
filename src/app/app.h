@@ -1,0 +1,109 @@
+#pragma once
+// Application shell: window, GL context, input routing, screens and the scripted test driver.
+#include <memory>
+#include <string>
+#include <vector>
+#include <atomic>
+#include <SDL3/SDL.h>
+#include "gfx/renderer.h"
+#include "ui/ui.h"
+#include "world/registry.h"
+#include "gen/worldgen.h"
+#include "mods/mods.h"
+
+class Game;
+class NetSession;
+
+enum class Screen { Title, Worlds, Create, Playing, Settings, Mods, Multiplayer };
+
+struct WorldEntry { std::string dir, name; double lastPlayed = 0; };
+
+// Background-generated previews for the world creation screen (top-down map + vertical slice).
+struct GenPreview {
+  GLuint mapTex = 0, sliceTex = 0;
+  int mapN = 0, sliceW = 0, sliceH = 0;
+  std::atomic<uint64_t> version{0};
+  std::atomic<int> running{0};
+  float range = 6000;          // voxels across the map
+  vec2 a{-0.4f, 0.0f}, b{0.4f, 0.0f};  // slice line in map space (-0.5..0.5)
+  void request(const GenParams& p, Registry& reg);
+  void upload();
+  struct Result { uint64_t ver; int n, sw, sh; std::vector<uint32_t> map, slice; };
+  std::mutex mu;
+  std::vector<Result> ready;
+};
+
+class App {
+ public:
+  App();
+  ~App();
+  bool init(int argc, char** argv);
+  void quit();
+  bool event(const SDL_Event& e);  // false: quit
+  bool iterate();                  // false: quit
+
+  SDL_Window* window = nullptr;
+  SDL_GLContext gl = nullptr;
+  Renderer ren;
+  UI ui;
+  Registry reg;
+  ModManager mods;
+  std::unique_ptr<Game> game;
+  NetSession* net = nullptr;
+  Screen screen = Screen::Title;
+  Screen settingsBack = Screen::Title;
+  std::string dataDir, worldsDir;
+  int pw = 1280, ph = 720;  // framebuffer pixels
+  double lastTime = 0;
+  bool quitting = false;
+
+  // screens
+  void drawTitle();
+  void drawWorlds();
+  void drawCreate();
+  void drawSettings();
+  void drawMods();
+  void drawMultiplayer();
+  void drawPause();
+  void drawBackground();
+
+  // actions
+  void refreshWorlds();
+  bool startWorld(const std::string& dir, const std::string& name, const GenParams& p, bool isNew);
+  void leaveWorld();
+  bool reloadContent(std::string& errors);
+  void importMods(const std::vector<std::string>& paths);
+  void message(const std::string& m) { msg_ = m; msgUntil_ = SDL_GetTicks() / 1000.0 + 4; }
+
+  // test driver (--test script)
+  void testStep();
+  bool screenshot(const std::string& path);
+
+ private:
+  std::vector<WorldEntry> worlds_;
+  std::string confirmDelete_;
+  // create screen state
+  std::string newName_ = "New World", newSeed_;
+  GenParams newParams_;
+  GenPreview preview_;
+  bool previewDirty_ = true;
+  UI::Scroll createScroll_, modsScroll_, worldsScroll_, settingsScroll_;
+  std::string msg_;
+  double msgUntil_ = 0;
+  bool contentDirty_ = false;
+  bool textInputOn_ = false;
+  // multiplayer UI
+  std::string joinCode_, roomCode_;
+  // test driver
+  std::vector<std::string> script_;
+  size_t scriptPos_ = 0;
+  int waitFrames_ = 0;
+  double waitUntil_ = 0;
+  std::string shotDir_ = ".";
+  struct FakePointer { int64_t id; float x0, y0, x1, y1; int frames, total; bool up; };
+  std::vector<FakePointer> fakes_;
+  bool testMode_ = false;
+  int frameNo_ = 0;
+};
+
+extern App* g_app;

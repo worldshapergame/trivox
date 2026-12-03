@@ -1,0 +1,940 @@
+#include "mods/mods.h"
+#include "world/registry.h"
+#include "world/chunk.h"
+#include "core/util.h"
+#include "core/json.h"
+#include <algorithm>
+#include <map>
+#include <cmath>
+extern "C" {
+#include "lua.h"
+#include "lauxlib.h"
+#include "lualib.h"
+}
+#include "miniz.h"
+#include "stb_image.h"
+
+ModHooks g_modHooks;
+ModManager* g_mods = nullptr;
+
+// ====================================================================== helpers
+static LuaHost* host(lua_State* L) {
+  lua_getfield(L, LUA_REGISTRYINDEX, "trivox_host");
+  LuaHost* h = (LuaHost*)lua_touserdata(L, -1);
+  lua_pop(L, 1);
+  return h;
+}
+
+static uint32_t parseColor(const std::string& s) {
+  std::string h = s;
+  if (!h.empty() && h[0] == '#') h = h.substr(1);
+  uint32_t v = (uint32_t)strtoul(h.c_str(), nullptr, 16);
+  uint32_t a = 255;
+  if (h.size() == 8) { a = v & 255; v >>= 8; }
+  uint32_t r = (v >> 16) & 255, g = (v >> 8) & 255, b = v & 255;
+  return r | (g << 8) | (b << 16) | (a << 24);
+}
+
+static std::string optString(lua_State* L, int t, const char* k, const std::string& def = "") {
+  lua_getfield(L, t, k);
+  std::string r = lua_isstring(L, -1) ? lua_tostring(L, -1) : def;
+  lua_pop(L, 1);
+  return r;
+}
+static double optNumber(lua_State* L, int t, const char* k, double def) {
+  lua_getfield(L, t, k);
+  double r = lua_isnumber(L, -1) ? lua_tonumber(L, -1) : def;
+  lua_pop(L, 1);
+  return r;
+}
+static bool optBool(lua_State* L, int t, const char* k, bool def) {
+  lua_getfield(L, t, k);
+  bool r = lua_isboolean(L, -1) ? lua_toboolean(L, -1) : def;
+  lua_pop(L, 1);
+  return r;
+}
+
+static int resolveTex(lua_State* L, int idx, Registry* reg) {
+  if (lua_isinteger(L, idx)) return (int)lua_tointeger(L, idx);
+  if (lua_isstring(L, idx)) {
+    int id = reg->textureId(lua_tostring(L, idx));
+    if (id < 0) luaL_error(L, "unknown texture '%s'", lua_tostring(L, idx));
+    return id;
+  }
+  return 0;
+}
+static int resolveModel(lua_State* L, int idx, Registry* reg) {
+  if (lua_isinteger(L, idx)) return (int)lua_tointeger(L, idx);
+  if (lua_isstring(L, idx)) {
+    int id = reg->modelId(lua_tostring(L, idx));
+    if (id < 0) luaL_error(L, "unknown model '%s'", lua_tostring(L, idx));
+    return id;
+  }
+  return reg->modelFull;
+}
+
+// ====================================================================== content API
+static int l_texture(lua_State* L) {
+  LuaHost* h = host(L);
+  luaL_checktype(L, 1, LUA_TTABLE);
+  TextureDef t;
+  t.name = optString(L, 1, "name");
+  if (t.name.empty()) return luaL_error(L, "texture needs a name");
+  // pattern
+  lua_getfield(L, 1, "pattern");
+  if (lua_isinteger(L, -1)) t.pattern = (uint8_t)lua_tointeger(L, -1);
+  else if (lua_isstring(L, -1)) {
+    std::string p = lua_tostring(L, -1);
+    bool found = false;
+    for (int i = 0; i < PAT_COUNT; i++)
+      if (p == kPatternNames[i]) { t.pattern = (uint8_t)i; found = true; }
+    for (size_t i = 0; i < h->reg->customPatterns.size(); i++)
+      if (p == h->reg->customPatterns[i].name) { t.pattern = (uint8_t)(32 + i); found = true; }
+    if (!found) return luaL_error(L, "unknown pattern '%s'", p.c_str());
+  }
+  lua_pop(L, 1);
+  // colours: "rrggbb rrggbb ..." or {"#rrggbb", 0xrrggbb, ...}
+  lua_getfield(L, 1, "colors");
+  if (lua_isstring(L, -1)) {
+    auto parts = strSplit(lua_tostring(L, -1), ' ');
+    int k = 0;
+    for (auto& s : parts)
+      if (!s.empty() && k < 4) t.colors[k++] = parseColor(s);
+    for (; k < 4 && k > 0; k++) t.colors[k] = t.colors[k - 1];
+  } else if (lua_istable(L, -1)) {
+    int k = 0;
+    for (int i = 1; i <= 4; i++) {
+      lua_rawgeti(L, -1, i);
+      if (lua_isinteger(L, -1)) { uint32_t v = (uint32_t)lua_tointeger(L, -1); t.colors[k++] = ((v >> 16) & 255) | (v & 0xff00) | ((v & 255) << 16) | 0xff000000u; }
+      else if (lua_isstring(L, -1)) t.colors[k++] = parseColor(lua_tostring(L, -1));
+      lua_pop(L, 1);
+    }
+    for (; k < 4 && k > 0; k++) t.colors[k] = t.colors[k - 1];
+  }
+  lua_pop(L, 1);
+  lua_getfield(L, 1, "params");
+  if (lua_istable(L, -1))
+    for (int i = 1; i <= 4; i++) {
+      lua_rawgeti(L, -1, i);
+      if (lua_isnumber(L, -1)) t.params[i - 1] = (uint8_t)std::clamp((int)std::lround(lua_tonumber(L, -1) * 255.0), 0, 255);
+      lua_pop(L, 1);
+    }
+  lua_pop(L, 1);
+  std::string a = optString(L, 1, "alpha", "opaque");
+  t.alpha = a == "cutout" ? AlphaMode::Cutout : a == "translucent" ? AlphaMode::Translucent : AlphaMode::Opaque;
+  std::string ph = optString(L, 1, "physics", "none");
+  t.physics = ph == "powder" ? Physics::Powder : ph == "liquid" ? Physics::Liquid : ph == "gas" ? Physics::Gas : ph == "fire" ? Physics::Fire : Physics::None;
+  std::string an = optString(L, 1, "anim", "none");
+  t.anim = an == "flow" ? Anim::Flow : an == "flicker" ? Anim::Flicker : an == "pulse" ? Anim::Pulse : Anim::None;
+  lua_getfield(L, 1, "emission");
+  if (lua_istable(L, -1))
+    for (int i = 1; i <= 3; i++) {
+      lua_rawgeti(L, -1, i);
+      t.emission[i - 1] = (float)luaL_optnumber(L, -1, 0);
+      lua_pop(L, 1);
+    }
+  else if (lua_isnumber(L, -1)) t.emission = vec3(1, 1, 1) * (float)lua_tonumber(L, -1);
+  lua_pop(L, 1);
+  t.flammability = (float)optNumber(L, 1, "flammability", 0);
+  t.density = (float)optNumber(L, 1, "density", 1);
+  t.decay = (float)optNumber(L, 1, "decay", 0);
+  t.speed = (int)optNumber(L, 1, "speed", 1);
+  t.category = (int)optNumber(L, 1, "category", 0);
+  t.hidden = optBool(L, 1, "hidden", false);
+  t.burnsInto = optString(L, 1, "burns_into");
+  std::string img = optString(L, 1, "image");
+  if (!img.empty()) {
+    std::vector<uint8_t> bytes;
+    if (!h->readFile || !h->readFile(img, bytes)) return luaL_error(L, "image '%s' not found", img.c_str());
+    int w, hh, n;
+    uint8_t* px = stbi_load_from_memory(bytes.data(), (int)bytes.size(), &w, &hh, &n, 4);
+    if (!px) return luaL_error(L, "image '%s' is not a valid PNG", img.c_str());
+    std::vector<uint32_t> im(256);
+    for (int y = 0; y < 16; y++)
+      for (int x = 0; x < 16; x++) {
+        int sx = x * w / 16, sy = y * hh / 16;
+        memcpy(&im[(size_t)(y * 16 + x)], px + (sy * w + sx) * 4, 4);
+      }
+    stbi_image_free(px);
+    t.pattern = PAT_IMAGE;
+    t.imageLayer = (int)h->reg->images.size();
+    h->reg->images.push_back(std::move(im));
+    if (t.alpha == AlphaMode::Opaque) {
+      bool holes = false;
+      for (uint32_t c : h->reg->images.back()) if ((c >> 24) < 128) holes = true;
+      if (holes) t.alpha = AlphaMode::Cutout;
+    }
+  }
+  lua_pushinteger(L, h->reg->addTexture(t));
+  return 1;
+}
+
+static void readPoints(lua_State* L, int idx, std::vector<float>& out) {
+  // a list of numbers or a list of {x,y,z}
+  int n = (int)luaL_len(L, idx);
+  for (int i = 1; i <= n; i++) {
+    lua_rawgeti(L, idx, i);
+    if (lua_istable(L, -1)) {
+      for (int k = 1; k <= 3; k++) { lua_rawgeti(L, -1, k); out.push_back((float)lua_tonumber(L, -1)); lua_pop(L, 1); }
+    } else out.push_back((float)lua_tonumber(L, -1));
+    lua_pop(L, 1);
+  }
+}
+
+static void readBoxes(lua_State* L, int t, const char* key, std::vector<ModelBox>& out) {
+  lua_getfield(L, t, key);
+  if (lua_istable(L, -1)) {
+    int n = (int)luaL_len(L, -1);
+    for (int i = 1; i <= n; i++) {
+      lua_rawgeti(L, -1, i);
+      std::vector<float> v;
+      readPoints(L, lua_gettop(L), v);
+      if (v.size() >= 6) {
+        ModelBox b;
+        for (int k = 0; k < 3; k++) { b.a[k] = std::min(v[k], v[k + 3]); b.b[k] = std::max(v[k], v[k + 3]); }
+        out.push_back(b);
+      }
+      lua_pop(L, 1);
+    }
+  }
+  lua_pop(L, 1);
+}
+
+static int l_model(lua_State* L) {
+  LuaHost* h = host(L);
+  luaL_checktype(L, 1, LUA_TTABLE);
+  ModelDef m;
+  m.name = optString(L, 1, "name");
+  if (m.name.empty()) return luaL_error(L, "model needs a name");
+  readBoxes(L, 1, "boxes", m.boxes);
+  readBoxes(L, 1, "collision", m.collision);
+  lua_getfield(L, 1, "polys");
+  if (lua_istable(L, -1)) {
+    int n = (int)luaL_len(L, -1);
+    for (int i = 1; i <= n; i++) {
+      lua_rawgeti(L, -1, i);
+      std::vector<float> v;
+      readPoints(L, lua_gettop(L), v);
+      lua_pop(L, 1);
+      int nv = (int)v.size() / 3;
+      if (nv < 3 || nv > 4) continue;
+      ModelPoly p;
+      p.n = nv;
+      for (int k = 0; k < nv; k++) p.v[k] = vec3(v[k * 3], v[k * 3 + 1], v[k * 3 + 2]);
+      p.normal = normalize(cross(p.v[1] - p.v[0], p.v[2] - p.v[0]));
+      m.polys.push_back(p);
+    }
+  }
+  lua_pop(L, 1);
+  // orient polygon normals outward (away from the centroid of all polygon vertices)
+  if (!m.polys.empty()) {
+    vec3 c(0, 0, 0);
+    int cnt = 0;
+    for (auto& p : m.polys) for (int k = 0; k < p.n; k++) { c += p.v[k]; cnt++; }
+    for (auto& b : m.boxes) { c += (vec3(b.a[0], b.a[1], b.a[2]) + vec3(b.b[0], b.b[1], b.b[2])) * 0.5f; cnt++; }
+    c = c / (float)cnt;
+    for (auto& p : m.polys) {
+      vec3 pc(0, 0, 0);
+      for (int k = 0; k < p.n; k++) pc += p.v[k];
+      pc = pc / (float)p.n;
+      if (dot(p.normal, pc - c) < -0.01f) p.normal = -p.normal;
+    }
+  }
+  std::string r = optString(L, 1, "rule", "upright");
+  m.rule = r == "none" ? PlaceRule::None : r == "attach" ? PlaceRule::Attach : r == "random4" ? PlaceRule::Random4 : PlaceRule::Upright;
+  m.flip = optBool(L, 1, "flip", false);
+  m.collide = optBool(L, 1, "collide", true);
+  m.category = (int)optNumber(L, 1, "category", 0);
+  m.hidden = optBool(L, 1, "hidden", false);
+  lua_pushinteger(L, h->reg->addModel(m));
+  return 1;
+}
+
+static int l_pattern(lua_State* L) {
+  LuaHost* h = host(L);
+  luaL_checktype(L, 1, LUA_TTABLE);
+  Registry::CustomPattern p;
+  p.name = optString(L, 1, "name");
+  p.glsl = optString(L, 1, "glsl");
+  if (p.name.empty() || p.glsl.empty()) return luaL_error(L, "pattern needs name and glsl");
+  for (size_t i = 0; i < h->reg->customPatterns.size(); i++)
+    if (h->reg->customPatterns[i].name == p.name) { h->reg->customPatterns[i] = p; lua_pushinteger(L, 32 + (lua_Integer)i); return 1; }
+  if (h->reg->customPatterns.size() >= 200) return luaL_error(L, "too many custom patterns");
+  h->reg->customPatterns.push_back(p);
+  lua_pushinteger(L, 31 + (lua_Integer)h->reg->customPatterns.size());
+  return 1;
+}
+
+static int l_reaction(lua_State* L) {
+  LuaHost* h = host(L);
+  Registry::Reaction r{resolveTex(L, 1, h->reg), resolveTex(L, 2, h->reg), lua_isnoneornil(L, 3) ? -1 : resolveTex(L, 3, h->reg),
+                       lua_isnoneornil(L, 4) ? -1 : resolveTex(L, 4, h->reg)};
+  h->reg->reactions.push_back(r);
+  return 0;
+}
+
+static int l_texId(lua_State* L) { lua_pushinteger(L, host(L)->reg->textureId(luaL_checkstring(L, 1))); return 1; }
+static int l_modelId(lua_State* L) { lua_pushinteger(L, host(L)->reg->modelId(luaL_checkstring(L, 1))); return 1; }
+
+static void readLayer(lua_State* L, int t, Registry* reg, Layer& l) {
+  lua_getfield(L, t, "model"); l.model = (uint16_t)resolveModel(L, -1, reg); lua_pop(L, 1);
+  lua_getfield(L, t, "tex"); l.texA = (uint16_t)resolveTex(L, -1, reg); lua_pop(L, 1);
+  lua_getfield(L, t, "tex_b"); l.texB = lua_isnil(L, -1) ? l.texA : (uint16_t)resolveTex(L, -1, reg); lua_pop(L, 1);
+  lua_getfield(L, t, "mix");
+  if (lua_isinteger(L, -1)) l.mix = (uint8_t)lua_tointeger(L, -1);
+  else if (lua_isstring(L, -1)) {
+    std::string s = strLower(lua_tostring(L, -1));
+    for (int i = 0; i < MIX_COUNT; i++) if (strLower(kMixNames[i]) == s) l.mix = (uint8_t)i;
+  }
+  lua_pop(L, 1);
+  l.rot = (uint8_t)optNumber(L, t, "rot", 0);
+  lua_getfield(L, t, "p");
+  if (lua_istable(L, -1))
+    for (int i = 1; i <= 4; i++) { lua_rawgeti(L, -1, i); if (lua_isnumber(L, -1)) l.p[i - 1] = (uint8_t)std::clamp((int)lua_tointeger(L, -1), 0, 255); lua_pop(L, 1); }
+  lua_pop(L, 1);
+}
+
+// game.state{model=,tex=,...}  or  game.state{{...},{...}}
+static int l_state(lua_State* L) {
+  LuaHost* h = host(L);
+  luaL_checktype(L, 1, LUA_TTABLE);
+  Layer layers[MAX_LAYERS];
+  int n = 0;
+  lua_getfield(L, 1, "model");
+  lua_getfield(L, 1, "tex");
+  bool single = !lua_isnil(L, -1) || !lua_isnil(L, -2);
+  lua_pop(L, 2);
+  if (single) { readLayer(L, 1, h->reg, layers[0]); n = 1; }
+  else {
+    int len = (int)luaL_len(L, 1);
+    for (int i = 1; i <= len && n < MAX_LAYERS; i++) {
+      lua_rawgeti(L, 1, i);
+      readLayer(L, lua_gettop(L), h->reg, layers[n++]);
+      lua_pop(L, 1);
+    }
+  }
+  lua_pushinteger(L, n ? h->reg->internLayers(layers, n) : 0);
+  return 1;
+}
+
+static int l_layers(lua_State* L) {
+  LuaHost* h = host(L);
+  uint32_t s = (uint32_t)luaL_checkinteger(L, 1);
+  if (s >= h->reg->stateCount()) return 0;
+  const BlockState& st = h->reg->state(s);
+  lua_createtable(L, st.n, 0);
+  for (int i = 0; i < st.n; i++) {
+    const Layer& l = st.l[i];
+    lua_createtable(L, 0, 6);
+    lua_pushstring(L, h->reg->model(l.model).name.c_str()); lua_setfield(L, -2, "model");
+    lua_pushstring(L, h->reg->tex(l.texA).name.c_str()); lua_setfield(L, -2, "tex");
+    lua_pushstring(L, h->reg->tex(l.texB).name.c_str()); lua_setfield(L, -2, "tex_b");
+    lua_pushinteger(L, l.mix); lua_setfield(L, -2, "mix");
+    lua_pushinteger(L, l.rot); lua_setfield(L, -2, "rot");
+    lua_createtable(L, 4, 0);
+    for (int k = 0; k < 4; k++) { lua_pushinteger(L, l.p[k]); lua_rawseti(L, -2, k + 1); }
+    lua_setfield(L, -2, "p");
+    lua_rawseti(L, -2, i + 1);
+  }
+  return 1;
+}
+
+// ====================================================================== world / player API
+static int l_get(lua_State* L) {
+  if (!g_modHooks.getBlock) return 0;
+  lua_pushinteger(L, g_modHooks.getBlock((int)luaL_checkinteger(L, 1), (int)luaL_checkinteger(L, 2), (int)luaL_checkinteger(L, 3)));
+  return 1;
+}
+static int l_set(lua_State* L) {
+  if (g_modHooks.setBlock)
+    g_modHooks.setBlock((int)luaL_checkinteger(L, 1), (int)luaL_checkinteger(L, 2), (int)luaL_checkinteger(L, 3), (uint32_t)luaL_checkinteger(L, 4));
+  return 0;
+}
+static thread_local uint32_t* t_cells = nullptr;
+static int l_cget(lua_State* L) {
+  int x = (int)luaL_checkinteger(L, 1), y = (int)luaL_checkinteger(L, 2), z = (int)luaL_checkinteger(L, 3);
+  if (!t_cells || x < 0 || y < 0 || z < 0 || x >= CS || y >= CS || z >= CS) { lua_pushinteger(L, 0); return 1; }
+  lua_pushinteger(L, t_cells[cidx(x, y, z)]);
+  return 1;
+}
+static int l_cset(lua_State* L) {
+  int x = (int)luaL_checkinteger(L, 1), y = (int)luaL_checkinteger(L, 2), z = (int)luaL_checkinteger(L, 3);
+  if (t_cells && x >= 0 && y >= 0 && z >= 0 && x < CS && y < CS && z < CS) t_cells[cidx(x, y, z)] = (uint32_t)luaL_checkinteger(L, 4);
+  return 0;
+}
+static int l_player(lua_State* L) {
+  lua_createtable(L, 0, 6);
+  if (g_modHooks.playerPos) {
+    vec3 p = g_modHooks.playerPos();
+    lua_pushnumber(L, p.x); lua_setfield(L, -2, "x");
+    lua_pushnumber(L, p.y); lua_setfield(L, -2, "y");
+    lua_pushnumber(L, p.z); lua_setfield(L, -2, "z");
+  }
+  if (g_modHooks.playerLook) {
+    vec2 l = g_modHooks.playerLook();
+    lua_pushnumber(L, l.x); lua_setfield(L, -2, "yaw");
+    lua_pushnumber(L, l.y); lua_setfield(L, -2, "pitch");
+  }
+  if (g_modHooks.playerFlying) { lua_pushboolean(L, g_modHooks.playerFlying()); lua_setfield(L, -2, "flying"); }
+  if (g_modHooks.heldSlot) { lua_pushinteger(L, g_modHooks.heldSlot() + 1); lua_setfield(L, -2, "slot"); }
+  return 1;
+}
+static int l_teleport(lua_State* L) {
+  if (g_modHooks.teleport) g_modHooks.teleport(vec3((float)luaL_checknumber(L, 1), (float)luaL_checknumber(L, 2), (float)luaL_checknumber(L, 3)));
+  return 0;
+}
+static int l_fly(lua_State* L) { if (g_modHooks.setFlying) g_modHooks.setFlying(lua_toboolean(L, 1)); return 0; }
+static int l_hotbar(lua_State* L) {
+  int slot = (int)luaL_checkinteger(L, 1) - 1;
+  if (!lua_isnoneornil(L, 2)) { if (g_modHooks.hotbarSet) g_modHooks.hotbarSet(slot, (uint32_t)luaL_checkinteger(L, 2)); return 0; }
+  lua_pushinteger(L, g_modHooks.hotbarGet ? g_modHooks.hotbarGet(slot) : 0);
+  return 1;
+}
+static int l_chat(lua_State* L) { if (g_modHooks.chat) g_modHooks.chat(luaL_checkstring(L, 1)); return 0; }
+static int l_toast(lua_State* L) { if (g_modHooks.toast) g_modHooks.toast(luaL_checkstring(L, 1)); return 0; }
+static int l_send(lua_State* L) { if (g_modHooks.netSend) g_modHooks.netSend(luaL_checkstring(L, 1), luaL_checkstring(L, 2)); return 0; }
+static uint32_t luaColor(lua_State* L, int idx) {
+  if (lua_isstring(L, idx) && !lua_isnumber(L, idx)) return parseColor(lua_tostring(L, idx));
+  if (lua_isinteger(L, idx)) { uint32_t v = (uint32_t)lua_tointeger(L, idx); return ((v >> 16) & 255) | (v & 0xff00) | ((v & 255) << 16) | 0xff000000u; }
+  return 0xffffffffu;
+}
+static int l_text(lua_State* L) {
+  if (g_modHooks.drawText)
+    g_modHooks.drawText((float)luaL_checknumber(L, 1), (float)luaL_checknumber(L, 2), luaL_checkstring(L, 3), (float)luaL_optnumber(L, 4, 2), luaColor(L, 5));
+  return 0;
+}
+static int l_rect(lua_State* L) {
+  if (g_modHooks.drawRect)
+    g_modHooks.drawRect((float)luaL_checknumber(L, 1), (float)luaL_checknumber(L, 2), (float)luaL_checknumber(L, 3), (float)luaL_checknumber(L, 4), luaColor(L, 5));
+  return 0;
+}
+static int l_setting(lua_State* L) {
+  std::string k = luaL_checkstring(L, 1);
+  if (!lua_isnoneornil(L, 2)) { if (g_modHooks.setSetting) g_modHooks.setSetting(k, luaL_tolstring(L, 2, nullptr)); return 0; }
+  std::string v = g_modHooks.getSetting ? g_modHooks.getSetting(k) : "";
+  lua_pushstring(L, v.c_str());
+  return 1;
+}
+static int l_time(lua_State* L) {
+  if (!lua_isnoneornil(L, 1)) { if (g_modHooks.setTime) g_modHooks.setTime(luaL_checknumber(L, 1)); return 0; }
+  lua_pushnumber(L, g_modHooks.getTime ? g_modHooks.getTime() : 0.5);
+  return 1;
+}
+static int l_log(lua_State* L) {
+  LuaHost* h = host(L);
+  std::string s;
+  int n = lua_gettop(L);
+  for (int i = 1; i <= n; i++) { if (i > 1) s += " "; s += luaL_tolstring(L, i, nullptr); lua_pop(L, 1); }
+  logInfo("[mod %s] %s", h->currentMod.c_str(), s.c_str());
+  h->log.push_back(s);
+  if (h->log.size() > 100) h->log.erase(h->log.begin());
+  return 0;
+}
+static int l_read(lua_State* L) {  // read a file from the mod being loaded
+  LuaHost* h = host(L);
+  std::vector<uint8_t> d;
+  if (!h->readFile || !h->readFile(luaL_checkstring(L, 1), d)) return 0;
+  lua_pushlstring(L, (const char*)d.data(), d.size());
+  return 1;
+}
+static int l_require(lua_State* L) {  // load another lua file from the current mod
+  LuaHost* h = host(L);
+  std::string f = luaL_checkstring(L, 1);
+  if (!strEndsWith(f, ".lua")) f += ".lua";
+  std::vector<uint8_t> d;
+  if (!h->readFile || !h->readFile(f, d)) return luaL_error(L, "file '%s' not found in mod %s", f.c_str(), h->currentMod.c_str());
+  std::string name = "@" + h->currentMod + "/" + f;
+  if (luaL_loadbuffer(L, (const char*)d.data(), d.size(), name.c_str()) != LUA_OK) return lua_error(L);
+  lua_call(L, 0, 1);
+  return 1;
+}
+static int l_on(lua_State* L) {
+  LuaHost* h = host(L);
+  const char* ev = luaL_checkstring(L, 1);
+  luaL_checktype(L, 2, LUA_TFUNCTION);
+  lua_getfield(L, LUA_REGISTRYINDEX, "trivox_events");
+  lua_getfield(L, -1, ev);
+  if (lua_isnil(L, -1)) {
+    lua_pop(L, 1);
+    lua_newtable(L);
+    lua_pushvalue(L, -1);
+    lua_setfield(L, -3, ev);
+  }
+  lua_pushvalue(L, 2);
+  lua_rawseti(L, -2, (lua_Integer)luaL_len(L, -2) + 1);
+  lua_pop(L, 2);
+  (void)h;
+  return 0;
+}
+
+static const luaL_Reg kGameFns[] = {
+    {"texture", l_texture}, {"model", l_model}, {"pattern", l_pattern}, {"reaction", l_reaction},
+    {"tex_id", l_texId}, {"model_id", l_modelId}, {"state", l_state}, {"layers", l_layers},
+    {"get", l_get}, {"set", l_set}, {"cget", l_cget}, {"cset", l_cset},
+    {"player", l_player}, {"teleport", l_teleport}, {"fly", l_fly}, {"hotbar", l_hotbar},
+    {"chat", l_chat}, {"toast", l_toast}, {"send", l_send}, {"text", l_text}, {"rect", l_rect},
+    {"setting", l_setting}, {"time", l_time}, {"log", l_log}, {"read", l_read}, {"require", l_require},
+    {"on", l_on}, {nullptr, nullptr}};
+
+// ====================================================================== LuaHost
+LuaHost::~LuaHost() { close(); }
+void LuaHost::close() {
+  std::lock_guard<std::recursive_mutex> lk(mu);
+  if (L) lua_close(L);
+  L = nullptr;
+}
+
+void LuaHost::reset(Registry* r) {
+  std::lock_guard<std::recursive_mutex> lk(mu);
+  close();
+  reg = r;
+  L = luaL_newstate();
+  // safe subset of the standard library (no io / os.execute / loadlib)
+  luaL_requiref(L, "_G", luaopen_base, 1); lua_pop(L, 1);
+  luaL_requiref(L, "table", luaopen_table, 1); lua_pop(L, 1);
+  luaL_requiref(L, "string", luaopen_string, 1); lua_pop(L, 1);
+  luaL_requiref(L, "math", luaopen_math, 1); lua_pop(L, 1);
+  luaL_requiref(L, "utf8", luaopen_utf8, 1); lua_pop(L, 1);
+  luaL_requiref(L, "coroutine", luaopen_coroutine, 1); lua_pop(L, 1);
+  lua_pushnil(L); lua_setglobal(L, "dofile");
+  lua_pushnil(L); lua_setglobal(L, "loadfile");
+  lua_pushlightuserdata(L, this);
+  lua_setfield(L, LUA_REGISTRYINDEX, "trivox_host");
+  lua_newtable(L);
+  lua_setfield(L, LUA_REGISTRYINDEX, "trivox_events");
+  luaL_newlib(L, kGameFns);
+  // constants
+  lua_createtable(L, MIX_COUNT, 0);
+  for (int i = 0; i < MIX_COUNT; i++) { lua_pushstring(L, kMixNames[i]); lua_rawseti(L, -2, i); }
+  lua_setfield(L, -2, "mix_modes");
+  lua_pushinteger(L, CS); lua_setfield(L, -2, "chunk_size");
+  lua_pushinteger(L, 3); lua_setfield(L, -2, "voxels_per_meter");
+  lua_pushstring(L, TRIVOX_VERSION); lua_setfield(L, -2, "version");
+  lua_setglobal(L, "game");
+  lua_pushcfunction(L, l_log);
+  lua_setglobal(L, "print");
+  hasAny_ = false;
+  log.clear();
+}
+
+bool LuaHost::run(const std::string& code, const std::string& chunkName, std::string& err) {
+  std::lock_guard<std::recursive_mutex> lk(mu);
+  if (!L) return false;
+  if (luaL_loadbuffer(L, code.data(), code.size(), ("@" + chunkName).c_str()) != LUA_OK || lua_pcall(L, 0, 0, 0) != LUA_OK) {
+    err = lua_tostring(L, -1) ? lua_tostring(L, -1) : "unknown error";
+    lua_pop(L, 1);
+    return false;
+  }
+  return true;
+}
+
+bool LuaHost::has(const char* ev) {
+  if (!L) return false;
+  std::lock_guard<std::recursive_mutex> lk(mu);
+  lua_getfield(L, LUA_REGISTRYINDEX, "trivox_events");
+  lua_getfield(L, -1, ev);
+  bool r = lua_istable(L, -1) && luaL_len(L, -1) > 0;
+  lua_pop(L, 2);
+  return r;
+}
+
+// Calls every handler of `ev`. push(L) pushes the arguments and returns their count.
+// Returns false if any handler returned exactly `false`.
+template <class F>
+static bool fire(LuaHost& h, const char* ev, F push, bool* consumed = nullptr) {
+  lua_State* L = h.L;
+  if (!L) return true;
+  std::lock_guard<std::recursive_mutex> lk(h.mu);
+  lua_getfield(L, LUA_REGISTRYINDEX, "trivox_events");
+  lua_getfield(L, -1, ev);
+  if (!lua_istable(L, -1)) { lua_pop(L, 2); return true; }
+  int n = (int)luaL_len(L, -1);
+  bool ok = true;
+  for (int i = 1; i <= n; i++) {
+    lua_rawgeti(L, -1, i);
+    int nargs = push(L);
+    if (lua_pcall(L, nargs, 1, 0) != LUA_OK) {
+      std::string e = lua_tostring(L, -1) ? lua_tostring(L, -1) : "?";
+      logError("mod event %s: %s", ev, e.c_str());
+      h.log.push_back("error in " + std::string(ev) + ": " + e);
+      if (h.log.size() > 100) h.log.erase(h.log.begin());
+    } else {
+      if (lua_isboolean(L, -1)) {
+        if (!lua_toboolean(L, -1)) ok = false;
+        else if (consumed) *consumed = true;
+      }
+    }
+    lua_pop(L, 1);
+  }
+  lua_pop(L, 2);
+  return ok;
+}
+
+void LuaHost::tick(float dt) { fire(*this, "tick", [&](lua_State* L) { lua_pushnumber(L, dt); return 1; }); }
+bool LuaHost::place(ivec3 p, uint32_t s) {
+  return fire(*this, "place", [&](lua_State* L) {
+    lua_pushinteger(L, p.x); lua_pushinteger(L, p.y); lua_pushinteger(L, p.z); lua_pushinteger(L, s);
+    return 4;
+  });
+}
+bool LuaHost::breakBlock(ivec3 p, uint32_t s) {
+  return fire(*this, "break", [&](lua_State* L) {
+    lua_pushinteger(L, p.x); lua_pushinteger(L, p.y); lua_pushinteger(L, p.z); lua_pushinteger(L, s);
+    return 4;
+  });
+}
+bool LuaHost::chat(const std::string& who, const std::string& msg) {
+  return fire(*this, "chat", [&](lua_State* L) { lua_pushstring(L, who.c_str()); lua_pushstring(L, msg.c_str()); return 2; });
+}
+void LuaHost::drawHud(int w, int h) { fire(*this, "draw_hud", [&](lua_State* L) { lua_pushinteger(L, w); lua_pushinteger(L, h); return 2; }); }
+bool LuaHost::pointer(const char* kind, float x, float y) {
+  bool consumed = false;
+  fire(*this, "pointer", [&](lua_State* L) { lua_pushstring(L, kind); lua_pushnumber(L, x); lua_pushnumber(L, y); return 3; }, &consumed);
+  return consumed;
+}
+void LuaHost::chunkGenerated(ivec3 c, uint32_t* cells) {
+  std::lock_guard<std::recursive_mutex> lk(mu);
+  t_cells = cells;
+  fire(*this, "chunk_generated", [&](lua_State* L) { lua_pushinteger(L, c.x); lua_pushinteger(L, c.y); lua_pushinteger(L, c.z); return 3; });
+  t_cells = nullptr;
+}
+void LuaHost::netMessage(const std::string& from, const std::string& ch, const std::string& data) {
+  fire(*this, "net", [&](lua_State* L) {
+    lua_pushstring(L, from.c_str()); lua_pushstring(L, ch.c_str()); lua_pushlstring(L, data.data(), data.size());
+    return 3;
+  });
+}
+void LuaHost::worldLoaded() { fire(*this, "world_loaded", [&](lua_State*) { return 0; }); }
+
+// ====================================================================== ModManager
+static const char* kBaseId = "base";
+
+void ModManager::init(const std::string& dir) {
+  modsDir = dir;
+  makeDirs(dir);
+  scan();
+}
+
+bool ModManager::readMeta(ModInfo& m) {
+  std::vector<uint8_t> d;
+  if (!readModFile(m, "mod.json", d)) return true;  // optional
+  Json j = Json::parse(std::string(d.begin(), d.end()));
+  if (j.has("name")) m.name = j["name"].str();
+  if (j.has("version")) m.version = j["version"].str();
+  if (j.has("author")) m.author = j["author"].str();
+  if (j.has("description")) m.description = j["description"].str();
+  if (j.has("depends"))
+    for (size_t i = 0; i < j["depends"].size(); i++) m.deps.push_back(j["depends"][i].str());
+  return true;
+}
+
+bool ModManager::readModFile(const ModInfo& m, const std::string& rel, std::vector<uint8_t>& out) const {
+  if (rel.find("..") != std::string::npos) return false;
+  if (m.builtin) {
+    size_t n = 0;
+    const uint8_t* d = embeddedFile(m.id + "/" + rel, &n);
+    if (!d) return false;
+    out.assign(d, d + n);
+    return true;
+  }
+  return readFile(pathJoin(m.dir, rel), out);
+}
+
+static void listTree(const std::string& base, const std::string& rel, std::vector<std::string>& out) {
+  std::string full = rel.empty() ? base : pathJoin(base, rel);
+  for (auto& d : listDir(full, true)) listTree(base, rel.empty() ? d : rel + "/" + d, out);
+  auto all = listDir(full, false);
+  auto dirs = listDir(full, true);
+  for (auto& f : all)
+    if (std::find(dirs.begin(), dirs.end(), f) == dirs.end()) out.push_back(rel.empty() ? f : rel + "/" + f);
+}
+
+void ModManager::computeHash(ModInfo& m) const {
+  std::vector<std::string> files;
+  if (m.builtin) {
+    for (auto& f : embeddedList(m.id + "/")) files.push_back(f.substr(m.id.size() + 1));
+  } else listTree(m.dir, "", files);
+  std::sort(files.begin(), files.end());
+  uint64_t h = 0x7472697678ull;
+  for (auto& f : files) {
+    std::vector<uint8_t> d;
+    readModFile(m, f, d);
+    h = hash64(f.data(), f.size(), h);
+    h = hash64(d.data(), d.size(), h);
+  }
+  m.hash = strFormat("%016llx", (unsigned long long)h);
+}
+
+void ModManager::scan() {
+  // config: order + enabled flags
+  std::map<std::string, bool> enabled;
+  std::vector<std::string> order;
+  std::string cfg;
+  if (readTextFile(pathJoin(modsDir, "mods.json"), cfg)) {
+    Json j = Json::parse(cfg);
+    for (size_t i = 0; i < j["order"].size(); i++) {
+      std::string id = j["order"][i]["id"].str();
+      order.push_back(id);
+      enabled[id] = j["order"][i]["enabled"].boolean(true);
+    }
+  }
+  std::vector<ModInfo> found;
+  ModInfo base;
+  base.id = kBaseId;
+  base.name = "Trivox base";
+  base.builtin = true;
+  base.author = "Trivox";
+  readMeta(base);
+  computeHash(base);
+  found.push_back(base);
+  for (auto& d : listDir(modsDir, true)) {
+    ModInfo m;
+    m.id = d;
+    m.name = d;
+    m.dir = pathJoin(modsDir, d);
+    if (!fileExists(pathJoin(m.dir, "init.lua"))) continue;
+    readMeta(m);
+    computeHash(m);
+    if (enabled.count(d)) m.enabled = enabled[d];
+    found.push_back(m);
+  }
+  // order: base first, then config order, then new mods alphabetically
+  mods.clear();
+  mods.push_back(found[0]);
+  if (enabled.count(kBaseId)) mods[0].enabled = enabled[kBaseId];
+  for (auto& id : order)
+    for (auto& m : found)
+      if (m.id == id && id != kBaseId) mods.push_back(m);
+  for (auto& m : found)
+    if (find(m.id) < 0) mods.push_back(m);
+}
+
+void ModManager::saveConfig() {
+  Json arr = Json::array();
+  for (auto& m : mods) {
+    Json e = Json::object();
+    e["id"] = Json(m.id);
+    e["enabled"] = Json(m.enabled);
+    arr.push(e);
+  }
+  Json j = Json::object();
+  j["order"] = arr;
+  writeTextFile(pathJoin(modsDir, "mods.json"), j.dump());
+}
+
+int ModManager::find(const std::string& id) const {
+  for (size_t i = 0; i < mods.size(); i++)
+    if (mods[i].id == id) return (int)i;
+  return -1;
+}
+void ModManager::move(int i, int d) {
+  int j = i + d;
+  if (i <= 0 || j <= 0 || i >= (int)mods.size() || j >= (int)mods.size()) return;  // base stays first
+  std::swap(mods[(size_t)i], mods[(size_t)j]);
+  saveConfig();
+  dirty = true;
+}
+void ModManager::setEnabled(int i, bool e) {
+  if (i < 0 || i >= (int)mods.size()) return;
+  mods[(size_t)i].enabled = e;
+  saveConfig();
+  dirty = true;
+}
+bool ModManager::remove(const std::string& id) {
+  int i = find(id);
+  if (i <= 0 || mods[(size_t)i].builtin) return false;
+  removeTree(mods[(size_t)i].dir);
+  mods.erase(mods.begin() + i);
+  saveConfig();
+  dirty = true;
+  return true;
+}
+
+static std::string sanitizeId(std::string s) {
+  s = strLower(s);
+  std::string r;
+  for (char c : s) r += (isalnum((unsigned char)c) || c == '_' || c == '-') ? c : '_';
+  if (r.empty()) r = "mod";
+  return r.substr(0, 48);
+}
+
+bool ModManager::installTree(const std::string& idIn, const std::vector<std::pair<std::string, std::vector<uint8_t>>>& files, std::string& msg) {
+  std::string id = sanitizeId(idIn);
+  if (id == kBaseId) id = "base_mod";
+  std::string dir = pathJoin(modsDir, id);
+  removeTree(dir);
+  makeDirs(dir);
+  for (auto& f : files) {
+    if (f.first.find("..") != std::string::npos) continue;
+    std::string p = pathJoin(dir, f.first);
+    size_t slash = p.find_last_of('/');
+    if (slash != std::string::npos) makeDirs(p.substr(0, slash));
+    writeFile(p, f.second.data(), f.second.size());
+  }
+  if (!fileExists(pathJoin(dir, "mod.json"))) {
+    Json j = Json::object();
+    j["name"] = Json(idIn);
+    j["version"] = Json("1.0");
+    writeTextFile(pathJoin(dir, "mod.json"), j.dump());
+  }
+  msg += (msg.empty() ? "" : ", ") + id;
+  return true;
+}
+
+bool ModManager::importFile(const std::string& path, std::string& msg) {
+  std::vector<uint8_t> d;
+  if (!readFile(path, d)) { msg = "cannot read " + path; return false; }
+  return importBytes(pathFilename(path), d, msg);
+}
+
+bool ModManager::importBytes(const std::string& filename, const std::vector<uint8_t>& bytes, std::string& msg) {
+  std::string lower = strLower(filename);
+  std::string stem = filename.substr(0, filename.find_last_of('.'));
+  int before = (int)mods.size();
+  bool ok = false;
+  if (strEndsWith(lower, ".lua")) {
+    ok = installTree(stem, {{"init.lua", bytes}}, msg);
+  } else {
+    mz_zip_archive zip;
+    memset(&zip, 0, sizeof(zip));
+    if (!mz_zip_reader_init_mem(&zip, bytes.data(), bytes.size(), 0)) { msg = "not a .lua or .zip file"; return false; }
+    std::vector<std::pair<std::string, std::vector<uint8_t>>> files;
+    int n = (int)mz_zip_reader_get_num_files(&zip);
+    for (int i = 0; i < n; i++) {
+      mz_zip_archive_file_stat st;
+      if (!mz_zip_reader_file_stat(&zip, (mz_uint)i, &st) || st.m_is_directory) continue;
+      size_t sz = 0;
+      void* p = mz_zip_reader_extract_to_heap(&zip, (mz_uint)i, &sz, 0);
+      if (!p) continue;
+      std::string name = st.m_filename;
+      std::replace(name.begin(), name.end(), '\\', '/');
+      files.push_back({name, std::vector<uint8_t>((uint8_t*)p, (uint8_t*)p + sz)});
+      mz_free(p);
+    }
+    mz_zip_reader_end(&zip);
+    // group by mod root: a folder that directly contains init.lua (or the archive root)
+    std::vector<std::string> roots;
+    for (auto& f : files) {
+      std::string nm = f.first;
+      if (nm == "init.lua" || strEndsWith(nm, "/init.lua")) {
+        std::string root = nm.size() > 8 ? nm.substr(0, nm.size() - 8) : "";
+        roots.push_back(root);
+      }
+    }
+    // a root nested inside another root belongs to that mod (unless it's the archive root packing many mods)
+    std::sort(roots.begin(), roots.end(), [](const std::string& a, const std::string& b) { return a.size() < b.size(); });
+    std::vector<std::string> mroots;
+    for (auto& r : roots) {
+      bool nested = false;
+      for (auto& m : mroots)
+        if (!m.empty() && r.compare(0, m.size(), m) == 0) nested = true;
+      if (!nested) mroots.push_back(r);
+    }
+    for (auto& r : mroots) {
+      std::vector<std::pair<std::string, std::vector<uint8_t>>> mf;
+      for (auto& f : files) {
+        if (f.first.compare(0, r.size(), r) != 0) continue;
+        std::string rel = f.first.substr(r.size());
+        // files belonging to a deeper mod root are skipped for the archive-root mod
+        bool deeper = false;
+        for (auto& o : mroots)
+          if (o.size() > r.size() && f.first.compare(0, o.size(), o) == 0) deeper = true;
+        if (!deeper) mf.push_back({rel, f.second});
+      }
+      std::string id = r.empty() ? stem : r.substr(0, r.size() - 1);
+      size_t sl = id.find_last_of('/');
+      if (sl != std::string::npos) id = id.substr(sl + 1);
+      ok |= installTree(id, mf, msg);
+    }
+    // nested zips / lua files at the top level of a "mod pack" archive
+    for (auto& f : files) {
+      bool inRoot = false;
+      for (auto& r : mroots)
+        if (f.first.compare(0, r.size(), r) == 0 && !(r.empty() && f.first.find('/') == std::string::npos && strEndsWith(strLower(f.first), ".zip")))
+          inRoot = true;
+      if (inRoot && !mroots.empty()) continue;
+      std::string l = strLower(f.first);
+      if (strEndsWith(l, ".zip")) { std::string m2; ok |= importBytes(pathFilename(f.first), f.second, m2); if (!m2.empty()) msg += (msg.empty() ? "" : ", ") + m2; }
+      else if (strEndsWith(l, ".lua") && mroots.empty()) { std::string fn = pathFilename(f.first); ok |= installTree(fn.substr(0, fn.size() - 4), {{"init.lua", f.second}}, msg); }
+    }
+    if (!ok && msg.empty()) msg = "no mods found in archive (need init.lua)";
+  }
+  if (ok) {
+    scan();
+    saveConfig();
+    dirty = true;
+    msg = "Imported: " + msg;
+  }
+  (void)before;
+  return ok;
+}
+
+std::vector<uint8_t> ModManager::packMod(const ModInfo& m) const {
+  std::vector<std::string> files;
+  if (m.builtin) for (auto& f : embeddedList(m.id + "/")) files.push_back(f.substr(m.id.size() + 1));
+  else listTree(m.dir, "", files);
+  mz_zip_archive zip;
+  memset(&zip, 0, sizeof(zip));
+  mz_zip_writer_init_heap(&zip, 0, 0);
+  for (auto& f : files) {
+    std::vector<uint8_t> d;
+    if (readModFile(m, f, d)) mz_zip_writer_add_mem(&zip, f.c_str(), d.data(), d.size(), MZ_BEST_COMPRESSION);
+  }
+  void* buf = nullptr;
+  size_t sz = 0;
+  mz_zip_writer_finalize_heap_archive(&zip, &buf, &sz);
+  std::vector<uint8_t> out((uint8_t*)buf, (uint8_t*)buf + sz);
+  mz_zip_writer_end(&zip);
+  return out;
+}
+
+std::vector<std::string> ModManager::enabledList() const {
+  std::vector<std::string> r;
+  for (auto& m : mods)
+    if (m.enabled) r.push_back(m.id + "@" + m.hash);
+  return r;
+}
+std::string ModManager::fingerprint() const {
+  std::string s;
+  for (auto& e : enabledList()) s += e + ";";
+  return s;
+}
+
+bool ModManager::loadAll(Registry& reg, std::string& errors) {
+  reg.clearContent();
+  reg.resetStates();
+  lua.reset(&reg);
+  bool ok = true;
+  // dependency check
+  for (auto& m : mods) {
+    m.error.clear();
+    if (!m.enabled) continue;
+    for (auto& d : m.deps) {
+      int k = find(d);
+      if (k < 0 || !mods[(size_t)k].enabled) { m.error = "missing dependency: " + d; }
+    }
+  }
+  for (auto& m : mods) {
+    if (!m.enabled || !m.error.empty()) {
+      if (!m.error.empty()) { errors += m.id + ": " + m.error + "\n"; ok = false; }
+      continue;
+    }
+    std::vector<uint8_t> code;
+    if (!readModFile(m, "init.lua", code)) { m.error = "init.lua missing"; errors += m.id + ": init.lua missing\n"; ok = false; continue; }
+    lua.currentMod = m.id;
+    const ModInfo* mp = &m;
+    lua.readFile = [this, mp](const std::string& rel, std::vector<uint8_t>& out) { return readModFile(*mp, rel, out); };
+    std::string err;
+    if (!lua.run(std::string(code.begin(), code.end()), m.id + "/init.lua", err)) {
+      m.error = err;
+      errors += m.id + ": " + err + "\n";
+      logError("mod %s failed: %s", m.id.c_str(), err.c_str());
+      ok = false;
+    }
+  }
+  lua.readFile = nullptr;
+  lua.currentMod = "";
+  reg.resolveWellKnown();
+  dirty = false;
+  return ok;
+}

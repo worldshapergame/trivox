@@ -1,0 +1,6 @@
+{
+  "name": "Trivox base",
+  "version": "0.1.0",
+  "author": "Trivox",
+  "description": "Built-in textures, models and reactions. Every texture is a procedural pattern evaluated in world space, so nothing tiles."
+}

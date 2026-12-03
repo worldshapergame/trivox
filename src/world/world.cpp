@@ -1,0 +1,720 @@
+#include "world/world.h"
+#include "core/jobs.h"
+#include "core/util.h"
+#include "mesh/mesher.h"
+#include <algorithm>
+#include <climits>
+#include <thread>
+#include <cmath>
+
+// ------------------------------------------------------------------ ChunkStore
+static ivec3 regionOf(ivec3 c) { return {c.x >> 3, c.y >> 3, c.z >> 3}; }
+static uint32_t regionLocal(ivec3 c) { return (uint32_t)((c.x & 7) | ((c.y & 7) << 3) | ((c.z & 7) << 6)); }
+
+void ChunkStore::open(const std::string& dir) {
+  std::lock_guard<std::mutex> l(mu_);
+  dir_ = dir;
+  regions_.clear();
+  if (!dir_.empty()) makeDirs(pathJoin(dir_, "regions"));
+}
+ChunkStore::Region& ChunkStore::region(ivec3 r) {
+  Region& rg = regions_[r];
+  if (!rg.loaded) {
+    rg.loaded = true;
+    std::vector<uint8_t> buf;
+    std::string path = pathJoin(pathJoin(dir_, "regions"), strFormat("r.%d.%d.%d.bin", r.x, r.y, r.z));
+    if (readFile(path, buf) && buf.size() >= 8) {
+      ByteReader br(buf);
+      uint32_t magic = br.u32();
+      uint32_t n = br.u32();
+      if (magic == 0x52565254) {
+        for (uint32_t i = 0; i < n && !br.err; i++) {
+          uint32_t key = br.u16();
+          rg.chunks[key] = br.blob();
+        }
+      }
+    }
+  }
+  return rg;
+}
+bool ChunkStore::load(ivec3 c, std::vector<uint8_t>& out) {
+  if (dir_.empty()) return false;
+  std::lock_guard<std::mutex> l(mu_);
+  Region& rg = region(regionOf(c));
+  auto it = rg.chunks.find(regionLocal(c));
+  if (it == rg.chunks.end()) return false;
+  out = it->second;
+  return true;
+}
+void ChunkStore::put(ivec3 c, std::vector<uint8_t> data) {
+  if (dir_.empty()) return;
+  std::lock_guard<std::mutex> l(mu_);
+  Region& rg = region(regionOf(c));
+  rg.chunks[regionLocal(c)] = std::move(data);
+  rg.dirty = true;
+}
+void ChunkStore::flush() {
+  if (dir_.empty()) return;
+  std::lock_guard<std::mutex> l(mu_);
+  for (auto& kv : regions_) {
+    if (!kv.second.dirty) continue;
+    ByteWriter w;
+    w.u32(0x52565254);
+    w.u32((uint32_t)kv.second.chunks.size());
+    for (auto& c : kv.second.chunks) { w.u16((uint16_t)c.first); w.blob(c.second); }
+    std::string path = pathJoin(pathJoin(dir_, "regions"), strFormat("r.%d.%d.%d.bin", kv.first.x, kv.first.y, kv.first.z));
+    writeFile(path, w.buf.data(), w.buf.size());
+    kv.second.dirty = false;
+  }
+}
+std::vector<ivec3> ChunkStore::allChunks() {
+  std::vector<ivec3> r;
+  if (dir_.empty()) return r;
+  std::lock_guard<std::mutex> l(mu_);
+  for (auto& f : listDir(pathJoin(dir_, "regions"))) {
+    int rx, ry, rz;
+    if (sscanf(f.c_str(), "r.%d.%d.%d.bin", &rx, &ry, &rz) != 3) continue;
+    Region& rg = region({rx, ry, rz});
+    for (auto& c : rg.chunks) {
+      uint32_t k = c.first;
+      r.push_back({rx * 8 + (int)(k & 7), ry * 8 + (int)((k >> 3) & 7), rz * 8 + (int)((k >> 6) & 7)});
+    }
+  }
+  return r;
+}
+
+// ------------------------------------------------------------------ World
+World::~World() {
+  shutting_ = true;
+  double t0 = nowSeconds();
+  while (genPending_.load() > 0 && nowSeconds() - t0 < 10) {
+    g_jobs.runInline(0.01);
+    std::this_thread::sleep_for(std::chrono::milliseconds(2));
+  }
+}
+
+void World::init(const GenParams& params, const std::string& saveDir) {
+  gen_.init(params, reg_);
+  store_.open(saveDir);
+  texNameTable.clear();
+  modelNameTable.clear();
+  for (int i = 0; i < reg_.textureCount(); i++) texNameTable.push_back(reg_.tex(i).name);
+  for (int i = 0; i < reg_.modelCount(); i++) modelNameTable.push_back(reg_.model(i).name);
+  setNameTables(texNameTable, modelNameTable);
+}
+
+void World::setNameTables(const std::vector<std::string>& tex, const std::vector<std::string>& models) {
+  // file tables keep their order (old saves stay readable); names new to this world are appended
+  texNameTable = tex;
+  modelNameTable = models;
+  for (int i = 0; i < reg_.textureCount(); i++)
+    if (std::find(texNameTable.begin(), texNameTable.end(), reg_.tex(i).name) == texNameTable.end()) texNameTable.push_back(reg_.tex(i).name);
+  for (int i = 0; i < reg_.modelCount(); i++)
+    if (std::find(modelNameTable.begin(), modelNameTable.end(), reg_.model(i).name) == modelNameTable.end()) modelNameTable.push_back(reg_.model(i).name);
+  texRemap.assign(texNameTable.size(), 0);
+  modelRemap.assign(modelNameTable.size(), 0);
+  texToFile.assign((size_t)reg_.textureCount(), 0);
+  modelToFile.assign((size_t)reg_.modelCount(), 0);
+  int fallbackTex = std::max(0, reg_.textureId("stone"));
+  for (size_t i = 0; i < texNameTable.size(); i++) {
+    int id = reg_.textureId(texNameTable[i]);
+    texRemap[i] = id < 0 ? fallbackTex : id;
+    if (id >= 0) texToFile[(size_t)id] = (int)i;
+  }
+  for (size_t i = 0; i < modelNameTable.size(); i++) {
+    int id = reg_.modelId(modelNameTable[i]);
+    modelRemap[i] = id < 0 ? reg_.modelFull : id;
+    if (id >= 0) modelToFile[(size_t)id] = (int)i;
+  }
+}
+uint16_t World::fileTex(int id) const { return (uint16_t)(id >= 0 && (size_t)id < texToFile.size() ? texToFile[(size_t)id] : id); }
+uint16_t World::fileModel(int id) const { return (uint16_t)(id >= 0 && (size_t)id < modelToFile.size() ? modelToFile[(size_t)id] : id); }
+
+World::ChunkPtr World::chunk(ivec3 c) const {
+  std::shared_lock<std::shared_mutex> l(mapMu_);
+  auto it = chunks_.find(c);
+  return it == chunks_.end() ? nullptr : it->second;
+}
+std::vector<World::ChunkPtr> World::loadedChunks() const {
+  std::shared_lock<std::shared_mutex> l(mapMu_);
+  std::vector<ChunkPtr> r;
+  r.reserve(chunks_.size());
+  for (auto& kv : chunks_) r.push_back(kv.second);
+  return r;
+}
+size_t World::loadedCount() const { std::shared_lock<std::shared_mutex> l(mapMu_); return chunks_.size(); }
+
+uint32_t World::get(int x, int y, int z) const {
+  ivec3 c(x >> CS_BITS, y >> CS_BITS, z >> CS_BITS);
+  auto ch = chunk(c);
+  if (!ch || ch->stage.load(std::memory_order_acquire) != ChunkStage::Ready) return 0;
+  std::lock_guard<std::mutex> l(ch->mu);
+  return ch->get(x & (CS - 1), y & (CS - 1), z & (CS - 1));
+}
+
+bool World::chunkReady(ivec3 c) const {
+  auto ch = chunk(c);
+  return ch && ch->stage.load(std::memory_order_acquire) == ChunkStage::Ready;
+}
+bool World::neighborsReady(ivec3 c) const {
+  for (int f = 0; f < 6; f++)
+    if (!chunkReady(c + DIRS[f])) return false;
+  return true;
+}
+
+void World::updateColumnTop(ivec3 cpos, int localTop) {
+  if (localTop < 0) return;
+  uint64_t key = ((uint64_t)(uint32_t)cpos.x << 32) | (uint32_t)cpos.z;
+  int y = cpos.y * CS + localTop;
+  std::lock_guard<std::mutex> l(colMu_);
+  auto it = columnTop_.find(key);
+  if (it == columnTop_.end() || it->second < y) columnTop_[key] = y;
+}
+int World::columnTop(int cx, int cz) const {
+  uint64_t key = ((uint64_t)(uint32_t)cx << 32) | (uint32_t)cz;
+  std::lock_guard<std::mutex> l(colMu_);
+  auto it = columnTop_.find(key);
+  return it == columnTop_.end() ? INT_MIN : it->second;
+}
+
+bool World::set(int x, int y, int z, uint32_t s, int flags) {
+  ivec3 c(x >> CS_BITS, y >> CS_BITS, z >> CS_BITS);
+  auto ch = chunk(c);
+  if (!ch || ch->stage.load(std::memory_order_acquire) != ChunkStage::Ready) return false;
+  int lx = x & (CS - 1), ly = y & (CS - 1), lz = z & (CS - 1);
+  int i = cidx(lx, ly, lz);
+  uint32_t old;
+  {
+    std::lock_guard<std::mutex> l(ch->mu);
+    old = ch->blocks.get(i);
+    if (old == s) return false;
+    ch->blocks.set(i, s);
+    if (ch->blocks.palette().size() > 96) {
+      // compact palette occasionally
+      std::vector<uint32_t> tmp(CS3);
+      ch->blocks.decode(tmp.data());
+      ch->blocks.encode(tmp.data());
+    }
+    const BlockState& ns = reg_.state(s);
+    ch->setOcc(i, ns.flags);
+    auto& em = ch->emitters;
+    em.erase(std::remove(em.begin(), em.end(), (uint16_t)i), em.end());
+    if (ns.flags & SF_EMISSIVE) em.push_back((uint16_t)i);
+    ch->modified = true;
+    ch->dirtySave = true;
+    ch->version++;
+    ch->needsMesh = true;
+  }
+  if (reg_.state(s).flags & SF_SOLID_LIGHT) updateColumnTop(c, ly);
+  // neighbours on borders need remeshing
+  auto touch = [&](ivec3 nc) { auto n = chunk(nc); if (n) n->needsMesh = true; };
+  if (lx == 0) touch(c + ivec3(-1, 0, 0));
+  if (lx == CS - 1) touch(c + ivec3(1, 0, 0));
+  if (ly == 0) touch(c + ivec3(0, -1, 0));
+  if (ly == CS - 1) touch(c + ivec3(0, 1, 0));
+  if (lz == 0) touch(c + ivec3(0, 0, -1));
+  if (lz == CS - 1) touch(c + ivec3(0, 0, 1));
+  if ((flags & SET_NOTIFY) && onChange) onChange({x, y, z}, old, s, flags);
+  return true;
+}
+
+void World::writeState(ByteWriter& w, uint32_t s) const {
+  const BlockState& st = reg_.state(s);
+  w.u8(st.n);
+  for (int i = 0; i < st.n; i++) {
+    const Layer& L = st.l[i];
+    w.u16(fileModel(L.model)); w.u16(fileTex(L.texA)); w.u16(fileTex(L.texB)); w.u8(L.rot); w.u8(L.mix);
+    w.bytes(L.p, 4);
+  }
+}
+uint32_t World::readState(ByteReader& r) const {
+  int n = std::min<int>(r.u8(), MAX_LAYERS);
+  Layer ls[MAX_LAYERS];
+  for (int i = 0; i < n; i++) {
+    Layer& L = ls[i];
+    uint16_t m = r.u16(), ta = r.u16(), tb = r.u16();
+    L.model = (uint16_t)(m < modelRemap.size() ? modelRemap[m] : (m < (uint16_t)reg_.modelCount() && modelRemap.empty() ? m : reg_.modelFull));
+    L.texA = (uint16_t)(ta < texRemap.size() ? texRemap[ta] : (texRemap.empty() && ta < (uint16_t)reg_.textureCount() ? ta : 0));
+    L.texB = (uint16_t)(tb < texRemap.size() ? texRemap[tb] : (texRemap.empty() && tb < (uint16_t)reg_.textureCount() ? tb : 0));
+    L.rot = r.u8(); L.mix = r.u8();
+    r.bytes(L.p, 4);
+  }
+  return n == 0 ? 0 : const_cast<Registry&>(reg_).internLayers(ls, n);
+}
+
+std::vector<ivec3> World::setBulk(const std::vector<std::pair<ivec3, uint32_t>>& edits, const std::vector<uint32_t>* expect,
+                                  std::vector<uint8_t>* applied) {
+  if (applied) applied->assign(edits.size(), 0);
+  std::unordered_map<ivec3, std::vector<size_t>, IVec3Hash> by;
+  for (size_t i = 0; i < edits.size(); i++) {
+    ivec3 p = edits[i].first;
+    by[ivec3(p.x >> CS_BITS, p.y >> CS_BITS, p.z >> CS_BITS)].push_back(i);
+  }
+  std::vector<ivec3> touched;
+  for (auto& kv : by) {
+    auto ch = chunk(kv.first);
+    if (!ch || ch->stage.load(std::memory_order_acquire) != ChunkStage::Ready) continue;
+    int top = -1;
+    bool any = false;
+    bool border[6] = {false, false, false, false, false, false};
+    {
+      std::lock_guard<std::mutex> l(ch->mu);
+      for (size_t i : kv.second) {
+        ivec3 p = edits[i].first;
+        uint32_t s = edits[i].second;
+        int lx = p.x & (CS - 1), ly = p.y & (CS - 1), lz = p.z & (CS - 1);
+        int ci = cidx(lx, ly, lz);
+        uint32_t old = ch->blocks.get(ci);
+        if (expect && (*expect)[i] != old) continue;
+        if (old == s) { if (applied) (*applied)[i] = 1; continue; }
+        ch->blocks.set(ci, s);
+        if (applied) (*applied)[i] = 1;
+        const BlockState& ns = reg_.state(s);
+        ch->setOcc(ci, ns.flags);
+        auto& em = ch->emitters;
+        if (reg_.state(old).flags & SF_EMISSIVE) em.erase(std::remove(em.begin(), em.end(), (uint16_t)ci), em.end());
+        if (ns.flags & SF_EMISSIVE) em.push_back((uint16_t)ci);
+        if (ns.flags & SF_SOLID_LIGHT) top = std::max(top, ly);
+        if (lx == 0) border[1] = true;
+        if (lx == CS - 1) border[0] = true;
+        if (ly == 0) border[3] = true;
+        if (ly == CS - 1) border[2] = true;
+        if (lz == 0) border[5] = true;
+        if (lz == CS - 1) border[4] = true;
+        any = true;
+      }
+      if (any) {
+        if (ch->blocks.palette().size() > 96) {
+          std::vector<uint32_t> tmp(CS3);
+          ch->blocks.decode(tmp.data());
+          ch->blocks.encode(tmp.data());
+        }
+        ch->modified = true;
+        ch->dirtySave = true;
+        ch->version++;
+        ch->needsMesh = true;
+      }
+    }
+    if (!any) continue;
+    touched.push_back(kv.first);
+    updateColumnTop(kv.first, top);
+    for (int f = 0; f < 6; f++)
+      if (border[f]) { auto n = chunk(kv.first + DIRS[f]); if (n) n->needsMesh = true; }
+  }
+  return touched;
+}
+
+void World::finishChunk(Chunk& c, const uint32_t* cells) {
+  std::vector<uint16_t> em;
+  int top = -1;
+  {
+    std::lock_guard<std::mutex> l(c.mu);
+    c.blocks.encode(cells);
+    c.occ.reset();
+    c.occFull.reset();
+    for (int i = 0; i < CS3; i++) {
+      uint32_t s = cells[i];
+      if (!s) continue;
+      const BlockState& st = reg_.state(s);
+      if (st.flags & SF_SOLID_LIGHT) { c.setOcc(i, st.flags); top = std::max(top, i >> (2 * CS_BITS)); }
+      if (st.flags & SF_EMISSIVE) em.push_back((uint16_t)i);
+    }
+    c.emitters = std::move(em);
+    c.version++;
+    c.needsMesh = true;
+  }
+  updateColumnTop(c.pos, top);
+}
+
+void World::generateJob(ChunkPtr c) {
+  if (shutting_) { genPending_--; return; }
+  std::vector<uint32_t> cells(CS3);
+  std::vector<uint8_t> saved;
+  bool fromSave = false;
+  if (chunkOverride && chunkOverride(c->pos, saved) && deserializeChunk(saved, cells.data())) fromSave = true;
+  else if (store_.load(c->pos, saved) && deserializeChunk(saved, cells.data())) fromSave = true;
+  if (!fromSave) gen_.generate(c->pos, cells.data());
+  finishChunk(*c, cells.data());
+  c->modified = fromSave;
+  c->stage.store(ChunkStage::Ready, std::memory_order_release);
+  // neighbours may now be meshable / need border updates
+  for (int f = 0; f < 6; f++) {
+    auto n = chunk(c->pos + DIRS[f]);
+    if (n) n->needsMesh = true;
+  }
+  genPending_--;
+}
+
+void World::replaceChunkData(ivec3 cpos, const std::vector<uint8_t>& data) {
+  auto c = chunk(cpos);
+  if (!c || c->stage.load() != ChunkStage::Ready) return;
+  std::vector<uint32_t> cells(CS3);
+  if (!deserializeChunk(data, cells.data())) return;
+  finishChunk(*c, cells.data());
+  c->modified = true;
+  for (int f = 0; f < 6; f++) { auto n = chunk(cpos + DIRS[f]); if (n) n->needsMesh = true; }
+}
+
+void World::update(vec3 center, int radius, int vRadius) {
+  ivec3 pc(ifloor(center.x) >> CS_BITS, ifloor(center.y) >> CS_BITS, ifloor(center.z) >> CS_BITS);
+  // desired chunk set
+  struct Want { ivec3 c; int d; };
+  std::vector<Want> want;
+  int r2 = radius * radius;
+  for (int dz = -radius; dz <= radius; dz++)
+    for (int dx = -radius; dx <= radius; dx++) {
+      int d2 = dx * dx + dz * dz;
+      if (d2 > r2) continue;
+      int cx = pc.x + dx, cz = pc.z + dz;
+      int ylo = pc.y - vRadius, yhi = pc.y + vRadius;
+      // always include the terrain surface of this column (mountains / valleys)
+      float h = gen_.column(cx * CS + CS / 2, cz * CS + CS / 2).height;
+      int sc = ifloor(h) >> CS_BITS;
+      if (d2 <= (radius - 1) * (radius - 1) || true) { ylo = std::min(ylo, sc - 1); yhi = std::max(yhi, sc + 1); }
+      ylo = std::max(ylo, pc.y - vRadius - 4);
+      yhi = std::min(yhi, pc.y + vRadius + 8);
+      for (int cy = ylo; cy <= yhi; cy++) {
+        int dy = cy - pc.y;
+        want.push_back({{cx, cy, cz}, d2 + dy * dy / 4});
+      }
+    }
+  std::sort(want.begin(), want.end(), [](const Want& a, const Want& b) { return a.d < b.d; });
+  int maxPending = std::max(4, g_jobs.threadCount() * 3);
+  {
+    std::unique_lock<std::shared_mutex> l(mapMu_);
+    for (auto& w : want) {
+      if (genPending_.load() >= maxPending) break;
+      if (chunks_.count(w.c)) continue;
+      auto c = std::make_shared<Chunk>();
+      c->pos = w.c;
+      c->stage = ChunkStage::Generating;
+      c->lastTouched = nowSeconds();
+      chunks_[w.c] = c;
+      genPending_++;
+      g_jobs.submit([this, c] { generateJob(c); }, 10 + w.d);
+    }
+    // unload far chunks
+    std::vector<ivec3> drop;
+    int ur = radius + 2;
+    for (auto& kv : chunks_) {
+      ivec3 d = kv.first - pc;
+      if (d.x * d.x + d.z * d.z > ur * ur || d.y < -vRadius - 8 || d.y > vRadius + 12) {
+        if (kv.second->stage.load() != ChunkStage::Ready) continue;
+        drop.push_back(kv.first);
+      }
+    }
+    for (auto& c : drop) {
+      auto ch = chunks_[c];
+      if (ch->dirtySave && store_.enabled()) {
+        std::lock_guard<std::mutex> cl(ch->mu);
+        store_.put(c, serializeChunk(*ch));
+        ch->dirtySave = false;
+      }
+      chunks_.erase(c);
+    }
+  }
+}
+
+void World::snapshot(ivec3 c, uint32_t* out) const {
+  std::fill(out, out + PAD * PAD * PAD, 0u);
+  auto center = chunk(c);
+  if (center) {
+    std::vector<uint32_t> tmp(CS3);
+    {
+      std::lock_guard<std::mutex> l(center->mu);
+      center->blocks.decode(tmp.data());
+    }
+    for (int y = 0; y < CS; y++)
+      for (int z = 0; z < CS; z++) memcpy(&out[pidx(0, y, z)], &tmp[(size_t)cidx(0, y, z)], CS * 4);
+  }
+  // borders from 26 neighbours (faces are what matter; edges/corners for completeness of face culling)
+  for (int dy = -1; dy <= 1; dy++)
+    for (int dz = -1; dz <= 1; dz++)
+      for (int dx = -1; dx <= 1; dx++) {
+        if (!dx && !dy && !dz) continue;
+        auto n = chunk(c + ivec3(dx, dy, dz));
+        if (!n || n->stage.load() != ChunkStage::Ready) continue;
+        std::lock_guard<std::mutex> l(n->mu);
+        int x0 = dx < 0 ? -1 : dx > 0 ? CS : 0, x1 = dx < 0 ? -1 : dx > 0 ? CS : CS - 1;
+        int y0 = dy < 0 ? -1 : dy > 0 ? CS : 0, y1 = dy < 0 ? -1 : dy > 0 ? CS : CS - 1;
+        int z0 = dz < 0 ? -1 : dz > 0 ? CS : 0, z1 = dz < 0 ? -1 : dz > 0 ? CS : CS - 1;
+        for (int y = y0; y <= y1; y++)
+          for (int z = z0; z <= z1; z++)
+            for (int x = x0; x <= x1; x++)
+              out[pidx(x, y, z)] = n->get(x & (CS - 1), y & (CS - 1), z & (CS - 1));
+      }
+}
+
+// ------------------------------------------------------------------ queries
+bool rayBox(vec3 o, vec3 d, vec3 mn, vec3 mx, float& tEnter, int& face) {
+  float t0 = -1e30f, t1 = 1e30f;
+  int f = -1;
+  for (int a = 0; a < 3; a++) {
+    if (std::fabs(d[a]) < 1e-9f) {
+      if (o[a] < mn[a] || o[a] > mx[a]) return false;
+      continue;
+    }
+    float inv = 1.0f / d[a];
+    float ta = (mn[a] - o[a]) * inv, tb = (mx[a] - o[a]) * inv;
+    int fa = a * 2 + 1, fb = a * 2;  // entering through min side => face -axis
+    if (ta > tb) { std::swap(ta, tb); std::swap(fa, fb); }
+    if (ta > t0) { t0 = ta; f = fa; }
+    if (tb < t1) t1 = tb;
+    if (t0 > t1) return false;
+  }
+  if (t1 < 0) return false;
+  tEnter = t0;
+  face = f < 0 ? 2 : f;
+  return true;
+}
+bool rayTri(vec3 o, vec3 d, vec3 a, vec3 b, vec3 c, float& t) {
+  vec3 e1 = b - a, e2 = c - a;
+  vec3 p = cross(d, e2);
+  float det = dot(e1, p);
+  if (std::fabs(det) < 1e-9f) return false;
+  float inv = 1.0f / det;
+  vec3 s = o - a;
+  float u = dot(s, p) * inv;
+  if (u < 0 || u > 1) return false;
+  vec3 q = cross(s, e1);
+  float v = dot(d, q) * inv;
+  if (v < 0 || u + v > 1) return false;
+  t = dot(e2, q) * inv;
+  return t >= 0;
+}
+
+bool rayCell(const Registry& reg, uint32_t s, vec3 base, vec3 o, vec3 d, bool hitLiquids, float& outT, int& outFace, int& outLayer,
+             bool& outBoundary) {
+  const BlockState& st = reg.state(s);
+  float bestT = 1e30f;
+  int bestFace = 2, bestLayer = 0;
+  bool boundary = true;
+  for (int li = 0; li < st.n; li++) {
+    const Layer& L = st.l[li];
+    const ModelDef& m = reg.model(L.model);
+    if (!hitLiquids && reg.tex(L.texA).physics != Physics::None && reg.tex(L.texA).physics != Physics::Powder) continue;
+    for (auto& b : m.boxes) {
+      vec3 p0 = rotatePoint16(L.rot, vec3(b.a[0], b.a[1], b.a[2])) / 16.0f, p1 = rotatePoint16(L.rot, vec3(b.b[0], b.b[1], b.b[2])) / 16.0f;
+      vec3 mn(std::min(p0.x, p1.x), std::min(p0.y, p1.y), std::min(p0.z, p1.z)), mx(std::max(p0.x, p1.x), std::max(p0.y, p1.y), std::max(p0.z, p1.z));
+      vec3 grow(0.06f, 0.06f, 0.06f);  // make tiny shapes easier to tap
+      float te; int fc;
+      if (rayBox(o, d, base + mn - grow, base + mx + grow, te, fc) && te < bestT) {
+        bestT = te; bestFace = fc; bestLayer = li;
+        int ax = fc >> 1;
+        float plane = (fc & 1) ? mn[ax] : mx[ax];
+        boundary = (fc & 1) ? plane <= 0.001f : plane >= 0.999f;
+      }
+    }
+    for (auto& p : m.polys) {
+      vec3 v[4];
+      for (int i = 0; i < p.n; i++) v[i] = base + rotatePoint16(L.rot, p.v[i]) / 16.0f;
+      float tt;
+      bool h = rayTri(o, d, v[0], v[1], v[2], tt) || (p.n == 4 && rayTri(o, d, v[0], v[2], v[3], tt));
+      if (h && tt < bestT) {
+        bestT = tt; bestLayer = li;
+        vec3 n = normalize(cross(v[1] - v[0], v[2] - v[0]));
+        if (dot(n, d) > 0) n = -n;
+        bestFace = std::fabs(n.y) >= std::fabs(n.x) && std::fabs(n.y) >= std::fabs(n.z) ? (n.y > 0 ? 2 : 3)
+                   : std::fabs(n.x) >= std::fabs(n.z) ? (n.x > 0 ? 0 : 1) : (n.z > 0 ? 4 : 5);
+        boundary = false;
+      }
+    }
+  }
+  if (bestT > 1e29f) return false;
+  outT = bestT; outFace = bestFace; outLayer = bestLayer; outBoundary = boundary;
+  return true;
+}
+
+// Light ray against the exact shape of a cell: boxes and polygons of every layer that blocks light
+// (opaque, or cutout with volume such as leaves; thin plants and translucent layers are skipped).
+// Hits closer than tMin are ignored, except that starting inside a box counts as blocked.
+bool rayCellLight(const Registry& reg, uint32_t s, vec3 base, vec3 o, vec3 d, float tMin, float& outT, int& outFace) {
+  const BlockState& st = reg.state(s);
+  float bestT = 1e30f;
+  int bestFace = 2;
+  for (int li = 0; li < st.n; li++) {
+    const Layer& L = st.l[li];
+    const ModelDef& m = reg.model(L.model);
+    const TextureDef& t = reg.tex(L.texA);
+    if (t.alpha == AlphaMode::Translucent) continue;
+    if (t.alpha == AlphaMode::Cutout && !(m.collide && m.volume > 0.02f)) continue;
+    if (t.physics == Physics::Liquid || t.physics == Physics::Gas || t.physics == Physics::Fire) continue;
+    for (auto& b : m.boxes) {
+      vec3 p0 = rotatePoint16(L.rot, vec3(b.a[0], b.a[1], b.a[2])) / 16.0f, p1 = rotatePoint16(L.rot, vec3(b.b[0], b.b[1], b.b[2])) / 16.0f;
+      vec3 mn(std::min(p0.x, p1.x), std::min(p0.y, p1.y), std::min(p0.z, p1.z)), mx(std::max(p0.x, p1.x), std::max(p0.y, p1.y), std::max(p0.z, p1.z));
+      float te;
+      int fc;
+      if (!rayBox(o, d, base + mn, base + mx, te, fc)) continue;
+      if (te < tMin) te = tMin;  // inside (or grazing the start): blocked right away
+      if (te < bestT) { bestT = te; bestFace = fc; }
+    }
+    for (auto& p : m.polys) {
+      vec3 v[4];
+      for (int i = 0; i < p.n; i++) v[i] = base + rotatePoint16(L.rot, p.v[i]) / 16.0f;
+      float tt;
+      bool h = rayTri(o, d, v[0], v[1], v[2], tt) || (p.n == 4 && rayTri(o, d, v[0], v[2], v[3], tt));
+      if (h && tt >= tMin && tt < bestT) {
+        bestT = tt;
+        vec3 n = normalize(cross(v[1] - v[0], v[2] - v[0]));
+        if (dot(n, d) > 0) n = -n;
+        bestFace = std::fabs(n.y) >= std::fabs(n.x) && std::fabs(n.y) >= std::fabs(n.z) ? (n.y > 0 ? 2 : 3)
+                   : std::fabs(n.x) >= std::fabs(n.z) ? (n.x > 0 ? 0 : 1) : (n.z > 0 ? 4 : 5);
+      }
+    }
+  }
+  if (bestT > 1e29f) return false;
+  outT = bestT;
+  outFace = bestFace;
+  return true;
+}
+
+void cellCollision(const Registry& reg, uint32_t s, vec3 base, std::vector<AABB>& out) {
+  const BlockState& st = reg.state(s);
+  if (!(st.flags & SF_COLLIDE)) return;
+  for (int li = 0; li < st.n; li++) {
+    const Layer& L = st.l[li];
+    const TextureDef& t = reg.tex(L.texA);
+    if (t.physics == Physics::Liquid || t.physics == Physics::Gas || t.physics == Physics::Fire) continue;
+    const ModelDef& m = reg.model(L.model);
+    if (!m.collide) continue;
+    for (auto& b : m.rotCollision[L.rot])
+      out.push_back({base + vec3(b.a[0], b.a[1], b.a[2]) / 16.0f, base + vec3(b.b[0], b.b[1], b.b[2]) / 16.0f});
+  }
+}
+
+RayHit World::raycast(vec3 o, vec3 d, float maxDist, bool hitLiquids) const {
+  RayHit best;
+  d = normalize(d);
+  ivec3 cell(ifloor(o.x), ifloor(o.y), ifloor(o.z));
+  ivec3 step(d.x > 0 ? 1 : -1, d.y > 0 ? 1 : -1, d.z > 0 ? 1 : -1);
+  vec3 tDelta(std::fabs(1.0f / (d.x == 0 ? 1e-9f : d.x)), std::fabs(1.0f / (d.y == 0 ? 1e-9f : d.y)), std::fabs(1.0f / (d.z == 0 ? 1e-9f : d.z)));
+  vec3 tMax;
+  for (int a = 0; a < 3; a++) {
+    float edge = d[a] > 0 ? (float)(cell[a] + 1) : (float)cell[a];
+    tMax[a] = std::fabs(d[a]) < 1e-9f ? 1e30f : (edge - o[a]) / d[a];
+  }
+  float t = 0;
+  int guard = 0;
+  while (t <= maxDist && guard++ < 4096) {
+    uint32_t s = get(cell);
+    float ht; int hf, hl; bool hb;
+    if (s && rayCell(reg_, s, cell.f(), o, d, hitLiquids, ht, hf, hl, hb) && ht <= maxDist) {
+      best.hit = true;
+      best.cell = cell;
+      best.face = hf;
+      best.layer = hl;
+      best.t = std::max(0.0f, ht);
+      best.point = o + d * best.t;
+      best.boundaryFace = hb;
+      return best;
+    }
+    int a = tMax.x < tMax.y ? (tMax.x < tMax.z ? 0 : 2) : (tMax.y < tMax.z ? 1 : 2);
+    t = tMax[a];
+    tMax[a] += tDelta[a];
+    cell[a] += step[a];
+  }
+  return best;
+}
+
+void World::collisionBoxes(const AABB& area, std::vector<AABB>& out) const {
+  int x0 = ifloor(area.mn.x), y0 = ifloor(area.mn.y), z0 = ifloor(area.mn.z);
+  int x1 = ifloor(area.mx.x), y1 = ifloor(area.mx.y), z1 = ifloor(area.mx.z);
+  for (int y = y0; y <= y1; y++)
+    for (int z = z0; z <= z1; z++)
+      for (int x = x0; x <= x1; x++) {
+        ivec3 c(x >> CS_BITS, y >> CS_BITS, z >> CS_BITS);
+        auto ch = chunk(c);
+        if (!ch || ch->stage.load(std::memory_order_acquire) != ChunkStage::Ready) {
+          out.push_back({vec3((float)x, (float)y, (float)z), vec3((float)x + 1, (float)y + 1, (float)z + 1)});  // unloaded = solid
+          continue;
+        }
+        uint32_t s = get(x, y, z);
+        if (s) cellCollision(reg_, s, vec3((float)x, (float)y, (float)z), out);
+      }
+}
+
+bool World::isLiquidAt(vec3 p) const {
+  uint32_t s = get(ifloor(p.x), ifloor(p.y), ifloor(p.z));
+  if (!s) return false;
+  const BlockState& st = reg_.state(s);
+  for (int i = 0; i < st.n; i++)
+    if (reg_.tex(st.l[i].texA).physics == Physics::Liquid) return true;
+  return false;
+}
+
+// ------------------------------------------------------------------ serialization
+std::vector<uint8_t> World::serializeChunk(const Chunk& c) const {
+  std::vector<uint32_t> cells(CS3);
+  c.blocks.decode(cells.data());
+  std::vector<uint32_t> pal;
+  std::unordered_map<uint32_t, uint32_t> map;
+  std::vector<uint16_t> idx(CS3);
+  for (int i = 0; i < CS3; i++) {
+    auto it = map.find(cells[i]);
+    if (it == map.end()) { it = map.emplace(cells[i], (uint32_t)pal.size()).first; pal.push_back(cells[i]); }
+    idx[i] = (uint16_t)it->second;
+  }
+  ByteWriter w;
+  w.u8(1);
+  w.varu(pal.size());
+  for (uint32_t s : pal) {
+    const BlockState& st = reg_.state(s);
+    w.u8(st.n);
+    for (int i = 0; i < st.n; i++) {
+      const Layer& L = st.l[i];
+      w.u16(fileModel(L.model)); w.u16(fileTex(L.texA)); w.u16(fileTex(L.texB)); w.u8(L.rot); w.u8(L.mix);
+      w.bytes(L.p, 4);
+    }
+  }
+  if (pal.size() > 1) {
+    if (pal.size() <= 256) for (int i = 0; i < CS3; i++) w.u8((uint8_t)idx[i]);
+    else for (int i = 0; i < CS3; i++) w.u16(idx[i]);
+  }
+  return compressBytes(w.buf.data(), w.buf.size(), 6);
+}
+
+bool World::deserializeChunk(const std::vector<uint8_t>& data, uint32_t* cells) const {
+  std::vector<uint8_t> raw;
+  if (!decompressBytes(data.data(), data.size(), raw)) return false;
+  ByteReader r(raw);
+  if (r.u8() != 1) return false;
+  size_t np = (size_t)r.varu();
+  if (np == 0 || np > CS3) return false;
+  std::vector<uint32_t> pal(np);
+  for (size_t k = 0; k < np; k++) {
+    int n = r.u8();
+    Layer ls[MAX_LAYERS];
+    n = std::min(n, MAX_LAYERS);
+    for (int i = 0; i < n; i++) {
+      Layer& L = ls[i];
+      uint16_t m = r.u16(), ta = r.u16(), tb = r.u16();
+      L.model = (uint16_t)(m < modelRemap.size() ? modelRemap[m] : reg_.modelFull);
+      L.texA = (uint16_t)(ta < texRemap.size() ? texRemap[ta] : 0);
+      L.texB = (uint16_t)(tb < texRemap.size() ? texRemap[tb] : 0);
+      L.rot = r.u8(); L.mix = r.u8();
+      r.bytes(L.p, 4);
+    }
+    pal[k] = n == 0 ? 0 : const_cast<Registry&>(reg_).internLayers(ls, n);
+  }
+  if (np == 1) { std::fill(cells, cells + CS3, pal[0]); return !r.err; }
+  for (int i = 0; i < CS3; i++) {
+    uint32_t ix = np <= 256 ? r.u8() : r.u16();
+    cells[i] = ix < np ? pal[ix] : 0;
+  }
+  return !r.err;
+}
+
+void World::saveAll() {
+  if (!store_.enabled()) return;
+  for (auto& c : loadedChunks()) {
+    if (!c->dirtySave || c->stage.load() != ChunkStage::Ready) continue;
+    std::vector<uint8_t> data;
+    {
+      std::lock_guard<std::mutex> l(c->mu);
+      data = serializeChunk(*c);
+      c->dirtySave = false;
+    }
+    store_.put(c->pos, std::move(data));
+  }
+  store_.flush();
+}

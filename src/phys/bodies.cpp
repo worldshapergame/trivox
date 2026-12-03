@@ -1,0 +1,1013 @@
+#include "phys/bodies.h"
+#include <queue>
+#include <unordered_map>
+#include <thread>
+#include <chrono>
+#include <climits>
+#include "core/jobs.h"
+#include "core/util.h"
+
+namespace {
+constexpr float GRAVITY = 30.0f;    // voxels / s^2 (about 10 m/s^2)
+constexpr float TERMINAL = 150.0f;  // voxels / s
+constexpr float EPS = 1e-3f;
+
+uint64_t packKey(ivec3 p) {
+  return ((uint64_t)(uint32_t)(p.x & 0x1FFFFF) << 43) | ((uint64_t)(uint32_t)(p.z & 0x1FFFFF) << 22) |
+         (uint64_t)(uint32_t)(p.y & 0x3FFFFF);
+}
+
+// Cached chunk access for worker jobs. get() returns false when the chunk is not loaded / generated.
+struct CellReader {
+  const World* w;
+  std::unordered_map<ivec3, World::ChunkPtr, IVec3Hash> m;
+  ivec3 lastC{INT_MIN, INT_MIN, INT_MIN};
+  Chunk* last = nullptr;
+  explicit CellReader(const World* world) : w(world) {}
+  bool get(ivec3 p, uint32_t& s) {
+    ivec3 c(p.x >> CS_BITS, p.y >> CS_BITS, p.z >> CS_BITS);
+    if (c != lastC) {
+      auto it = m.find(c);
+      if (it == m.end()) {
+        auto ch = w->chunk(c);
+        if (ch && ch->stage.load(std::memory_order_acquire) != ChunkStage::Ready) ch = nullptr;
+        it = m.emplace(c, ch).first;
+      }
+      lastC = c;
+      last = it->second.get();
+    }
+    if (!last) return false;
+    std::lock_guard<std::mutex> l(last->mu);
+    s = last->get(p.x & (CS - 1), p.y & (CS - 1), p.z & (CS - 1));
+    return true;
+  }
+};
+
+bool bonded(const BlockState& a, const BlockState& b, int f) { return a.bonds && b.bonds && (a.contact[f] & b.contact[f ^ 1]) != 0; }
+
+// The exact collision boxes of a cell (1/16 units, already rotated): the model's own geometry for every
+// colliding layer. Inside a body, cells without any collision (plants, chains) rest on a thin base so a
+// loose flower still falls and lands.
+const std::vector<ModelBox>& boxesOf(const Registry& reg, uint32_t s, bool inBody, std::vector<ModelBox>& tmp) {
+  static const std::vector<ModelBox> kNone;
+  const BlockState& st = reg.state(s);
+  auto usable = [&](const Layer& L) {
+    Physics ph = reg.tex(L.texA).physics;
+    return reg.model(L.model).collide && ph != Physics::Liquid && ph != Physics::Gas && ph != Physics::Fire;
+  };
+  if (st.n == 1 && (st.flags & SF_COLLIDE) && usable(st.l[0])) return reg.model(st.l[0].model).rotCollision[st.l[0].rot];
+  tmp.clear();
+  if (st.flags & SF_COLLIDE)
+    for (int i = 0; i < st.n; i++)
+      if (usable(st.l[i])) {
+        const auto& v = reg.model(st.l[i].model).rotCollision[st.l[i].rot];
+        tmp.insert(tmp.end(), v.begin(), v.end());
+      }
+  if (tmp.empty()) {
+    if (!inBody) return kNone;
+    tmp.push_back({{0, 0, 0}, {16, 2, 16}});
+  }
+  return tmp;
+}
+inline bool overlapXZ(const ModelBox& a, const ModelBox& b) {
+  return a.a[0] < b.b[0] - 0.01f && a.b[0] > b.a[0] + 0.01f && a.a[2] < b.b[2] - 0.01f && a.b[2] > b.a[2] + 0.01f;
+}
+}  // namespace
+
+// ------------------------------------------------------------------ shape
+void BodyShape::extent(const Registry& reg, uint32_t s, int& lo, int& hi) {
+  const BlockState& st = reg.state(s);
+  if (st.colTop > 0) { lo = st.colBot; hi = st.colTop; }
+  else { lo = 0; hi = 2; }  // non-colliding parts (plants, lanterns) still rest on their base
+}
+
+void BodyShape::build(const Registry& reg) {
+  count = 0;
+  for (auto& f : faces) f.clear();
+  minBottom = 1e9f;
+  for (int y = 0; y < size.y; y++)
+    for (int z = 0; z < size.z; z++)
+      for (int x = 0; x < size.x; x++) {
+        uint32_t s = cells[idx(x, y, z)];
+        if (!s) continue;
+        count++;
+        int lo, hi;
+        extent(reg, s, lo, hi);
+        BodyCell bc{(int16_t)x, (int16_t)y, (int16_t)z, (uint8_t)lo, (uint8_t)hi};
+        for (int f = 0; f < 6; f++) {
+          ivec3 n = ivec3(x, y, z) + DIRS[f];
+          uint32_t ns = at(n.x, n.y, n.z);
+          bool out = !ns;
+          if (ns && (f == 2 || f == 3)) {
+            // vertically the body moves by fractions of a cell: a face only counts as inside when both
+            // cells fully cover the shared face (otherwise world geometry can sit beside the neighbour)
+            const BlockState& a = reg.state(s);
+            const BlockState& b = reg.state(ns);
+            out = !(((a.coverAny >> f) & 1) && ((b.coverAny >> (f ^ 1)) & 1));
+          }
+          if (out) faces[f].push_back(bc);
+        }
+      }
+  for (auto& c : faces[3]) minBottom = std::min(minBottom, c.y + c.lo / 16.0f);
+  if (minBottom > 1e8f) minBottom = 0;
+}
+
+// ------------------------------------------------------------------ lifecycle
+void Bodies::init(World* w) {
+  clear();
+  w_ = w;
+  reg_ = &w->reg();
+}
+
+void Bodies::clear() {
+  while (searching_.load() || stepping_.load()) std::this_thread::sleep_for(std::chrono::milliseconds(1));
+  alive_ = std::make_shared<int>(1);  // results posted by old jobs are ignored
+  for (auto& b : bodies_)
+    if (onRemoved) onRemoved(*b);
+  bodies_.clear();
+  seeds_.clear();
+  held_ = 0;
+  grabRequest_ = false;
+  searchPending_ = stepPending_ = false;
+  simAcc_ = 0;
+}
+
+Body* Bodies::find(uint32_t id) {
+  for (auto& b : bodies_)
+    if (b->id == id) return b.get();
+  return nullptr;
+}
+
+int Bodies::fallingCount() const {
+  int n = 0;
+  for (auto& b : bodies_) n += b->state == Body::Falling;
+  return n;
+}
+
+uint32_t Bodies::addBody(std::shared_ptr<BodyShape> shape, vec3 pos, ivec3 texel) {
+  auto b = std::make_unique<Body>();
+  b->id = nextId_++;
+  b->shape = std::move(shape);
+  b->pos = pos;
+  b->texel = texel;
+  b->state = Body::Falling;
+  b->created = clock;
+  Body& ref = *b;
+  bodies_.push_back(std::move(b));
+  if (onShapeChanged) onShapeChanged(ref);
+  return ref.id;
+}
+
+void Bodies::removeBody(uint32_t id) {
+  for (size_t i = 0; i < bodies_.size(); i++)
+    if (bodies_[i]->id == id) {
+      Body& b = *bodies_[i];
+      wakeNear(b.mn() - vec3(0.1f, 0.1f, 0.1f), b.mx() + vec3(0.1f, 1.1f, 0.1f), id);
+      if (onRemoved) onRemoved(b);
+      if (held_ == id) held_ = 0;
+      bodies_.erase(bodies_.begin() + (long)i);
+      return;
+    }
+}
+
+void Bodies::wake(Body& b) {
+  if (b.state == Body::Resting) {
+    b.state = Body::Falling;
+    b.vel = vec3(0, 0, 0);
+  }
+}
+
+void Bodies::wakeNear(vec3 mn, vec3 mx, uint32_t except) {
+  AABB a{mn, mx};
+  for (auto& b : bodies_) {
+    if (b->id == except || b->state != Body::Resting) continue;
+    AABB o{b->mn() - vec3(0.01f, 0.01f, 0.01f), b->mx() + vec3(0.01f, 0.01f, 0.01f)};
+    if (a.overlaps(o)) wake(*b);
+  }
+}
+
+// ------------------------------------------------------------------ world edits -> detachment search
+void Bodies::onWorldChange(ivec3 p, uint32_t oldS, uint32_t newS, int flags) {
+  if (!reg_) return;
+  const BlockState& os = reg_->state(oldS);
+  const BlockState& ns = reg_->state(newS);
+  bool oldMatters = oldS && (os.bonds || os.colTop > 0);
+  bool newMatters = newS && ns.bonds;
+  if (flags & World::SET_FROM_SIM) {
+    // sand / water / fire moving: only material that held something up matters
+    if (oldMatters) for (int f = 0; f < 6; f++) seeds_.push_back(p + DIRS[f]);
+  } else {
+    if (newMatters) seeds_.push_back(p);
+    if (oldMatters) for (int f = 0; f < 6; f++) seeds_.push_back(p + DIRS[f]);
+  }
+  wakeNear(p.f() - vec3(0.5f, 0.5f, 0.5f), p.f() + vec3(1.5f, 1.5f, 1.5f), 0);
+}
+
+void Bodies::onSimEdits(const std::vector<std::pair<ivec3, uint32_t>>& edits, const std::vector<uint32_t>& old) {
+  if (!reg_) return;
+  std::unordered_map<ivec3, AABB, IVec3Hash> areas;  // per chunk bounds of the edits
+  for (size_t i = 0; i < edits.size(); i++) {
+    ivec3 p = edits[i].first;
+    const BlockState& os = reg_->state(old[i]);
+    if (old[i] && (os.bonds || os.colTop > 0))
+      for (int f = 0; f < 6; f++) seeds_.push_back(p + DIRS[f]);
+    if (bodies_.empty()) continue;
+    ivec3 c(p.x >> CS_BITS, p.y >> CS_BITS, p.z >> CS_BITS);
+    vec3 a = p.f() - vec3(0.5f, 0.5f, 0.5f), b = p.f() + vec3(1.5f, 1.5f, 1.5f);
+    auto it = areas.find(c);
+    if (it == areas.end()) areas.emplace(c, AABB{a, b});
+    else {
+      for (int k = 0; k < 3; k++) { it->second.mn[k] = std::min(it->second.mn[k], a[k]); it->second.mx[k] = std::max(it->second.mx[k], b[k]); }
+    }
+  }
+  for (auto& kv : areas) wakeNear(kv.second.mn, kv.second.mx, 0);
+}
+
+void Bodies::grabWorld(ivec3 cell, float dist) {
+  grabRequest_ = true;
+  grabCell_ = cell;
+  grabDist_ = dist;
+}
+
+void Bodies::startSearch() {
+  if (searchPending_ || (seeds_.empty() && !grabRequest_)) return;
+  searchPending_ = true;
+  searching_ = true;
+  std::vector<ivec3> seeds;
+  seeds.swap(seeds_);
+  bool grab = grabRequest_;
+  ivec3 gcell = grabCell_;
+  float gdist = grabDist_;
+  grabRequest_ = false;
+  World* w = w_;
+  const Registry* reg = reg_;
+  int limit = searchLimit, depth = searchDepth, glimit = grabLimit;
+  std::weak_ptr<int> alive = alive_;
+  g_jobs.submit(
+      [this, w, reg, seeds = std::move(seeds), grab, gcell, gdist, limit, depth, glimit, alive]() {
+        CellReader rd(w);
+        std::unordered_map<uint64_t, int> seen;
+        std::vector<char> compAnchored;
+        std::vector<Found> found;
+        bool grabAnchored = false;
+        size_t budget = 400000;  // total cells visited per job
+
+        // best-first (lowest first) flood over bonded neighbours; returns true if the component is anchored
+        auto search = [&](ivec3 seed, int lim, bool supportAnchors, std::vector<ivec3>& cells, std::vector<uint32_t>& states,
+                          bool& exists) -> bool {
+          exists = false;
+          uint32_t s0;
+          if (!rd.get(seed, s0)) return true;
+          if (!s0 || !reg->state(s0).bonds) return true;
+          auto it0 = seen.find(packKey(seed));
+          if (it0 != seen.end()) return true;  // already part of a known component
+          exists = true;
+          int comp = (int)compAnchored.size();
+          compAnchored.push_back(0);
+          using QE = std::pair<int, uint32_t>;  // y, index into cells
+          std::priority_queue<QE, std::vector<QE>, std::greater<QE>> pq;
+          seen[packKey(seed)] = comp;
+          cells.push_back(seed);
+          states.push_back(s0);
+          pq.push({seed.y, 0});
+          auto anchor = [&]() { compAnchored[(size_t)comp] = 1; return true; };
+          while (!pq.empty()) {
+            uint32_t i = pq.top().second;
+            pq.pop();
+            ivec3 p = cells[i];
+            const BlockState& a = reg->state(states[i]);
+            if ((int)cells.size() > lim || p.y < seed.y - depth || seen.size() > budget) return anchor();
+            for (int f = 0; f < 6; f++) {
+              ivec3 q = p + DIRS[f];
+              uint32_t sq;
+              if (!rd.get(q, sq)) return anchor();  // reaches unloaded terrain: assume attached
+              if (!sq) continue;
+              const BlockState& b = reg->state(sq);
+              if (!bonded(a, b, f)) {
+                // resting on loose ground (sand, gravel, snow) counts as supported
+                if (supportAnchors && f == 3 && !b.bonds && b.colTop >= 16 && (a.contact[3] || a.colBot == 0) && (b.flags & SF_COLLIDE))
+                  return anchor();
+                continue;
+              }
+              uint64_t k = packKey(q);
+              auto it = seen.find(k);
+              if (it != seen.end()) {
+                if (it->second != comp && compAnchored[(size_t)it->second]) return anchor();
+                continue;
+              }
+              seen.emplace(k, comp);
+              cells.push_back(q);
+              states.push_back(sq);
+              pq.push({q.y, (uint32_t)cells.size() - 1});
+            }
+          }
+          return false;
+        };
+
+        auto detach = [&](std::vector<ivec3>& cells, std::vector<uint32_t>& states, bool grabbed) {
+          std::vector<std::pair<ivec3, uint32_t>> edits;
+          edits.reserve(cells.size());
+          for (auto& c : cells) edits.push_back({c, 0u});
+          std::vector<uint8_t> applied;
+          Found fd;
+          fd.chunks = w->setBulk(edits, &states, &applied);
+          ivec3 mn(INT_MAX, INT_MAX, INT_MAX), mx(INT_MIN, INT_MIN, INT_MIN);
+          for (size_t i = 0; i < cells.size(); i++) {
+            if (!applied[i]) continue;
+            for (int a = 0; a < 3; a++) { mn[a] = std::min(mn[a], cells[i][a]); mx[a] = std::max(mx[a], cells[i][a]); }
+            fd.removed.push_back({cells[i], states[i]});
+          }
+          if (fd.removed.empty()) return;
+          auto sh = std::make_shared<BodyShape>();
+          sh->size = mx - mn + ivec3(1, 1, 1);
+          sh->cells.assign((size_t)sh->size.x * sh->size.y * sh->size.z, 0u);
+          for (auto& e : fd.removed) {
+            ivec3 l = e.first - mn;
+            sh->cells[sh->idx(l.x, l.y, l.z)] = e.second;
+          }
+          sh->build(*reg);
+          fd.shape = sh;
+          fd.origin = mn;
+          fd.grabbed = grabbed;
+          found.push_back(std::move(fd));
+        };
+
+        if (grab) {
+          std::vector<ivec3> cells;
+          std::vector<uint32_t> states;
+          bool exists;
+          bool anchored = search(gcell, glimit, false, cells, states, exists);
+          if (exists && !anchored) detach(cells, states, true);
+          else grabAnchored = true;
+          // the grab search ignores loose-ground support, so do not let it mark components as anchored
+          seen.clear();
+          compAnchored.clear();
+        }
+        for (ivec3 seed : seeds) {
+          std::vector<ivec3> cells;
+          std::vector<uint32_t> states;
+          bool exists;
+          bool anchored = search(seed, limit, true, cells, states, exists);
+          if (exists && !anchored) detach(cells, states, false);
+          if (seen.size() > budget) break;
+        }
+        g_jobs.postMain([this, alive, found = std::move(found), grab, gdist, grabAnchored]() mutable {
+          if (alive.expired()) return;
+          finishSearch(found, grab, gdist, grabAnchored);
+        });
+        searching_ = false;
+      },
+      40);
+}
+
+void Bodies::finishSearch(std::vector<Found>& found, bool grab, float grabDist, bool grabAnchored) {
+  searchPending_ = false;
+  for (auto& fd : found) {
+    uint32_t id = addBody(fd.shape, fd.origin.f(), fd.origin);
+    if (fd.grabbed) {
+      if (held_) release();
+      Body* b = find(id);
+      b->state = Body::Held;
+      b->holdDist = grabDist;
+      held_ = id;
+    }
+    if (onBulkEdit) onBulkEdit(fd.removed, fd.chunks);
+  }
+  if (grab && grabAnchored && toast) toast("Attached");
+}
+
+// ------------------------------------------------------------------ physics step (worker)
+void Bodies::startStep(float dt) {
+  if (stepPending_) return;
+  struct SimBody {
+    uint32_t id, ver;
+    vec3 pos, vel;
+    uint8_t state;
+    std::shared_ptr<const BodyShape> shape;
+    bool moved = false, removed = false;
+  };
+  std::vector<SimBody> sim;
+  sim.reserve(bodies_.size());
+  bool any = false;
+  for (auto& b : bodies_) {
+    if (b->state == Body::Held) continue;
+    sim.push_back({b->id, b->simVersion, b->pos, b->vel, b->state, b->shape});
+    any |= b->state == Body::Falling;
+  }
+  if (!any) return;
+  stepPending_ = true;
+  stepping_ = true;
+  World* w = w_;
+  const Registry* reg = reg_;
+  std::weak_ptr<int> alive = alive_;
+  g_jobs.submit(
+      [this, w, reg, sim = std::move(sim), dt, alive]() mutable {
+        CellReader rd(w);
+        std::vector<size_t> order;
+        for (size_t i = 0; i < sim.size(); i++)
+          if (sim[i].state == Body::Falling) order.push_back(i);
+        std::sort(order.begin(), order.end(), [&](size_t a, size_t b) {
+          return sim[a].pos.y + sim[a].shape->minBottom < sim[b].pos.y + sim[b].shape->minBottom;
+        });
+        for (size_t oi : order) {
+          SimBody& A = sim[oi];
+          const BodyShape& S = *A.shape;
+          float vy = std::max(A.vel.y - GRAVITY * dt, -TERMINAL);
+          float dy = std::min(vy * dt, -1e-4f);
+          float allowed = dy;
+          int support = -2;  // -2 none, -1 world, >= 0 index of supporting body
+          bool blocked = false;
+          int ax = (int)std::lround(A.pos.x), az = (int)std::lround(A.pos.z);
+          // world below every downward-facing box (exact model geometry on both sides)
+          std::vector<ModelBox> tmpA, tmpB;
+          for (const BodyCell& c : S.faces[3]) {
+            const auto& abox = boxesOf(*reg, S.cells[S.idx(c.x, c.y, c.z)], true, tmpA);
+            int wx = ax + c.x, wz = az + c.z;
+            for (const ModelBox& ab : abox) {
+              float bot = A.pos.y + c.y + ab.a[1] / 16.0f;
+              int cyTop = ifloor(bot - 1e-4f), cyBot = ifloor(bot + allowed - 1e-4f);
+              bool found = false;
+              for (int cy = cyTop; cy >= cyBot && !found; cy--) {
+                uint32_t s;
+                if (!rd.get(ivec3(wx, cy, wz), s)) { blocked = true; break; }
+                if (!s) continue;
+                for (const ModelBox& wb : boxesOf(*reg, s, false, tmpB)) {
+                  if (!overlapXZ(ab, wb)) continue;
+                  float surf = cy + wb.b[1] / 16.0f;
+                  if (surf > bot + EPS) continue;  // already overlapping this box (ignore)
+                  found = true;
+                  if (surf - bot > allowed) { allowed = surf - bot; support = -1; }
+                }
+              }
+              if (blocked) break;
+            }
+            if (blocked) break;
+          }
+          if (!blocked) {
+            // other bodies below, cell by cell in the columns under each downward-facing box
+            float aBot = A.pos.y + S.minBottom;
+            for (size_t j = 0; j < sim.size(); j++) {
+              if (j == oi || sim[j].removed) continue;
+              const SimBody& B = sim[j];
+              const BodyShape& T = *B.shape;
+              int bx = (int)std::lround(B.pos.x), bz = (int)std::lround(B.pos.z);
+              if (bx >= ax + S.size.x || bx + T.size.x <= ax || bz >= az + S.size.z || bz + T.size.z <= az) continue;
+              if (B.pos.y + T.size.y < aBot + allowed - 1 || B.pos.y > A.pos.y + S.size.y) continue;
+              for (const BodyCell& c : S.faces[3]) {
+                int lx = ax + c.x - bx, lz = az + c.z - bz;
+                if (lx < 0 || lz < 0 || lx >= T.size.x || lz >= T.size.z) continue;
+                const auto& abox = boxesOf(*reg, S.cells[S.idx(c.x, c.y, c.z)], true, tmpA);
+                for (const ModelBox& ab : abox) {
+                  float bot = A.pos.y + c.y + ab.a[1] / 16.0f;
+                  int l0 = std::min(T.size.y - 1, ifloor(bot - B.pos.y - 1e-4f)), l1 = std::max(0, ifloor(bot + allowed - B.pos.y - 1e-4f));
+                  for (int ly = l0; ly >= l1; ly--) {
+                    uint32_t s = T.cells[T.idx(lx, ly, lz)];
+                    if (!s) continue;
+                    for (const ModelBox& tb : boxesOf(*reg, s, true, tmpB)) {
+                      if (!overlapXZ(ab, tb)) continue;
+                      float t = B.pos.y + ly + tb.b[1] / 16.0f;
+                      if (t <= bot + EPS && t - bot > allowed) { allowed = t - bot; support = (int)j; }
+                    }
+                  }
+                }
+              }
+            }
+          }
+          if (blocked) {
+            A.vel = vec3(0, 0, 0);
+            continue;
+          }
+          A.pos.y += allowed;
+          A.moved = A.moved || std::fabs(allowed) > 1e-6f;
+          if (support == -2) {
+            A.vel.y = vy;
+          } else if (support == -1 || sim[(size_t)support].state == Body::Resting) {
+            A.vel = vec3(0, 0, 0);
+            A.state = Body::Resting;
+          } else {
+            A.vel.y = sim[(size_t)support].vel.y;
+          }
+          if (A.pos.y < -6000) A.removed = true;
+        }
+        struct Out { uint32_t id, ver; vec3 pos, vel; uint8_t state; bool moved, removed; };
+        std::vector<Out> out;
+        for (size_t oi : order) {
+          auto& A = sim[oi];
+          out.push_back({A.id, A.ver, A.pos, A.vel, A.state, A.moved, A.removed});
+        }
+        g_jobs.postMain([this, alive, out = std::move(out)]() {
+          if (alive.expired()) return;
+          stepPending_ = false;
+          for (auto& o : out) {
+            Body* b = find(o.id);
+            if (!b || b->simVersion != o.ver || b->state != Body::Falling) continue;
+            if (o.removed) { removeBody(o.id); continue; }
+            vec3 oldMn = b->mn(), oldMx = b->mx();
+            b->pos = o.pos;
+            b->vel = o.vel;
+            b->state = o.state;
+            if (o.moved) {
+              b->movedSinceRest = true;
+              if (onMoved) onMoved(*b);
+              wakeNear(oldMn, oldMx + vec3(0, 1.05f, 0), b->id);  // whatever rested on it follows
+            }
+            if (b->state == Body::Resting && b->movedSinceRest) {
+              b->movedSinceRest = false;
+              if (onRest) onRest(*b);
+            }
+          }
+        });
+        stepping_ = false;
+      },
+      35);
+}
+
+// ------------------------------------------------------------------ main thread update
+void Bodies::update(float dt) {
+  if (!w_) return;
+  clock += dt;
+  startSearch();
+  if (fallingCount() > 0) {
+    simAcc_ += dt;
+    if (!stepPending_) {
+      float st = std::min(simAcc_, 0.05f);
+      simAcc_ = 0;
+      startStep(st);
+    }
+  } else {
+    simAcc_ = 0;
+  }
+  moveHeld();
+  // keep the body count bounded: oldest resting, grid-aligned bodies become world cells again
+  if ((int)bodies_.size() > maxBodies) {
+    Body* pick = nullptr;
+    for (auto& b : bodies_)
+      if (b->state == Body::Resting && std::fabs(b->pos.y - std::round(b->pos.y)) < 1e-3f && (!pick || b->created < pick->created)) pick = b.get();
+    if (pick) mergeIntoWorld(*pick);
+  }
+}
+
+bool Bodies::mergeIntoWorld(Body& b) {
+  std::vector<std::pair<ivec3, uint32_t>> edits;
+  std::vector<uint32_t> expect;
+  ivec3 o((int)std::lround(b.pos.x), (int)std::lround(b.pos.y), (int)std::lround(b.pos.z));
+  const BodyShape& s = *b.shape;
+  for (int y = 0; y < s.size.y; y++)
+    for (int z = 0; z < s.size.z; z++)
+      for (int x = 0; x < s.size.x; x++) {
+        uint32_t c = s.cells[s.idx(x, y, z)];
+        if (!c) continue;
+        edits.push_back({o + ivec3(x, y, z), c});
+        expect.push_back(0);
+      }
+  std::vector<uint8_t> applied;
+  auto chunks = w_->setBulk(edits, &expect, &applied);
+  std::vector<std::pair<ivec3, uint32_t>> done;
+  for (size_t i = 0; i < edits.size(); i++)
+    if (applied[i]) done.push_back(edits[i]);
+  if (onBulkEdit) onBulkEdit(done, chunks);
+  removeBody(b.id);
+  return true;
+}
+
+// ------------------------------------------------------------------ movement helpers (main thread)
+bool Bodies::fits(const Body& b, ivec3 delta) const {
+  int f = delta.x > 0 ? 0 : delta.x < 0 ? 1 : delta.y > 0 ? 2 : delta.y < 0 ? 3 : delta.z > 0 ? 4 : 5;
+  const BodyShape& S = *b.shape;
+  int bx = (int)std::lround(b.pos.x) + delta.x, bz = (int)std::lround(b.pos.z) + delta.z;
+  float by = b.pos.y + delta.y;
+  CellReader rd(w_);
+  std::vector<ModelBox> tmpA, tmpB;
+  auto overlap3 = [](const ModelBox& a, float ay, const ModelBox& o, float oy) {
+    return overlapXZ(a, o) && ay + a.a[1] / 16.0f < oy + o.b[1] / 16.0f - EPS && ay + a.b[1] / 16.0f > oy + o.a[1] / 16.0f + EPS;
+  };
+  for (const BodyCell& c : S.faces[f]) {
+    int wx = bx + c.x, wz = bz + c.z;
+    float cy0 = by + c.y;
+    for (const ModelBox& ab : boxesOf(*reg_, S.cells[S.idx(c.x, c.y, c.z)], true, tmpA)) {
+      float lo = cy0 + ab.a[1] / 16.0f, hi = cy0 + ab.b[1] / 16.0f;
+      for (int cy = ifloor(lo + EPS); cy <= ifloor(hi - EPS); cy++) {
+        uint32_t s;
+        if (!rd.get(ivec3(wx, cy, wz), s)) return false;
+        if (!s) continue;
+        for (const ModelBox& wb : boxesOf(*reg_, s, false, tmpB))
+          if (overlap3(ab, cy0, wb, (float)cy)) return false;
+      }
+    }
+  }
+  AABB moved{b.mn() + delta.f(), b.mx() + delta.f()};
+  for (auto& ob : bodies_) {
+    if (ob->id == b.id) continue;
+    if (!moved.overlaps(AABB{ob->mn(), ob->mx()})) continue;
+    const BodyShape& T = *ob->shape;
+    int ox = (int)std::lround(ob->pos.x), oz = (int)std::lround(ob->pos.z);
+    for (const BodyCell& c : S.faces[f]) {
+      int lx = bx + c.x - ox, lz = bz + c.z - oz;
+      if (lx < 0 || lz < 0 || lx >= T.size.x || lz >= T.size.z) continue;
+      float cy0 = by + c.y;
+      for (const ModelBox& ab : boxesOf(*reg_, S.cells[S.idx(c.x, c.y, c.z)], true, tmpA)) {
+        float lo = cy0 + ab.a[1] / 16.0f - ob->pos.y, hi = cy0 + ab.b[1] / 16.0f - ob->pos.y;
+        for (int ly = std::max(0, ifloor(lo + EPS)); ly <= std::min(T.size.y - 1, ifloor(hi - EPS)); ly++) {
+          uint32_t s = T.cells[T.idx(lx, ly, lz)];
+          if (!s) continue;
+          for (const ModelBox& tb : boxesOf(*reg_, s, true, tmpB))
+            if (overlap3(ab, cy0, tb, ob->pos.y + ly)) return false;
+        }
+      }
+    }
+  }
+  return true;
+}
+
+bool Bodies::tryMove(Body& b, ivec3 delta) {
+  if (!fits(b, delta)) return false;
+  vec3 oldMn = b.mn(), oldMx = b.mx();
+  b.pos += delta.f();
+  b.simVersion++;
+  b.movedSinceRest = true;
+  if (onMoved) onMoved(b);
+  wakeNear(oldMn, oldMx + vec3(0, 1.05f, 0), b.id);
+  return true;
+}
+
+void Bodies::moveHeld() {
+  if (!held_) return;
+  Body* b = find(held_);
+  if (!b) { held_ = 0; return; }
+  vec3 half = b->shape->size.f() * 0.5f;
+  vec3 target = holdEye_ + holdDir_ * (b->holdDist + std::max(half.x, half.z) * 0.5f) - half;
+  for (int a = 0; a < 3; a++) {
+    for (int step = 0; step < 4; step++) {
+      float diff = target[a] - b->pos[a];
+      if (std::fabs(diff) < 0.75f) break;
+      ivec3 d(0, 0, 0);
+      d[a] = diff > 0 ? 1 : -1;
+      if (!tryMove(*b, d)) break;
+    }
+  }
+}
+
+void Bodies::grabBody(uint32_t id, float dist) {
+  Body* b = find(id);
+  if (!b) return;
+  if (held_ && held_ != id) release();
+  if (b->shape->count > grabLimit) { if (toast) toast("Too heavy"); return; }
+  // carried bodies live on the integer grid so they slot into gaps
+  float ry = std::round(b->pos.y);
+  if (std::fabs(ry - b->pos.y) > 1e-4f) {
+    Body tmp = *b;
+    tmp.pos.y = ry;
+    b->pos.y = fits(tmp, ivec3(0, 0, 0)) ? ry : std::ceil(b->pos.y);
+    if (onMoved) onMoved(*b);
+  }
+  b->state = Body::Held;
+  b->vel = vec3(0, 0, 0);
+  b->simVersion++;
+  b->holdDist = dist;
+  held_ = id;
+}
+
+void Bodies::release() {
+  Body* b = find(held_);
+  held_ = 0;
+  if (!b) return;
+  b->state = Body::Falling;
+  b->vel = vec3(0, 0, 0);
+  b->simVersion++;
+}
+
+void Bodies::pushFrom(const AABB& player, vec3 move) {
+  int a = std::fabs(move.x) >= std::fabs(move.z) ? 0 : 2;
+  if (std::fabs(move[a]) < 1e-5f) return;
+  AABB ex = player;
+  ex.mn.y += 0.05f;  // ignore whatever the player stands on
+  if (move[a] > 0) ex.mx[a] += move[a] + 0.02f;
+  else ex.mn[a] += move[a] - 0.02f;
+  std::vector<AABB> boxes;
+  for (size_t i = 0; i < bodies_.size(); i++) {
+    Body& b = *bodies_[i];
+    if (b.state == Body::Held) continue;
+    if (!ex.overlaps(AABB{b.mn(), b.mx()})) continue;
+    boxes.clear();
+    collisionBoxesOf(b, ex, boxes);
+    bool touch = false;
+    for (auto& bx : boxes) touch |= bx.overlaps(ex);
+    if (!touch) continue;
+    b.pushAcc[a] += std::fabs(move[a]) / (1.0f + b.shape->count / 300.0f);
+    if (b.pushAcc[a] >= 1.0f) {
+      b.pushAcc[a] = 0;
+      ivec3 d(0, 0, 0);
+      d[a] = move[a] > 0 ? 1 : -1;
+      if (tryMove(b, d)) wake(b);
+    }
+  }
+}
+
+// ------------------------------------------------------------------ queries
+void Bodies::collisionBoxesOf(const Body& b, const AABB& area, std::vector<AABB>& out) const {
+  const BodyShape& S = *b.shape;
+  int x0 = std::max(0, ifloor(area.mn.x - b.pos.x)), x1 = std::min(S.size.x - 1, ifloor(area.mx.x - b.pos.x));
+  int y0 = std::max(0, ifloor(area.mn.y - b.pos.y)), y1 = std::min(S.size.y - 1, ifloor(area.mx.y - b.pos.y));
+  int z0 = std::max(0, ifloor(area.mn.z - b.pos.z)), z1 = std::min(S.size.z - 1, ifloor(area.mx.z - b.pos.z));
+  for (int y = y0; y <= y1; y++)
+    for (int z = z0; z <= z1; z++)
+      for (int x = x0; x <= x1; x++) {
+        uint32_t s = S.cells[S.idx(x, y, z)];
+        if (s) cellCollision(*reg_, s, b.pos + vec3((float)x, (float)y, (float)z), out);
+      }
+}
+
+void Bodies::collisionBoxes(const AABB& area, std::vector<AABB>& out) const {
+  for (auto& b : bodies_) {
+    if (b->state == Body::Held) continue;
+    if (!area.overlaps(AABB{b->mn(), b->mx()})) continue;
+    collisionBoxesOf(*b, area, out);
+  }
+}
+
+BodyHit Bodies::raycast(vec3 o, vec3 d, float maxDist) const {
+  BodyHit best;
+  best.t = maxDist;
+  d = normalize(d);
+  for (auto& bp : bodies_) {
+    const Body& b = *bp;
+    const BodyShape& S = *b.shape;
+    float tEnter;
+    int fc;
+    if (!rayBox(o, d, b.mn() - vec3(0.1f, 0.1f, 0.1f), b.mx() + vec3(0.1f, 0.1f, 0.1f), tEnter, fc)) continue;
+    tEnter = std::max(tEnter, 0.0f);
+    if (tEnter > best.t) continue;
+    vec3 lo = o - b.pos;  // ray in body space (same t)
+    vec3 p = lo + d * tEnter;
+    ivec3 cell(std::clamp(ifloor(p.x), 0, S.size.x - 1), std::clamp(ifloor(p.y), 0, S.size.y - 1), std::clamp(ifloor(p.z), 0, S.size.z - 1));
+    ivec3 step(d.x > 0 ? 1 : -1, d.y > 0 ? 1 : -1, d.z > 0 ? 1 : -1);
+    vec3 tDelta(std::fabs(1.0f / (d.x == 0 ? 1e-9f : d.x)), std::fabs(1.0f / (d.y == 0 ? 1e-9f : d.y)), std::fabs(1.0f / (d.z == 0 ? 1e-9f : d.z)));
+    vec3 tMax;
+    for (int a = 0; a < 3; a++) {
+      float edge = d[a] > 0 ? (float)(cell[a] + 1) : (float)cell[a];
+      tMax[a] = std::fabs(d[a]) < 1e-9f ? 1e30f : (edge - lo[a]) / d[a];
+    }
+    int guard = 0;
+    while (S.inside(cell.x, cell.y, cell.z) && guard++ < 4096) {
+      uint32_t s = S.cells[S.idx(cell.x, cell.y, cell.z)];
+      float ht;
+      int hf, hl;
+      bool hb;
+      if (s && rayCell(*reg_, s, cell.f(), lo, d, false, ht, hf, hl, hb) && ht <= best.t) {
+        best.hit = true;
+        best.body = b.id;
+        best.cell = cell;
+        best.face = hf;
+        best.layer = hl;
+        best.t = std::max(0.0f, ht);
+        best.point = o + d * best.t;
+        break;
+      }
+      int a = tMax.x < tMax.y ? (tMax.x < tMax.z ? 0 : 2) : (tMax.y < tMax.z ? 1 : 2);
+      if (tMax[a] > best.t) break;
+      tMax[a] += tDelta[a];
+      cell[a] += step[a];
+    }
+  }
+  if (!best.hit) best.t = 0;
+  return best;
+}
+
+// ------------------------------------------------------------------ editing bodies
+void Bodies::replaceShape(Body& b, std::shared_ptr<BodyShape> s, ivec3 shift) {
+  vec3 oldMn = b.mn(), oldMx = b.mx();
+  s->build(*reg_);
+  b.shape = s;
+  b.pos -= shift.f();
+  b.texel = b.texel - shift;
+  b.meshVersion++;
+  b.simVersion++;
+  if (onShapeChanged) onShapeChanged(b);
+  wakeNear(oldMn - vec3(0.1f, 0.1f, 0.1f), oldMx + vec3(0.1f, 1.1f, 0.1f), b.id);
+}
+
+bool Bodies::place(const BodyHit& h, uint32_t state) {
+  Body* b = find(h.body);
+  if (!b || !state) return false;
+  const BodyShape& S = *b->shape;
+  ivec3 t = h.cell + DIRS[h.face];
+  if (S.inside(t.x, t.y, t.z) && S.cells[S.idx(t.x, t.y, t.z)]) return false;
+  // the new cell must not overlap the world or other bodies
+  {
+    std::vector<AABB> tmp;
+    vec3 base = b->pos + t.f();
+    cellCollision(*reg_, state, base, tmp);
+    AABB cellBox{base + vec3(0.02f, 0.02f, 0.02f), base + vec3(0.98f, 0.98f, 0.98f)};
+    std::vector<AABB> around;
+    w_->collisionBoxes(cellBox, around);
+    for (auto& ob : bodies_)
+      if (ob->id != b->id && cellBox.overlaps(AABB{ob->mn(), ob->mx()})) collisionBoxesOf(*ob, cellBox, around);
+    for (auto& x : tmp)
+      for (auto& y : around)
+        if (x.overlaps(y)) return false;
+  }
+  ivec3 shift(std::max(0, -t.x), std::max(0, -t.y), std::max(0, -t.z));
+  ivec3 ns(std::max(S.size.x, t.x + 1) + shift.x, std::max(S.size.y, t.y + 1) + shift.y, std::max(S.size.z, t.z + 1) + shift.z);
+  auto n = std::make_shared<BodyShape>();
+  n->size = ns;
+  n->cells.assign((size_t)ns.x * ns.y * ns.z, 0u);
+  for (int y = 0; y < S.size.y; y++)
+    for (int z = 0; z < S.size.z; z++)
+      for (int x = 0; x < S.size.x; x++) n->cells[n->idx(x + shift.x, y + shift.y, z + shift.z)] = S.cells[S.idx(x, y, z)];
+  ivec3 tl = t + shift;
+  n->cells[n->idx(tl.x, tl.y, tl.z)] = state;
+  replaceShape(*b, n, shift);
+  splitAndWake(*b);
+  return true;
+}
+
+bool Bodies::addLayer(const BodyHit& h, const Layer& l) {
+  Body* b = find(h.body);
+  if (!b) return false;
+  const BodyShape& S = *b->shape;
+  uint32_t cur = S.at(h.cell.x, h.cell.y, h.cell.z);
+  if (!cur) return false;
+  uint32_t ns = const_cast<Registry*>(reg_)->withLayer(cur, l);
+  if (!ns) return false;
+  auto n = std::make_shared<BodyShape>(S);
+  n->cells[n->idx(h.cell.x, h.cell.y, h.cell.z)] = ns;
+  replaceShape(*b, n, ivec3(0, 0, 0));
+  splitAndWake(*b);
+  return true;
+}
+
+bool Bodies::breakCell(const BodyHit& h) {
+  Body* b = find(h.body);
+  if (!b) return false;
+  const BodyShape& S = *b->shape;
+  if (!S.at(h.cell.x, h.cell.y, h.cell.z)) return false;
+  if (S.count <= 1) { removeBody(b->id); return true; }
+  auto n = std::make_shared<BodyShape>(S);
+  n->cells[n->idx(h.cell.x, h.cell.y, h.cell.z)] = 0;
+  replaceShape(*b, n, ivec3(0, 0, 0));
+  splitAndWake(*b);
+  return true;
+}
+
+// Split a body into its bonded components (after an edit). The biggest keeps the body; the rest become new
+// bodies. Every piece is trimmed to its bounding box and woken so it can fall.
+void Bodies::splitAndWake(Body& b) {
+  const BodyShape& S = *b.shape;
+  std::vector<int> label(S.cells.size(), -1);
+  std::vector<std::vector<ivec3>> comps;
+  std::vector<ivec3> stack;
+  for (int y = 0; y < S.size.y; y++)
+    for (int z = 0; z < S.size.z; z++)
+      for (int x = 0; x < S.size.x; x++) {
+        size_t i0 = S.idx(x, y, z);
+        if (!S.cells[i0] || label[i0] >= 0) continue;
+        int c = (int)comps.size();
+        comps.emplace_back();
+        label[i0] = c;
+        stack.push_back({x, y, z});
+        while (!stack.empty()) {
+          ivec3 p = stack.back();
+          stack.pop_back();
+          comps[(size_t)c].push_back(p);
+          const BlockState& a = reg_->state(S.cells[S.idx(p.x, p.y, p.z)]);
+          for (int f = 0; f < 6; f++) {
+            ivec3 q = p + DIRS[f];
+            if (!S.inside(q.x, q.y, q.z)) continue;
+            size_t qi = S.idx(q.x, q.y, q.z);
+            if (!S.cells[qi] || label[qi] >= 0) continue;
+            if (!bonded(a, reg_->state(S.cells[qi]), f)) continue;
+            label[qi] = c;
+            stack.push_back(q);
+          }
+        }
+      }
+  if (comps.empty()) { removeBody(b.id); return; }
+  size_t big = 0;
+  for (size_t i = 1; i < comps.size(); i++)
+    if (comps[i].size() > comps[big].size()) big = i;
+  auto makeShape = [&](const std::vector<ivec3>& cs, ivec3& mn) {
+    mn = ivec3(INT_MAX, INT_MAX, INT_MAX);
+    ivec3 mx(INT_MIN, INT_MIN, INT_MIN);
+    for (auto& p : cs)
+      for (int a = 0; a < 3; a++) { mn[a] = std::min(mn[a], p[a]); mx[a] = std::max(mx[a], p[a]); }
+    auto n = std::make_shared<BodyShape>();
+    n->size = mx - mn + ivec3(1, 1, 1);
+    n->cells.assign((size_t)n->size.x * n->size.y * n->size.z, 0u);
+    for (auto& p : cs) {
+      ivec3 l = p - mn;
+      n->cells[n->idx(l.x, l.y, l.z)] = S.cells[S.idx(p.x, p.y, p.z)];
+    }
+    return n;
+  };
+  std::shared_ptr<const BodyShape> keep = b.shape;  // S stays valid while we build the pieces
+  std::vector<std::pair<std::shared_ptr<BodyShape>, ivec3>> pieces;
+  for (size_t i = 0; i < comps.size(); i++) {
+    if (i == big) continue;
+    ivec3 mn;
+    auto n = makeShape(comps[i], mn);
+    n->build(*reg_);
+    pieces.push_back({n, mn});
+  }
+  ivec3 mn;
+  auto main = makeShape(comps[big], mn);
+  vec3 basePos = b.pos;
+  ivec3 baseTexel = b.texel;
+  uint32_t id = b.id;
+  if (mn != ivec3(0, 0, 0) || main->size != S.size) replaceShape(b, main, ivec3(0, 0, 0) - mn);
+  Body* bb = find(id);
+  if (bb) wake(*bb);
+  for (auto& pc : pieces) {
+    uint32_t nid = addBody(pc.first, basePos + pc.second.f(), baseTexel + pc.second);
+    (void)nid;
+  }
+}
+
+// ------------------------------------------------------------------ meshing
+void Bodies::meshPart(const Registry& reg, const BodyShape& s, ivec3 part, MeshData& out) {
+  std::vector<uint32_t> cells((size_t)PAD * PAD * PAD, 0u);
+  ivec3 o = part * CS;
+  for (int y = -1; y <= CS; y++)
+    for (int z = -1; z <= CS; z++)
+      for (int x = -1; x <= CS; x++) cells[(size_t)pidx(x, y, z)] = s.at(o.x + x, o.y + y, o.z + z);
+  meshChunk(reg, cells.data(), out);
+  out.cpos = part;
+}
+
+// ------------------------------------------------------------------ persistence
+std::vector<uint8_t> Bodies::save() const {
+  ByteWriter w;
+  w.u32(0x44425654);  // "TVBD"
+  w.u8(1);
+  w.varu(bodies_.size());
+  for (auto& bp : bodies_) {
+    const Body& b = *bp;
+    const BodyShape& S = *b.shape;
+    w.f32(b.pos.x); w.f32(b.pos.y); w.f32(b.pos.z);
+    w.f32(b.vel.y);
+    w.u8(b.state == Body::Resting ? 1 : 0);
+    w.i32(b.texel.x); w.i32(b.texel.y); w.i32(b.texel.z);
+    w.varu((uint64_t)S.size.x); w.varu((uint64_t)S.size.y); w.varu((uint64_t)S.size.z);
+    std::unordered_map<uint32_t, uint32_t> pal;
+    std::vector<uint32_t> palList;
+    for (uint32_t s : S.cells)
+      if (pal.emplace(s, (uint32_t)palList.size()).second) palList.push_back(s);
+    w.varu(palList.size());
+    for (uint32_t s : palList) w_->writeState(w, s);
+    // run-length encoded palette indices
+    size_t i = 0;
+    while (i < S.cells.size()) {
+      uint32_t v = pal[S.cells[i]];
+      size_t j = i;
+      while (j < S.cells.size() && pal[S.cells[j]] == v) j++;
+      w.varu(v);
+      w.varu(j - i);
+      i = j;
+    }
+  }
+  return w.buf;
+}
+
+void Bodies::load(const std::vector<uint8_t>& data) {
+  clear();
+  if (data.size() < 5) return;
+  ByteReader r(data);
+  if (r.u32() != 0x44425654 || r.u8() != 1) return;
+  size_t n = (size_t)r.varu();
+  for (size_t k = 0; k < n && !r.err; k++) {
+    vec3 pos;
+    pos.x = r.f32(); pos.y = r.f32(); pos.z = r.f32();
+    float vy = r.f32();
+    bool resting = r.u8() == 1;
+    ivec3 texel;
+    texel.x = r.i32(); texel.y = r.i32(); texel.z = r.i32();
+    auto sh = std::make_shared<BodyShape>();
+    sh->size.x = (int)r.varu(); sh->size.y = (int)r.varu(); sh->size.z = (int)r.varu();
+    size_t total = (size_t)sh->size.x * sh->size.y * sh->size.z;
+    if (r.err || total == 0 || total > 64u * 1024 * 1024) break;
+    size_t np = (size_t)r.varu();
+    std::vector<uint32_t> palList;
+    for (size_t i = 0; i < np && !r.err; i++) palList.push_back(w_->readState(r));
+    sh->cells.assign(total, 0u);
+    size_t i = 0;
+    while (i < total && !r.err) {
+      uint32_t v = (uint32_t)r.varu();
+      size_t len = (size_t)r.varu();
+      uint32_t s = v < palList.size() ? palList[v] : 0;
+      for (size_t j = 0; j < len && i < total; j++) sh->cells[i++] = s;
+    }
+    if (r.err) break;
+    sh->build(*reg_);
+    if (sh->count == 0) continue;
+    pos.x = std::round(pos.x);
+    pos.z = std::round(pos.z);
+    uint32_t id = addBody(sh, pos, texel);
+    Body* b = find(id);
+    b->vel.y = vy;
+    b->state = resting ? Body::Resting : Body::Falling;
+  }
+}
+
+Bodies::~Bodies() {
+  onRemoved = nullptr;
+  clear();
+}

@@ -1,0 +1,170 @@
+-- Procedural textures: game.texture{ name, pattern, colors = "c0 c1 c2 c3", params = {0..1,...}, ... }
+-- Patterns: solid noise stone speckle strata dirt grass sand gravel planks bark rings leaves bricks cobble
+-- tiles metal glass ore lamp crystal water lava fire smoke fabric ice marble moss plant flower image
+-- (mods can add more with game.pattern{ name=, glsl= }).
+local function T(name, pattern, colors, opt)
+  opt = opt or {}
+  opt.name, opt.pattern, opt.colors = name, pattern, colors
+  return game.texture(opt)
+end
+
+-- ---------------------------------------------------------------- stone (category 0)
+local S = {category = 0}
+local function C(t, extra) local r = {} for k, v in pairs(t) do r[k] = v end for k, v in pairs(extra or {}) do r[k] = v end return r end
+T("stone", "stone", "6a6a6e 7b7b80 8d8d92 4a4a4e", C(S, {params = {0.5}}))
+T("deepstone", "stone", "3e3f46 4a4b53 575862 2a2a30", C(S, {params = {0.8}}))
+T("granite", "speckle", "9a6b5a b07f6c c99e8c 5d3b33", C(S, {params = {0.6}}))
+T("diorite", "speckle", "b9b9b6 cfcfcc e4e4e0 6c6c6c", C(S, {params = {0.7}}))
+T("andesite", "speckle", "7c7d7b 8b8c8a 9c9d9b 5b5c5a", C(S, {params = {0.4}}))
+T("slate", "strata", "3d434b 474e57 535a63 5c636c", C(S, {params = {0.05, 0.4}}))
+T("calcite", "noise", "d8d8d0 e2e2da ececE4 f6f6ee", C(S, {params = {0.3, 0.3}}))
+T("limestone", "strata", "b8b09a c4bca6 cfc8b2 d9d2bc", C(S, {params = {0.3, 0.5}}))
+T("sandstone", "strata", "c9b27c d6c08a e0cb98 e9d6a6", C(S, {params = {0.25, 0.3}}))
+T("red_sandstone", "strata", "a8542c b8633a c47448 d08454", C(S, {params = {0.25, 0.3}}))
+T("terracotta", "strata", "8f4a32 b06a42 c99a6a 7a5a52", C(S, {params = {0.35, 0.2}}))
+T("basalt", "stone", "2c2c30 35353a 3f3f44 1c1c20", C(S, {params = {0.9}}))
+T("obsidian", "noise", "120c1a 1a1226 241a34 3a2a52", C(S, {params = {0.2, 0.2}}))
+T("marble", "marble", "e8e6e2 f2f0ec 8a8a92 ffffff", C(S, {params = {0.3}}))
+T("tuff", "speckle", "6e6c5e 7a786a 8a8878 4e4c40", C(S, {params = {0.5}}))
+T("bedrock", "stone", "222226 2e2e33 3a3a40 101012", C(S, {params = {1.0}, hidden = true}))
+
+-- ---------------------------------------------------------------- ores (category 1)
+local O = {category = 1}
+T("ore_coal", "ore", "6a6a6e 7b7b80 202022 2e2e30", C(O, {params = {0.4}}))
+T("ore_copper", "ore", "6a6a6e 7b7b80 c26b3a 4f9e86", C(O, {params = {0.4}}))
+T("ore_iron", "ore", "6a6a6e 7b7b80 d8b090 a07858", C(O, {params = {0.35}}))
+T("ore_gold", "ore", "6a6a6e 7b7b80 f4d03a c8a020", C(O, {params = {0.3}}))
+T("ore_gem", "ore", "6a6a6e 7b7b80 4ee2e0 2aa8c0", C(O, {params = {0.25}, emission = {0.15, 0.4, 0.45}}))
+T("ore_ruby", "ore", "4a4b53 575862 e0304a a01830", C(O, {params = {0.25}, emission = {0.4, 0.05, 0.08}}))
+
+-- ---------------------------------------------------------------- soil (category 2)
+local G = {category = 2}
+T("dirt", "dirt", "5a3d29 6b4a33 7d593e 46301f", G)
+T("grass", "grass", "4f8a2e 5f9c36 6fae40 9cc85a", C(G, {params = {0.5, 0.5}}))
+T("grass_forest", "grass", "3a7428 46852e 539638 7aae4a", C(G, {params = {0.5, 0.5}}))
+T("grass_dry", "grass", "8a8a3e 9c9a48 aeaa54 c6c06a", C(G, {params = {0.5, 0.5}}))
+T("grass_lush", "grass", "2f8a3a 37a044 42b450 7cd070", C(G, {params = {0.5, 0.6}}))
+T("grass_cold", "grass", "5a8a6a 66987a 74a688 a6c8b0", C(G, {params = {0.5, 0.4}}))
+T("podzol", "dirt", "4a2f1a 5e3c22 6e4a2c 7a6a2a", G)
+T("mud", "dirt", "3a2f28 463830 52423a 2a221c", G)
+T("clay", "noise", "8c929e 98a0ac a4acb8 b0b8c4", C(G, {params = {0.4, 0.3}}))
+T("sand", "sand", "dccf9c e6d9a8 c8b884 a89868", C(G, {physics = "powder", density = 1.5}))
+T("red_sand", "sand", "c26a34 cc7840 aa5a2a 8a4420", C(G, {physics = "powder", density = 1.5}))
+T("gravel", "gravel", "6a6664 7e7a78 928e8c a6a2a0", C(G, {physics = "powder", density = 1.7}))
+T("snow", "noise", "e6eef4 eef4f8 f6fafc ffffff", C(G, {params = {0.5, 0.15}, physics = "powder", density = 0.4}))
+T("ice", "ice", "9cc4ec b0d4f4 d8ecff 8ab0d8", C(G, {params = {0.75}, alpha = "translucent"}))
+T("packed_ice", "ice", "8ab4e0 9cc0e8 c0dcf8 7aa0d0", C(G, {params = {1.0}}))
+T("moss", "moss", "3e6a28 4a7c30 5a8e3a 6aa044", C(G, {flammability = 0.2}))
+T("ash", "noise", "4a4a4a 5a5a5a 6a6a6a 7a7a7a", C(G, {params = {0.3, 0.6}, physics = "powder", density = 0.6}))
+T("peat", "dirt", "2e2218 3a2c1e 463624 221810", C(G, {flammability = 0.1}))
+
+-- ---------------------------------------------------------------- wood & plants (category 3)
+local W = {category = 3, flammability = 0.25, burns_into = "ash"}
+T("bark_oak", "bark", "4a3520 5a4228 6c5032 2e2014", W)
+T("bark_birch", "bark", "cfcac0 ddd8ce ebe6dc 3a3632", W)
+T("bark_pine", "bark", "3a2818 46321e 523c26 22160c", W)
+T("bark_jungle", "bark", "5a4a2a 6a5832 7a6a3c 3a2e18", W)
+T("bark_acacia", "bark", "6a6058 7a7066 8a8076 4a423c", W)
+T("bark_palm", "bark", "8a7254 9a8262 aa9272 5a4a36", W)
+T("planks_oak", "planks", "9a7444 aa8450 ba945e 5e4428", W)
+T("planks_birch", "planks", "c8b47c d4c08a e0cc98 8a7a50", W)
+T("planks_pine", "planks", "6e4c2c 7c5834 8a643e 46301a", W)
+T("planks_dark", "planks", "3e2a18 4a321e 563c26 24180c", W)
+T("planks_red", "planks", "8a3a2a 9a4634 aa523e 5a2218", W)
+T("wood_rings", "rings", "9a7444 b08a58 c49e6a 6a4c2c", W)
+local L = {category = 3, alpha = "cutout", flammability = 0.6}
+T("leaves", "leaves", "2a5a1e 346a24 3e7a2c 4c8c36", C(L, {params = {0.4}}))
+T("leaves_birch", "leaves", "4a7a2a 568a32 649a3a 78ac48", C(L, {params = {0.4}}))
+T("leaves_pine", "leaves", "1a3a22 224628 2a522e 345e38", C(L, {params = {0.6}}))
+T("leaves_jungle", "leaves", "1e6a1e 247a24 2c8a2c 3a9c3a", C(L, {params = {0.5}}))
+T("leaves_acacia", "leaves", "5a7a1e 667e24 728a2c 869c3a", C(L, {params = {0.3}}))
+T("blossom", "leaves", "e08ab0 ea9cbe f4b0cc fcc8dc", C(L, {params = {0.4}}))
+T("palm_leaf", "leaves", "3a7a22 468a2a 529a32 64aa40", C(L, {params = {0.2}}))
+T("vine", "leaves", "2a5a1a 32681e 3a7624 487e2e", C(L, {params = {0.1}}))
+local P = {category = 3, alpha = "cutout", flammability = 0.8}
+T("plant_grass", "plant", "2e5a1a 4a8a2a 6aae3a 9ad05a", P)
+T("plant_dry", "plant", "6a5a2a 8a7a3a aa9a4a cabc6a", P)
+T("dead_bush", "plant", "4a3420 5a4228 6a5032 7a5e3c", P)
+T("reed", "plant", "4a6a2a 6a8a3a 8aa04a b0b878", P)
+T("cactus", "bark", "2a6a2a 347a30 3e8a38 1a4a1a", {category = 3})
+T("lily", "moss", "2a6a2a 3a7a32 4a8a3a 5a9a44", {category = 3})
+T("mushroom_red", "speckle", "a8201a c02a20 f0f0e8 ffffff", {category = 3, params = {0.4}})
+T("mushroom_brown", "noise", "6a4a30 7a5838 8a6644 9a7450", {category = 3, params = {0.4, 0.4}})
+local F = {category = 3, alpha = "cutout", flammability = 0.8}
+T("flower_red", "flower", "d0202a e8404a f0d040 2e6a1e", F)
+T("flower_yellow", "flower", "e8c020 f8d840 b07018 2e6a1e", F)
+T("flower_blue", "flower", "3050d0 5070e8 f0f0f0 2e6a1e", F)
+T("flower_white", "flower", "e8e8e0 ffffff e8c020 2e6a1e", F)
+T("flower_purple", "flower", "8030b0 a050d0 f0e060 2e6a1e", F)
+T("flower_orange", "flower", "e06a18 f08a30 702010 2e6a1e", F)
+
+-- ---------------------------------------------------------------- building (category 4)
+local B = {category = 4}
+T("bricks", "bricks", "8a3a2a 9e4632 b05440 b8b0a0", B)
+T("stone_bricks", "bricks", "6e6e72 7c7c80 8a8a8e 4a4a4e", B)
+T("sandstone_bricks", "bricks", "c9b27c d6c08a e0cb98 9a8a5e", B)
+T("dark_bricks", "bricks", "2e2e34 38383e 424248 18181c", B)
+T("cobble", "cobble", "5e5e62 707074 828286 3a3a3e", B)
+T("mossy_cobble", "cobble", "4a6a3a 5e7062 70826a 3a3e3a", B)
+T("tiles_white", "tiles", "d8d8d4 e4e4e0 f0f0ec 9a9a98", C(B, {params = {0.33}}))
+T("tiles_dark", "tiles", "2a2a2e 343438 3e3e42 0e0e10", C(B, {params = {0.33}}))
+T("tiles_terracotta", "tiles", "a04a2a b05a36 c06a42 6a2e1a", C(B, {params = {0.17}}))
+T("polished_stone", "tiles", "8a8a8e 949498 9e9ea2 6a6a6e", C(B, {params = {1.0}}))
+T("roof_tiles", "bricks", "5a2a22 6a3228 7a3a2e 2a1410", B)
+T("plaster", "noise", "dedad0 e6e2d8 eeeae0 f6f2e8", C(B, {params = {0.6, 0.1}}))
+T("concrete", "noise", "8e8e8e 969696 9e9e9e a6a6a6", C(B, {params = {0.2, 0.25}}))
+T("thatch", "planks", "b8a050 c8b060 d8c070 8a7838", C(B, {flammability = 0.7}))
+
+-- ---------------------------------------------------------------- colours (category 5)
+local colours = {
+  white = "e8e8e8 f0f0f0 dcdcdc d0d0d0", light_gray = "9a9a9a a4a4a4 8e8e8e 848484",
+  gray = "4a4a4e 54545a 404044 38383c", black = "18181c 202024 121214 0c0c0e",
+  red = "a8242a b82e32 982026 881a20", orange = "e06a14 ee7a20 d05e10 c0540c",
+  yellow = "f0c420 f8d030 e0b418 d0a810", lime = "70c020 80d02c 64b018 58a014",
+  green = "3a6a1e 447a24 346018 2e5414", cyan = "1a8a9a 22a0b0 167a8a 126c7a",
+  light_blue = "3aa0e0 4ab0ee 3090d0 2a80c0", blue = "2a3c9a 3448aa 24348a 1e2c7a",
+  purple = "6a2a9a 7a34aa 5e248a 521e7a", magenta = "b0309e b83eaa a02890 902282",
+  pink = "e888a8 f098b4 dc7c9c d07090", brown = "6a4228 784c2e 5e3a22 52321c",
+}
+local order = {"white", "light_gray", "gray", "black", "red", "orange", "yellow", "lime", "green", "cyan", "light_blue", "blue", "purple", "magenta", "pink", "brown"}
+for _, n in ipairs(order) do
+  T("wool_" .. n, "fabric", colours[n], {category = 5, flammability = 0.5})
+end
+for _, n in ipairs(order) do
+  T("paint_" .. n, "solid", colours[n], {category = 5, params = {0.15}})
+end
+
+-- ---------------------------------------------------------------- metal & glass (category 6)
+local M = {category = 6}
+T("iron", "metal", "b8bcc0 c8ccd0 8a8e92 7a7e82", M)
+T("steel", "metal", "6a7078 7a8088 4a5058 3a4048", M)
+T("copper", "metal", "c06a3a d07a48 8a4a28 7a3e20", M)
+T("copper_aged", "metal", "4f9e86 5aae94 3a7a66 2e6a58", M)
+T("gold", "metal", "e8c030 f8d848 b89020 a88018", M)
+T("glass", "glass", "c8e0ec e8f4fa", C(M, {params = {0.18}, alpha = "translucent"}))
+T("glass_blue", "glass", "3a6ad0 5a8ae8", C(M, {params = {0.45}, alpha = "translucent"}))
+T("glass_green", "glass", "3aa04a 5ac06a", C(M, {params = {0.45}, alpha = "translucent"}))
+T("glass_red", "glass", "c03a3a e05a5a", C(M, {params = {0.45}, alpha = "translucent"}))
+T("glass_amber", "glass", "d0901a e8b040", C(M, {params = {0.45}, alpha = "translucent"}))
+
+-- ---------------------------------------------------------------- lights (category 7)
+local LI = {category = 7}
+T("lamp_warm", "lamp", "ffd890 ffe8b0 5a4a3a fff0d0", C(LI, {emission = {6.0, 4.6, 2.6}}))
+T("lamp_white", "lamp", "e8f0ff f4f8ff 4a4e56 ffffff", C(LI, {emission = {5.0, 5.2, 5.6}}))
+T("lamp_blue", "lamp", "6ab0ff 9ad0ff 2a3a5a d0e8ff", C(LI, {emission = {1.4, 3.0, 6.0}}))
+T("lamp_red", "lamp", "ff5a4a ff8a7a 5a2a2a ffd0c8", C(LI, {emission = {6.0, 1.2, 0.8}}))
+T("lamp_green", "lamp", "6aff7a 9affaa 2a5a32 d0ffd8", C(LI, {emission = {1.4, 6.0, 1.8}}))
+T("glowstone", "crystal", "d8a040 f0c060 ffe090 fff0c0", C(LI, {emission = {4.0, 3.0, 1.6}}))
+T("crystal", "crystal", "3ac0d0 5ad8e8 8af0ff c8ffff", C(LI, {emission = {0.9, 2.6, 3.0}, alpha = "translucent"}))
+T("amethyst", "crystal", "6a3aa0 8a5ac0 aa7ae0 d0b0ff", C(LI, {emission = {1.4, 0.6, 2.2}, alpha = "translucent"}))
+T("ember", "lava", "3a0a04 7a1a08 c04010 f08020", C(LI, {emission = {1.8, 0.5, 0.1}}))
+
+-- ---------------------------------------------------------------- fluids & effects (category 8)
+local FX = {category = 8}
+T("water", "water", "1e4a8a 2a5aa0 6a9ad0 ffffff", C(FX, {params = {0.62}, alpha = "translucent", physics = "liquid", density = 1.0, speed = 1}))
+T("lava", "lava", "8a1a04 d04008 f08a18 ffd040", C(FX, {physics = "liquid", density = 3.0, speed = 4, emission = {5.0, 2.0, 0.5}}))
+T("fire", "fire", "a01a04 e05010 f8a020 fff060", C(FX, {alpha = "cutout", physics = "fire", emission = {5.5, 2.6, 0.8}, decay = 0.08}))
+T("smoke", "smoke", "3a3a3e 5a5a60", C(FX, {params = {0.55}, alpha = "translucent", physics = "gas", density = 0.1, decay = 0.02}))
+T("steam", "smoke", "d8dce0 f4f6f8", C(FX, {params = {0.45}, alpha = "translucent", physics = "gas", density = 0.05, decay = 0.03}))
+T("toxic_gas", "smoke", "6a9a2a 9ad04a", C(FX, {params = {0.4}, alpha = "translucent", physics = "gas", density = 0.12, decay = 0.005}))
+T("oil", "water", "141210 201c18 3a3630 5a5248", C(FX, {params = {0.95}, alpha = "translucent", physics = "liquid", density = 0.8, speed = 2, flammability = 0.9}))

@@ -1,0 +1,128 @@
+#pragma once
+#include <unordered_map>
+#include <shared_mutex>
+#include <memory>
+#include <functional>
+#include <vector>
+#include <string>
+#include <map>
+#include "core/math.h"
+#include "core/util.h"
+#include "world/chunk.h"
+#include "world/registry.h"
+#include "gen/worldgen.h"
+
+struct AABB {
+  vec3 mn, mx;
+  bool overlaps(const AABB& o) const {
+    return mn.x < o.mx.x && mx.x > o.mn.x && mn.y < o.mx.y && mx.y > o.mn.y && mn.z < o.mx.z && mx.z > o.mn.z;
+  }
+};
+
+struct RayHit {
+  bool hit = false;
+  ivec3 cell;
+  int face = 2;      // face of the hit geometry (DIRS index)
+  int layer = 0;
+  vec3 point;
+  float t = 0;
+  bool boundaryFace = true;  // true if hit face lies on the cell boundary
+};
+
+// shared ray / collision helpers (world cells and rigid-body cells)
+bool rayBox(vec3 o, vec3 d, vec3 mn, vec3 mx, float& tEnter, int& face);
+bool rayTri(vec3 o, vec3 d, vec3 a, vec3 b, vec3 c, float& t);
+bool rayCell(const Registry& reg, uint32_t s, vec3 base, vec3 o, vec3 d, bool hitLiquids, float& t, int& face, int& layer, bool& boundary);
+bool rayCellLight(const Registry& reg, uint32_t s, vec3 base, vec3 o, vec3 d, float tMin, float& t, int& face);
+void cellCollision(const Registry& reg, uint32_t s, vec3 base, std::vector<AABB>& out);
+
+// Region-file storage of modified chunks (8x8x8 chunks per file). Untouched chunks are regenerated.
+class ChunkStore {
+ public:
+  void open(const std::string& dir);
+  bool load(ivec3 cpos, std::vector<uint8_t>& out);
+  void put(ivec3 cpos, std::vector<uint8_t> data);
+  void flush();  // write dirty regions
+  bool enabled() const { return !dir_.empty(); }
+  std::vector<ivec3> allChunks();
+
+ private:
+  struct Region { std::map<uint32_t, std::vector<uint8_t>> chunks; bool loaded = false, dirty = false; };
+  Region& region(ivec3 r);
+  std::string dir_;
+  std::unordered_map<ivec3, Region, IVec3Hash> regions_;
+  std::mutex mu_;
+};
+
+class World {
+ public:
+  using ChunkPtr = std::shared_ptr<Chunk>;
+  World(Registry& reg) : reg_(reg) {}
+  ~World();
+  void init(const GenParams& params, const std::string& saveDir);
+  Registry& reg() { return reg_; }
+  WorldGen& gen() { return gen_; }
+
+  ChunkPtr chunk(ivec3 c) const;
+  uint32_t get(int x, int y, int z) const;
+  uint32_t get(ivec3 p) const { return get(p.x, p.y, p.z); }
+  enum SetFlags { SET_NOTIFY = 1, SET_FROM_NET = 2, SET_FROM_SIM = 4 };
+  bool set(int x, int y, int z, uint32_t state, int flags = SET_NOTIFY);
+  bool set(ivec3 p, uint32_t s, int flags = SET_NOTIFY) { return set(p.x, p.y, p.z, s, flags); }
+  std::function<void(ivec3 pos, uint32_t oldS, uint32_t newS, int flags)> onChange;
+  // many edits at once (rigid bodies detaching/landing): one lock per chunk, no per-cell onChange.
+  // `expect` (optional, same length) skips cells whose current state differs. Returns touched chunks.
+  std::vector<ivec3> setBulk(const std::vector<std::pair<ivec3, uint32_t>>& edits, const std::vector<uint32_t>* expect = nullptr,
+                             std::vector<uint8_t>* applied = nullptr);
+  // state <-> bytes using the world's saved id tables (bodies, network)
+  void writeState(ByteWriter& w, uint32_t s) const;
+  uint32_t readState(ByteReader& r) const;
+
+  // streaming
+  void update(vec3 center, int radiusChunks, int vRadiusChunks);
+  bool chunkReady(ivec3 c) const;
+  bool neighborsReady(ivec3 c) const;
+  void snapshot(ivec3 c, uint32_t* padded) const;  // PAD^3
+  std::vector<ChunkPtr> loadedChunks() const;
+  size_t loadedCount() const;
+  int pendingGeneration() const { return genPending_.load(); }
+  // for clients: a function that supplies authoritative chunk data instead of the generator
+  std::function<bool(ivec3, std::vector<uint8_t>&)> chunkOverride;
+  void replaceChunkData(ivec3 c, const std::vector<uint8_t>& data);  // network: authoritative data arrived
+
+  // queries
+  RayHit raycast(vec3 origin, vec3 dir, float maxDist, bool hitLiquids = false) const;
+  void collisionBoxes(const AABB& area, std::vector<AABB>& out) const;
+  bool isLiquidAt(vec3 p) const;
+  int columnTop(int cx, int cz) const;  // highest light-blocking voxel y in a chunk column (or INT_MIN)
+
+  // persistence
+  std::vector<uint8_t> serializeChunk(const Chunk& c) const;
+  bool deserializeChunk(const std::vector<uint8_t>& data, uint32_t* cells) const;
+  void saveAll();
+  ChunkStore& store() { return store_; }
+  std::vector<std::string> texNameTable, modelNameTable;  // saved id -> name tables (file ids)
+  std::vector<int> texRemap, modelRemap;                  // file id -> current id
+  std::vector<int> texToFile, modelToFile;                // current id -> file id
+  uint16_t fileTex(int id) const;
+  uint16_t fileModel(int id) const;
+  void setNameTables(const std::vector<std::string>& tex, const std::vector<std::string>& models);
+
+  double time = 0.25;  // time of day 0..1 (0.25 = morning, 0.5 = noon)
+  bool timeCycle = false;
+
+ private:
+  void generateJob(ChunkPtr c);
+  void finishChunk(Chunk& c, const uint32_t* cells);
+  void updateColumnTop(ivec3 cpos, int localTop);
+  Registry& reg_;
+  WorldGen gen_;
+  ChunkStore store_;
+  mutable std::shared_mutex mapMu_;
+  std::unordered_map<ivec3, ChunkPtr, IVec3Hash> chunks_;
+  std::atomic<int> genPending_{0};
+  std::atomic<bool> shutting_{false};
+  mutable std::mutex colMu_;
+  std::unordered_map<uint64_t, int> columnTop_;
+  std::shared_ptr<int> alive_ = std::make_shared<int>(1);
+};

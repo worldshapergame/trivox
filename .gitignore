@@ -1,0 +1,13 @@
+/build*/
+/out/
+/.vs/
+/.vscode/
+/.idea/
+*.swp
+trivox_test_data/
+android/app/build/
+android/build/
+android/.gradle/
+android/local.properties
+android/app/.cxx/
+android/app/jni/SDL

@@ -1,0 +1,108 @@
+#pragma once
+// Lua 5.4 mod system. The built-in game content ("base") is itself a mod embedded in the binary.
+// Mods can register textures, models, custom GLSL texture patterns and reactions, hook events
+// (tick, place, break, chat, HUD drawing, pointer input, chunk generation, network messages),
+// change settings and worldgen parameters, and read/write the world.
+#include <string>
+#include <vector>
+#include <mutex>
+#include <functional>
+#include "core/math.h"
+
+struct lua_State;
+class Registry;
+
+struct ModInfo {
+  std::string id, name, version = "1.0", author, description;
+  std::vector<std::string> deps;
+  bool enabled = true;
+  bool builtin = false;
+  std::string dir;      // on-disk folder (empty for builtin)
+  std::string hash;     // content hash (hex) for multiplayer comparison
+  std::string error;    // last load error
+};
+
+// Callbacks the game provides to the Lua API (keeps the mod layer independent of game code).
+struct ModHooks {
+  std::function<uint32_t(int, int, int)> getBlock;
+  std::function<void(int, int, int, uint32_t)> setBlock;
+  std::function<vec3()> playerPos;
+  std::function<vec2()> playerLook;  // yaw, pitch
+  std::function<void(vec3)> teleport;
+  std::function<bool()> playerFlying;
+  std::function<void(bool)> setFlying;
+  std::function<void(const std::string&)> chat;            // send chat as local player
+  std::function<void(const std::string&)> toast;           // show a message on screen
+  std::function<void(const std::string&, const std::string&)> netSend;  // channel, data -> all peers
+  std::function<void(float, float, const std::string&, float, uint32_t)> drawText;
+  std::function<void(float, float, float, float, uint32_t)> drawRect;
+  std::function<std::string(const std::string&)> getSetting;
+  std::function<void(const std::string&, const std::string&)> setSetting;
+  std::function<double()> getTime;
+  std::function<void(double)> setTime;
+  std::function<int()> heldSlot;
+  std::function<uint32_t(int)> hotbarGet;
+  std::function<void(int, uint32_t)> hotbarSet;
+};
+extern ModHooks g_modHooks;
+
+class LuaHost {
+ public:
+  ~LuaHost();
+  void reset(Registry* reg);
+  void close();
+  bool run(const std::string& code, const std::string& chunkName, std::string& err);
+  lua_State* L = nullptr;
+  std::recursive_mutex mu;
+  Registry* reg = nullptr;
+  std::string currentMod;
+  std::function<bool(const std::string& rel, std::vector<uint8_t>& out)> readFile;  // for the mod being loaded
+
+  // events (cheap no-ops when no handler is registered)
+  bool has(const char* ev);
+  void tick(float dt);
+  bool place(ivec3 p, uint32_t state);    // false: cancelled
+  bool breakBlock(ivec3 p, uint32_t old); // false: cancelled
+  bool chat(const std::string& who, const std::string& msg);  // false: swallow
+  void drawHud(int w, int h);
+  bool pointer(const char* kind, float x, float y);  // true: consumed
+  void chunkGenerated(ivec3 cpos, uint32_t* cells);  // CS^3 cells; called from worker threads
+  void netMessage(const std::string& from, const std::string& channel, const std::string& data);
+  void worldLoaded();
+  std::vector<std::string> log;  // recent mod log lines
+
+ private:
+  int eventsRef_ = -1;
+  bool hasAny_ = false;
+  std::vector<std::string> registered_;
+};
+
+class ModManager {
+ public:
+  void init(const std::string& modsDir);
+  void scan();
+  void saveConfig();
+  std::vector<ModInfo> mods;  // load order; mods[0] is base
+  // import: a single .lua, a mod .zip, or a zip containing many mods (folders or nested zips)
+  bool importFile(const std::string& path, std::string& msg);
+  bool importBytes(const std::string& filename, const std::vector<uint8_t>& bytes, std::string& msg);
+  bool remove(const std::string& id);
+  void move(int index, int delta);
+  void setEnabled(int index, bool e);
+  int find(const std::string& id) const;
+  // run every enabled mod in order into a fresh registry/Lua state
+  bool loadAll(Registry& reg, std::string& errors);
+  bool readModFile(const ModInfo& m, const std::string& rel, std::vector<uint8_t>& out) const;
+  std::vector<uint8_t> packMod(const ModInfo& m) const;        // zip of the mod (network transfer)
+  std::string fingerprint() const;                             // ids+hashes of enabled mods
+  std::vector<std::string> enabledList() const;                // "id@hash"
+  LuaHost lua;
+  std::string modsDir;
+  bool dirty = false;  // content changed: reload needed
+
+ private:
+  bool installTree(const std::string& id, const std::vector<std::pair<std::string, std::vector<uint8_t>>>& files, std::string& msg);
+  void computeHash(ModInfo& m) const;
+  bool readMeta(ModInfo& m);
+};
+extern ModManager* g_mods;

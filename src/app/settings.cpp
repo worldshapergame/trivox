@@ -1,0 +1,50 @@
+#include "app/settings.h"
+#include "core/json.h"
+#include "core/util.h"
+
+Settings g_settings;
+
+void Settings::load(const std::string& path) {
+  std::string text;
+  if (!readTextFile(path, text)) return;
+  Json j = Json::parse(text);
+  renderDistance = std::max(2, std::min(32, j["renderDistance"].i(renderDistance)));
+  lightMode = j["lightMode"].i(lightMode);
+  lightQuality = j["lightQuality"].i(lightQuality);
+  lod = j["lod"].boolean(lod);
+  lodRings = j["lodRings"].i(lodRings);
+  guiScale = (float)j["guiScale"].num(guiScale);
+  fov = (float)j["fov"].num(fov);
+  sensitivity = (float)j["sensitivity"].num(sensitivity);
+  invertY = j["invertY"].boolean(invertY);
+  crouchToggle = j["crouchToggle"].boolean(crouchToggle);
+  resScale = (float)j["resScale"].num(resScale);
+  showStats = j["showStats"].boolean(showStats);
+  dayCycle = j["dayCycle"].boolean(dayCycle);
+  playerName = j["playerName"].str(playerName);
+  turnServer = j["turnServer"].str(turnServer);
+  turnUser = j["turnUser"].str(turnUser);
+  turnPass = j["turnPass"].str(turnPass);
+}
+
+void Settings::save(const std::string& path) const {
+  Json j = Json::object();
+  j["renderDistance"] = renderDistance;
+  j["lightMode"] = lightMode;
+  j["lightQuality"] = lightQuality;
+  j["lod"] = lod;
+  j["lodRings"] = lodRings;
+  j["guiScale"] = guiScale;
+  j["fov"] = fov;
+  j["sensitivity"] = sensitivity;
+  j["invertY"] = invertY;
+  j["crouchToggle"] = crouchToggle;
+  j["resScale"] = resScale;
+  j["showStats"] = showStats;
+  j["dayCycle"] = dayCycle;
+  j["playerName"] = playerName;
+  j["turnServer"] = turnServer;
+  j["turnUser"] = turnUser;
+  j["turnPass"] = turnPass;
+  writeTextFile(path, j.dump());
+}
