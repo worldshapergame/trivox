@@ -2,7 +2,10 @@
 #include <unordered_map>
 #include <vector>
 #include <map>
+#include <functional>
+#include <memory>
 #include "gfx/gl.h"
+#include "lod/lodmesh.h"
 #include "gfx/draw2d.h"
 #include "core/math.h"
 #include "mesh/mesher.h"
@@ -39,12 +42,16 @@ class LightAtlas {
   static constexpr int W = 1024;
   int H = 2048;
   GLuint tex = 0;
-  void init(int rows);
+  bool rg = false;                 // two channels (LOD tiles: sun and sky visibility)
+  void init(int rows, bool twoChannels = false);
+  void initQuads(int rows);        // RGBA32UI: 16-byte quads (LOD tiles)
+  void uploadQuads(int base, const void* data, int count);
   int alloc(int texels);           // returns base texel index (row aligned) or -1
   void free(int base, int texels);
   int freeTexels() const { return (H - used_) * W; }
   int totalTexels() const { return H * W; }
   void upload(int base, const uint32_t* data, int count);
+  void uploadRG(int base, const uint16_t* data, int count);
   int usedRows() const { return used_; }
  private:
   std::map<int, int> free_;        // start row -> row count
@@ -63,7 +70,27 @@ struct ChunkGPU {
   uint32_t version = 0;
 };
 
-struct RenderStats { int chunksDrawn = 0, quads = 0, tris = 0, drawCalls = 0, occluded = 0; };
+struct RenderStats { int chunksDrawn = 0, quads = 0, tris = 0, drawCalls = 0, occluded = 0, lodTiles = 0, lodQuads = 0; };
+
+// one LOD tile on the GPU: coarse voxels of size `scale` drawn by the world shaders, its quads in a quad texture
+struct LodGPU {
+  int page = -1, quadBase = -1, quadCount = 0;  // where its quads are (Renderer::lodQuads_)
+  uint32_t group[3][LOD_GROUPS + 1] = {};       // per pass: where each group of quads starts (see lodGroup)
+  int count[3] = {0, 0, 0};
+  int lightBase = -1, lightCount = 0;
+  vec3 origin;     // world position of the tile's corner (voxels)
+  float scale = 2;
+  ivec3 texel;     // texture origin (coarse cells * 16)
+  vec3 bmin, bmax; // world bounds of its faces
+};
+// what to draw of a LOD tile this frame
+struct LodDraw {
+  const LodGPU* g;
+  uint8_t octMask;    // the eighths of the tile no finer terrain covers
+  uint8_t faces[8];   // per eighth: the face directions (bits in DIRS order) that can face the camera
+  uint8_t seams[8];   // per eighth: the directions in which a different level is drawn next to it (seam faces show)
+  float dist;
+};
 
 class Renderer {
  public:
@@ -85,9 +112,28 @@ class Renderer {
   void setPartLightDetail(uint64_t key, int base, int sub);
   bool hasChunk(ivec3 pos) const { return chunks_.count(pos) != 0; }
   void render(const Camera& cam, const SkyState& sky, float fogStart, float fogEnd);
+  // LOD on: world chunks are drawn only where this says (where they cover a whole eighth of a level-1 tile)
+  std::function<bool(ivec3)> chunkVisible;
+  // ---- LOD tiles (distant terrain)
+  bool uploadLod(uint64_t key, const LodMesh& m, vec3 origin, float scale);  // false: no room for its light
+  void updateLodLight(uint64_t key, const std::vector<uint16_t>& light);
+  void removeLod(uint64_t key);
+  const LodGPU* lod(uint64_t key) const { auto it = lod_.find(key); return it == lod_.end() ? nullptr : &it->second; }
+  size_t lodCount() const { return lod_.size(); }
+  // opaque and cutout faces of the given tiles (nearest first)
+  void renderLod(const Camera& cam, const SkyState& sky, float fogStart, float fogEnd, const std::vector<LodDraw>& draws);
+  // their water and glass, farthest first; zMin: draw only what lies beyond this distance along the view
+  void renderLodTranslucent(const Camera& cam, const SkyState& sky, float fogStart, float fogEnd, const std::vector<LodDraw>& draws, float zMin);
+  // the part of the depth buffer the next draws use (two depth ranges in one frame, see Game::frame)
+  void setDepthRange(float n, float f) { g_glx.setDepthRange(n, f); }
+  bool hasDepthRange() const { return g_glx.depthRangef || g_glx.depthRange; }
+  void beginFrame() { stats = RenderStats(); }
+  size_t lodQuadBytes() const { return lodQuadPages_.size() * (size_t)LightAtlas::W * kLodQuadRows * 16; }
+  LightAtlas lodLight;
+  float seaTop = 0;  // height of the sea's surface (voxels): LOD tiles draw it there at every level
   const Occlusion* occlusion = nullptr;  // cave culling for world chunks (null: frustum only)
   void renderTranslucent(const Camera& cam, const SkyState& sky, float fogStart, float fogEnd);
-  void renderSky(const Camera& cam, const SkyState& sky);
+  void renderSky(const Camera& cam, const SkyState& sky);  // after the opaque world: fills what nothing covers
   // UI icons: draws a block state (rotating) into a pixel rect of the current framebuffer
   void drawStateIcon(Draw2D& d2, Rect r, uint32_t state, float angle, float pitch = 0.5f, bool flat = false);
   void beginIcons(int screenW, int screenH);
@@ -103,7 +149,17 @@ class Renderer {
   void bindWorldCommon(GLuint prog, const Camera& cam, const SkyState& sky, float fs, float fe);
   void setupQuadVAO(GLuint vao, GLuint vbo, size_t offsetBytes);
   void setupTriVAO(GLuint vao, GLuint vbo);
-  struct Prog { GLuint id = 0; GLint uViewProj, uChunkOffset, uChunkTexel, uLightBase, uLightSub, uDetailBase, uFogColor, uFogStart, uFogEnd, uPass, uFlatLight, uFlatDir, uTime, uCamWorld; };
+  struct Prog {
+    GLuint id = 0;
+    GLint uViewProj, uChunkOffset, uChunkTexel, uLightBase, uLightSub, uDetailBase, uFogColor, uFogStart, uFogEnd, uPass, uFlatLight, uFlatDir, uTime, uCamWorld;
+    GLint uScale, uLodLight, uSunDir, uSunCol, uAmb, uCamFwd, uZMin, uCamRel, uSeaRel, uRuns;
+  };
+  // Meshes are placed relative to an anchor, the camera position snapped to 1024 voxels, instead of the camera
+  // itself: every vertex position is then exact, so meshes that share an edge put it on exactly the same pixels
+  // (no hairline cracks between chunks or LOD tiles). The camera's offset from the anchor goes into the matrix.
+  struct Anchored { vec3 anchor, rel; mat4 viewProj; };
+  static Anchored anchored(const Camera& cam);
+  void setCamera(Prog& p, const Anchored& a);
   void loadProg(Prog& p, GLuint id);
   Prog quadProg_, triProg_;
   Prog opaqueProg_;  // quads of the opaque pass: the world shader without discard, so early depth tests work
@@ -114,6 +170,12 @@ class Renderer {
   uint32_t matUploaded_ = 0;
   std::unordered_map<ivec3, ChunkGPU, IVec3Hash> chunks_;
   std::unordered_map<uint64_t, ChunkGPU> parts_;
+  std::unordered_map<uint64_t, LodGPU> lod_;
+  static constexpr int kLodQuadRows = 512;          // a page of LOD quads: 512 x 1024 quads (8 MB)
+  std::vector<std::unique_ptr<LightAtlas>> lodQuadPages_;
+  Prog lodProg_, lodOpaqueProg_;                    // LOD tiles: quads read from the quad texture
+  void lodPass(Prog& p, const Camera& cam, const SkyState& sky, float fogStart, float fogEnd, int pass);
+  void drawLodTile(Prog& p, GLint runsLoc, const LodDraw& d, int pass, const vec3& anchor);
   bool buildGPU(ChunkGPU& g, const MeshData& md);
   void freeGPU(ChunkGPU& g);
   struct IconMesh { GLuint vbo = 0, vao[3] = {0, 0, 0}, triVbo = 0, triVao = 0; int count[3] = {0, 0, 0}; int nTris = 0; };

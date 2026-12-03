@@ -1,4 +1,5 @@
 #include "gfx/renderer.h"
+#include "lod/lodmesh.h"
 #include "gfx/occlusion.h"
 #include "gfx/shaders.h"
 #include "world/registry.h"
@@ -47,13 +48,21 @@ vec3 SkyState::skyColor(vec3 dir) const {
 }
 
 // ------------------------------------------------------------------ light atlas
-void LightAtlas::init(int rows) {
+void LightAtlas::init(int rows, bool twoChannels) {
   H = rows;
+  rg = twoChannels;
   glGenTextures(1, &tex);
   glBindTexture(GL_TEXTURE_2D, tex);
-  std::vector<uint32_t> init((size_t)W * H, 0xff606060u);
-  init[0] = 0xff808080u;  // texel 0: light 1.0 (sqrt-encoded 0.5)
-  glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA8, W, H, 0, GL_RGBA, GL_UNSIGNED_BYTE, init.data());
+  if (rg) {
+    std::vector<uint16_t> init((size_t)W * H, 0x80ffu);  // lit, half the sky
+    glPixelStorei(GL_UNPACK_ALIGNMENT, 2);
+    glTexImage2D(GL_TEXTURE_2D, 0, GL_RG8, W, H, 0, GL_RG, GL_UNSIGNED_BYTE, init.data());
+    glPixelStorei(GL_UNPACK_ALIGNMENT, 4);
+  } else {
+    std::vector<uint32_t> init((size_t)W * H, 0xff606060u);
+    init[0] = 0xff808080u;  // texel 0: light 1.0 (sqrt-encoded 0.5)
+    glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA8, W, H, 0, GL_RGBA, GL_UNSIGNED_BYTE, init.data());
+  }
   glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
   glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
   glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
@@ -88,29 +97,59 @@ void LightAtlas::free(int base, int texels) {
     if (pv->first + pv->second == it->first) { pv->second += it->second; free_.erase(it); }
   }
 }
-void LightAtlas::upload(int base, const uint32_t* data, int count) {
+namespace {
+template <class T>
+void uploadRows(GLuint tex, int W, int base, const T* data, int count, GLenum fmt) {
   if (base < 0 || count <= 0) return;
   glBindTexture(GL_TEXTURE_2D, tex);
+  if (sizeof(T) == 2) glPixelStorei(GL_UNPACK_ALIGNMENT, 2);
   int row = base / W, col = base % W;
   if (col) {  // ranges of a block start anywhere in a row
     int c = std::min(count, W - col);
-    glTexSubImage2D(GL_TEXTURE_2D, 0, col, row, c, 1, GL_RGBA, GL_UNSIGNED_BYTE, data);
+    glTexSubImage2D(GL_TEXTURE_2D, 0, col, row, c, 1, fmt, GL_UNSIGNED_BYTE, data);
     data += c;
     count -= c;
     row++;
-    if (count <= 0) return;
   }
-  int full = count / W, rem = count % W;
-  if (full > 0) glTexSubImage2D(GL_TEXTURE_2D, 0, 0, row, W, full, GL_RGBA, GL_UNSIGNED_BYTE, data);
-  if (rem > 0) glTexSubImage2D(GL_TEXTURE_2D, 0, 0, row + full, rem, 1, GL_RGBA, GL_UNSIGNED_BYTE, data + (size_t)full * W);
+  if (count > 0) {
+    int full = count / W, rem = count % W;
+    if (full > 0) glTexSubImage2D(GL_TEXTURE_2D, 0, 0, row, W, full, fmt, GL_UNSIGNED_BYTE, data);
+    if (rem > 0) glTexSubImage2D(GL_TEXTURE_2D, 0, 0, row + full, rem, 1, fmt, GL_UNSIGNED_BYTE, data + (size_t)full * W);
+  }
+  if (sizeof(T) == 2) glPixelStorei(GL_UNPACK_ALIGNMENT, 4);
 }
+}  // namespace
+void LightAtlas::upload(int base, const uint32_t* data, int count) { uploadRows(tex, W, base, data, count, GL_RGBA); }
+void LightAtlas::initQuads(int rows) {
+  H = rows;
+  glGenTextures(1, &tex);
+  glBindTexture(GL_TEXTURE_2D, tex);
+  glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA32UI, W, H, 0, GL_RGBA_INTEGER, GL_UNSIGNED_INT, nullptr);
+  glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
+  glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
+  glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
+  glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+  free_.clear();
+  free_[0] = H;
+  used_ = 0;
+}
+void LightAtlas::uploadQuads(int base, const void* data, int count) {
+  if (base < 0 || count <= 0) return;
+  const uint8_t* p = (const uint8_t*)data;
+  glBindTexture(GL_TEXTURE_2D, tex);
+  int row = base / W;  // blocks start at a row
+  int full = count / W, rem = count % W;
+  if (full > 0) glTexSubImage2D(GL_TEXTURE_2D, 0, 0, row, W, full, GL_RGBA_INTEGER, GL_UNSIGNED_INT, p);
+  if (rem > 0) glTexSubImage2D(GL_TEXTURE_2D, 0, 0, row + full, rem, 1, GL_RGBA_INTEGER, GL_UNSIGNED_INT, p + (size_t)full * W * 16);
+}
+void LightAtlas::uploadRG(int base, const uint16_t* data, int count) { uploadRows(tex, W, base, data, count, GL_RG); }
 
 // ------------------------------------------------------------------ renderer
 static const char* kSkyVS = R"(
 out vec2 vNdc;
 void main(){
   vec2 p = vec2((gl_VertexID == 1) ? 3.0 : -1.0, (gl_VertexID == 2) ? 3.0 : -1.0);
-  vNdc = p; gl_Position = vec4(p, 0.9999, 1.0);
+  vNdc = p; gl_Position = vec4(p, 1.0, 1.0);
 }
 )";
 static const char* kSkyFS = R"(
@@ -164,12 +203,27 @@ void Renderer::loadProg(Prog& p, GLuint id) {
   p.uFlatDir = glGetUniformLocation(id, "uFlatDir");
   p.uTime = glGetUniformLocation(id, "uTime");
   p.uCamWorld = glGetUniformLocation(id, "uCamWorld");
+  p.uScale = glGetUniformLocation(id, "uScale");
+  p.uLodLight = glGetUniformLocation(id, "uLodLight");
+  p.uSunDir = glGetUniformLocation(id, "uSunDir");
+  p.uSunCol = glGetUniformLocation(id, "uSunCol");
+  p.uAmb = glGetUniformLocation(id, "uAmb");
+  p.uCamFwd = glGetUniformLocation(id, "uCamFwd");
+  p.uZMin = glGetUniformLocation(id, "uZMin");
+  p.uCamRel = glGetUniformLocation(id, "uCamRel");
+  p.uSeaRel = glGetUniformLocation(id, "uSeaRel");
+  p.uRuns = glGetUniformLocation(id, "uRuns");
   glUseProgram(id);
+  // chunk drawing unless a LOD pass sets otherwise (and puts these back)
+  glUniform2f(p.uScale, 1, 1);
+  glUniform1i(p.uLodLight, 0);
+  glUniform1f(p.uZMin, -1e30f);
   glUniform1i(glGetUniformLocation(id, "uTexDef"), 0);
   glUniform1i(glGetUniformLocation(id, "uMat"), 1);
   glUniform1i(glGetUniformLocation(id, "uLight"), 2);
   glUniform1i(glGetUniformLocation(id, "uImages"), 3);
   glUniform1i(glGetUniformLocation(id, "uNoise"), 4);
+  glUniform1i(glGetUniformLocation(id, "uQuads"), 5);
 }
 
 bool Renderer::init() {
@@ -177,12 +231,16 @@ bool Renderer::init() {
   GLuint q = glCompileProgram("world_quads", worldQuadVS().c_str(), fs.c_str());
   GLuint o = glCompileProgram("world_opaque", worldQuadVS().c_str(), fso.c_str());
   GLuint t = glCompileProgram("world_tris", worldTriVS().c_str(), fs.c_str());
+  GLuint lq = glCompileProgram("lod_quads", lodVS().c_str(), fs.c_str());
+  GLuint lo = glCompileProgram("lod_opaque", lodVS().c_str(), fso.c_str());
   skyProg_ = glCompileProgram("sky", kSkyVS, kSkyFS);
   lineProg = glCompileProgram("lines", kLineVS, kLineFS);
-  if (!q || !o || !t || !skyProg_ || !lineProg) return false;
+  if (!q || !o || !t || !lq || !lo || !skyProg_ || !lineProg) return false;
   loadProg(quadProg_, q);
   loadProg(opaqueProg_, o);
   loadProg(triProg_, t);
+  loadProg(lodProg_, lq);
+  loadProg(lodOpaqueProg_, lo);
   glGenVertexArrays(1, &skyVao_);
   glGenVertexArrays(1, &lineVao_);
   glGenBuffers(1, &lineVbo_);
@@ -224,6 +282,12 @@ bool Renderer::init() {
     GLint maxTex = 2048;
     glGetIntegerv(GL_MAX_TEXTURE_SIZE, &maxTex);
     light.init(std::max(2048, std::min(4096, (int)maxTex)));
+    // LOD tiles: sun and sky visibility per coarse face, two bytes a texel
+#ifdef __ANDROID__
+    lodLight.init(std::max(1024, std::min(4096, (int)maxTex)), true);
+#else
+    lodLight.init(std::max(1024, std::min(8192, (int)maxTex)), true);
+#endif
   }
   return true;
 }
@@ -233,18 +297,20 @@ bool Renderer::recompileWorld() {
   GLuint q = glCompileProgram("world_quads", worldQuadVS().c_str(), fs.c_str());
   GLuint o = glCompileProgram("world_opaque", worldQuadVS().c_str(), fso.c_str());
   GLuint t = glCompileProgram("world_tris", worldTriVS().c_str(), fs.c_str());
-  if (!q || !o || !t) {
-    if (q) glDeleteProgram(q);
-    if (o) glDeleteProgram(o);
-    if (t) glDeleteProgram(t);
+  GLuint lq = glCompileProgram("lod_quads", lodVS().c_str(), fs.c_str());
+  GLuint lo = glCompileProgram("lod_opaque", lodVS().c_str(), fso.c_str());
+  if (!q || !o || !t || !lq || !lo) {
+    for (GLuint id : {q, o, t, lq, lo})
+      if (id) glDeleteProgram(id);
     return false;
   }
-  if (quadProg_.id) glDeleteProgram(quadProg_.id);
-  if (opaqueProg_.id) glDeleteProgram(opaqueProg_.id);
-  if (triProg_.id) glDeleteProgram(triProg_.id);
+  for (Prog* p : {&quadProg_, &opaqueProg_, &triProg_, &lodProg_, &lodOpaqueProg_})
+    if (p->id) glDeleteProgram(p->id);
   loadProg(quadProg_, q);
   loadProg(opaqueProg_, o);
   loadProg(triProg_, t);
+  loadProg(lodProg_, lq);
+  loadProg(lodOpaqueProg_, lo);
   clearIconCache();
   return true;
 }
@@ -530,6 +596,18 @@ void Renderer::setPartOrigin(uint64_t key, vec3 origin) {
   if (it != parts_.end()) it->second.origin = origin;
 }
 
+Renderer::Anchored Renderer::anchored(const Camera& cam) {
+  Anchored a;
+  a.anchor = vec3(std::floor(cam.pos.x / 1024.0f) * 1024.0f, std::floor(cam.pos.y / 1024.0f) * 1024.0f, std::floor(cam.pos.z / 1024.0f) * 1024.0f);
+  a.rel = cam.pos - a.anchor;
+  a.viewProj = cam.viewProj * mat4::translate(vec3(-a.rel.x, -a.rel.y, -a.rel.z));
+  return a;
+}
+void Renderer::setCamera(Prog& p, const Anchored& a) {
+  glUniformMatrix4fv(p.uViewProj, 1, GL_FALSE, a.viewProj.m);
+  glUniform3f(p.uCamRel, a.rel.x, a.rel.y, a.rel.z);
+}
+
 void Renderer::bindWorldCommon(GLuint, const Camera&, const SkyState&, float, float) {
   glActiveTexture(GL_TEXTURE0); glBindTexture(GL_TEXTURE_2D, texDef_);
   glActiveTexture(GL_TEXTURE1); glBindTexture(GL_TEXTURE_2D, matTex_);
@@ -540,7 +618,9 @@ void Renderer::bindWorldCommon(GLuint, const Camera&, const SkyState&, float, fl
 }
 
 void Renderer::renderSky(const Camera& cam, const SkyState& sky) {
-  glDisable(GL_DEPTH_TEST);
+  // drawn after the opaque world, only where nothing is (at the far end of the depth range): no pixel is shaded twice
+  glEnable(GL_DEPTH_TEST);
+  glDepthFunc(GL_LEQUAL);
   glDepthMask(GL_FALSE);
   glUseProgram(skyProg_);
   mat4 inv = cam.viewProj.inverse();
@@ -562,7 +642,6 @@ struct Vis { ChunkGPU* g; float d; };
 
 void Renderer::render(const Camera& cam, const SkyState& sky, float fogStart, float fogEnd) {
   time_ = nowSeconds();
-  stats = RenderStats();
   bindWorldCommon(0, cam, sky, fogStart, fogEnd);
   glEnable(GL_DEPTH_TEST);
   glDepthFunc(GL_LEQUAL);
@@ -586,6 +665,7 @@ void Renderer::render(const Camera& cam, const SkyState& sky, float fogStart, fl
       stats.occluded++;
       return;
     }
+    if (world && chunkVisible && !chunkVisible(g.pos)) return;  // a LOD tile draws this part
     vis.push_back({&g, d});
   };
   for (auto& kv : chunks_) consider(kv.second, true);
@@ -593,9 +673,10 @@ void Renderer::render(const Camera& cam, const SkyState& sky, float fogStart, fl
   std::sort(vis.begin(), vis.end(), [](const Vis& a, const Vis& b) { return a.d < b.d; });
   float t = (float)std::fmod(time_, 3600.0);
 
+  const Anchored an = anchored(cam);
   auto setCommon = [&](Prog& p) {
     glUseProgram(p.id);
-    glUniformMatrix4fv(p.uViewProj, 1, GL_FALSE, cam.viewProj.m);
+    setCamera(p, an);
     glUniform3f(p.uFogColor, fogc.x, fogc.y, fogc.z);
     glUniform1f(p.uFogStart, fogStart);
     glUniform1f(p.uFogEnd, fogEnd);
@@ -603,7 +684,7 @@ void Renderer::render(const Camera& cam, const SkyState& sky, float fogStart, fl
     glUniform1f(p.uTime, t);
   };
   auto setChunk2 = [&](Prog& p, ChunkGPU* g) {
-    vec3 off = g->origin - cam.pos;
+    vec3 off = g->origin - an.anchor;
     glUniform3f(p.uChunkOffset, off.x, off.y, off.z);
     ivec3 ct = g->texel;
     glUniform3i(p.uChunkTexel, ct.x + OFS, ct.y + OFS, ct.z + OFS);
@@ -661,6 +742,7 @@ void Renderer::renderTranslucent(const Camera& cam, const SkyState& sky, float f
     vec3 mx = mn + vec3(CS, CS, CS);
     if (!cam.frustum.boxVisible(mn, mx)) return;
     if (world && occlusion && !occlusion->visible(g.pos)) return;
+    if (world && chunkVisible && !chunkVisible(g.pos)) return;
     vis.push_back({&g, length(mn + vec3(CS / 2, CS / 2, CS / 2))});
   };
   for (auto& kv : chunks_) consider(kv.second, true);
@@ -675,7 +757,8 @@ void Renderer::renderTranslucent(const Camera& cam, const SkyState& sky, float f
   glDisable(GL_CULL_FACE);
   Prog& p = quadProg_;
   glUseProgram(p.id);
-  glUniformMatrix4fv(p.uViewProj, 1, GL_FALSE, cam.viewProj.m);
+  const Anchored an = anchored(cam);
+  setCamera(p, an);
   glUniform3f(p.uFogColor, fogc.x, fogc.y, fogc.z);
   glUniform1f(p.uFogStart, fogStart);
   glUniform1f(p.uFogEnd, fogEnd);
@@ -683,7 +766,7 @@ void Renderer::renderTranslucent(const Camera& cam, const SkyState& sky, float f
   glUniform1f(p.uTime, (float)std::fmod(nowSeconds(), 3600.0));
   glUniform1i(p.uPass, 2);
   for (auto& v : vis) {
-    vec3 off = v.g->origin - cam.pos;
+    vec3 off = v.g->origin - an.anchor;
     glUniform3f(p.uChunkOffset, off.x, off.y, off.z);
     ivec3 ct = v.g->texel;
     glUniform3i(p.uChunkTexel, ct.x + OFS, ct.y + OFS, ct.z + OFS);
@@ -699,6 +782,208 @@ void Renderer::renderTranslucent(const Camera& cam, const SkyState& sky, float f
   glDepthMask(GL_TRUE);
   glEnable(GL_CULL_FACE);
   glDisable(GL_BLEND);
+}
+
+// ------------------------------------------------------------------ LOD tiles
+bool Renderer::uploadLod(uint64_t key, const LodMesh& m, vec3 origin, float scale) {
+  removeLod(key);
+  LodGPU g;
+  g.origin = origin;
+  g.scale = scale;
+  g.texel = ivec3(m.tile.x, m.tile.y, m.tile.z) * (LOD_N * 16);
+  g.bmin = origin + m.bmin.f() * scale;
+  g.bmax = origin + m.bmax.f() * scale;
+  g.lightCount = (int)m.faces.size();
+  g.quadCount = (int)(m.quads[0].size() + m.quads[1].size() + m.quads[2].size());
+  if (g.quadCount > LightAtlas::W * kLodQuadRows) return false;
+  // its quads: one block in a page of the quad texture (a new page when none has room)
+  for (size_t i = 0; i < lodQuadPages_.size() && g.quadBase < 0; i++) {
+    g.quadBase = lodQuadPages_[i]->alloc(g.quadCount);
+    if (g.quadBase >= 0) g.page = (int)i;
+  }
+  if (g.quadBase < 0) {
+    if (lodQuadPages_.size() >= 16) return false;  // 128 MB of quads: enough for far more than any setting draws
+    lodQuadPages_.push_back(std::make_unique<LightAtlas>());
+    lodQuadPages_.back()->initQuads(kLodQuadRows);
+    g.page = (int)lodQuadPages_.size() - 1;
+    g.quadBase = lodQuadPages_.back()->alloc(g.quadCount);
+  }
+  g.lightBase = lodLight.alloc(g.lightCount);
+  if (g.lightBase < 0) {
+    lodQuadPages_[(size_t)g.page]->free(g.quadBase, g.quadCount);
+    return false;
+  }
+  lodLight.uploadRG(g.lightBase, m.light.data(), g.lightCount);
+  std::vector<QuadInst> all;
+  all.reserve((size_t)g.quadCount);
+  uint32_t off = 0;
+  for (int p = 0; p < 3; p++) {
+    g.count[p] = (int)m.quads[p].size();
+    all.insert(all.end(), m.quads[p].begin(), m.quads[p].end());
+    for (int k = 0; k <= LOD_GROUPS; k++) g.group[p][k] = off + m.groupStart[p][k];
+    off += (uint32_t)m.quads[p].size();
+  }
+  lodQuadPages_[(size_t)g.page]->uploadQuads(g.quadBase, all.data(), g.quadCount);
+  lod_[key] = g;
+  return true;
+}
+void Renderer::updateLodLight(uint64_t key, const std::vector<uint16_t>& l) {
+  auto it = lod_.find(key);
+  if (it == lod_.end() || (int)l.size() != it->second.lightCount) return;
+  lodLight.uploadRG(it->second.lightBase, l.data(), (int)l.size());
+}
+void Renderer::removeLod(uint64_t key) {
+  auto it = lod_.find(key);
+  if (it == lod_.end()) return;
+  LodGPU& g = it->second;
+  if (g.page >= 0) lodQuadPages_[(size_t)g.page]->free(g.quadBase, g.quadCount);
+  lodLight.free(g.lightBase, g.lightCount);
+  lod_.erase(it);
+}
+
+void Renderer::lodPass(Prog& p, const Camera& cam, const SkyState& sky, float fogStart, float fogEnd, int pass) {
+  vec3 fogc = sky.skyHorizon;
+  fogc = vec3(std::sqrt(clampf(fogc.x, 0, 1)), std::sqrt(clampf(fogc.y, 0, 1)), std::sqrt(clampf(fogc.z, 0, 1)));
+  glUseProgram(p.id);
+  const Anchored an = anchored(cam);
+  setCamera(p, an);
+  glUniform1f(p.uSeaRel, seaTop - an.anchor.y);
+  glUniform3f(p.uFogColor, fogc.x, fogc.y, fogc.z);
+  glUniform1f(p.uFogStart, fogStart);
+  glUniform1f(p.uFogEnd, fogEnd);
+  glUniform1f(p.uFlatLight, 0);
+  glUniform1f(p.uTime, (float)std::fmod(time_, 3600.0));
+  glUniform1i(p.uPass, pass);
+  glUniform1ui(p.uLightSub, 1u);
+  glUniform1ui(p.uDetailBase, 0u);
+  glUniform1i(p.uLodLight, 1);
+  glUniform3f(p.uSunDir, sky.sunDir.x, sky.sunDir.y, sky.sunDir.z);
+  glUniform3f(p.uSunCol, sky.sunColor.x, sky.sunColor.y, sky.sunColor.z);
+  glUniform3f(p.uAmb, sky.ambient.x, sky.ambient.y, sky.ambient.z);
+  vec3 f = cam.forward();
+  glUniform3f(p.uCamFwd, f.x, f.y, f.z);
+}
+
+// one tile, one pass: the groups of quads that can show (visible eighth, facing the camera, seams only where
+// another level is drawn next to them), merged into runs where they follow each other, up to 16 runs a draw
+void Renderer::drawLodTile(Prog& p, GLint runsLoc, const LodDraw& d, int pass, const vec3& anchor) {
+  const LodGPU& g = *d.g;
+  if (!g.count[pass]) return;
+  static const int kFaceOf[6] = {2, 0, 1, 4, 5, 3};  // face order -> DIRS face
+  GLuint runs[16 * 4];
+  int nr = 0;
+  uint32_t total = 0, runStart = 0, runEnd = 0;
+  bool open = false;
+  bool uniformsSet = false;
+  auto flush = [&]() {
+    if (!nr) return;
+    if (!uniformsSet) {
+      vec3 off = g.origin - anchor;
+      glUniform3f(p.uChunkOffset, off.x, off.y, off.z);
+      glUniform3i(p.uChunkTexel, g.texel.x + OFS, g.texel.y + OFS, g.texel.z + OFS);
+      glUniform1ui(p.uLightBase, (unsigned)g.lightBase);
+      glUniform2f(p.uScale, 2.0f, g.scale);
+      uniformsSet = true;
+    }
+    for (int k = nr; k < 16; k++) { runs[k * 4] = 0; runs[k * 4 + 1] = 0; runs[k * 4 + 2] = 0xffffffffu; runs[k * 4 + 3] = 0; }
+    glUniform4uiv(runsLoc, 16, runs);
+    glDrawArraysInstanced(GL_TRIANGLES, 0, 6, (GLsizei)total);
+    stats.lodQuads += (int)total;
+    stats.drawCalls++;
+    nr = 0;
+    total = 0;
+  };
+  auto closeRun = [&]() {
+    if (!open) return;
+    open = false;
+    if (runEnd == runStart) return;
+    if (nr == 16) flush();
+    runs[nr * 4] = (GLuint)g.quadBase + runStart;
+    runs[nr * 4 + 1] = total;
+    total += runEnd - runStart;
+    runs[nr * 4 + 2] = total;
+    runs[nr * 4 + 3] = 0;
+    nr++;
+  };
+  for (int k = 0; k < LOD_GROUPS; k++) {
+    const uint32_t a = g.group[pass][k], b = g.group[pass][k + 1];
+    if (a == b) continue;  // empty: does not break a run
+    const int oct = k & 7, seam = (k >> 3) & 1, f = kFaceOf[k >> 4];
+    const bool want = ((d.octMask >> oct) & 1) && ((d.faces[oct] >> f) & 1) && (!seam || ((d.seams[oct] >> f) & 1));
+    if (!want) { closeRun(); continue; }
+    if (open && runEnd == a) { runEnd = b; continue; }
+    closeRun();
+    open = true;
+    runStart = a;
+    runEnd = b;
+  }
+  closeRun();
+  flush();
+}
+
+void Renderer::renderLod(const Camera& cam, const SkyState& sky, float fogStart, float fogEnd, const std::vector<LodDraw>& draws) {
+  if (draws.empty()) return;
+  bindWorldCommon(0, cam, sky, fogStart, fogEnd);
+  glActiveTexture(GL_TEXTURE2); glBindTexture(GL_TEXTURE_2D, lodLight.tex);
+  glEnable(GL_DEPTH_TEST);
+  glDepthFunc(GL_LEQUAL);
+  glDisable(GL_BLEND);
+  glEnable(GL_CULL_FACE);
+  glBindVertexArray(skyVao_);  // no attributes: the quads come from the quad texture
+  const vec3 anchor = anchored(cam).anchor;
+  for (int list = 0; list < 2; list++) {
+    Prog& p = list == 0 ? lodOpaqueProg_ : lodProg_;
+    lodPass(p, cam, sky, fogStart, fogEnd, list);
+    int page = -1;
+    for (const LodDraw& d : draws) {
+      if (!d.g->count[list]) continue;
+      if (d.g->page != page) {
+        page = d.g->page;
+        glActiveTexture(GL_TEXTURE5); glBindTexture(GL_TEXTURE_2D, lodQuadPages_[(size_t)page]->tex);
+      }
+      drawLodTile(p, p.uRuns, d, list, anchor);
+    }
+  }
+  stats.lodTiles += (int)draws.size();
+  glBindVertexArray(0);
+  glActiveTexture(GL_TEXTURE2); glBindTexture(GL_TEXTURE_2D, light.tex); glActiveTexture(GL_TEXTURE0);
+}
+
+void Renderer::renderLodTranslucent(const Camera& cam, const SkyState& sky, float fogStart, float fogEnd, const std::vector<LodDraw>& draws,
+                                    float zMin) {
+  bool any = false;
+  for (const LodDraw& d : draws) any |= d.g->count[2] > 0;
+  if (!any) return;
+  bindWorldCommon(0, cam, sky, fogStart, fogEnd);
+  glActiveTexture(GL_TEXTURE2); glBindTexture(GL_TEXTURE_2D, lodLight.tex);
+  glEnable(GL_DEPTH_TEST);
+  glEnable(GL_BLEND);
+  glBlendFuncSeparate(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA, GL_ONE, GL_ONE_MINUS_SRC_ALPHA);
+  glDepthMask(GL_FALSE);
+  glDisable(GL_CULL_FACE);
+  glBindVertexArray(skyVao_);
+  Prog& p = lodProg_;
+  lodPass(p, cam, sky, fogStart, fogEnd, 2);
+  glUniform1f(p.uZMin, zMin);
+  const vec3 anchor = anchored(cam).anchor;
+  int page = -1;
+  for (auto it = draws.rbegin(); it != draws.rend(); ++it) {  // farthest first
+    if (!it->g->count[2]) continue;
+    if (it->g->page != page) {
+      page = it->g->page;
+      glActiveTexture(GL_TEXTURE5); glBindTexture(GL_TEXTURE_2D, lodQuadPages_[(size_t)page]->tex);
+    }
+    // water and glass are seen from both sides: every face direction may show
+    LodDraw d = *it;
+    for (int o = 0; o < 8; o++) d.faces[o] = 63;
+    drawLodTile(p, p.uRuns, d, 2, anchor);
+  }
+  glUniform1f(p.uZMin, -1e30f);
+  glBindVertexArray(0);
+  glDepthMask(GL_TRUE);
+  glEnable(GL_CULL_FACE);
+  glDisable(GL_BLEND);
+  glActiveTexture(GL_TEXTURE2); glBindTexture(GL_TEXTURE_2D, light.tex); glActiveTexture(GL_TEXTURE0);
 }
 
 void Renderer::clearIconCache() {
@@ -776,6 +1061,7 @@ void Renderer::drawStateIcon(Draw2D& d2, Rect r, uint32_t state, float angle, fl
     glUseProgram(p.id);
     glUniformMatrix4fv(p.uViewProj, 1, GL_FALSE, vp.m);
     glUniform3f(p.uChunkOffset, 0, 0, 0);
+    glUniform3f(p.uCamRel, 0, 0, 0);
     glUniform3i(p.uChunkTexel, OFS + 16 * 7, OFS + 16 * 300, OFS + 16 * 11);
     glUniform1ui(p.uLightBase, 0);
     glUniform1ui(p.uLightSub, 1u);

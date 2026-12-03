@@ -15,6 +15,8 @@ GLOptional g_glx;
 void glLoadOptional(void* (*getProc)(const char*), bool (*hasExt)(const char*)) {
   g_glx = GLOptional();
   g_glx.invalidateFramebuffer = (decltype(g_glx.invalidateFramebuffer))getProc("glInvalidateFramebuffer");
+  g_glx.depthRangef = (decltype(g_glx.depthRangef))getProc("glDepthRangef");
+  if (!g_glES) g_glx.depthRange = (decltype(g_glx.depthRange))getProc("glDepthRange");
   if (g_glES && !hasExt("GL_EXT_disjoint_timer_query")) return;
   g_glx.genQueries = (decltype(g_glx.genQueries))getProc("glGenQueries");
   g_glx.deleteQueries = (decltype(g_glx.deleteQueries))getProc("glDeleteQueries");

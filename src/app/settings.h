@@ -11,8 +11,14 @@ struct Settings {
   // not saved: switches for measuring what view-dependent lighting work saves
   bool lightCull = true, lightGuard = true;
   bool caveCull = true;          // skip chunks hidden behind solid ground (off only to measure it)
-  bool lod = false;           // unlimited view distance
-  int lodRings = 6;           // LOD levels when enabled
+  bool lod = true;            // unlimited view distance: terrain past the chunks as coarser and coarser voxels
+#if defined(__ANDROID__)
+  int lodDetail = 1;          // 0 low .. 3 ultra: how big a distant voxel may look (see lod/lod.h)
+  int lodKm = 8;              // how far distant terrain reaches (km)
+#else
+  int lodDetail = 2;
+  int lodKm = 16;
+#endif
   float guiScale = 1.0f;
   float fov = 70;
   float sensitivity = 1.0f;

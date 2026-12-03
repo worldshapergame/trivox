@@ -1,5 +1,7 @@
 #pragma once
 #include <unordered_map>
+#include <unordered_set>
+#include <climits>
 #include <shared_mutex>
 #include <memory>
 #include <functional>
@@ -84,6 +86,11 @@ class World {
   bool neighborsReady(ivec3 c) const;
   void snapshot(ivec3 c, uint32_t* padded) const;  // PAD^3
   std::vector<ChunkPtr> loadedChunks() const;
+  // chunks dropped by update() since the last call (their meshes and light go too)
+  std::vector<ivec3> takeUnloaded();
+  // chunks that need (re)meshing, collected as they are flagged instead of found by scanning every chunk
+  void markMesh(Chunk& c);
+  std::vector<ivec3> takeMeshDirty();
   size_t loadedCount() const;
   int pendingGeneration() const { return genPending_.load(); }
   // for clients: a function that supplies authoritative chunk data instead of the generator
@@ -100,6 +107,10 @@ class World {
   std::vector<uint8_t> serializeChunk(const Chunk& c) const;
   bool deserializeChunk(const std::vector<uint8_t>& data, uint32_t* cells) const;
   void saveAll();
+  // edited or saved chunks (distant terrain shows them, see lod/lod.h)
+  void modifiedChunksIn(ivec3 cmin, ivec3 cmax, std::vector<ivec3>& out) const;  // inclusive chunk box
+  bool modifiedCells(ivec3 c, uint32_t* out);  // CS3 cells of a modified chunk, loaded or saved
+  std::vector<ivec3> takeModifiedQueue();       // chunks edited since the last call
   ChunkStore& store() { return store_; }
   std::vector<std::string> texNameTable, modelNameTable;  // saved id -> name tables (file ids)
   std::vector<int> texRemap, modelRemap;                  // file id -> current id
@@ -115,6 +126,7 @@ class World {
   void generateJob(ChunkPtr c);
   void finishChunk(Chunk& c, const uint32_t* cells);
   void updateColumnTop(ivec3 cpos, int localTop);
+  void markModified(ivec3 c);
   Registry& reg_;
   WorldGen gen_;
   ChunkStore store_;
@@ -125,4 +137,17 @@ class World {
   mutable std::mutex colMu_;
   std::unordered_map<uint64_t, int> columnTop_;
   std::shared_ptr<int> alive_ = std::make_shared<int>(1);
+  mutable std::mutex modMu_;
+  std::unordered_set<ivec3, IVec3Hash> modified_;
+  std::vector<ivec3> modQueue_;
+  std::mutex queueMu_;
+  std::vector<ivec3> unloaded_;
+  std::unordered_set<ivec3, IVec3Hash> meshDirty_;
+  // streaming bookkeeping: the wanted chunks, nearest first, rebuilt only when the centre or radius changes
+  struct Want { ivec3 c; int d; };
+  std::vector<Want> want_;
+  size_t wantCursor_ = 0;  // every wanted chunk before this one is loaded or being generated
+  ivec3 wantCenter_{INT32_MIN, 0, 0};
+  int wantR_ = -1, wantVR_ = -1;
+  std::unordered_map<uint64_t, int> surfaceChunk_;  // column -> chunk y of its terrain surface
 };

@@ -57,6 +57,9 @@ void WorldView::shutdown() {
     light_->onChunkRemoved(c);
   }
   occ_->clear();
+  pending_.clear();
+  meshed_.clear();
+  groupCount_.clear();
 }
 
 void WorldView::meshBody(Body& b) {
@@ -102,19 +105,38 @@ void WorldView::meshBody(Body& b) {
       20);
 }
 
+void WorldView::dropChunk(ivec3 c) {
+  ren_->removeChunk(c);
+  light_->onChunkRemoved(c);
+  occ_->erase(c);
+  pending_.erase(c);
+  if (meshed_.erase(c)) {
+    ivec3 g(c.x >> 1, c.y >> 1, c.z >> 1);
+    auto it = groupCount_.find(g);
+    if (it != groupCount_.end() && --it->second <= 0) groupCount_.erase(it);
+  }
+}
+
 void WorldView::update(vec3 cam, int radius) {
   ivec3 pc(ifloor(cam.x) >> CS_BITS, ifloor(cam.y) >> CS_BITS, ifloor(cam.z) >> CS_BITS);
+  // chunks the world dropped: their meshes and light go too
+  for (ivec3 c : w_->takeUnloaded()) dropChunk(c);
+  // chunks flagged for meshing since the last frame (only those are looked at, not every loaded chunk)
+  for (ivec3 c : w_->takeMeshDirty()) pending_.insert(c);
   int maxInflight = std::max(2, g_jobs.threadCount() * 2);
-  if (inflight_.load() < maxInflight) {
+  if (inflight_.load() < maxInflight && !pending_.empty()) {
     struct Cand { World::ChunkPtr c; int d; };
     std::vector<Cand> cands;
-    for (auto& ch : w_->loadedChunks()) {
-      if (!ch->needsMesh.load() || ch->meshQueued.load()) continue;
-      if (ch->stage.load(std::memory_order_acquire) != ChunkStage::Ready) continue;
+    for (auto it = pending_.begin(); it != pending_.end();) {
+      World::ChunkPtr ch = w_->chunk(*it);
+      if (!ch || !ch->needsMesh.load()) { it = pending_.erase(it); continue; }
+      if (ch->meshQueued.load() || ch->stage.load(std::memory_order_acquire) != ChunkStage::Ready) { ++it; continue; }
       ivec3 d = ch->pos - pc;
-      if (d.x * d.x + d.z * d.z > (radius + 1) * (radius + 1)) continue;
-      if (!w_->neighborsReady(ch->pos)) continue;
+      if (d.x * d.x + d.z * d.z > (radius + 1) * (radius + 1)) { ++it; continue; }  // until the player comes closer
+      // a neighbour still missing: dropped here, flagged again when that neighbour is generated
+      if (!w_->neighborsReady(ch->pos)) { it = pending_.erase(it); continue; }
       cands.push_back({ch, d.x * d.x + d.y * d.y * 2 + d.z * d.z});
+      ++it;
     }
     std::sort(cands.begin(), cands.end(), [](const Cand& a, const Cand& b) { return a.d < b.d; });
     const Registry* reg = &w_->reg();
@@ -125,6 +147,7 @@ void WorldView::update(vec3 cam, int radius) {
       World::ChunkPtr ch = c.c;
       ch->needsMesh = false;
       ch->meshQueued = true;
+      pending_.erase(ch->pos);
       inflight_++;
       g_jobs.submit(
           [this, ch, reg, w, alive]() {
@@ -143,27 +166,16 @@ void WorldView::update(vec3 cam, int radius) {
               ch->meshQueued = false;
               if (alive.expired()) return;
               if (!w_->chunk(ch->pos)) return;  // unloaded meanwhile
+              if (ch->needsMesh.load()) pending_.insert(ch->pos);  // edited while it was meshed
               ch->meshedVersion = md->version;
               occ_->set(md->cpos, md->conn);
               int lb = ren_->uploadChunk(*md);
               if (md->empty()) light_->onChunkRemoved(md->cpos);
               else light_->onChunkMeshed(*md, lb);
+              if (meshed_.insert(md->cpos).second) groupCount_[ivec3(md->cpos.x >> 1, md->cpos.y >> 1, md->cpos.z >> 1)]++;
             });
           },
           15 + c.d);
     }
-  }
-  // drop meshes of chunks that were unloaded
-  double now = nowSeconds();
-  if (now - lastSweep_ > 0.3) {
-    lastSweep_ = now;
-    std::vector<ivec3> drop;
-    for (auto& kv : ren_->chunks())
-      if (!w_->chunk(kv.first)) drop.push_back(kv.first);
-    for (ivec3 c : drop) {
-      ren_->removeChunk(c);
-      light_->onChunkRemoved(c);
-    }
-    occ_->retain([this](ivec3 c) { return w_->chunk(c) != nullptr; });
   }
 }

@@ -711,6 +711,20 @@ void App::drawSettings() {
     y += ui.u(10) + gap;
     ui.toggle(ui.id("s_lod"), {list.x, y, w, rowH}, "Unlimited view distance", s.lod);
     y += rowH + gap;
+    if (s.lod) {
+      // past the chunks, the terrain is drawn as voxels twice as big every time the distance doubles
+      static const int kKm[6] = {2, 4, 8, 16, 32, 64};
+      int ki = 0;
+      while (ki < 5 && kKm[ki] < s.lodKm) ki++;
+      ui.cycle(ui.id("s_lodkm"), {list.x, y, w, rowH}, "View distance", ki, {"2 km", "4 km", "8 km", "16 km", "32 km", "64 km"});
+      s.lodKm = kKm[ki];
+      y += rowH + gap;
+      ui.cycle(ui.id("s_loddet"), {list.x, y, w, rowH}, "Distant detail", s.lodDetail, {"Low", "Medium", "High", "Ultra"});
+      y += rowH + ui.u(2);
+      ui.label(list.x, y, "Render distance sets the full-detail chunks; past them the terrain continues in coarser voxels",
+               ui.theme.textDim, 0.5f);
+      y += ui.u(10) + gap;
+    }
     ui.slider(ui.id("s_fov"), {list.x, y, w, rowH}, "Field of view", s.fov, 50, 110, "%.0f");
     y += rowH + gap;
     ui.toggle(ui.id("s_day"), {list.x, y, w, rowH}, "Day/night cycle", s.dayCycle);
@@ -862,13 +876,19 @@ void App::testStep() {
   }
   if (waitWorld_ > 0) {
     double now = SDL_GetTicks() / 1000.0;
-    int cnt = game ? game->view.meshedCount() : -1;
-    if (cnt != worldCount_ || !game || !game->ready || game->view.pending() > 0) {
+    int cnt = game ? game->view.meshedCount() + game->lod.stats().tiles * 100000 : -1;
+    bool lodBusy = game && game->lod.active() && (game->lod.stats().jobs > 0 || game->lod.stats().queued > 0);
+    if (cnt != worldCount_ || !game || !game->ready || game->view.pending() > 0 || lodBusy) {
       worldCount_ = cnt;
       worldChanged_ = now;
     }
     if (now - worldChanged_ < 2.0 && now < waitWorld_) return;
-    logInfo("[test] world settled: %d chunks", cnt);
+    logInfo("[test] world settled: %d chunks", game ? game->view.meshedCount() : -1);
+    if (game && game->lod.active()) {
+      const LodStats& L = game->lod.stats();
+      logInfo("[test] distant terrain: %d levels to %.1f km, %d columns, %d tiles, %.1f ms per column, GPU %.1f MB, CPU %.1f MB", L.levels,
+              game->lod.reach() / 3000.0f, L.columns, L.tiles, L.genMs, L.gpuBytes / 1048576.0, L.cpuBytes / 1048576.0);
+    }
     waitWorld_ = 0;
   }
   if (bench_.on && game) {
@@ -1057,6 +1077,8 @@ void App::testStep() {
       if (k == "distance") g_settings.renderDistance = (int)f(2);
       if (k == "stats") g_settings.showStats = f(2) != 0;
       if (k == "lod") g_settings.lod = f(2) != 0;
+      if (k == "lodkm") g_settings.lodKm = std::clamp((int)f(2), 1, 64);
+      if (k == "loddetail") g_settings.lodDetail = std::clamp((int)f(2), 0, 3);
       if (k == "detail") g_settings.lightDetail = std::clamp((int)f(2), 1, 8), g_settings.lightDetailAuto = false;
       if (k == "detailauto") g_settings.lightDetailAuto = f(2) != 0;
       if (k == "lightcull") g_settings.lightCull = f(2) != 0;

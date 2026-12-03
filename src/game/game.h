@@ -8,6 +8,7 @@
 #include "phys/bodies.h"
 #include "light/lighting.h"
 #include "game/worldview.h"
+#include "lod/lod.h"
 #include "game/player.h"
 #include "ui/ui.h"
 #include "gfx/scenetarget.h"
@@ -48,6 +49,7 @@ class Game {
   Lighting lighting;
   Occlusion occlusion;          // cave culling (shared by drawing and lighting)
   WorldView view;
+  LodManager lod;               // distant terrain (unlimited view distance)
   Player player;
   Camera cam;
   SkyState sky;
@@ -91,6 +93,7 @@ class Game {
   bool chatFocused_ = false;
   float fps_ = 0;
   double lastSave_ = 0;
+  std::vector<LodDraw> lodFar_, lodNear_;
   // the 3D view's resolution (Settings > Graphics > 3D resolution) and what measures it
   SceneTarget scene_;
   GpuTimer gpuTimer_;

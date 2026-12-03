@@ -96,6 +96,12 @@ World::~World() {
 void World::init(const GenParams& params, const std::string& saveDir) {
   gen_.init(params, reg_);
   store_.open(saveDir);
+  {
+    std::lock_guard<std::mutex> l(modMu_);
+    modified_.clear();
+    modQueue_.clear();
+    for (ivec3 c : store_.allChunks()) modified_.insert(c);
+  }
   texNameTable.clear();
   modelNameTable.clear();
   for (int i = 0; i < reg_.textureCount(); i++) texNameTable.push_back(reg_.tex(i).name);
@@ -203,11 +209,12 @@ bool World::set(int x, int y, int z, uint32_t s, int flags) {
     ch->modified = true;
     ch->dirtySave = true;
     ch->version++;
-    ch->needsMesh = true;
+    markMesh(*ch);
   }
+  markModified(c);
   if (reg_.state(s).flags & SF_SOLID_LIGHT) updateColumnTop(c, ly);
   // neighbours on borders need remeshing
-  auto touch = [&](ivec3 nc) { auto n = chunk(nc); if (n) n->needsMesh = true; };
+  auto touch = [&](ivec3 nc) { auto n = chunk(nc); if (n) markMesh(*n); };
   if (lx == 0) touch(c + ivec3(-1, 0, 0));
   if (lx == CS - 1) touch(c + ivec3(1, 0, 0));
   if (ly == 0) touch(c + ivec3(0, -1, 0));
@@ -292,14 +299,15 @@ std::vector<ivec3> World::setBulk(const std::vector<std::pair<ivec3, uint32_t>>&
         ch->modified = true;
         ch->dirtySave = true;
         ch->version++;
-        ch->needsMesh = true;
+        markMesh(*ch);
       }
     }
     if (!any) continue;
+    markModified(kv.first);
     touched.push_back(kv.first);
     updateColumnTop(kv.first, top);
     for (int f = 0; f < 6; f++)
-      if (border[f]) { auto n = chunk(kv.first + DIRS[f]); if (n) n->needsMesh = true; }
+      if (border[f]) { auto n = chunk(kv.first + DIRS[f]); if (n) markMesh(*n); }
   }
   return touched;
 }
@@ -321,7 +329,7 @@ void World::finishChunk(Chunk& c, const uint32_t* cells) {
     }
     c.emitters = std::move(em);
     c.version++;
-    c.needsMesh = true;
+    markMesh(c);
   }
   updateColumnTop(c.pos, top);
 }
@@ -340,7 +348,7 @@ void World::generateJob(ChunkPtr c) {
   // neighbours may now be meshable / need border updates
   for (int f = 0; f < 6; f++) {
     auto n = chunk(c->pos + DIRS[f]);
-    if (n) n->needsMesh = true;
+    if (n) markMesh(*n);
   }
   genPending_--;
 }
@@ -352,49 +360,47 @@ void World::replaceChunkData(ivec3 cpos, const std::vector<uint8_t>& data) {
   if (!deserializeChunk(data, cells.data())) return;
   finishChunk(*c, cells.data());
   c->modified = true;
-  for (int f = 0; f < 6; f++) { auto n = chunk(cpos + DIRS[f]); if (n) n->needsMesh = true; }
+  markModified(cpos);
+  for (int f = 0; f < 6; f++) { auto n = chunk(cpos + DIRS[f]); if (n) markMesh(*n); }
 }
 
 void World::update(vec3 center, int radius, int vRadius) {
   ivec3 pc(ifloor(center.x) >> CS_BITS, ifloor(center.y) >> CS_BITS, ifloor(center.z) >> CS_BITS);
-  // desired chunk set
-  struct Want { ivec3 c; int d; };
-  std::vector<Want> want;
-  int r2 = radius * radius;
-  for (int dz = -radius; dz <= radius; dz++)
-    for (int dx = -radius; dx <= radius; dx++) {
-      int d2 = dx * dx + dz * dz;
-      if (d2 > r2) continue;
-      int cx = pc.x + dx, cz = pc.z + dz;
-      int ylo = pc.y - vRadius, yhi = pc.y + vRadius;
-      // always include the terrain surface of this column (mountains / valleys)
-      float h = gen_.column(cx * CS + CS / 2, cz * CS + CS / 2).height;
-      int sc = ifloor(h) >> CS_BITS;
-      if (d2 <= (radius - 1) * (radius - 1) || true) { ylo = std::min(ylo, sc - 1); yhi = std::max(yhi, sc + 1); }
-      ylo = std::max(ylo, pc.y - vRadius - 4);
-      yhi = std::min(yhi, pc.y + vRadius + 8);
-      for (int cy = ylo; cy <= yhi; cy++) {
-        int dy = cy - pc.y;
-        want.push_back({{cx, cy, cz}, d2 + dy * dy / 4});
+  // The wanted chunks only change when the centre chunk or the radius does: build the list (nearest first) then,
+  // and unload what is now too far, instead of every frame
+  if (pc != wantCenter_ || radius != wantR_ || vRadius != wantVR_) {
+    wantCenter_ = pc;
+    wantR_ = radius;
+    wantVR_ = vRadius;
+    want_.clear();
+    wantCursor_ = 0;
+    if (surfaceChunk_.size() > 200000) surfaceChunk_.clear();
+    int r2 = radius * radius;
+    for (int dz = -radius; dz <= radius; dz++)
+      for (int dx = -radius; dx <= radius; dx++) {
+        int d2 = dx * dx + dz * dz;
+        if (d2 > r2) continue;
+        int cx = pc.x + dx, cz = pc.z + dz;
+        int ylo = pc.y - vRadius, yhi = pc.y + vRadius;
+        // always include the terrain surface of this column (mountains / valleys)
+        uint64_t key = ((uint64_t)(uint32_t)cx << 32) | (uint32_t)cz;
+        auto it = surfaceChunk_.find(key);
+        if (it == surfaceChunk_.end())
+          it = surfaceChunk_.emplace(key, ifloor(gen_.column(cx * CS + CS / 2, cz * CS + CS / 2).height) >> CS_BITS).first;
+        int sc = it->second;
+        ylo = std::min(ylo, sc - 1);
+        yhi = std::max(yhi, sc + 1);
+        ylo = std::max(ylo, pc.y - vRadius - 4);
+        yhi = std::min(yhi, pc.y + vRadius + 8);
+        for (int cy = ylo; cy <= yhi; cy++) {
+          int dy = cy - pc.y;
+          want_.push_back({{cx, cy, cz}, d2 + dy * dy / 4});
+        }
       }
-    }
-  std::sort(want.begin(), want.end(), [](const Want& a, const Want& b) { return a.d < b.d; });
-  int maxPending = std::max(4, g_jobs.threadCount() * 3);
-  {
-    std::unique_lock<std::shared_mutex> l(mapMu_);
-    for (auto& w : want) {
-      if (genPending_.load() >= maxPending) break;
-      if (chunks_.count(w.c)) continue;
-      auto c = std::make_shared<Chunk>();
-      c->pos = w.c;
-      c->stage = ChunkStage::Generating;
-      c->lastTouched = nowSeconds();
-      chunks_[w.c] = c;
-      genPending_++;
-      g_jobs.submit([this, c] { generateJob(c); }, 10 + w.d);
-    }
+    std::sort(want_.begin(), want_.end(), [](const Want& a, const Want& b) { return a.d < b.d; });
     // unload far chunks
     std::vector<ivec3> drop;
+    std::unique_lock<std::shared_mutex> l(mapMu_);
     int ur = radius + 2;
     for (auto& kv : chunks_) {
       ivec3 d = kv.first - pc;
@@ -412,7 +418,73 @@ void World::update(vec3 center, int radius, int vRadius) {
       }
       chunks_.erase(c);
     }
+    if (!drop.empty()) {
+      std::lock_guard<std::mutex> q(queueMu_);
+      unloaded_.insert(unloaded_.end(), drop.begin(), drop.end());
+      for (ivec3 c : drop) meshDirty_.erase(c);
+    }
   }
+  int maxPending = std::max(4, g_jobs.threadCount() * 3);
+  if (genPending_.load() >= maxPending || wantCursor_ >= want_.size()) return;
+  std::unique_lock<std::shared_mutex> l(mapMu_);
+  while (wantCursor_ < want_.size() && chunks_.count(want_[wantCursor_].c)) wantCursor_++;
+  for (size_t i = wantCursor_; i < want_.size() && genPending_.load() < maxPending; i++) {
+    const Want& w = want_[i];
+    if (chunks_.count(w.c)) continue;
+    auto c = std::make_shared<Chunk>();
+    c->pos = w.c;
+    c->stage = ChunkStage::Generating;
+    c->lastTouched = nowSeconds();
+    chunks_[w.c] = c;
+    genPending_++;
+    g_jobs.submit([this, c] { generateJob(c); }, 10 + w.d);
+  }
+}
+
+std::vector<ivec3> World::takeUnloaded() {
+  std::lock_guard<std::mutex> q(queueMu_);
+  std::vector<ivec3> r;
+  r.swap(unloaded_);
+  return r;
+}
+void World::markMesh(Chunk& c) {
+  c.needsMesh = true;
+  std::lock_guard<std::mutex> q(queueMu_);
+  meshDirty_.insert(c.pos);
+}
+std::vector<ivec3> World::takeMeshDirty() {
+  std::lock_guard<std::mutex> q(queueMu_);
+  std::vector<ivec3> r(meshDirty_.begin(), meshDirty_.end());
+  meshDirty_.clear();
+  return r;
+}
+
+void World::markModified(ivec3 c) {
+  std::lock_guard<std::mutex> l(modMu_);
+  modified_.insert(c);
+  modQueue_.push_back(c);
+}
+void World::modifiedChunksIn(ivec3 a, ivec3 b, std::vector<ivec3>& out) const {
+  std::lock_guard<std::mutex> l(modMu_);
+  for (const ivec3& c : modified_)
+    if (c.x >= a.x && c.y >= a.y && c.z >= a.z && c.x <= b.x && c.y <= b.y && c.z <= b.z) out.push_back(c);
+}
+bool World::modifiedCells(ivec3 c, uint32_t* out) {
+  if (auto ch = chunk(c)) {
+    if (ch->stage.load(std::memory_order_acquire) == ChunkStage::Ready && ch->modified) {
+      std::lock_guard<std::mutex> l(ch->mu);
+      ch->blocks.decode(out);
+      return true;
+    }
+  }
+  std::vector<uint8_t> data;
+  return store_.load(c, data) && deserializeChunk(data, out);
+}
+std::vector<ivec3> World::takeModifiedQueue() {
+  std::lock_guard<std::mutex> l(modMu_);
+  std::vector<ivec3> r;
+  r.swap(modQueue_);
+  return r;
 }
 
 void World::snapshot(ivec3 c, uint32_t* out) const {

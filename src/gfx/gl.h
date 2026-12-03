@@ -84,12 +84,15 @@ typedef ptrdiff_t GLintptr;
 #define GL_DEPTH_COMPONENT16 0x81A5
 #define GL_DEPTH_COMPONENT24 0x81A6
 #define GL_R8 0x8229
+#define GL_RG 0x8227
+#define GL_RG8 0x822B
 #define GL_R32UI 0x8236
 #define GL_TEXTURE0 0x84C0
 #define GL_TEXTURE1 0x84C1
 #define GL_TEXTURE2 0x84C2
 #define GL_TEXTURE3 0x84C3
 #define GL_TEXTURE4 0x84C4
+#define GL_TEXTURE5 0x84C5
 #define GL_RGBA16F 0x881A
 #define GL_MAX_ARRAY_TEXTURE_LAYERS 0x88FF
 #define GL_ARRAY_BUFFER 0x8892
@@ -182,6 +185,7 @@ typedef ptrdiff_t GLintptr;
   X(void, glUniform1i, (GLint, GLint))                                                                         \
   X(void, glUniform1f, (GLint, GLfloat))                                                                       \
   X(void, glUniform1ui, (GLint, GLuint))                                                                       \
+  X(void, glUniform4uiv, (GLint, GLsizei, const GLuint*))                                                      \
   X(void, glUniform3i, (GLint, GLint, GLint, GLint))                                                           \
   X(void, glUniform2f, (GLint, GLfloat, GLfloat))                                                              \
   X(void, glUniform3f, (GLint, GLfloat, GLfloat, GLfloat))                                                     \
@@ -270,6 +274,7 @@ TV_GL_FUNCS(TV_DECL)
 #define glUniform1i tv_glUniform1i
 #define glUniform1f tv_glUniform1f
 #define glUniform1ui tv_glUniform1ui
+#define glUniform4uiv tv_glUniform4uiv
 #define glUniform3i tv_glUniform3i
 #define glUniform2f tv_glUniform2f
 #define glUniform3f tv_glUniform3f
@@ -305,6 +310,12 @@ struct GLOptional {
   void(TVGLAPI* getQueryObjectuiv)(GLuint, GLenum, GLuint*) = nullptr;
   void(TVGLAPI* getQueryObjectui64v)(GLuint, GLenum, uint64_t*) = nullptr;
   void(TVGLAPI* invalidateFramebuffer)(GLenum, GLsizei, const GLenum*) = nullptr;  // GLES 3.0 / GL 4.3
+  void(TVGLAPI* depthRangef)(GLfloat, GLfloat) = nullptr;   // GLES 3.0 / GL 4.1
+  void(TVGLAPI* depthRange)(double, double) = nullptr;      // desktop GL
+  void setDepthRange(float n, float f) const {
+    if (depthRangef) depthRangef(n, f);
+    else if (depthRange) depthRange(n, f);
+  }
   bool timer() const { return genQueries && beginQuery && endQuery && getQueryObjectuiv && getQueryObjectui64v; }
 };
 extern GLOptional g_glx;

@@ -25,6 +25,8 @@ inline QuadInst packQuad(int px, int py, int pz, int w, int h, int face, int rot
   return q;
 }
 
+}  // namespace
+
 int materialAlpha(const Registry& reg, uint32_t matId) {
   const Material& m = reg.material(matId);
   int a = (int)reg.tex(m.mix == MIX_LUMA ? m.texB : m.texA).alpha;  // luma shows B's pattern
@@ -34,7 +36,7 @@ int materialAlpha(const Registry& reg, uint32_t matId) {
 }
 
 // is face `f` of a cell (seen from inside the cell) hidden by neighbour state nb?
-inline bool hiddenBy(const Registry& reg, uint32_t nb, int f, int texA, int alpha) {
+bool hiddenBy(const Registry& reg, uint32_t nb, int f, int texA, int alpha) {
   if (nb == 0) return false;
   const BlockState& b = reg.state(nb);
   int opp = f ^ 1;
@@ -45,7 +47,6 @@ inline bool hiddenBy(const Registry& reg, uint32_t nb, int f, int texA, int alph
   }
   return false;
 }
-}  // namespace
 
 uint16_t chunkConnectivity(const Registry& reg, const uint32_t* cells) {
   static thread_local std::vector<uint8_t> closed;  // 1 = full opaque cube or already flooded

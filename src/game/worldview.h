@@ -4,6 +4,7 @@
 #include <atomic>
 #include <memory>
 #include <unordered_set>
+#include <unordered_map>
 #include "world/world.h"
 #include "gfx/renderer.h"
 #include "light/lighting.h"
@@ -17,6 +18,11 @@ class WorldView {
   void update(vec3 cam, int radiusChunks);
   int pending() const { return inflight_.load(); }
   int meshedCount() const { return (int)ren_->chunks().size(); }
+  // all 8 chunks of a 2x2x2 group (group = chunk >> 1) are meshed: the group can replace the distant terrain there
+  bool groupComplete(ivec3 g) const {
+    auto it = groupCount_.find(g);
+    return it != groupCount_.end() && it->second == 8;
+  }
 
  private:
   void meshBody(Body& b);
@@ -26,6 +32,9 @@ class WorldView {
   Bodies* bodies_ = nullptr;
   Occlusion* occ_ = nullptr;
   std::atomic<int> inflight_{0};
-  double lastSweep_ = 0;
+  void dropChunk(ivec3 c);
+  std::unordered_set<ivec3, IVec3Hash> pending_;   // chunks that need meshing (from World::takeMeshDirty)
+  std::unordered_set<ivec3, IVec3Hash> meshed_;    // meshed at least once (empty meshes included)
+  std::unordered_map<ivec3, int, IVec3Hash> groupCount_;
   std::shared_ptr<int> alive_ = std::make_shared<int>(1);
 };

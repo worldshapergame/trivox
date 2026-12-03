@@ -21,6 +21,9 @@
 #include "gfx/renderer.h"
 #include "gfx/occlusion.h"
 #include "gfx/scenetarget.h"
+#include "gen/coarse.h"
+#include "lod/lodmesh.h"
+#include "lod/lod.h"
 
 static int g_pass = 0, g_fail = 0;
 #define CHECK(c)                                                         \
@@ -623,6 +626,129 @@ static void testResolutionAuto() {
   }
 }
 
+// Distant terrain: coarse voxels follow the terrain the chunks show, tiles mesh into the groups the draws pick
+// from (never across an eighth of a tile), edits show in the coarse voxels, and the levels nest.
+static void testLod(Content& c, const std::string& tmp) {
+  Registry& reg = c.reg;
+  GenParams p;
+  p.seed = 4242;
+  WorldGen g;
+  g.init(p, reg);
+  auto groundTop = [&](const CoarseGrid& G, int x, int z) {  // voxel y just above the highest ground cell, or -1
+    for (int y = G.ny - 1; y >= 0; y--) {
+      uint32_t s = G.cells[G.idx(x, y, z)];
+      if (s && (reg.state(s).flags & SF_FULL_OPAQUE) && !(reg.state(s).flags & SF_LIQUID)) return (G.y0 + y + 1) * G.s;
+    }
+    return -1;
+  };
+  // 1) the ground of each level against the generator's own surface height: off by about a cell at most
+  for (int level : {1, 3, 5}) {
+    CoarseGrid G;
+    g.generateCoarse(level, 1, -1, G);
+    CHECK(G.s == (1 << level) && G.nx == LOD_N + 2 * LOD_PAD && G.nz == G.nx);
+    double err = 0;
+    int n = 0, far = 0;
+    for (int z = LOD_PAD; z < LOD_PAD + LOD_N; z += 5)
+      for (int x = LOD_PAD; x < LOD_PAD + LOD_N; x += 5) {
+        int top = groundTop(G, x, z);
+        if (top < 0) continue;
+        float h = g.column((G.x0 + x) * G.s + G.s / 2, (G.z0 + z) * G.s + G.s / 2).height;
+        float e = std::fabs((float)top - (std::floor(h) + 1));
+        err += e;
+        n++;
+        far += e > 2.0f * G.s;
+      }
+    CHECK(n > 50);
+    CHECK(err / std::max(1, n) < 1.0 * G.s + 1);  // mean within a cell
+    CHECK(far * 10 <= n);                        // and hardly any column more than two cells off
+    if (level == 1) std::printf("lod: level 1 ground off by %.2f voxels on average over %d columns\n", err / std::max(1, n), n);
+  }
+  // 2) meshing: quads in group order, each in its group's face and eighth, never across an eighth, light texels
+  //    for every cell of every quad
+  {
+    CoarseGrid G;
+    g.generateCoarse(2, 0, 0, G);
+    static const int kFaceOf[6] = {2, 0, 1, 4, 5, 3};
+    int ty0 = floordiv(G.y0, LOD_N), ty1 = floordiv(G.y0 + G.ny - 1, LOD_N), meshed = 0;
+    bool order = true, inGroup = true, inside = true, texels = true, sea = true;
+    for (int ty = ty0; ty <= ty1; ty++) {
+      LodMesh m;
+      meshLodTile(reg, G, ty, m);
+      if (m.empty()) continue;
+      meshed++;
+      size_t cells = 0;
+      for (int pass = 0; pass < 3; pass++) {
+        const uint32_t* gs = m.groupStart[pass];
+        order &= gs[0] == 0 && gs[LOD_GROUPS] == m.quads[pass].size();
+        for (int k = 0; k < LOD_GROUPS; k++) {
+          order &= gs[k] <= gs[k + 1];
+          for (uint32_t i = gs[k]; i < gs[k + 1] && i < m.quads[pass].size(); i++) {
+            const QuadInst& q = m.quads[pass][i];
+            int f = (q.b >> 20) & 7, oct = (q.b >> 23) & 7, w = (q.b & 1023) / 8, h = ((q.b >> 10) & 1023) / 8;
+            inGroup &= f == kFaceOf[k >> 4] && oct == (k & 7);
+            int pos[3] = {(int)(q.a & 1023) / 8, (int)((q.a >> 10) & 1023) / 8, (int)((q.a >> 20) & 1023) / 8};
+            const int U[6] = {2, 2, 0, 0, 0, 0}, V[6] = {1, 1, 2, 2, 1, 1};
+            int u0 = pos[U[f]], v0 = pos[V[f]];
+            inside &= (u0 < 32) == (u0 + w <= 32) && (v0 < 32) == (v0 + h <= 32);
+            cells += (size_t)w * h;
+            if ((q.b >> 29) & 1) sea &= f == 2 && pass == 2;
+          }
+        }
+      }
+      texels &= cells == m.faces.size() && m.light.empty();
+    }
+    CHECK(meshed > 0);
+    CHECK(order);
+    CHECK(inGroup);
+    CHECK(inside);
+    CHECK(texels);
+    CHECK(sea);
+  }
+  // 3) levels nest: each reaches past the one inside it, level 1 past the chunks, coarser voxels look no bigger
+  for (int detail = 0; detail < 4; detail++) {
+    bool nest = true;
+    float prev = 0;
+    for (int k = 1; k <= 12; k++) {
+      float r = LodManager::levelRadius(detail, k, 8 * CS);
+      nest &= r > prev && r >= (k == 1 ? 8 * CS + 96 : prev + (LOD_N << k) * 0.5f - 0.01f);
+      prev = r;
+    }
+    CHECK(nest);
+  }
+  // 4) an edited chunk shows in the coarse voxels: a pit dug through the ground is open in the level-1 tile
+  {
+    GenParams fp;
+    fp.preset = 4;  // flat
+    fp.trees = 0;
+    fp.vegetation = 0;
+    World w(reg);
+    w.init(fp, pathJoin(tmp, "lodworld"));
+    CHECK(loadAround(w, vec3(16, 12, 16)));
+    int gy = groundY(w, 16, 16);
+    CHECK(gy > -100);
+    CoarseGrid before;
+    w.gen().generateCoarse(1, 0, 0, before);
+    // dig out the chunk 4 voxels under the surface: 32 x 32 x 32 voxels of air
+    const int yv = gy - 4;
+    ivec3 c0(0, floordiv(yv, CS), 0);
+    bool dug = true;
+    for (int y = 0; y < CS; y++)
+      for (int z = 0; z < CS; z++)
+        for (int x = 0; x < CS; x++) {
+          ivec3 v = c0 * CS + ivec3(x, y, z);
+          if (w.get(v)) dug &= w.set(v, 0, 0);
+        }
+    CHECK(dug);
+    CoarseGrid G;
+    w.gen().generateCoarse(1, 0, 0, G);
+    lodOverlayEdits(w, reg, G);
+    int gx = LOD_PAD + 8, gz = LOD_PAD + 8, cy = floordiv(yv, 2) - G.y0;  // the coarse cell of that voxel
+    CHECK(before.cells[before.idx(gx, cy, gz)] != 0);
+    CHECK(G.cells[G.idx(gx, cy, gz)] == 0);
+    CHECK(G.cells[G.idx(LOD_PAD + 40, cy, LOD_PAD + 40)] == before.cells[before.idx(LOD_PAD + 40, cy, LOD_PAD + 40)]);  // elsewhere untouched
+  }
+}
+
 int main() {
   testResolutionAuto();
   std::string tmp = "trivox_test_data";
@@ -641,6 +767,7 @@ int main() {
     testBodies(c, tmp);
     testModImport(c, tmp);
     testOcclusion(c);
+    testLod(c, tmp);
   }
   g_jobs.stop();
   removeTree(tmp);

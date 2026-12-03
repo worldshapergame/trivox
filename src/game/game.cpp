@@ -62,6 +62,9 @@ bool Game::start(const std::string& d, const std::string& n, const GenParams& pa
   lighting.setMode(g_settings.lightMode);
   lighting.setQuality(g_settings.lightQuality);
   view.init(world.get(), &ren, &lighting, &bodies, &occlusion);
+  lod.init(world.get(), &ren, &view);
+  ren.seaTop = (float)world->gen().seaLevelVox() + 0.875f;  // as chunks draw it: the top of the sea's cells, 1/8 low
+  ren.chunkVisible = [this](ivec3 c) { return lod.chunkVisible(c); };
   ren.occlusion = &occlusion;
   lighting.setOcclusion(&occlusion);
   sim->init(world.get());
@@ -119,6 +122,8 @@ void Game::stop() {
   sim->shutdown();
   bodies.onRemoved = nullptr;
   bodies.clear();
+  lod.shutdown();
+  ren.chunkVisible = nullptr;
   view.shutdown();
   ren.occlusion = nullptr;
   scene_.release();
@@ -504,6 +509,8 @@ void Game::frame(float dt, UI& ui) {
   lighting.setGuard(g_settings.lightGuard);
   occlusion.update(cam, g_settings.caveCull);
   lighting.update(cam, sky, dt);
+  lod.update(cam, sky, g_settings.lod, g_settings.lodDetail, (float)g_settings.lodKm * 1000.0f * VOXELS_PER_METER,
+             (float)(R + 1) * CS);
   if (g_settings.lightDetailAuto) g_settings.lightDetail = lighting.stats.autoDetail;  // the slider shows Auto's pick
 
   // render 3D, at the chosen resolution (scene_ stretches it over the screen)
@@ -512,10 +519,47 @@ void Game::frame(float dt, UI& ui) {
   glClearColor(sky.skyHorizon.x, sky.skyHorizon.y, sky.skyHorizon.z, 1);
   glClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT);
   ren.syncMaterials(reg);
-  ren.renderSky(cam, sky);
-  float fogEnd = (float)R * CS, fogStart = fogEnd * 0.6f;
-  ren.render(cam, sky, fogStart, fogEnd);
-  ren.renderTranslucent(cam, sky, fogStart, fogEnd);
+  ren.beginFrame();
+  bool nearRange = false;  // the near half of the depth buffer is in use (lines drawn later must use it too)
+  if (lod.active()) {
+    // Two depth ranges, so 0.1 voxel up close and kilometres away both keep their depth precision. The near range
+    // (up to cam.zfar) is drawn first into depth 0..0.5, then distant terrain into 0.5..1 behind it: what near
+    // ground hides is never shaded. Then the sky where nothing is, then water and glass from far to near.
+    float fogEnd = lod.reach(), fogStart = fogEnd * 0.25f;
+    Camera farCam = cam;
+    farCam.znear = cam.zfar * 0.98f;
+    farCam.zfar = fogEnd * 1.05f;
+    farCam.update();
+    lod.drawLists(cam, &farCam, fogEnd, lodFar_, lodNear_);
+    if (ren.hasDepthRange()) {
+      ren.setDepthRange(0.0f, 0.5f);
+      ren.render(cam, sky, fogStart, fogEnd);
+      ren.renderLod(cam, sky, fogStart, fogEnd, lodNear_);
+      ren.setDepthRange(0.5f, 1.0f);
+      ren.renderLod(farCam, sky, fogStart, fogEnd, lodFar_);
+      ren.setDepthRange(0.0f, 1.0f);
+      ren.renderSky(cam, sky);
+      ren.setDepthRange(0.5f, 1.0f);
+      ren.renderLodTranslucent(farCam, sky, fogStart, fogEnd, lodFar_, cam.zfar);  // the near range draws the rest
+      ren.setDepthRange(0.0f, 0.5f);
+      nearRange = true;
+    } else {
+      // no control of the depth range: the far range first, then the depth buffer cleared for the near range
+      ren.renderLod(farCam, sky, fogStart, fogEnd, lodFar_);
+      ren.renderSky(cam, sky);
+      ren.renderLodTranslucent(farCam, sky, fogStart, fogEnd, lodFar_, cam.zfar);
+      glClear(GL_DEPTH_BUFFER_BIT);
+      ren.render(cam, sky, fogStart, fogEnd);
+      ren.renderLod(cam, sky, fogStart, fogEnd, lodNear_);
+    }
+    ren.renderLodTranslucent(cam, sky, fogStart, fogEnd, lodNear_, -1e30f);
+    ren.renderTranslucent(cam, sky, fogStart, fogEnd);
+  } else {
+    float fogEnd = (float)R * CS, fogStart = fogEnd * 0.6f;
+    ren.render(cam, sky, fogStart, fogEnd);
+    ren.renderSky(cam, sky);
+    ren.renderTranslucent(cam, sky, fogStart, fogEnd);
+  }
   // outline of the carried body
   if (Body* hb = bodies.find(bodies.heldId())) {
     vec3 a = hb->pos, b = a + hb->shape->size.f();
@@ -525,6 +569,7 @@ void Game::frame(float dt, UI& ui) {
     for (int i : e) L.push_back(c[i]);
     ren.drawLines(cam, L, Color(255, 230, 120));
   }
+  if (nearRange) ren.setDepthRange(0.0f, 1.0f);
   scene_.end();
   gpuTimer_.end();
   ui.d.restoreState();
@@ -774,6 +819,14 @@ void Game::drawHUD(UI& ui) {
                                  resAuto_.scale * 100, g_settings.resAuto ? " auto" : "", resAuto_.frameAvg, resAuto_.cpuAvg,
                                  gms >= 0 ? strFormat("%.1f ms", resAuto_.gpuAvg).c_str() : (gpuTimer_.available() ? "..." : "n/a"));
       ui.label(ui.u(64), ui.u(42), pf, ui.theme.textDim, 0.5f);
+      if (lod.active()) {
+        const LodStats& L = lod.stats();
+        std::string ls2 = strFormat("distant terrain: %d levels to %.1f km, %d columns, %d tiles (%d drawn, %dk quads), %d jobs, %d waiting, "
+                                    "%.0f ms per column, GPU %.1f MB, CPU %.1f MB",
+                                    L.levels, lod.reach() / VOXELS_PER_METER / 1000, L.columns, L.tiles, L.drawn, rs.lodQuads / 1000,
+                                    L.jobs, L.queued, L.genMs, L.gpuBytes / 1048576.0, L.cpuBytes / 1048576.0);
+        ui.label(ui.u(64), ui.u(50), ls2, ui.theme.textDim, 0.5f);
+      }
     }
   }
   if (g_mods) g_mods->lua.drawHud(ui.sw, ui.sh);

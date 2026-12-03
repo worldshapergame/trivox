@@ -14,8 +14,9 @@ void Settings::load(const std::string& path) {
   lightQuality = j["lightQuality"].i(lightQuality);
   lightDetail = std::clamp(j["lightDetail"].i(lightDetail), 1, 8);
   lightDetailAuto = j["lightDetailAuto"].boolean(lightDetailAuto);
-  lod = j["lod"].boolean(lod);
-  lodRings = j["lodRings"].i(lodRings);
+  lod = j["lod2"].boolean(lod);  // (lod2: on by default since distant terrain exists, whatever older settings said)
+  lodDetail = std::clamp(j["lodDetail"].i(lodDetail), 0, 3);
+  lodKm = std::clamp(j["lodKm"].i(lodKm), 1, 64);
   guiScale = (float)j["guiScale"].num(guiScale);
   fov = (float)j["fov"].num(fov);
   sensitivity = (float)j["sensitivity"].num(sensitivity);
@@ -38,8 +39,9 @@ void Settings::save(const std::string& path) const {
   j["lightQuality"] = lightQuality;
   j["lightDetail"] = lightDetail;
   j["lightDetailAuto"] = lightDetailAuto;
-  j["lod"] = lod;
-  j["lodRings"] = lodRings;
+  j["lod2"] = lod;
+  j["lodDetail"] = lodDetail;
+  j["lodKm"] = lodKm;
   j["guiScale"] = guiScale;
   j["fov"] = fov;
   j["sensitivity"] = sensitivity;

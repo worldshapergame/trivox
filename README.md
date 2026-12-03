@@ -2,7 +2,7 @@
 
 Trivox is an original creative-mode voxel sandbox written in C++. Each block is a third of a metre, so a person is 6 blocks tall. The same code and the same touch-first controls run on Android, Windows and Linux, and players on all three can play together.
 
-Status: early development. The world, building, physics, lighting, the creative menu and mods all work. Multiplayer and unlimited view distance (LOD) are still in progress.
+Status: early development. The world, building, physics, lighting, unlimited view distance, the creative menu and mods all work. Multiplayer is still in progress.
 
 ## Download
 
@@ -20,6 +20,7 @@ Every push to `main` is built for all three platforms. The files are on the [Lat
   - Around 60 models: slabs, stairs, slopes, pillars, arches, furniture, plants and more.
   - Any texture works on any model, and two textures can be mixed with patterns such as veins, spots, stripes or overlays.
   - Up to 4 models can share one cell (the "Inside" mode).
+  - **Blocks behave like their texture.** A block made with the sand texture falls like sand whatever its shape; water flows, wood burns, lamps glow. A mix behaves like the texture that covers most of the block. At exactly half each (as the sliders show it, to 1%), the simpler, more static texture wins: solid before powder, liquid, gas and fire.
 - **Rigid voxel physics.**
   - Anything no longer connected to the ground breaks off and falls as one piece. Cut a roof loose and it drops.
   - Pieces can be pushed, stacked and picked up. They move but never rotate.
@@ -34,6 +35,15 @@ Every push to `main` is built for all three platforms. The files are on the [Lat
   - **Light detail** (Settings > Graphics): each block face can hold N×N light values instead of one, from 1×1 up to 8×8, which gives sharper shadows and finer light. The **Auto** button picks the most detail the device can handle while keeping 60 fps.
   - Lighting work follows what you can see. Faces that are off screen or turned away from you get only basic light, and detail goes to the nearest visible faces first, never finer than a few pixels on screen. With fewer faces in view, Auto can afford more detail for each.
   - A frame-time guard limits how many lighting threads run, so lighting never drags the frame rate down.
+  - **Coloured light.** A glowing block lights its surroundings in the average colour of its glowing face, so a red lamp casts red light.
+- **Unlimited view distance.**
+  - Past the full-detail chunks, the terrain carries on as real voxels that double in size each time the distance doubles (2, 4, 8 … blocks). Each step outwards costs about the same, so seeing 16 km costs little more than seeing 2 km.
+  - Distant terrain comes straight from the world generator, in the same shapes and materials, forests included. It has sun shadows and sky light, and your edits show in it. Nothing is a painted backdrop or a smooth stand-in surface.
+  - Settings > Graphics:
+    - *View distance*: 2 to 64 km. The default is 16 km on computers and 8 km on phones.
+    - *Distant detail*: Low to Ultra, which sets how big a distant voxel may look.
+    - *Render distance*: still sets how far the full-detail chunks go.
+  - How it works, and the measurements: [docs/distant-terrain.md](docs/distant-terrain.md).
 - **Runs on phones.** Every texture is computed per pixel, so phones are limited by how many pixels they shade.
   - **3D resolution** (Settings > Graphics) draws the world with fewer pixels than the screen and stretches it to fit; the interface stays sharp. **Auto** (the default) measures the GPU time of each frame (or, where the phone can't, the frame times) and picks the sharpest resolution that keeps 60 fps.
   - Settings > Graphics > Show statistics shows the frame, CPU and GPU time and the 3D resolution in use.
@@ -45,7 +55,7 @@ Every push to `main` is built for all three platforms. The files are on the [Lat
 | Action | Touch | Keyboard / mouse |
 |---|---|---|
 | Move | joystick, bottom left | WASD |
-| Jump / fly up | ▲ (double-tap to toggle flying) | Space |
+| Jump / fly up | ▲ (double-tap to toggle flying: you then pass through everything) | Space |
 | Crouch (1 m) / fly down | ▼ | Shift |
 | Look | drag anywhere | drag with the mouse |
 | Use the current tool at a spot | tap it | click it |

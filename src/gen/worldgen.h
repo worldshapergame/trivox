@@ -55,6 +55,9 @@ struct ColumnInfo {
   Biome biome = B_PLAINS;
 };
 
+struct CoarseVotes;
+struct CoarseGrid;
+
 class WorldGen {
  public:
   void init(const GenParams& p, Registry& reg);
@@ -70,6 +73,10 @@ class WorldGen {
   uint32_t previewColor(int x, int z, const ColumnInfo& c) const;  // RGBA for top-down map
   uint32_t sliceColor(int x, int y, int z) const;
   uint32_t biomeSurfaceColor(Biome b, float heightVox) const;
+  // LOD: coarse voxels of size 2^level for a column of LOD tiles (see gen/coarse.h)
+  void generateCoarse(int level, int tx, int tz, CoarseGrid& out) const;
+  // trees, boulders and logs counted into coarse voxels (the same placement as chunks get)
+  void coarseFeatures(CoarseVotes& v) const;
   int seaLevelVox() const { return seaY_; }
 
   // prebuilt states
@@ -114,10 +121,15 @@ class WorldGen {
   void buildStates(Registry& reg);
   Biome pickBiome(float h, float t, float hu, float w, float mountain, float river, float cont) const;
   void placeFeatures(ivec3 cpos, uint32_t* out) const;
+  template <class WR> void featuresT(WR& W) const;
+  // surface materials: the top voxel (steep: height change per voxel), the layer under it, and deeper ground
+  uint32_t topMaterial(const ColumnInfo& c, int x, int y, int z, float steep) const;
+  uint32_t subMaterial(const ColumnInfo& c, int y) const;
+  uint32_t deepMaterial(const ColumnInfo& c, int x, int y, int z, int depth, bool ores) const;
   void placeStructures(ivec3 cpos, uint32_t* out) const;
   void buildStructure(const StructPlan& p, int bx, int by, int bz, uint32_t* out) const;
   GenParams p_;
   Noise nCont, nEro, nPeak, nHill, nDet, nWarp, nRiver, nTemp, nHum, nWeird, nOver, nCave1, nCave2, nCave3, nOre, nStoneVar, nSurf;
-  int seaY_ = 0;
+  int seaY_ = 0, lavaY_ = 0, deepY_ = 0, snowY_ = 0;
   Registry* reg_ = nullptr;
 };

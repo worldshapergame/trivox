@@ -1,6 +1,7 @@
 #pragma once
 #include <string>
 std::string worldQuadVS();
+std::string lodVS();  // LOD tiles (quads read from a texture)
 std::string worldTriVS();
 // opaque: without discard. A shader that can discard makes phone GPUs (Adreno LRZ, Mali forward pixel kill)
 // test depth only after shading, so hidden surfaces would be fully shaded too.

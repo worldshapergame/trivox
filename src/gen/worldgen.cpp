@@ -1,4 +1,5 @@
 #include "gen/worldgen.h"
+#include "gen/coarse.h"
 #include "world/chunk.h"
 #include "core/util.h"
 #include <cmath>
@@ -78,6 +79,9 @@ void WorldGen::init(const GenParams& p, Registry& reg) {
   nOver.seed(s * 31 + 11); nCave1.seed(s * 31 + 12); nCave2.seed(s * 31 + 13); nCave3.seed(s * 31 + 14); nOre.seed(s * 31 + 15);
   nStoneVar.seed(s * 31 + 16); nSurf.seed(s * 31 + 17);
   seaY_ = (int)std::floor(p.seaLevel * VPM);
+  lavaY_ = (int)((p.seaLevel - 125) * VPM);
+  deepY_ = (int)((p.seaLevel - 55) * VPM);
+  snowY_ = (int)((p.seaLevel + p.snowLine) * VPM);
   buildStates(reg);
 }
 
@@ -278,6 +282,77 @@ enum : uint8_t { C_SKY = 0, C_SOLID = 1, C_CAVE = 2 };
 constexpr int PADXZ = CS + 2, PADY = CS + 10;  // local y range [-1, CS+8]
 }
 
+// surface materials (shared by chunk generation and the coarse LOD voxels)
+uint32_t WorldGen::topMaterial(const ColumnInfo& c, int x, int y, int z, float steep) const {
+  const uint32_t seed32 = (uint32_t)p_.seed;
+  const int snowY = snowY_;
+  if (y < seaY_ - 1) {
+    switch (c.biome) {
+      case B_RIVER: return hashf(x, 0, z, seed32 + 5) < 0.6f ? S.gravelBed : S.sand;
+      case B_SWAMP: return S.mud;
+      case B_DEEP_OCEAN: return nSurf.n2(x / 40.0, z / 40.0) > 0.2 ? S.gravel : S.sandBed;
+      default: return nSurf.n2(x / 50.0, z / 50.0) > 0.35 ? S.gravelBed : (nSurf.n2(x / 30.0 + 9, z / 30.0) > 0.4 ? S.clay : S.sand);
+    }
+  }
+  float snowNoise = (float)nSurf.n2(x / 60.0, z / 60.0) * 8 * VPM;
+  if (y > snowY + snowNoise) return steep > 2.5f ? S.stone : S.snowGrass;
+  if (steep > 3.2f && c.biome != B_DESERT && c.biome != B_BEACH) return c.mountain > 0.3f ? S.stoneVar[(x / 60 + z / 60) & 1] : S.stone;
+  switch (c.biome) {
+    case B_BEACH: return c.temp < -0.3f ? S.gravel : S.sand;
+    case B_DESERT: return S.sand;
+    case B_BADLANDS: return S.redSand;
+    case B_SAVANNA: return S.grassDry;
+    case B_JUNGLE: return S.grassLush;
+    case B_SWAMP: return S.swampTop;
+    case B_TAIGA: return nSurf.n2(x / 25.0, z / 25.0) > 0.1 ? S.podzol : S.grassCold;
+    case B_SNOWY: return S.snowGrass;
+    case B_FOREST: case B_BIRCH: return S.grassForest;
+    case B_MOUNTAINS: return y > snowY - 20 * VPM ? S.grassCold : S.grass;
+    case B_PEAKS: return S.snowGrass;
+    case B_RIVER: return S.sand;
+    default: return S.grass;
+  }
+}
+uint32_t WorldGen::subMaterial(const ColumnInfo& c, int y) const {
+  if (y < seaY_ - 1) return c.biome == B_SWAMP ? S.mud : (c.biome == B_RIVER ? S.gravel : S.sand);
+  switch (c.biome) {
+    case B_BEACH: case B_DESERT: return S.sand;
+    case B_BADLANDS: return S.terracotta;
+    case B_PEAKS: return S.stone;
+    case B_SWAMP: return S.mud;
+    default: return S.dirt;
+  }
+}
+uint32_t WorldGen::deepMaterial(const ColumnInfo& c, int x, int y, int z, int depth, bool ores) const {
+  const uint32_t seed32 = (uint32_t)p_.seed;
+  const int deepY = deepY_;
+  if (c.biome == B_DESERT && depth < 18) return S.sandstone;
+  if (c.biome == B_BADLANDS && depth < 60) return S.terracotta;
+  bool deep = y < deepY + (int)(nSurf.n2(x / 20.0, z / 20.0) * 6);
+  // ores
+  if (ores && p_.ores > 0) {
+    double o = nOre.n3(x / (VPM * 3.5), y / (VPM * 3.5), z / (VPM * 3.5));
+    double th = 0.72 - 0.06 * std::min(2.0, (double)p_.ores);
+    if (o > th) {
+      int kind = (int)(hash3i(x >> 4, y >> 4, z >> 4, seed32 + 77) % 6);
+      int mhy = (int)(p_.seaLevel * VPM);
+      if (kind == 3 && y > mhy - 30 * VPM) kind = 2;
+      if (kind == 4 && y > mhy - 60 * VPM) kind = 1;
+      if (kind == 5 && y > mhy - 45 * VPM) kind = 0;
+      return S.ores[kind];
+    }
+  }
+  double v = nStoneVar.n3(x / (VPM * 30.0), y / (VPM * 22.0), z / (VPM * 30.0));
+  if (deep) return v > 0.4 ? S.stoneVar[4] : S.deepstone;
+  if (v > 0.42) return S.stoneVar[0];
+  if (v < -0.45) return S.stoneVar[1];
+  double v2 = nStoneVar.n3(x / (VPM * 18.0) + 50, y / (VPM * 18.0), z / (VPM * 18.0) - 50);
+  if (v2 > 0.5) return S.stoneVar[2];
+  if (v2 < -0.55) return S.stoneVar[3];
+  return S.stone;
+}
+
+
 void WorldGen::generate(ivec3 cpos, uint32_t* out) const {
   const int bx = cpos.x * CS, by = cpos.y * CS, bz = cpos.z * CS;
   Registry& reg = *reg_;
@@ -382,75 +457,10 @@ void WorldGen::generate(ivec3 cpos, uint32_t* out) const {
       }
     }
 
-  const int lavaY = (int)((p_.seaLevel - 125) * VPM);
-  const int deepY = (int)((p_.seaLevel - 55) * VPM);
-  const int snowY = (int)((p_.seaLevel + p_.snowLine) * VPM);
+  const int lavaY = lavaY_;
+  const int deepY = deepY_;
   const uint32_t seed32 = (uint32_t)p_.seed;
-
-  auto topMaterial = [&](const ColumnInfo& c, int x, int y, int z, float steep) -> uint32_t {
-    if (y < seaY_ - 1) {
-      switch (c.biome) {
-        case B_RIVER: return hashf(x, 0, z, seed32 + 5) < 0.6f ? S.gravelBed : S.sand;
-        case B_SWAMP: return S.mud;
-        case B_DEEP_OCEAN: return nSurf.n2(x / 40.0, z / 40.0) > 0.2 ? S.gravel : S.sandBed;
-        default: return nSurf.n2(x / 50.0, z / 50.0) > 0.35 ? S.gravelBed : (nSurf.n2(x / 30.0 + 9, z / 30.0) > 0.4 ? S.clay : S.sand);
-      }
-    }
-    float snowNoise = (float)nSurf.n2(x / 60.0, z / 60.0) * 8 * VPM;
-    if (y > snowY + snowNoise) return steep > 2.5f ? S.stone : S.snowGrass;
-    if (steep > 3.2f && c.biome != B_DESERT && c.biome != B_BEACH) return c.mountain > 0.3f ? S.stoneVar[(x / 60 + z / 60) & 1] : S.stone;
-    switch (c.biome) {
-      case B_BEACH: return c.temp < -0.3f ? S.gravel : S.sand;
-      case B_DESERT: return S.sand;
-      case B_BADLANDS: return S.redSand;
-      case B_SAVANNA: return S.grassDry;
-      case B_JUNGLE: return S.grassLush;
-      case B_SWAMP: return S.swampTop;
-      case B_TAIGA: return nSurf.n2(x / 25.0, z / 25.0) > 0.1 ? S.podzol : S.grassCold;
-      case B_SNOWY: return S.snowGrass;
-      case B_FOREST: case B_BIRCH: return S.grassForest;
-      case B_MOUNTAINS: return y > snowY - 20 * VPM ? S.grassCold : S.grass;
-      case B_PEAKS: return S.snowGrass;
-      case B_RIVER: return S.sand;
-      default: return S.grass;
-    }
-  };
-  auto subMaterial = [&](const ColumnInfo& c, int y) -> uint32_t {
-    if (y < seaY_ - 1) return c.biome == B_SWAMP ? S.mud : (c.biome == B_RIVER ? S.gravel : S.sand);
-    switch (c.biome) {
-      case B_BEACH: case B_DESERT: return S.sand;
-      case B_BADLANDS: return S.terracotta;
-      case B_PEAKS: return S.stone;
-      case B_SWAMP: return S.mud;
-      default: return S.dirt;
-    }
-  };
-  auto deepMaterial = [&](const ColumnInfo& c, int x, int y, int z, int depth) -> uint32_t {
-    if (c.biome == B_DESERT && depth < 18) return S.sandstone;
-    if (c.biome == B_BADLANDS && depth < 60) return S.terracotta;
-    bool deep = y < deepY + (int)(nSurf.n2(x / 20.0, z / 20.0) * 6);
-    // ores
-    if (p_.ores > 0) {
-      double o = nOre.n3(x / (VPM * 3.5), y / (VPM * 3.5), z / (VPM * 3.5));
-      double th = 0.72 - 0.06 * std::min(2.0, (double)p_.ores);
-      if (o > th) {
-        int kind = (int)(hash3i(x >> 4, y >> 4, z >> 4, seed32 + 77) % 6);
-        int mhy = (int)(p_.seaLevel * VPM);
-        if (kind == 3 && y > mhy - 30 * VPM) kind = 2;
-        if (kind == 4 && y > mhy - 60 * VPM) kind = 1;
-        if (kind == 5 && y > mhy - 45 * VPM) kind = 0;
-        return S.ores[kind];
-      }
-    }
-    double v = nStoneVar.n3(x / (VPM * 30.0), y / (VPM * 22.0), z / (VPM * 30.0));
-    if (deep) return v > 0.4 ? S.stoneVar[4] : S.deepstone;
-    if (v > 0.42) return S.stoneVar[0];
-    if (v < -0.45) return S.stoneVar[1];
-    double v2 = nStoneVar.n3(x / (VPM * 18.0) + 50, y / (VPM * 18.0), z / (VPM * 18.0) - 50);
-    if (v2 > 0.5) return S.stoneVar[2];
-    if (v2 < -0.55) return S.stoneVar[3];
-    return S.stone;
-  };
+  auto deepMaterial = [&](const ColumnInfo& c, int x, int y, int z, int depth) { return this->deepMaterial(c, x, y, z, depth, true); };
 
   // fill
   for (int lz = 0; lz < CS; lz++)
@@ -632,6 +642,7 @@ struct Writer {
   Registry* reg;
   uint32_t* out;
   int bx, by, bz;
+  static constexpr int sx = CS, sy = CS, sz = CS;  // the box written
   bool in(int x, int y, int z) const { return x >= bx && y >= by && z >= bz && x < bx + CS && y < by + CS && z < bz + CS; }
   uint32_t get(int x, int y, int z) const { return out[cidx(x - bx, y - by, z - bz)]; }
   bool replaceable(uint32_t s) const {
@@ -657,12 +668,24 @@ struct Writer {
 void WorldGen::placeFeatures(ivec3 cpos, uint32_t* out) const {
   if (p_.structures > 0) placeStructures(cpos, out);
   if (p_.trees <= 0 && p_.vegetation <= 0) return;
+  Writer W{this, reg_, out, cpos.x * CS, cpos.y * CS, cpos.z * CS};
+  featuresT(W);
+}
+
+void WorldGen::coarseFeatures(CoarseVotes& v) const {
+  if (p_.trees <= 0 && p_.vegetation <= 0) return;
+  featuresT(v);
+}
+
+// Trees, boulders and logs, written voxel by voxel through W (a chunk, or the vote counter of coarse LOD voxels:
+// the same code places the same trees in both)
+template <class WR>
+void WorldGen::featuresT(WR& W) const {
   Registry& reg = *reg_;
-  Writer W{this, &reg, out, cpos.x * CS, cpos.y * CS, cpos.z * CS};
   const uint32_t seed32 = (uint32_t)p_.seed;
   const int CELL = 10, REACH = 22;
-  int cx0 = floordiv(W.bx - REACH, CELL), cx1 = floordiv(W.bx + CS + REACH, CELL);
-  int cz0 = floordiv(W.bz - REACH, CELL), cz1 = floordiv(W.bz + CS + REACH, CELL);
+  int cx0 = floordiv(W.bx - REACH, CELL), cx1 = floordiv(W.bx + W.sx + REACH, CELL);
+  int cz0 = floordiv(W.bz - REACH, CELL), cz1 = floordiv(W.bz + W.sz + REACH, CELL);
   int full = S.mFull;
   auto st = [&](int model, int tex, int rot = 0) { return reg.simple(model < 0 ? full : model, tex, rot); };
   auto leafBlob = [&](Rng& r, int cx, int cy, int cz, float rx, float ry, float rz, int tex, float holes) {
@@ -730,7 +753,7 @@ void WorldGen::placeFeatures(ivec3 cpos, uint32_t* out) const {
       ColumnInfo c = column(x, z);
       int hEst = (int)std::floor(c.height);
       if (hEst <= seaY_) continue;
-      if (hEst + 110 < W.by || hEst - 40 > W.by + CS) continue;
+      if (hEst + 110 < W.by || hEst - 40 > W.by + W.sy) continue;
       if (p_.structures > 0 && nearStructure(x, z, 9)) continue;
       float roll = r.nextf();
       Biome b = c.biome;
@@ -764,7 +787,7 @@ void WorldGen::placeFeatures(ivec3 cpos, uint32_t* out) const {
       if (y <= seaY_ + 1 && kind != 9) continue;
       if (cave(x, y - 1, z, c.height)) continue;
       int maxH = kind == 4 ? 105 : 60;
-      if (y + maxH < W.by || y - 12 > W.by + CS) continue;
+      if (y + maxH < W.by || y - 12 > W.by + W.sy) continue;
 
       switch (kind) {
         case 1: case 6: {  // oak / blossom

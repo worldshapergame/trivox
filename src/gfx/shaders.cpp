@@ -441,7 +441,7 @@ uint packFace(uint w, uint h, uint face, uint greedy, uint rot){
 static const char* kQuadVS = R"(
 layout(location=0) in highp uvec4 aQuad;
 uniform mat4 uViewProj;
-uniform vec3 uChunkOffset;   // chunk origin relative to camera (voxels)
+uniform vec3 uChunkOffset;   // mesh origin relative to the anchor, a point near the camera (voxels, exact)
 out vec3 vLocal; out vec2 vCells;
 flat out uint vMat; flat out uint vLight; flat out uint vPack;
 const int CORN[12] = int[12](0,1,2,0,2,3, 0,2,1,0,3,2);
@@ -464,6 +464,52 @@ void main(){
   vMat = aQuad.z; vLight = aQuad.w;
   // face: axis = face / 2, positive when even
   vPack = packFace(uint(max(1.0, w)), uint(max(1.0, h)), face, (b >> 28u) & 1u, (b >> 23u) & 31u);
+  gl_Position = uViewProj * vec4(vp, 1.0);
+}
+)";
+
+// LOD tiles: the quads are read from a texture instead of a vertex buffer, so one draw takes exactly the quads
+// that can show: those of the eighths of the tile no finer terrain covers, facing the camera, and the seam faces
+// only where a different level is drawn across them. uRuns lists them: x = first quad (texel index),
+// y = instances before the run, z = instances up to its end (unused entries: z = 0xffffffff).
+static const char* kLodVS = R"(
+uniform usampler2D uQuads;
+uniform uvec4 uRuns[16];
+uniform mat4 uViewProj;
+uniform vec3 uChunkOffset;   // tile origin relative to the anchor (voxels, exact)
+uniform vec2 uScale;         // x: quad units to cells (2: positions in 1/8 cell); y: cells to voxels
+uniform float uSeaRel;       // the height of the sea's surface relative to the anchor (voxels)
+out vec3 vLocal; out vec2 vCells;
+flat out uint vMat; flat out uint vLight; flat out uint vPack;
+const int CORN[12] = int[12](0,1,2,0,2,3, 0,2,1,0,3,2);
+void main(){
+  uint inst = uint(gl_InstanceID);
+  int r = 0;
+  while (r < 15 && inst >= uRuns[r].z) r++;
+  uint qi = uRuns[r].x + (inst - uRuns[r].y);
+  uvec4 q = texelFetch(uQuads, ivec2(int(qi & 1023u), int(qi >> 10u)), 0);
+  uint a = q.x, b = q.y;
+  vec3 p = vec3(float(a & 1023u), float((a >> 10u) & 1023u), float((a >> 20u) & 1023u)) / 16.0;
+  float w = float(b & 1023u) / 16.0, h = float((b >> 10u) & 1023u) / 16.0;
+  uint face = (b >> 20u) & 7u;
+  bool flipW = face == 0u || face == 2u || face == 5u;
+  int corner = CORN[gl_VertexID + (flipW ? 6 : 0)];
+  float cu = (corner == 1 || corner == 2) ? 1.0 : 0.0;
+  float cv = (corner >= 2) ? 1.0 : 0.0;
+  vec3 U = face < 2u ? vec3(0,0,1) : vec3(1,0,0);
+  vec3 V = face < 2u ? vec3(0,1,0) : (face < 4u ? vec3(0,0,1) : vec3(0,1,0));
+  vec3 pos = (p + U * (w * cu) + V * (h * cv)) * uScale.x;
+  vec3 vp = pos * uScale.y + uChunkOffset;
+  if (((b >> 29u) & 1u) == 1u) {
+    // the sea's surface: at exactly the same height in every level (and as in chunks), whatever the size of the
+    // voxels, so no step opens where two levels meet
+    vp.y = uSeaRel;
+    pos.y = (uSeaRel - uChunkOffset.y) / uScale.y;
+  }
+  vLocal = pos;
+  vCells = vec2(w * cu, h * cv) * uScale.x;
+  vMat = q.z; vLight = q.w;
+  vPack = packFace(uint(max(1.0, w * uScale.x)), uint(max(1.0, h * uScale.x)), face, (b >> 28u) & 1u, 0u);
   gl_Position = uViewProj * vec4(vp, 1.0);
 }
 )";
@@ -497,7 +543,8 @@ static const char* kWorldFS = R"(
 in vec3 vLocal; in vec2 vCells;
 flat in uint vMat; flat in uint vLight; flat in uint vPack;
 uniform ivec3 uChunkTexel;   // chunk origin in texels (offset-positive)
-uniform vec3 uChunkOffset;   // chunk origin relative to the camera (voxels)
+uniform vec3 uChunkOffset;   // mesh origin relative to the anchor (voxels)
+uniform vec3 uCamRel;        // the camera relative to the anchor (uViewProj moves by it)
 uniform uint uLightBase;
 uniform uint uLightSub;      // >1: N x N light texels per voxel face, read from uDetailBase
 uniform uint uDetailBase;
@@ -506,13 +553,20 @@ uniform int uPass;           // 0 opaque, 1 cutout, 2 translucent
 uniform float uFlatLight;    // >0: ignore light atlas (icons)
 uniform vec3 uFlatDir;
 uniform vec3 uCamWorld;      // camera world position (for mixing world coords)
+uniform vec2 uScale;         // y: local units to voxels (LOD tiles: the coarse voxel size)
+uniform int uLodLight;       // LOD tiles: light texels hold sun and sky visibility, lit with the sky below
+uniform vec3 uSunDir; uniform vec3 uSunCol; uniform vec3 uAmb;
+uniform vec3 uCamFwd; uniform float uZMin;  // translucent: nothing nearer than uZMin along the view (depth split)
 out vec4 oColor;
 void main(){
   // unpack the face (see packFace)
   uint vW = vPack & 63u, vH = (vPack >> 6u) & 63u, face = (vPack >> 12u) & 7u, vGreedy = (vPack >> 15u) & 1u, rc = vPack >> 16u;
   int ax = int(face >> 1u), sg = (face & 1u) == 0u ? 1 : -1;
   ivec3 vN = ivec3(ax == 0 ? sg : 0, ax == 1 ? sg : 0, ax == 2 ? sg : 0);
-  vec3 vView = vLocal + uChunkOffset;
+  vec3 vView = vLocal * uScale.y + uChunkOffset - uCamRel;
+#ifndef WORLD_OPAQUE
+  if (uPass == 2 && dot(vView, uCamFwd) < uZMin) discard;  // drawn by the near half of the depth split
+#endif
   vec3 nf = vec3(vN);
   ivec3 lt = ivec3(floor(vLocal * 16.0 - nf * 0.5));
   uvec3 wt = uvec3(lt + uChunkTexel);
@@ -532,7 +586,11 @@ void main(){
       uint cu = min(uint(floor(vCells.x)), vW - 1u), cv = min(uint(floor(vCells.y)), vH - 1u);
       idx += cv * vW + cu;
     }
-    if (uLightSub > 1u) {
+    if (uLodLight != 0) {
+      uint i = idx + uLightBase;
+      vec2 sv = texelFetch(uLight, ivec2(int(i & 1023u), int(i >> 10u)), 0).rg;
+      L = uSunCol * (max(0.0, dot(nf, uSunDir)) * sv.x) + uAmb * (0.08 + 0.92 * sv.y);
+    } else if (uLightSub > 1u) {
       // which of the N x N light texels of this voxel face: from the texture texel across the face
       // (axes: x faces use z,y; y faces x,z; z faces x,y)
       ivec2 t = vN.x != 0 ? lt.zy : (vN.y != 0 ? lt.xz : lt.xy);
@@ -553,6 +611,7 @@ void main(){
 )";
 
 std::string worldQuadVS() { return rotTable() + kPackVS + kQuadVS; }
+std::string lodVS() { return rotTable() + kPackVS + kLodVS; }
 std::string worldTriVS() { return rotTable() + kPackVS + kTriVS; }
 static std::string g_modGlsl;
 void setModPatterns(const Registry& reg) {
