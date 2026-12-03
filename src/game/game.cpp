@@ -383,7 +383,7 @@ void Game::handleWorldPointers(UI& ui, WidgetId worldId) {
       player.pitch -= p.dy * sens * (g_settings.invertY ? -1.0f : 1.0f);
       player.pitch = clampf(player.pitch, -1.55f, 1.55f);
     }
-    if (p.released && !p.moved) tapAt(p.x, p.y);
+    if (p.released && !p.moved) tapAt(p.x + ui.ox, p.y + ui.oy);  // UI coordinates -> framebuffer pixels
   }
 }
 
@@ -398,7 +398,7 @@ void Game::frame(float dt, UI& ui) {
   // world pointer (lowest priority: everything drawn later sits on top)
   WidgetId worldId = ui.id("world");
   if (!creative->open && !chatOpen && !paused) {
-    ui.hit(worldId, {0, 0, (float)ui.sw, (float)ui.sh});
+    ui.hit(worldId, ui.full());  // the 3D view fills the whole screen, safe area or not
     handleWorldPointers(ui, worldId);
   }
 
@@ -452,8 +452,8 @@ void Game::frame(float dt, UI& ui) {
   cam.yaw = player.yaw;
   cam.pitch = player.pitch;
   cam.fovDeg = g_settings.fov;
-  cam.w = ui.sw;
-  cam.h = ui.sh;
+  cam.w = ui.fw;
+  cam.h = ui.fh;
   cam.zfar = std::max(600.0f, (float)(R + 2) * CS * 1.8f);
   cam.update();
 
@@ -495,7 +495,7 @@ void Game::frame(float dt, UI& ui) {
   if (g_settings.lightDetailAuto) g_settings.lightDetail = lighting.stats.autoDetail;  // the slider shows Auto's pick
 
   // render 3D
-  glViewport(0, 0, ui.sw, ui.sh);
+  glViewport(0, 0, ui.fw, ui.fh);
   glClearColor(sky.skyHorizon.x, sky.skyHorizon.y, sky.skyHorizon.z, 1);
   glClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT);
   ren.syncMaterials(reg);
@@ -527,7 +527,7 @@ void Game::drawHUD(UI& ui) {
   ren.beginIcons(ui.sw, ui.sh);
 
   if (!ready) {
-    d.rect({0, 0, W, H}, Color(20, 24, 30, 200));
+    d.rect(ui.full(), Color(20, 24, 30, 200));
     ui.labelCentered({0, H * 0.45f, W, ui.u(20)}, "Generating terrain...", ui.theme.text, 1.5f);
   }
 

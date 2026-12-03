@@ -620,7 +620,9 @@ void Renderer::drawStateIcon(Draw2D& d2, Rect r, uint32_t state, float angle, fl
     it = icons_.emplace(state, m).first;
   }
   IconMesh& m = it->second;
-  int vx = (int)r.x, vy = screenH_ - (int)(r.y + r.h), vw = (int)r.w, vh = (int)r.h;
+  vec2 o = d2.origin();  // 2D coordinates are relative to the safe area
+  int fbH = d2.height();
+  int vx = (int)(r.x + o.x), vy = fbH - (int)(r.y + o.y + r.h), vw = (int)r.w, vh = (int)r.h;
   Rect sc = r, cl;
   if (d2.clip(cl)) {
     float x0 = std::max(sc.x, cl.x), y0 = std::max(sc.y, cl.y), x1 = std::min(sc.r(), cl.r()), y1 = std::min(sc.b(), cl.b());
@@ -629,7 +631,7 @@ void Renderer::drawStateIcon(Draw2D& d2, Rect r, uint32_t state, float angle, fl
   }
   glViewport(vx, vy, vw, vh);
   glEnable(GL_SCISSOR_TEST);
-  glScissor((int)sc.x, screenH_ - (int)(sc.y + sc.h), (int)sc.w, (int)sc.h);
+  glScissor((int)(sc.x + o.x), fbH - (int)(sc.y + o.y + sc.h), (int)sc.w, (int)sc.h);
   glClear(GL_DEPTH_BUFFER_BIT);
   glEnable(GL_DEPTH_TEST);
   glDepthFunc(GL_LEQUAL);

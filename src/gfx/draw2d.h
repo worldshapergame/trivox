@@ -27,7 +27,8 @@ struct Rect {
 class Draw2D {
  public:
   bool init();
-  void begin(int screenW, int screenH);
+  // screenW/H: the framebuffer; (ox, oy): where 2D coordinate (0, 0) lands on it (the safe area's corner)
+  void begin(int screenW, int screenH, float ox = 0, float oy = 0);
   void end();  // flush
   void flush();
 
@@ -50,6 +51,7 @@ class Draw2D {
   void restoreState();
   int width() const { return sw_; }
   int height() const { return sh_; }
+  vec2 origin() const { return vec2(ox_, oy_); }
 
  private:
   struct V { float x, y, u, v; uint32_t col; float layer; };
@@ -58,8 +60,10 @@ class Draw2D {
   void quad(float x0, float y0, float x1, float y1, float u0, float v0, float u1, float v1, Color c, float layer);
   std::vector<V> verts_;
   GLuint vao_ = 0, vbo_ = 0, progFont_ = 0, fontTex_ = 0, curTex_ = 0;
-  GLint uScreenF_ = -1;
+  GLint uScreenF_ = -1, uOriginF_ = -1;
   Mode mode_ = M_FONT;
   int sw_ = 1, sh_ = 1;
+  float ox_ = 0, oy_ = 0;
   std::vector<Rect> clips_;
+  void scissor(const Rect& r) const;
 };

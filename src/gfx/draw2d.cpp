@@ -12,10 +12,12 @@ layout(location=1) in vec2 aUV;
 layout(location=2) in vec4 aCol;
 layout(location=3) in float aLayer;
 uniform vec2 uScreen;
+uniform vec2 uOrigin;
 out vec2 vUV; out vec4 vCol; out float vLayer;
 void main(){
   vUV = aUV; vCol = aCol; vLayer = aLayer;
-  gl_Position = vec4(aPos.x / uScreen.x * 2.0 - 1.0, 1.0 - aPos.y / uScreen.y * 2.0, 0.0, 1.0);
+  vec2 p = aPos + uOrigin;
+  gl_Position = vec4(p.x / uScreen.x * 2.0 - 1.0, 1.0 - p.y / uScreen.y * 2.0, 0.0, 1.0);
 }
 )";
 const char* kFSFont = R"(
@@ -30,6 +32,7 @@ bool Draw2D::init() {
   progFont_ = glCompileProgram("ui_font", kVS, kFSFont);
   if (!progFont_) return false;
   uScreenF_ = glGetUniformLocation(progFont_, "uScreen");
+  uOriginF_ = glGetUniformLocation(progFont_, "uOrigin");
   glUseProgram(progFont_);
   glUniform1i(glGetUniformLocation(progFont_, "uTex"), 0);
 
@@ -72,8 +75,9 @@ bool Draw2D::init() {
   return true;
 }
 
-void Draw2D::begin(int w, int h) {
+void Draw2D::begin(int w, int h, float ox, float oy) {
   sw_ = w; sh_ = h;
+  ox_ = ox; oy_ = oy;
   verts_.clear();
   clips_.clear();
   mode_ = M_FONT;
@@ -89,6 +93,7 @@ void Draw2D::flush() {
   if (verts_.empty()) return;
   glUseProgram(progFont_);
   glUniform2f(uScreenF_, (float)sw_, (float)sh_);
+  glUniform2f(uOriginF_, ox_, oy_);
   glActiveTexture(GL_TEXTURE0);
   glBindTexture(GL_TEXTURE_2D, curTex_);
   glBindVertexArray(vao_);
@@ -106,10 +111,12 @@ void Draw2D::restoreState() {
   glBlendFuncSeparate(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA, GL_ONE, GL_ONE_MINUS_SRC_ALPHA);
   if (clips_.empty()) glDisable(GL_SCISSOR_TEST);
   else {
-    Rect r = clips_.back();
     glEnable(GL_SCISSOR_TEST);
-    glScissor((int)r.x, (int)(sh_ - r.y - r.h), (int)r.w, (int)r.h);
+    scissor(clips_.back());
   }
+}
+void Draw2D::scissor(const Rect& r) const {
+  glScissor((int)(r.x + ox_), (int)(sh_ - (r.y + oy_) - r.h), (int)r.w, (int)r.h);
 }
 void Draw2D::end() {
   flush();
@@ -213,14 +220,11 @@ void Draw2D::pushClip(Rect r) {
   }
   clips_.push_back(r);
   glEnable(GL_SCISSOR_TEST);
-  glScissor((int)r.x, (int)(sh_ - r.y - r.h), (int)r.w, (int)r.h);
+  scissor(r);
 }
 void Draw2D::popClip() {
   flush();
   clips_.pop_back();
   if (clips_.empty()) glDisable(GL_SCISSOR_TEST);
-  else {
-    Rect r = clips_.back();
-    glScissor((int)r.x, (int)(sh_ - r.y - r.h), (int)r.w, (int)r.h);
-  }
+  else scissor(clips_.back());
 }

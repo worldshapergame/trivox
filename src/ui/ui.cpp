@@ -7,6 +7,7 @@
 UI* g_ui = nullptr;
 
 void UI::pointerDown(int64_t pid, float x, float y) {
+  x -= ox; y -= oy;
   for (auto& p : ptrs_)
     if (p.id == pid && !p.released) { p.x = x; p.y = y; return; }
   Pointer p;
@@ -14,6 +15,7 @@ void UI::pointerDown(int64_t pid, float x, float y) {
   ptrs_.push_back(p);
 }
 void UI::pointerMove(int64_t pid, float x, float y) {
+  x -= ox; y -= oy;
   for (auto& p : ptrs_)
     if (p.id == pid && !p.released) {
       p.dx += x - p.x; p.dy += y - p.y;
@@ -22,6 +24,7 @@ void UI::pointerMove(int64_t pid, float x, float y) {
     }
 }
 void UI::pointerUp(int64_t pid, float x, float y) {
+  x -= ox; y -= oy;
   for (auto& p : ptrs_)
     if (p.id == pid && !p.released) {
       p.dx += x - p.x; p.dy += y - p.y;
@@ -36,12 +39,15 @@ void UI::keyPressed(int key) {
   if (key == SDLK_RETURN || key == SDLK_KP_ENTER) pendingEnter_ = true;
 }
 
-void UI::beginFrame(int w, int h, double t) {
-  sw = w; sh = h; time = t;
+void UI::beginFrame(int w, int h, Rect safe, double t) {
+  fw = w; fh = h;
+  ox = std::floor(safe.x); oy = std::floor(safe.y);
+  sw = std::max(1, (int)safe.w); sh = std::max(1, (int)safe.h);
+  time = t;
   frame++;
-  s = std::max(1.0f, std::min(w, h) / 360.0f * guiScale);
+  s = std::max(1.0f, std::min(sw, sh) / 360.0f * guiScale);
   fontScale = std::max(1.0f, std::floor(s + 0.25f));
-  d.begin(w, h);
+  d.begin(w, h, ox, oy);
 }
 
 void UI::endFrame() {

@@ -42,7 +42,11 @@ class UI {
   Theme theme;
   float s = 2;             // pixels per UI unit
   float fontScale = 2;     // integer pixel size of one font pixel
-  int sw = 0, sh = 0;
+  int sw = 0, sh = 0;      // the UI's screen: the safe area (clear of system bars, notches and gesture edges)
+  int fw = 0, fh = 0;      // the whole framebuffer
+  float ox = 0, oy = 0;    // where the safe area starts on the framebuffer
+  // the whole framebuffer in UI coordinates (for backgrounds, and the 3D view's touch area)
+  Rect full() const { return {-ox, -oy, (float)fw, (float)fh}; }
   uint64_t frame = 0;
   double time = 0;
   float guiScale = 1.0f;
@@ -54,9 +58,11 @@ class UI {
   void pointerUp(int64_t id, float x, float y);
   void textInput(const char* utf8);
   void keyPressed(int key);  // SDL keycode for editing keys
-  void wheel(float x, float y, float dy) { wheelDelta_ += dy; wheelX_ = x; wheelY_ = y; }
+  void wheel(float x, float y, float dy) { wheelDelta_ += dy; wheelX_ = x - ox; wheelY_ = y - oy; }
 
-  void beginFrame(int w, int h, double t);
+  // pointer and wheel positions are framebuffer pixels; UI coordinates start at the safe area's corner
+  void beginFrame(int fullW, int fullH, Rect safe, double t);
+  void beginFrame(int w, int h, double t) { beginFrame(w, h, Rect{0, 0, (float)w, (float)h}, t); }
   void endFrame();
 
   // ids

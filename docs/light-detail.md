@@ -76,3 +76,25 @@ These runs used a 4-core cloud VM drawing with Mesa llvmpipe, a software rendere
 
 The trade-off shows up in the turn row. With view-dependent work off, everything around you had already been lit in detail, so turning around costs nothing. That was paid for up front, with 4× the time and work before what you were looking at was finished. With it on, the new view is lit in detail after turning, in 1.5 s for shadows and 10.5 s for path tracing. Even counting the turn, the total work is 2.7–2.8× lower. Nothing is ever dark meanwhile: every face always has its plain light.
 
+
+### Cave culling
+
+`ONLY=cave tests/bench/light_detail.sh` runs the same scene with cave culling on and off (`setting cavecull 1/0`). The other view-dependent work is on in both. Each frame-time row averages 6 seconds of frames at light detail 1 in shadows mode. The same machine and renderer as above draw everything on the CPU, so drawing less leaves more CPU for lighting too.
+
+| | cave culling off | cave culling on |
+|---|---|---|
+| wide view: chunks drawn, draw calls | 193, 308 | **112, 194** |
+| wide view: frame time (avg / p95) | 99.0 / 123.6 ms | **78.1 / 93.5 ms** |
+| looking down: chunks drawn, draw calls | 108, 156 | **9, 17** |
+| looking down: frame time (avg / p95) | 61.4 / 73.4 ms | **30.0 / 35.1 ms** (2× faster) |
+| looking along the ground: frame time | 117.6 ms | **99.5 ms** |
+| looking up at the trees: frame time | 112.4 ms | **103.0 ms** |
+| chunks counted as in view for lighting (wide / down) | 197 / 113 | **113 / 9** |
+| path traced, plain light for everything loaded | 37.1 s, 28.2M evaluations | **31.6 s**, 28.2M evaluations |
+| path traced, detail 4: view lit after | 14.2 s, 11.4M evaluations | **9.8 s, 10.0M evaluations** |
+| Auto, path traced (wide / looking down) | 1×1 / 1×1 | **2×2 / 2×2** |
+| cost of the search | – | 0.05–0.25 ms per frame |
+
+- Cave culling never hides anything that could be seen: screenshots of all four views with it on and off are identical, apart from an animated hotbar icon.
+- What it removes is what solid ground hides: chunks under the terrain in view, and behind hills.
+- Auto shows the effect: with fewer faces in view, the same 3 seconds of work buys more texels per face. Looking down, cave culling leaves 24k faces in view instead of 95k. At this machine's path-tracing rate that makes 2×2 affordable where 1×1 was the limit; a faster device gets more.

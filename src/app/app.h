@@ -54,6 +54,9 @@ class App {
   Screen settingsBack = Screen::Title;
   std::string dataDir, worldsDir;
   int pw = 1280, ph = 720;  // framebuffer pixels
+  // the part of the framebuffer clear of system bars, notches and gesture edges (pixels)
+  Rect safeArea() const;
+  int testInsets_[4] = {0, 0, 0, 0};
   double lastTime = 0;
   bool quitting = false;
 

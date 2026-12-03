@@ -137,6 +137,8 @@ bool App::init(int argc, char** argv) {
     else if (a == "--shots" && i + 1 < argc) shotDir_ = argv[++i];
     else if (a == "--data" && i + 1 < argc) dataOverride = argv[++i];
     else if (a == "--size" && i + 1 < argc) sscanf(argv[++i], "%dx%d", &winW, &winH);
+    else if (a == "--insets" && i + 1 < argc)  // left,top,right,bottom pixels: test a phone's notch / bars on a PC
+      sscanf(argv[++i], "%d,%d,%d,%d", &testInsets_[0], &testInsets_[1], &testInsets_[2], &testInsets_[3]);
   }
   SDL_SetHint(SDL_HINT_TOUCH_MOUSE_EVENTS, "0");
   SDL_SetHint(SDL_HINT_MOUSE_TOUCH_EVENTS, "0");
@@ -158,7 +160,11 @@ bool App::init(int argc, char** argv) {
 #endif
   SDL_GL_SetAttribute(SDL_GL_DEPTH_SIZE, 24);
   SDL_GL_SetAttribute(SDL_GL_DOUBLEBUFFER, 1);
-  window = SDL_CreateWindow(TRIVOX_NAME, winW, winH, SDL_WINDOW_OPENGL | SDL_WINDOW_RESIZABLE | SDL_WINDOW_HIGH_PIXEL_DENSITY);
+  SDL_WindowFlags wflags = SDL_WINDOW_OPENGL | SDL_WINDOW_RESIZABLE | SDL_WINDOW_HIGH_PIXEL_DENSITY;
+#if defined(__ANDROID__)
+  wflags |= SDL_WINDOW_FULLSCREEN;  // immersive: the status and navigation bars stay hidden until swiped in
+#endif
+  window = SDL_CreateWindow(TRIVOX_NAME, winW, winH, wflags);
   if (!window) {
     logError("SDL_CreateWindow: %s", SDL_GetError());
     return false;
@@ -364,6 +370,24 @@ bool App::event(const SDL_Event& e) {
 }
 
 // ------------------------------------------------------------------ frame
+Rect App::safeArea() const {
+  Rect full{0, 0, (float)pw, (float)ph};
+  Rect r = full;
+  int ww = 0, wh = 0;
+  SDL_Rect sa;
+  if (SDL_GetWindowSize(window, &ww, &wh) && ww > 0 && wh > 0 && SDL_GetWindowSafeArea(window, &sa) && sa.w > 0 && sa.h > 0) {
+    float kx = (float)pw / ww, ky = (float)ph / wh;  // window points -> framebuffer pixels
+    r = {sa.x * kx, sa.y * ky, sa.w * kx, sa.h * ky};
+  }
+  r.x += testInsets_[0];
+  r.y += testInsets_[1];
+  r.w -= testInsets_[0] + testInsets_[2];
+  r.h -= testInsets_[1] + testInsets_[3];
+  // never let a bad report shrink the UI to nothing
+  if (r.w < pw * 0.5f || r.h < ph * 0.5f) r = full;
+  return r;
+}
+
 bool App::iterate() {
   double now = SDL_GetTicks() / 1000.0;
   float dt = (float)std::min(0.1, now - lastTime);
@@ -376,7 +400,7 @@ bool App::iterate() {
   if (g_jobs.threadCount() == 0) g_jobs.runInline(0.008);
   SDL_GetWindowSizeInPixels(window, &pw, &ph);
   ui.guiScale = g_settings.guiScale;
-  ui.beginFrame(pw, ph, now);
+  ui.beginFrame(pw, ph, safeArea(), now);
   glViewport(0, 0, pw, ph);
   ren.syncMaterials(reg);  // new block states (icons, mixing) need their material rows on the GPU
 
@@ -400,7 +424,7 @@ bool App::iterate() {
   }
   if (!msg_.empty() && now < msgUntil_) {
     float tw = ui.d.textWidth(msg_, ui.fontScale);
-    Rect r{pw * 0.5f - tw * 0.5f - ui.u(6), ph - ui.u(64), tw + ui.u(12), ui.u(16)};
+    Rect r{ui.sw * 0.5f - tw * 0.5f - ui.u(6), ui.sh - ui.u(64), tw + ui.u(12), ui.u(16)};
     ui.d.rect(r, Color(0, 0, 0, 180));
     ui.labelCentered(r, msg_, ui.theme.text);
   }
@@ -424,8 +448,8 @@ bool App::iterate() {
 
 // ------------------------------------------------------------------ screens
 void App::drawBackground() {
-  float W = (float)pw, H = (float)ph;
-  ui.d.gradientRect({0, 0, W, H}, Color(92, 142, 210), Color(186, 214, 236));
+  float W = (float)ui.sw, H = (float)ui.sh;  // the safe area
+  ui.d.gradientRect(ui.full(), Color(92, 142, 210), Color(186, 214, 236));
   // a few slowly spinning blocks
   static const char* tex[] = {"grass", "stone_bricks", "planks_oak", "glass", "roof_tiles", "lamp_warm"};
   static const char* models[] = {"full", "full", "stairs", "full", "wedge", "lantern"};
@@ -440,7 +464,7 @@ void App::drawBackground() {
 }
 
 void App::drawTitle() {
-  float W = (float)pw, H = (float)ph;
+  float W = (float)ui.sw, H = (float)ui.sh;  // the safe area
   float ts = std::max(2.0f, std::floor(ui.fontScale * 3));
   ui.d.textCentered({0, H * 0.10f, W, ui.u(40)}, TRIVOX_NAME, ts, Color(255, 255, 255));
   ui.labelCentered({0, H * 0.10f + ui.u(38), W, ui.u(12)}, "creative voxel sandbox", Color(235, 240, 250), 0.75f);
@@ -460,7 +484,7 @@ void App::drawTitle() {
 }
 
 void App::drawWorlds() {
-  float W = (float)pw, H = (float)ph;
+  float W = (float)ui.sw, H = (float)ui.sh;  // the safe area
   Rect panel{W * 0.5f - ui.u(200), ui.u(10), ui.u(400), H - ui.u(20)};
   ui.panel(panel, ui.theme.panel);
   ui.labelCentered({panel.x, panel.y + ui.u(4), panel.w, ui.u(16)}, "Worlds", ui.theme.text);
@@ -512,7 +536,7 @@ void App::drawWorlds() {
 }
 
 void App::drawCreate() {
-  float W = (float)pw, H = (float)ph;
+  float W = (float)ui.sw, H = (float)ui.sh;  // the safe area
   Rect panel{ui.u(6), ui.u(6), W - ui.u(12), H - ui.u(12)};
   ui.panel(panel, ui.theme.panel);
   float lw = std::min(ui.u(230), panel.w * 0.42f);
@@ -614,7 +638,7 @@ void App::drawCreate() {
 }
 
 void App::drawSettings() {
-  float W = (float)pw, H = (float)ph;
+  float W = (float)ui.sw, H = (float)ui.sh;  // the safe area
   Rect panel{W * 0.5f - ui.u(190), ui.u(8), ui.u(380), H - ui.u(16)};
   ui.panel(panel, ui.theme.panel);
   ui.labelCentered({panel.x, panel.y + ui.u(4), panel.w, ui.u(14)}, "Settings", ui.theme.text);
@@ -692,7 +716,7 @@ void App::drawSettings() {
 }
 
 void App::drawMods() {
-  float W = (float)pw, H = (float)ph;
+  float W = (float)ui.sw, H = (float)ui.sh;  // the safe area
   Rect panel{W * 0.5f - ui.u(210), ui.u(8), ui.u(420), H - ui.u(16)};
   ui.panel(panel, ui.theme.panel);
   ui.labelCentered({panel.x, panel.y + ui.u(4), panel.w, ui.u(14)}, "Mods", ui.theme.text);
@@ -745,9 +769,9 @@ void App::drawMods() {
 }
 
 void App::drawPause() {
-  float W = (float)pw, H = (float)ph;
-  ui.d.rect({0, 0, W, H}, Color(0, 0, 0, 120));
-  ui.blocker({0, 0, W, H});
+  float W = (float)ui.sw, H = (float)ui.sh;  // the safe area
+  ui.d.rect(ui.full(), Color(0, 0, 0, 120));
+  ui.blocker(ui.full());
   float bw = ui.u(180), bh = ui.u(26), x = W * 0.5f - bw * 0.5f, y = H * 0.25f;
   ui.labelCentered({0, y - ui.u(24), W, ui.u(16)}, "Paused", ui.theme.text, 1.5f);
   if (ui.button(ui.id("p_resume"), {x, y, bw, bh}, "Resume", true, true)) game->paused = false;
@@ -760,7 +784,7 @@ void App::drawPause() {
 }
 
 void App::drawMultiplayer() {
-  float W = (float)pw, H = (float)ph;
+  float W = (float)ui.sw, H = (float)ui.sh;  // the safe area
   Rect panel{W * 0.5f - ui.u(190), ui.u(20), ui.u(380), H - ui.u(40)};
   ui.panel(panel, ui.theme.panel);
   ui.labelCentered({panel.x, panel.y + ui.u(6), panel.w, ui.u(14)}, "Play together", ui.theme.text);
@@ -864,7 +888,7 @@ void App::testStep() {
       // render this frame first, then capture after swap preparation: capture current back buffer next iteration
       std::string path = pathJoin(shotDir_, a.size() > 1 ? a[1] : "shot.png");
       // draw a frame now so the capture shows the current state
-      ui.beginFrame(pw, ph, SDL_GetTicks() / 1000.0);
+      ui.beginFrame(pw, ph, safeArea(), SDL_GetTicks() / 1000.0);
       if (screen == Screen::Playing && game) { game->frame(0.0001f, ui); if (game->paused) drawPause(); }
       else {
         glClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT);
