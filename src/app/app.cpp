@@ -618,47 +618,72 @@ void App::drawSettings() {
   Rect panel{W * 0.5f - ui.u(190), ui.u(8), ui.u(380), H - ui.u(16)};
   ui.panel(panel, ui.theme.panel);
   ui.labelCentered({panel.x, panel.y + ui.u(4), panel.w, ui.u(14)}, "Settings", ui.theme.text);
-  Rect list{panel.x + ui.u(6), panel.y + ui.u(22), panel.w - ui.u(12), panel.h - ui.u(58)};
+  // tabs
+  static const char* kTabs[3] = {"Graphics", "Controls", "Other"};
+  float tw = (panel.w - ui.u(12) - ui.u(8)) / 3;
+  for (int t = 0; t < 3; t++) {
+    Rect tr{panel.x + ui.u(6) + t * (tw + ui.u(4)), panel.y + ui.u(20), tw, ui.u(20)};
+    if (ui.button(ui.id(kTabs[t]), tr, kTabs[t], true, settingsTab_ == t) && settingsTab_ != t) {
+      settingsTab_ = t;
+      settingsScroll_ = {};
+    }
+  }
+  Rect list{panel.x + ui.u(6), panel.y + ui.u(46), panel.w - ui.u(12), panel.h - ui.u(82)};
   float off = ui.scrollBegin(ui.id("s_scroll"), list, settingsScroll_);
   float y = list.y - off, rowH = ui.u(22), gap = ui.u(4), w = list.w - ui.u(6);
   auto& s = g_settings;
-  ui.sliderInt(ui.id("s_rd"), {list.x, y, w, rowH}, "Render distance (chunks)", s.renderDistance, 3, 24);
-  y += rowH + gap;
-  ui.cycle(ui.id("s_lm"), {list.x, y, w, rowH}, "Lighting", s.lightMode, {"Shadows", "Path traced"});
-  y += rowH + gap;
-  ui.cycle(ui.id("s_lq"), {list.x, y, w, rowH}, "Light quality", s.lightQuality, {"Low", "Medium", "High"});
-  y += rowH + gap;
-  ui.toggle(ui.id("s_lod"), {list.x, y, w, rowH}, "Unlimited view distance", s.lod);
-  y += rowH + gap;
-  ui.slider(ui.id("s_fov"), {list.x, y, w, rowH}, "Field of view", s.fov, 50, 110, "%.0f");
-  y += rowH + gap;
-  ui.slider(ui.id("s_sens"), {list.x, y, w, rowH}, "Look sensitivity", s.sensitivity, 0.2f, 3);
-  y += rowH + gap;
-  ui.slider(ui.id("s_gui"), {list.x, y, w, rowH}, "Interface size", s.guiScale, 0.6f, 1.6f);
-  y += rowH + gap;
-  ui.toggle(ui.id("s_inv"), {list.x, y, w, rowH}, "Invert look", s.invertY);
-  y += rowH + gap;
-  ui.toggle(ui.id("s_crouch"), {list.x, y, w, rowH}, "Down arrow toggles crouch", s.crouchToggle);
-  y += rowH + gap;
-  ui.toggle(ui.id("s_day"), {list.x, y, w, rowH}, "Day/night cycle", s.dayCycle);
-  y += rowH + gap;
-  ui.toggle(ui.id("s_stats"), {list.x, y, w, rowH}, "Show statistics", s.showStats);
-  y += rowH + gap;
-  if (game) {
-    float t = (float)game->world->time;
-    if (ui.slider(ui.id("s_time"), {list.x, y, w, rowH}, "Time of day", t, 0, 1)) game->world->time = t;
+  if (settingsTab_ == 0) {
+    ui.sliderInt(ui.id("s_rd"), {list.x, y, w, rowH}, "Render distance (chunks)", s.renderDistance, 3, 24);
+    y += rowH + gap;
+    ui.cycle(ui.id("s_lm"), {list.x, y, w, rowH}, "Lighting", s.lightMode, {"Shadows", "Path traced"});
+    y += rowH + gap;
+    ui.cycle(ui.id("s_lq"), {list.x, y, w, rowH}, "Light quality", s.lightQuality, {"Low", "Medium", "High"});
+    y += rowH + gap;
+    // light detail: N x N light texels per voxel face; Auto keeps it as high as the device holds 60 fps with
+    float aw = ui.u(64);
+    std::string dl = strFormat("Light detail: %dx%d per face", s.lightDetail, s.lightDetail);
+    if (ui.sliderInt(ui.id("s_ld"), {list.x, y, w - aw - gap, rowH}, dl, s.lightDetail, 1, 8, "")) s.lightDetailAuto = false;
+    if (ui.button(ui.id("s_lda"), {list.x + w - aw, y, aw, rowH}, s.lightDetailAuto ? "Auto: on" : "Auto", true, s.lightDetailAuto))
+      s.lightDetailAuto = !s.lightDetailAuto;
+    y += rowH + ui.u(2);
+    ui.label(list.x, y, s.lightDetailAuto ? "Auto: as much detail as keeps 60 fps; more when fewer faces are in view"
+                                          : "Finer light and shadow on each face. Auto picks the most that keeps 60 fps",
+             ui.theme.textDim, 0.5f);
+    y += ui.u(10) + gap;
+    ui.toggle(ui.id("s_lod"), {list.x, y, w, rowH}, "Unlimited view distance", s.lod);
+    y += rowH + gap;
+    ui.slider(ui.id("s_fov"), {list.x, y, w, rowH}, "Field of view", s.fov, 50, 110, "%.0f");
+    y += rowH + gap;
+    ui.toggle(ui.id("s_day"), {list.x, y, w, rowH}, "Day/night cycle", s.dayCycle);
+    y += rowH + gap;
+    if (game) {
+      float t = (float)game->world->time;
+      if (ui.slider(ui.id("s_time"), {list.x, y, w, rowH}, "Time of day", t, 0, 1)) game->world->time = t;
+      y += rowH + gap;
+    }
+    ui.toggle(ui.id("s_stats"), {list.x, y, w, rowH}, "Show statistics", s.showStats);
+    y += rowH + gap;
+  } else if (settingsTab_ == 1) {
+    ui.slider(ui.id("s_sens"), {list.x, y, w, rowH}, "Look sensitivity", s.sensitivity, 0.2f, 3);
+    y += rowH + gap;
+    ui.toggle(ui.id("s_inv"), {list.x, y, w, rowH}, "Invert look", s.invertY);
+    y += rowH + gap;
+    ui.toggle(ui.id("s_crouch"), {list.x, y, w, rowH}, "Down arrow toggles crouch", s.crouchToggle);
+    y += rowH + gap;
+    ui.slider(ui.id("s_gui"), {list.x, y, w, rowH}, "Interface size", s.guiScale, 0.6f, 1.6f);
+    y += rowH + gap;
+  } else {
+    ui.label(list.x, y + ui.u(6), "Name", ui.theme.textDim);
+    ui.textField(ui.id("s_name"), {list.x + ui.u(60), y, w - ui.u(60), rowH}, s.playerName, "Player", 24);
+    y += rowH + gap;
+    ui.label(list.x, y + ui.u(4), "Optional TURN relay (only for very strict networks)", ui.theme.textDim, 0.5f);
+    y += ui.u(12);
+    ui.textField(ui.id("s_turn"), {list.x, y, w, rowH}, s.turnServer, "turn:host:3478", 120);
+    y += rowH + gap;
+    ui.textField(ui.id("s_turnu"), {list.x, y, w * 0.5f - gap, rowH}, s.turnUser, "user", 64);
+    ui.textField(ui.id("s_turnp"), {list.x + w * 0.5f, y, w * 0.5f, rowH}, s.turnPass, "password", 64);
     y += rowH + gap;
   }
-  ui.label(list.x, y + ui.u(6), "Name", ui.theme.textDim);
-  ui.textField(ui.id("s_name"), {list.x + ui.u(60), y, w - ui.u(60), rowH}, s.playerName, "Player", 24);
-  y += rowH + gap;
-  ui.label(list.x, y + ui.u(4), "Optional TURN relay (only for very strict networks)", ui.theme.textDim, 0.5f);
-  y += ui.u(12);
-  ui.textField(ui.id("s_turn"), {list.x, y, w, rowH}, s.turnServer, "turn:host:3478", 120);
-  y += rowH + gap;
-  ui.textField(ui.id("s_turnu"), {list.x, y, w * 0.5f - gap, rowH}, s.turnUser, "user", 64);
-  ui.textField(ui.id("s_turnp"), {list.x + w * 0.5f, y, w * 0.5f, rowH}, s.turnPass, "password", 64);
-  y += rowH + gap;
   ui.scrollEnd(list, settingsScroll_, y + off - list.y);
   if (ui.button(ui.id("s_back"), {panel.x + ui.u(6), panel.b() - ui.u(32), ui.u(120), ui.u(26)}, "Done")) {
     g_settings.save(pathJoin(dataDir, "settings.json"));
@@ -776,6 +801,39 @@ void App::testStep() {
     if (!done && SDL_GetTicks() / 1000.0 < waitUntil_) return;
     waitUntil_ = 0;
   }
+  if (waitWorld_ > 0) {
+    double now = SDL_GetTicks() / 1000.0;
+    int cnt = game ? game->view.meshedCount() : -1;
+    if (cnt != worldCount_ || !game || !game->ready || game->view.pending() > 0) {
+      worldCount_ = cnt;
+      worldChanged_ = now;
+    }
+    if (now - worldChanged_ < 2.0 && now < waitWorld_) return;
+    logInfo("[test] world settled: %d chunks", cnt);
+    waitWorld_ = 0;
+  }
+  if (bench_.on && game) {
+    uint64_t t = SDL_GetTicksNS();
+    if (bench_.last) bench_.frames.push_back((float)((t - bench_.last) * 1e-6));
+    bench_.last = t;
+    double el = (t - bench_.t0) * 1e-9;
+    const LightingStats& ls = game->lighting.stats;
+    bool done = bench_.all ? ls.allDone : ls.viewDone;
+    if (!((done && el > 0.6) || el > bench_.timeout)) return;
+    std::vector<float> fr = bench_.frames;
+    std::sort(fr.begin(), fr.end());
+    double sum = 0;
+    for (float x : fr) sum += x;
+    float avg = fr.empty() ? 0 : (float)(sum / fr.size()), p95 = fr.empty() ? 0 : fr[(size_t)(fr.size() * 0.95)], mx = fr.empty() ? 0 : fr.back();
+    int slow = 0;
+    for (float x : fr) slow += x > 1000.0f / 60.0f;
+    logInfo("[bench] %s: %s %.2f s | texel evals %.0fk rays %.1fM uploaded %.2f MB | frame avg %.2f ms p95 %.2f ms max %.2f ms, %d/%d over 16.7 ms | "
+            "detail %d, in view %d chunks (%d detailed), %d faces in view, detail texels %.0fk, jobs<=%d, rate %.0fk/s",
+            bench_.label.c_str(), done ? "done after" : "TIMEOUT at", el, (ls.evals - bench_.evals0) / 1000.0, (ls.rays - bench_.rays0) / 1e6,
+            (ls.uploaded - bench_.up0) * 4.0 / 1e6, avg, p95, mx, slow, (int)fr.size(), ls.autoDetail, ls.inView, ls.detailChunks, ls.visibleFaces,
+            ls.detailTexels / 1000.0, ls.jobLimit, ls.evalRate / 1000);
+    bench_.on = false;
+  }
   while (scriptPos_ < script_.size()) {
     std::string line = strTrim(script_[scriptPos_++]);
     if (line.empty() || line[0] == '#') continue;
@@ -784,6 +842,7 @@ void App::testStep() {
     auto f = [&](size_t i, float def = 0) { return i < a.size() ? (float)atof(a[i].c_str()) : def; };
     logInfo("[test] %s", line.c_str());
     if (c == "wait") { waitFrames_ = (int)f(1, 1); return; }
+    if (c == "waitworld") { waitWorld_ = SDL_GetTicks() / 1000.0 + f(1, 120); worldCount_ = -1; worldChanged_ = SDL_GetTicks() / 1000.0; return; }
     if (c == "waitready") { waitUntil_ = SDL_GetTicks() / 1000.0 + f(1, 60); return; }
     if (c == "tap") { fakes_.push_back({200 + (int64_t)scriptPos_, f(1) * pw, f(2) * ph, f(1) * pw, f(2) * ph, 0, 2, false}); waitFrames_ = 4; return; }
     if (c == "drag") {
@@ -884,6 +943,19 @@ void App::testStep() {
       logInfo("[test] player %.2f %.2f %.2f", game->player.pos.x, game->player.pos.y, game->player.pos.z);
       continue;
     }
+    if (c == "lightbench" && game) {  // lightbench label [timeout] [all]
+      bench_ = Bench();
+      bench_.on = true;
+      bench_.label = a.size() > 1 ? a[1] : "bench";
+      bench_.timeout = f(2, 60);
+      bench_.all = a.size() > 3 && a[3] == "all";
+      bench_.t0 = SDL_GetTicksNS();
+      const LightingStats& ls = game->lighting.stats;
+      bench_.evals0 = ls.evals;
+      bench_.rays0 = ls.rays;
+      bench_.up0 = ls.uploaded;
+      return;
+    }
     if (c == "setting") {
       std::string k = a.size() > 1 ? a[1] : "";
       if (k == "light") g_settings.lightMode = (int)f(2);
@@ -891,6 +963,11 @@ void App::testStep() {
       if (k == "distance") g_settings.renderDistance = (int)f(2);
       if (k == "stats") g_settings.showStats = f(2) != 0;
       if (k == "lod") g_settings.lod = f(2) != 0;
+      if (k == "detail") g_settings.lightDetail = std::clamp((int)f(2), 1, 8), g_settings.lightDetailAuto = false;
+      if (k == "detailauto") g_settings.lightDetailAuto = f(2) != 0;
+      if (k == "lightcull") g_settings.lightCull = f(2) != 0;
+      if (k == "lightguard") g_settings.lightGuard = f(2) != 0;
+      if (k == "settingstab") settingsTab_ = (int)f(2);
       continue;
     }
     if (c == "key" && game) {

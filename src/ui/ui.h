@@ -76,7 +76,7 @@ class UI {
   bool iconButton(WidgetId wid, Rect r, std::function<void(Rect)> drawIcon, bool active = false);
   bool toggle(WidgetId wid, Rect r, const std::string& label, bool& value);
   bool slider(WidgetId wid, Rect r, const std::string& label, float& value, float mn, float mx, const char* fmt = "%.2f");
-  bool sliderInt(WidgetId wid, Rect r, const std::string& label, int& value, int mn, int mx);
+  bool sliderInt(WidgetId wid, Rect r, const std::string& label, int& value, int mn, int mx, const char* fmt = "%.0f");
   bool cycle(WidgetId wid, Rect r, const std::string& label, int& value, const std::vector<std::string>& options);
   bool textField(WidgetId wid, Rect r, std::string& value, const std::string& placeholder = "", size_t maxLen = 64);
   void panel(Rect r, Color c);

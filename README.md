@@ -2,7 +2,15 @@
 
 Trivox is an original creative-mode voxel sandbox written in C++. Each block is a third of a metre, so a person is 6 blocks tall. The same code and the same touch-first controls run on Android, Windows and Linux, and players on all three can play together.
 
-Status: early development. The world, building, physics, lighting, the creative menu and mods all work. Multiplayer, unlimited view distance (LOD) and release builds are still in progress.
+Status: early development. The world, building, physics, lighting, the creative menu and mods all work. Multiplayer and unlimited view distance (LOD) are still in progress.
+
+## Download
+
+Every push to `main` is built for all three platforms. The files are on the [Latest build](https://github.com/worldshapergame/trivox/releases/tag/latest) page:
+
+- **Android:** `trivox-android.apk`. Open it on the phone and allow installing from that source. Later builds install over earlier ones.
+- **Windows:** `trivox-windows-x86_64.zip`. Unzip it and run `trivox.exe`.
+- **Linux:** `trivox-linux-x86_64.tar.gz`. Unpack it and run `./trivox`.
 
 ## What's in it
 
@@ -23,6 +31,9 @@ Status: early development. The world, building, physics, lighting, the creative 
   - *Shadows* mode: sun shadows, sky occlusion and lamps.
   - *Path traced* mode: progressive multi-bounce lighting that converges, then stops working.
   - Light rays hit the exact shape of every block, including slopes, slabs, stairs and loose pieces.
+  - **Light detail** (Settings > Graphics): each block face can hold N×N light values instead of one, from 1×1 up to 8×8, which gives sharper shadows and finer light. The **Auto** button picks the most detail the device can handle while keeping 60 fps.
+  - Lighting work follows what you can see. Faces that are off screen or turned away from you get only basic light, and detail goes to the nearest visible faces first, never finer than a few pixels on screen. With fewer faces in view, Auto can afford more detail for each.
+  - A frame-time guard limits how many lighting threads run, so lighting never drags the frame rate down.
 - **Lua 5.4 mods.** The base game is itself a mod. Import a single `.lua` file, a mod `.zip`, or a zip containing many mods, and manage them in the Mods screen.
 
 ## Controls (identical on every platform)

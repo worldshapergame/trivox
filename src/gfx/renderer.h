@@ -41,6 +41,8 @@ class LightAtlas {
   void init(int rows);
   int alloc(int texels);           // returns base texel index (row aligned) or -1
   void free(int base, int texels);
+  int freeTexels() const { return (H - used_) * W; }
+  int totalTexels() const { return H * W; }
   void upload(int base, const uint32_t* data, int count);
   int usedRows() const { return used_; }
  private:
@@ -56,6 +58,7 @@ struct ChunkGPU {
   int count[3] = {0, 0, 0};
   int nTris = 0;
   int lightBase = -1, lightCount = 0;
+  int detailBase = -1, lightSub = 1;  // N x N light texels per face (block owned by Lighting)
   uint32_t version = 0;
 };
 
@@ -74,6 +77,9 @@ class Renderer {
   int uploadPart(uint64_t key, const MeshData& md, ivec3 texelOrigin, vec3 origin);
   void removePart(uint64_t key);
   void setPartOrigin(uint64_t key, vec3 origin);
+  // finer per-face light: faces read sub*sub texels from a separate atlas block (Lighting allocates it)
+  void setLightDetail(ivec3 cpos, int base, int sub);
+  void setPartLightDetail(uint64_t key, int base, int sub);
   bool hasChunk(ivec3 pos) const { return chunks_.count(pos) != 0; }
   void render(const Camera& cam, const SkyState& sky, float fogStart, float fogEnd);
   void renderTranslucent(const Camera& cam, const SkyState& sky, float fogStart, float fogEnd);
@@ -93,7 +99,7 @@ class Renderer {
   void bindWorldCommon(GLuint prog, const Camera& cam, const SkyState& sky, float fs, float fe);
   void setupQuadVAO(GLuint vao, GLuint vbo, size_t offsetBytes);
   void setupTriVAO(GLuint vao, GLuint vbo);
-  struct Prog { GLuint id = 0; GLint uViewProj, uChunkOffset, uChunkTexel, uLightBase, uFogColor, uFogStart, uFogEnd, uPass, uFlatLight, uFlatDir, uTime, uCamWorld; };
+  struct Prog { GLuint id = 0; GLint uViewProj, uChunkOffset, uChunkTexel, uLightBase, uLightSub, uDetailBase, uFogColor, uFogStart, uFogEnd, uPass, uFlatLight, uFlatDir, uTime, uCamWorld; };
   void loadProg(Prog& p, GLuint id);
   Prog quadProg_, triProg_;
   GLuint skyProg_ = 0, skyVao_ = 0;

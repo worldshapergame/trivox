@@ -24,7 +24,7 @@ static_assert(sizeof(TriVert) == 24, "TriVert size");
 struct LightFace {
   int16_t x, y, z;   // centre, 1/16 units relative to chunk origin
   int8_t nx, ny, nz; // normal * 127
-  uint8_t kind;      // 0 cube face, 1 model face, 2 polygon
+  uint8_t kind;      // 0 cube face, 1 model face, 2 polygon quad, 3 polygon triangle
   int8_t u[3], v[3]; // half extents of the face along its two tangents (1/16 units): light is sampled over the area
 };
 

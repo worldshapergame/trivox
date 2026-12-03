@@ -225,7 +225,7 @@ void meshChunk(const Registry& reg, const uint32_t* cells, MeshData& out) {
               LightFace lf;
               lf.x = (int16_t)(x * 16 + (int)cen.x); lf.y = (int16_t)(y * 16 + (int)cen.y); lf.z = (int16_t)(z * 16 + (int)cen.z);
               lf.nx = (int8_t)(nn.x * 127); lf.ny = (int8_t)(nn.y * 127); lf.nz = (int8_t)(nn.z * 127);
-              lf.kind = 2;
+              lf.kind = p.n == 4 ? 2 : 3;  // polygon quad / triangle
               {
                 // sample a parallelogram inside the polygon around its centroid
                 vec3 eu = (v[1] - v[0]) * (p.n == 4 ? 0.45f : 0.25f), ev = ((p.n == 4 ? v[3] : v[2]) - v[0]) * (p.n == 4 ? 0.45f : 0.25f);

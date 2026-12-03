@@ -90,7 +90,15 @@ void LightAtlas::free(int base, int texels) {
 void LightAtlas::upload(int base, const uint32_t* data, int count) {
   if (base < 0 || count <= 0) return;
   glBindTexture(GL_TEXTURE_2D, tex);
-  int row = base / W;
+  int row = base / W, col = base % W;
+  if (col) {  // ranges of a block start anywhere in a row
+    int c = std::min(count, W - col);
+    glTexSubImage2D(GL_TEXTURE_2D, 0, col, row, c, 1, GL_RGBA, GL_UNSIGNED_BYTE, data);
+    data += c;
+    count -= c;
+    row++;
+    if (count <= 0) return;
+  }
   int full = count / W, rem = count % W;
   if (full > 0) glTexSubImage2D(GL_TEXTURE_2D, 0, 0, row, W, full, GL_RGBA, GL_UNSIGNED_BYTE, data);
   if (rem > 0) glTexSubImage2D(GL_TEXTURE_2D, 0, 0, row + full, rem, 1, GL_RGBA, GL_UNSIGNED_BYTE, data + (size_t)full * W);
@@ -145,6 +153,8 @@ void Renderer::loadProg(Prog& p, GLuint id) {
   p.uChunkOffset = glGetUniformLocation(id, "uChunkOffset");
   p.uChunkTexel = glGetUniformLocation(id, "uChunkTexel");
   p.uLightBase = glGetUniformLocation(id, "uLightBase");
+  p.uLightSub = glGetUniformLocation(id, "uLightSub");
+  p.uDetailBase = glGetUniformLocation(id, "uDetailBase");
   p.uFogColor = glGetUniformLocation(id, "uFogColor");
   p.uFogStart = glGetUniformLocation(id, "uFogStart");
   p.uFogEnd = glGetUniformLocation(id, "uFogEnd");
@@ -187,7 +197,13 @@ bool Renderer::init() {
   glTexImage3D(GL_TEXTURE_2D_ARRAY, 0, GL_RGBA8, 16, 16, 1, 0, GL_RGBA, GL_UNSIGNED_BYTE, white);
   glTexParameteri(GL_TEXTURE_2D_ARRAY, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
   glTexParameteri(GL_TEXTURE_2D_ARRAY, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
-  light.init(2048);
+  {
+    // light atlas: 1024 wide, as tall as the GPU allows up to 4096 rows (16 MB): finer per-face light
+    // ("light detail") is budgeted inside it, nearest chunks first
+    GLint maxTex = 2048;
+    glGetIntegerv(GL_MAX_TEXTURE_SIZE, &maxTex);
+    light.init(std::max(2048, std::min(4096, (int)maxTex)));
+  }
   return true;
 }
 
@@ -327,6 +343,19 @@ void Renderer::freeGPU(ChunkGPU& g) {
   g = ChunkGPU();
 }
 
+void Renderer::setLightDetail(ivec3 cpos, int base, int sub) {
+  auto it = chunks_.find(cpos);
+  if (it == chunks_.end()) return;
+  it->second.detailBase = base;
+  it->second.lightSub = sub;
+}
+void Renderer::setPartLightDetail(uint64_t key, int base, int sub) {
+  auto it = parts_.find(key);
+  if (it == parts_.end()) return;
+  it->second.detailBase = base;
+  it->second.lightSub = sub;
+}
+
 int Renderer::uploadChunk(const MeshData& md) {
   removeChunk(md.cpos);
   if (md.empty()) return -1;
@@ -442,6 +471,9 @@ void Renderer::render(const Camera& cam, const SkyState& sky, float fogStart, fl
     ivec3 ct = g->texel;
     glUniform3i(p.uChunkTexel, ct.x + OFS, ct.y + OFS, ct.z + OFS);
     glUniform1ui(p.uLightBase, g->lightBase < 0 ? 0u : (unsigned)g->lightBase);
+    bool det = g->lightSub > 1 && g->detailBase >= 0;
+    glUniform1ui(p.uLightSub, det ? (unsigned)g->lightSub : 1u);
+    glUniform1ui(p.uDetailBase, det ? (unsigned)g->detailBase : 0u);
   };
 
   // opaque quads
@@ -517,6 +549,9 @@ void Renderer::renderTranslucent(const Camera& cam, const SkyState& sky, float f
     ivec3 ct = v.g->texel;
     glUniform3i(p.uChunkTexel, ct.x + OFS, ct.y + OFS, ct.z + OFS);
     glUniform1ui(p.uLightBase, v.g->lightBase < 0 ? 0u : (unsigned)v.g->lightBase);
+    bool det = v.g->lightSub > 1 && v.g->detailBase >= 0;
+    glUniform1ui(p.uLightSub, det ? (unsigned)v.g->lightSub : 1u);
+    glUniform1ui(p.uDetailBase, det ? (unsigned)v.g->detailBase : 0u);
     glBindVertexArray(v.g->vao[2]);
     glDrawArraysInstanced(GL_TRIANGLES, 0, 6, v.g->count[2]);
     stats.drawCalls++;
@@ -602,6 +637,7 @@ void Renderer::drawStateIcon(Draw2D& d2, Rect r, uint32_t state, float angle, fl
     glUniform3f(p.uChunkOffset, 0, 0, 0);
     glUniform3i(p.uChunkTexel, OFS + 16 * 7, OFS + 16 * 300, OFS + 16 * 11);
     glUniform1ui(p.uLightBase, 0);
+    glUniform1ui(p.uLightSub, 1u);
     glUniform1f(p.uFlatLight, 1.15f);
     glUniform3f(p.uFlatDir, 0.4f, 0.9f, 0.6f);
     glUniform3f(p.uFogColor, 0, 0, 0);

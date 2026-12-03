@@ -88,6 +88,7 @@ class App {
   GenPreview preview_;
   bool previewDirty_ = true;
   UI::Scroll createScroll_, modsScroll_, worldsScroll_, settingsScroll_;
+  int settingsTab_ = 0;
   std::string msg_;
   double msgUntil_ = 0;
   bool contentDirty_ = false;
@@ -99,6 +100,12 @@ class App {
   size_t scriptPos_ = 0;
   int waitFrames_ = 0;
   double waitUntil_ = 0;
+  double waitWorld_ = 0, worldChanged_ = 0;  // waitworld: until streaming has settled
+  int worldCount_ = -1;
+  // lightbench: measures light work until the view (or everything) is lit at its detail
+  struct Bench { bool on = false, all = false; std::string label; uint64_t t0 = 0, last = 0; double timeout = 60;
+                 uint64_t evals0 = 0, rays0 = 0, up0 = 0; std::vector<float> frames; };
+  Bench bench_;
   std::string shotDir_ = ".";
   struct FakePointer { int64_t id; float x0, y0, x1, y1; int frames, total; bool up; };
   std::vector<FakePointer> fakes_;

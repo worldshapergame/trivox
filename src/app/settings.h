@@ -6,6 +6,10 @@ struct Settings {
   int renderDistance = 8;     // chunks (1 chunk = 32 voxels = 10.7 m)
   int lightMode = 0;          // 0 shadows, 1 path traced
   int lightQuality = 1;       // 0 low, 1 medium, 2 high
+  int lightDetail = 1;        // light texels per voxel face edge (N x N per face), 1..8
+  bool lightDetailAuto = false;  // pick the highest detail that keeps 60 fps
+  // not saved: switches for measuring what view-dependent lighting work saves
+  bool lightCull = true, lightGuard = true;
   bool lod = false;           // unlimited view distance
   int lodRings = 6;           // LOD levels when enabled
   float guiScale = 1.0f;

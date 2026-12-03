@@ -138,13 +138,13 @@ bool UI::slider(WidgetId wid, Rect r, const std::string& lbl, float& value, floa
   d.rect({kx - u(3) + b, r.y + b, u(6) - 2 * b, r.h - 2 * b}, p ? theme.buttonHi : Color(170, 170, 180));
   char val[64];
   snprintf(val, sizeof val, fmt, value);
-  d.textCentered(r, lbl + ": " + val, fontScale, theme.text);
+  d.textCentered(r, *fmt ? lbl + ": " + val : lbl, fontScale, theme.text);  // empty fmt: the label says it all
   return changed;
 }
 
-bool UI::sliderInt(WidgetId wid, Rect r, const std::string& lbl, int& value, int mn, int mx) {
+bool UI::sliderInt(WidgetId wid, Rect r, const std::string& lbl, int& value, int mn, int mx, const char* fmt) {
   float f = (float)value;
-  slider(wid, r, lbl, f, (float)mn, (float)mx, "%.0f");
+  slider(wid, r, lbl, f, (float)mn, (float)mx, fmt);
   int nv = (int)std::lround(f);
   bool ch = nv != value;
   value = nv;

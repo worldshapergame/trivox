@@ -1,4 +1,5 @@
 #include "app/settings.h"
+#include <algorithm>
 #include "core/json.h"
 #include "core/util.h"
 
@@ -11,6 +12,8 @@ void Settings::load(const std::string& path) {
   renderDistance = std::max(2, std::min(32, j["renderDistance"].i(renderDistance)));
   lightMode = j["lightMode"].i(lightMode);
   lightQuality = j["lightQuality"].i(lightQuality);
+  lightDetail = std::clamp(j["lightDetail"].i(lightDetail), 1, 8);
+  lightDetailAuto = j["lightDetailAuto"].boolean(lightDetailAuto);
   lod = j["lod"].boolean(lod);
   lodRings = j["lodRings"].i(lodRings);
   guiScale = (float)j["guiScale"].num(guiScale);
@@ -32,6 +35,8 @@ void Settings::save(const std::string& path) const {
   j["renderDistance"] = renderDistance;
   j["lightMode"] = lightMode;
   j["lightQuality"] = lightQuality;
+  j["lightDetail"] = lightDetail;
+  j["lightDetailAuto"] = lightDetailAuto;
   j["lod"] = lod;
   j["lodRings"] = lodRings;
   j["guiScale"] = guiScale;

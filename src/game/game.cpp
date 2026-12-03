@@ -484,7 +484,11 @@ void Game::frame(float dt, UI& ui) {
   sky.compute((float)world->time);
   lighting.setMode(g_settings.lightMode);
   lighting.setQuality(g_settings.lightQuality);
-  lighting.update(cam.pos, sky);
+  lighting.setDetail(g_settings.lightDetail, g_settings.lightDetailAuto);
+  lighting.setCulling(g_settings.lightCull);
+  lighting.setGuard(g_settings.lightGuard);
+  lighting.update(cam, sky, dt);
+  if (g_settings.lightDetailAuto) g_settings.lightDetail = lighting.stats.autoDetail;  // the slider shows Auto's pick
 
   // render 3D
   glViewport(0, 0, ui.sw, ui.sh);
@@ -736,6 +740,10 @@ void Game::drawHUD(UI& ui) {
       ui.label(ui.u(64), ui.u(10), st, ui.theme.text, 0.5f);
       std::string pos = strFormat("x %.1f  y %.1f  z %.1f m  %s", player.pos.x / 3, player.pos.y / 3, player.pos.z / 3, player.flying ? "flying" : "");
       ui.label(ui.u(64), ui.u(18), pos, ui.theme.textDim, 0.5f);
+      std::string lt = strFormat("light detail %dx%d%s  chunks in view %d (%d detailed)  faces in view %d  %s  jobs<=%d  %.0fk texels/s",
+                                 ls.autoDetail, ls.autoDetail, g_settings.lightDetailAuto ? " auto" : "", ls.inView, ls.detailChunks,
+                                 ls.visibleFaces, ls.viewDone ? "view lit" : "lighting", ls.jobLimit, ls.evalRate / 1000);
+      ui.label(ui.u(64), ui.u(26), lt, ui.theme.textDim, 0.5f);
     }
   }
   if (g_mods) g_mods->lua.drawHud(ui.sw, ui.sh);

@@ -458,6 +458,8 @@ in vec3 vLocal; in vec3 vView; in vec2 vCells;
 flat in uint vMat; flat in uint vLight; flat in uint vW; flat in uint vH; flat in uint vRot; flat in ivec3 vN; flat in uint vGreedy;
 uniform ivec3 uChunkTexel;   // chunk origin in texels (offset-positive)
 uniform uint uLightBase;
+uniform uint uLightSub;      // >1: N x N light texels per voxel face, read from uDetailBase
+uniform uint uDetailBase;
 uniform vec3 uFogColor; uniform float uFogStart; uniform float uFogEnd;
 uniform int uPass;           // 0 opaque, 1 cutout, 2 translucent
 uniform float uFlatLight;    // >0: ignore light atlas (icons)
@@ -482,7 +484,15 @@ void main(){
       uint cu = min(uint(floor(vCells.x)), vW - 1u), cv = min(uint(floor(vCells.y)), vH - 1u);
       idx += cv * vW + cu;
     }
-    L = decodeLight(idx + uLightBase);
+    if (uLightSub > 1u) {
+      // which of the N x N light texels of this voxel face: from the texture texel across the face
+      // (axes: x faces use z,y; y faces x,z; z faces x,y)
+      ivec2 t = vN.x != 0 ? lt.zy : (vN.y != 0 ? lt.xz : lt.xy);
+      uvec2 sc = (uvec2(t & 15) * uLightSub) >> 4u;
+      L = decodeLight(uDetailBase + idx * uLightSub * uLightSub + sc.y * uLightSub + sc.x);
+    } else {
+      L = decodeLight(idx + uLightBase);
+    }
   }
   vec3 lin = c.rgb * c.rgb;
   vec3 col = lin * L + lin * emis;

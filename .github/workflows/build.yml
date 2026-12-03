@@ -1,0 +1,150 @@
+name: Build
+
+on:
+  push:
+    branches: [main]
+    tags: ['v*']
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: write  # publishing release builds
+
+concurrency:
+  group: build-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  linux:
+    name: Linux (x86_64)
+    # built on an older Ubuntu so the binary runs on older distributions too
+    runs-on: ubuntu-22.04
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          submodules: recursive
+      - name: Install dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y ninja-build g++-12 libx11-dev libxext-dev libxrandr-dev libxcursor-dev libxi-dev \
+            libxss-dev libxtst-dev libxkbcommon-dev libwayland-dev libegl1-mesa-dev libgl1-mesa-dev libasound2-dev \
+            libpulse-dev libdbus-1-dev libudev-dev
+      - name: Configure
+        run: cmake -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DCMAKE_C_COMPILER=gcc-12 -DCMAKE_CXX_COMPILER=g++-12
+      - name: Build
+        run: cmake --build build
+      - name: Unit tests
+        run: ./build/trivox_tests
+      - name: Package
+        run: |
+          mkdir -p trivox-linux-x86_64
+          cp build/trivox README.md res/icon.png trivox-linux-x86_64/
+          tar -czf trivox-linux-x86_64.tar.gz trivox-linux-x86_64
+      - uses: actions/upload-artifact@v4
+        with:
+          name: trivox-linux-x86_64
+          path: trivox-linux-x86_64.tar.gz
+
+  windows:
+    name: Windows (x86_64, MinGW)
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          submodules: recursive
+      - name: Install MinGW
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y ninja-build mingw-w64
+      - name: Configure
+        run: cmake -B build-win -G Ninja -DCMAKE_TOOLCHAIN_FILE=cmake/mingw-w64.cmake -DCMAKE_BUILD_TYPE=Release
+      - name: Build
+        run: cmake --build build-win
+      - name: Package
+        run: |
+          mkdir -p trivox-windows-x86_64
+          cp build-win/trivox.exe README.md trivox-windows-x86_64/
+          zip -r trivox-windows-x86_64.zip trivox-windows-x86_64
+      - uses: actions/upload-artifact@v4
+        with:
+          name: trivox-windows-x86_64
+          path: trivox-windows-x86_64.zip
+
+  android:
+    name: Android (APK)
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          submodules: recursive
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - name: Install NDK, CMake and SDK platform
+        run: |
+          yes | "$ANDROID_SDK_ROOT/cmdline-tools/latest/bin/sdkmanager" --licenses > /dev/null || true
+          "$ANDROID_SDK_ROOT/cmdline-tools/latest/bin/sdkmanager" --install "ndk;27.2.12479018" "cmake;3.22.1" \
+            "platforms;android-35" "build-tools;35.0.0" > /dev/null
+      # the same signing key every build, so a new APK installs over the old one
+      - name: Signing key cache
+        uses: actions/cache@v4
+        with:
+          path: ~/.android/debug.keystore
+          key: trivox-debug-keystore-v1
+      - name: Release keystore (if configured)
+        env:
+          KEYSTORE_B64: ${{ secrets.TRIVOX_KEYSTORE_B64 }}
+        run: |
+          if [ -n "$KEYSTORE_B64" ]; then
+            echo "$KEYSTORE_B64" | base64 -d > "$RUNNER_TEMP/release.jks"
+            echo "TRIVOX_KEYSTORE=$RUNNER_TEMP/release.jks" >> "$GITHUB_ENV"
+          fi
+      - uses: gradle/actions/setup-gradle@v4
+      - name: Build APK
+        working-directory: android
+        env:
+          TRIVOX_KEYSTORE_PASSWORD: ${{ secrets.TRIVOX_KEYSTORE_PASSWORD }}
+          TRIVOX_KEY_ALIAS: ${{ secrets.TRIVOX_KEY_ALIAS }}
+          TRIVOX_KEY_PASSWORD: ${{ secrets.TRIVOX_KEY_PASSWORD }}
+        run: |
+          chmod +x gradlew
+          ./gradlew --no-daemon assembleRelease -PtrivoxVersionCode=${{ github.run_number }} -PtrivoxVersionName=0.1.${{ github.run_number }}
+          cp app/build/outputs/apk/release/app-release.apk ../trivox-android.apk
+      - uses: actions/upload-artifact@v4
+        with:
+          name: trivox-android
+          path: trivox-android.apk
+
+  publish:
+    name: Publish
+    if: github.event_name == 'push'
+    needs: [linux, windows, android]
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          path: dist
+          merge-multiple: true
+      # every push to main refreshes the "Latest build" pre-release; a v* tag makes a proper release
+      - name: Move the latest tag
+        if: github.ref == 'refs/heads/main'
+        run: |
+          git tag -f latest "$GITHUB_SHA"
+          git push -f origin refs/tags/latest
+      - name: Latest build
+        if: github.ref == 'refs/heads/main'
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: latest
+          name: Latest build
+          prerelease: true
+          make_latest: false
+          body: Built automatically from the newest commit on main (${{ github.sha }}).
+          files: dist/*
+      - name: Release
+        if: startsWith(github.ref, 'refs/tags/v')
+        uses: softprops/action-gh-release@v2
+        with:
+          files: dist/*
