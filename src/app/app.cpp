@@ -254,6 +254,10 @@ bool App::reloadContent(std::string& errors) {
     ren.recompileWorld();
   }
   ren.uploadTexDefs(reg);
+  // light colours: the measured average colour of each texture (glow from old style colours follows it)
+  ren.measureTextures(reg, pathJoin(dataDir, "texture_colours.bin"));
+  reg.refreshDerived();
+  ren.uploadTexDefs(reg);
   ren.clearIconCache();
   contentDirty_ = false;
   logInfo("content: %d textures, %d models%s", reg.textureCount(), reg.modelCount(), errors.empty() ? "" : " (with errors)");

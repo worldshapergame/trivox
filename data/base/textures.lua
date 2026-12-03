@@ -2,6 +2,10 @@
 -- Patterns: solid noise stone speckle strata dirt grass sand gravel planks bark rings leaves bricks cobble
 -- tiles metal glass ore lamp crystal water lava fire smoke fabric ice marble moss plant flower image
 -- (mods can add more with game.pattern{ name=, glsl= }).
+-- emission = N: the texture glows, showing its own colours N times brighter than lit; the light it gives
+-- is its average colour (as drawn) times N, so a red lamp lights red and a pale one nearly white.
+-- Behaviour (physics, density, flammability, ...) belongs to the texture: anything built from it behaves
+-- like it, and a mix like the texture covering most of it (half and half: the more static one).
 local function T(name, pattern, colors, opt)
   opt = opt or {}
   opt.name, opt.pattern, opt.colors = name, pattern, colors
@@ -34,8 +38,8 @@ T("ore_coal", "ore", "6a6a6e 7b7b80 202022 2e2e30", C(O, {params = {0.4}}))
 T("ore_copper", "ore", "6a6a6e 7b7b80 c26b3a 4f9e86", C(O, {params = {0.4}}))
 T("ore_iron", "ore", "6a6a6e 7b7b80 d8b090 a07858", C(O, {params = {0.35}}))
 T("ore_gold", "ore", "6a6a6e 7b7b80 f4d03a c8a020", C(O, {params = {0.3}}))
-T("ore_gem", "ore", "6a6a6e 7b7b80 4ee2e0 2aa8c0", C(O, {params = {0.25}, emission = {0.15, 0.4, 0.45}}))
-T("ore_ruby", "ore", "4a4b53 575862 e0304a a01830", C(O, {params = {0.25}, emission = {0.4, 0.05, 0.08}}))
+T("ore_gem", "ore", "6a6a6e 7b7b80 4ee2e0 2aa8c0", C(O, {params = {0.25}, emission = 1.1}))
+T("ore_ruby", "ore", "4a4b53 575862 e0304a a01830", C(O, {params = {0.25}, emission = 1.0}))
 
 -- ---------------------------------------------------------------- soil (category 2)
 local G = {category = 2}
@@ -149,21 +153,21 @@ T("glass_amber", "glass", "d0901a e8b040", C(M, {params = {0.45}, alpha = "trans
 
 -- ---------------------------------------------------------------- lights (category 7)
 local LI = {category = 7}
-T("lamp_warm", "lamp", "ffd890 ffe8b0 5a4a3a fff0d0", C(LI, {emission = {6.0, 4.6, 2.6}}))
-T("lamp_white", "lamp", "e8f0ff f4f8ff 4a4e56 ffffff", C(LI, {emission = {5.0, 5.2, 5.6}}))
-T("lamp_blue", "lamp", "6ab0ff 9ad0ff 2a3a5a d0e8ff", C(LI, {emission = {1.4, 3.0, 6.0}}))
-T("lamp_red", "lamp", "ff5a4a ff8a7a 5a2a2a ffd0c8", C(LI, {emission = {6.0, 1.2, 0.8}}))
-T("lamp_green", "lamp", "6aff7a 9affaa 2a5a32 d0ffd8", C(LI, {emission = {1.4, 6.0, 1.8}}))
-T("glowstone", "crystal", "d8a040 f0c060 ffe090 fff0c0", C(LI, {emission = {4.0, 3.0, 1.6}}))
-T("crystal", "crystal", "3ac0d0 5ad8e8 8af0ff c8ffff", C(LI, {emission = {0.9, 2.6, 3.0}, alpha = "translucent"}))
-T("amethyst", "crystal", "6a3aa0 8a5ac0 aa7ae0 d0b0ff", C(LI, {emission = {1.4, 0.6, 2.2}, alpha = "translucent"}))
-T("ember", "lava", "3a0a04 7a1a08 c04010 f08020", C(LI, {emission = {1.8, 0.5, 0.1}}))
+T("lamp_warm", "lamp", "ffd890 ffe8b0 5a4a3a fff0d0", C(LI, {emission = 9.5}))
+T("lamp_white", "lamp", "e8f0ff f4f8ff 4a4e56 ffffff", C(LI, {emission = 9.2}))
+T("lamp_blue", "lamp", "6ab0ff 9ad0ff 2a3a5a d0e8ff", C(LI, {emission = 8.3}))
+T("lamp_red", "lamp", "ff5a4a ff8a7a 5a2a2a ffd0c8", C(LI, {emission = 8.8}))
+T("lamp_green", "lamp", "6aff7a 9affaa 2a5a32 d0ffd8", C(LI, {emission = 9.5}))
+T("glowstone", "crystal", "d8a040 f0c060 ffe090 fff0c0", C(LI, {emission = 4.5}))
+T("crystal", "crystal", "3ac0d0 5ad8e8 8af0ff c8ffff", C(LI, {emission = 3.3, alpha = "translucent"}))
+T("amethyst", "crystal", "6a3aa0 8a5ac0 aa7ae0 d0b0ff", C(LI, {emission = 3.3, alpha = "translucent"}))
+T("ember", "lava", "3a0a04 7a1a08 c04010 f08020", C(LI, {emission = 6.8}))
 
 -- ---------------------------------------------------------------- fluids & effects (category 8)
 local FX = {category = 8}
 T("water", "water", "1e4a8a 2a5aa0 6a9ad0 ffffff", C(FX, {params = {0.62}, alpha = "translucent", physics = "liquid", density = 1.0, speed = 1}))
-T("lava", "lava", "8a1a04 d04008 f08a18 ffd040", C(FX, {physics = "liquid", density = 3.0, speed = 4, emission = {5.0, 2.0, 0.5}}))
-T("fire", "fire", "a01a04 e05010 f8a020 fff060", C(FX, {alpha = "cutout", physics = "fire", emission = {5.5, 2.6, 0.8}, decay = 0.08}))
+T("lava", "lava", "8a1a04 d04008 f08a18 ffd040", C(FX, {physics = "liquid", density = 3.0, speed = 4, emission = 8.8}))
+T("fire", "fire", "a01a04 e05010 f8a020 fff060", C(FX, {alpha = "cutout", physics = "fire", emission = 7.6, decay = 0.08}))
 T("smoke", "smoke", "3a3a3e 5a5a60", C(FX, {params = {0.55}, alpha = "translucent", physics = "gas", density = 0.1, decay = 0.02}))
 T("steam", "smoke", "d8dce0 f4f6f8", C(FX, {params = {0.45}, alpha = "translucent", physics = "gas", density = 0.05, decay = 0.03}))
 T("toxic_gas", "smoke", "6a9a2a 9ad04a", C(FX, {params = {0.4}, alpha = "translucent", physics = "gas", density = 0.12, decay = 0.005}))

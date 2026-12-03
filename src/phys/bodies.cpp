@@ -51,15 +51,15 @@ bool bonded(const BlockState& a, const BlockState& b, int f) { return a.bonds &&
 const std::vector<ModelBox>& boxesOf(const Registry& reg, uint32_t s, bool inBody, std::vector<ModelBox>& tmp) {
   static const std::vector<ModelBox> kNone;
   const BlockState& st = reg.state(s);
-  auto usable = [&](const Layer& L) {
-    Physics ph = reg.tex(L.texA).physics;
-    return reg.model(L.model).collide && ph != Physics::Liquid && ph != Physics::Gas && ph != Physics::Fire;
+  auto usable = [&](int i) {
+    Physics ph = reg.propTex(st, i).physics;
+    return reg.model(st.l[i].model).collide && ph != Physics::Liquid && ph != Physics::Gas && ph != Physics::Fire;
   };
-  if (st.n == 1 && (st.flags & SF_COLLIDE) && usable(st.l[0])) return reg.model(st.l[0].model).rotCollision[st.l[0].rot];
+  if (st.n == 1 && (st.flags & SF_COLLIDE) && usable(0)) return reg.model(st.l[0].model).rotCollision[st.l[0].rot];
   tmp.clear();
   if (st.flags & SF_COLLIDE)
     for (int i = 0; i < st.n; i++)
-      if (usable(st.l[i])) {
+      if (usable(i)) {
         const auto& v = reg.model(st.l[i].model).rotCollision[st.l[i].rot];
         tmp.insert(tmp.end(), v.begin(), v.end());
       }

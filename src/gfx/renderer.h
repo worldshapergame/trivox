@@ -70,6 +70,8 @@ class Renderer {
   bool init();
   bool recompileWorld();  // after mods changed the procedural pattern library
   void uploadTexDefs(const Registry& reg);
+  // measure the average colour of every texture as drawn (after uploadTexDefs); cached in cachePath
+  void measureTextures(Registry& reg, const std::string& cachePath);
   void syncMaterials(const Registry& reg);
   // returns light base (or -1)
   int uploadChunk(const MeshData& md);

@@ -55,8 +55,8 @@ struct TickWorld {
     return false;
   }
   Physics phys(uint32_t s) const { return s ? reg->state(s).physics : Physics::None; }
-  int tex(uint32_t s) const { return s ? reg->state(s).l[0].texA : -1; }
-  float density(uint32_t s) const { return s ? reg->tex(reg->state(s).l[0].texA).density : 0; }
+  int tex(uint32_t s) const { return s ? reg->state(s).ptex[0] : -1; }  // the texture it behaves as
+  float density(uint32_t s) const { return s ? reg->propTex(reg->state(s), 0).density : 0; }
   // can a particle of state `s` move into cell q (swapping with its content)?
   bool canEnter(uint32_t s, ivec3 q, uint32_t& qs) {
     if (!read(q, qs)) return false;
@@ -145,7 +145,7 @@ void Sim::update(float dt, std::vector<BodyRef> bodies) {
           if (st.n != 1) continue;
           Physics ph = st.physics;
           if (ph == Physics::None) continue;
-          int tA = st.l[0].texA;
+          int tA = st.ptex[0];
           const TextureDef& td = reg->tex(tA);
           // reactions with neighbours (lava + water -> basalt + steam, fire + water -> steam ...)
           bool reacted = false;
@@ -242,7 +242,7 @@ void Sim::update(float dt, std::vector<BodyRef> bodies) {
                 if (!tw.read(q, qs) || !qs) continue;
                 const BlockState& qb = reg->state(qs);
                 if (qb.n == 0) continue;
-                const TextureDef& qt = reg->tex(qb.l[0].texA);
+                const TextureDef& qt = reg->propTex(qb, 0);
                 if (qt.flammability <= 0) continue;
                 fuel = true;
                 if (rng.nextf() < qt.flammability * 0.25f) tw.write(q, s);  // spreads

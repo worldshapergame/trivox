@@ -392,11 +392,11 @@ vec4 materialColor(uint matId, uvec3 pm, ivec3 mn, uvec3 wt, ivec3 wn, vec3 lp, 
   bool useB = mode == 12u || (soft ? hf(wt, seed * 31u + 0x2c1b3c6du) < w : w >= 0.5);
   int t = useB ? tb : ta, o = useB ? ta : tb;
   vec4 c = texColor(t, pm, mn, lp);
-  emis = tdef(mode == 12u ? ta : t, 6).rgb * 8.0;
+  emis = tdef(mode == 12u ? ta : t, 6).rgb * 16.0;  // glow: the texel's own colour, brighter
   if (soft) {
     float k = useB ? 1.0 - w : w;  // the other texture's weight
     c.rgb = mix(c.rgb, (tdef(o, 3).rgb + tdef(o, 4).rgb) * 0.5, k);
-    emis = mix(emis, tdef(o, 6).rgb * 8.0, k);
+    emis = mix(emis, tdef(o, 6).rgb * 16.0, k);
   }
   // luma: the light and dark of B's pattern in A's colour
   if (mode == 12u) { vec3 a = (tdef(ta, 3).rgb + tdef(ta, 4).rgb) * 0.5; float l = dot(c.rgb, vec3(0.3, 0.59, 0.11)); c.rgb = mix(c.rgb, a * l * 2.0, pr.y); }
@@ -572,3 +572,22 @@ static std::string common() {
 }
 std::string worldFS(bool opaque) { return (opaque ? "#define WORLD_OPAQUE 1\n" : "") + common() + kWorldFS; }
 std::string worldCommon() { return common(); }
+
+// Average colour of every texture as the world draws it: one pixel per texel, texture uTex0 + y / 64, four
+// faces side by side (top, +x side, +z side, bottom), each 64 x 64 texels taken every third texel over 12 x 12
+// blocks, so every position inside a block is seen equally often and noise patterns are seen at many places.
+static const char* kMeasureFS = R"(
+uniform int uTex0;
+out vec4 oColor;
+void main(){
+  ivec2 px = ivec2(gl_FragCoord.xy);
+  int face = px.x / 64, t = uTex0 + px.y / 64;
+  uint u = uint(px.x % 64) * 3u, v = uint(px.y % 64) * 3u;
+  ivec3 n = face == 0 ? ivec3(0, 1, 0) : face == 1 ? ivec3(1, 0, 0) : face == 2 ? ivec3(0, 0, 1) : ivec3(0, -1, 0);
+  uvec3 b = uvec3(OFS) + uvec3(65536u, 8192u, 65536u);
+  uvec3 p = face == 0 ? b + uvec3(u, 15u, v) : face == 1 ? b + uvec3(15u, v, u) : face == 2 ? b + uvec3(u, v, 15u) : b + uvec3(u, 0u, v);
+  vec3 lp = (vec3(p - uvec3(OFS)) + 0.5 + vec3(n) * 0.5) / 16.0;
+  oColor = texColor(t, p, n, lp);
+}
+)";
+std::string measureFS() { return common() + kMeasureFS; }

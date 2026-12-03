@@ -84,6 +84,13 @@ void Player::update(float dt, const PlayerInput& in, World& w, Bodies* bodies) {
   }
 
   vec3 d = vel * dt;
+  // flying passes through everything: terrain, blocks, liquids and rigid bodies (nothing is pushed)
+  if (flying) {
+    pos += d;
+    onGround = false;
+    eyeSmooth = std::max(0.0f, eyeSmooth - std::max(eyeSmooth * 12.0f, 3.0f) * dt);
+    return;
+  }
   AABB b = box();
   float reach = std::fabs(d.x) + std::fabs(d.y) + std::fabs(d.z) + 1.5f;
   gather(w, bodies, {b.mn - vec3(reach, reach, reach), b.mx + vec3(reach, reach, reach)});
@@ -106,8 +113,7 @@ void Player::update(float dt, const PlayerInput& in, World& w, Bodies* bodies) {
   pos.y += dy;
   if (std::fabs(dy - d.y) > 1e-6f) vel.y = 0;
   b = box();
-  onGround = !flying && sweep(1, -0.05f, b) > -0.05f + 1e-5f;
-  if (flying && dy > d.y + 1e-5f && d.y < 0) { /* landed while flying: stay flying, like hovering */ }
+  onGround = sweep(1, -0.05f, b) > -0.05f + 1e-5f;
 
   // horizontal, axis by axis, with 1-voxel step-up, crouch edge guard and body pushing
   for (int axis : {0, 2}) {
@@ -116,7 +122,7 @@ void Player::update(float dt, const PlayerInput& in, World& w, Bodies* bodies) {
     float a = sweep(axis, amt, b);
     if (std::fabs(a) < std::fabs(amt) - 1e-5f) {
       bool stepped = false;
-      if (onGround && !flying) {
+      if (onGround) {
         float rise = sweep(1, 1.01f, b);
         if (rise > 1.0f) {
           AABB up{b.mn + vec3(0, rise, 0), b.mx + vec3(0, rise, 0)};
@@ -142,7 +148,7 @@ void Player::update(float dt, const PlayerInput& in, World& w, Bodies* bodies) {
         vel[axis] = 0;
       }
     }
-    if (crouching && onGround && !flying) {
+    if (crouching && onGround) {
       // do not walk off edges while crouching
       AABB nb = b;
       nb.mn[axis] += a;

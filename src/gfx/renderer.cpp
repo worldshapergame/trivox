@@ -259,9 +259,8 @@ void Renderer::uploadTexDefs(const Registry& r) {
     p[0] = t.pattern; p[1] = (uint8_t)t.alpha; p[2] = (uint8_t)t.anim; p[3] = (uint8_t)std::max(0, t.imageLayer);
     memcpy(p + 4, t.params, 4);
     memcpy(p + 8, t.colors, 16);
-    p[24] = (uint8_t)std::min(255.0f, t.emission.x / 8.0f * 255.0f);
-    p[25] = (uint8_t)std::min(255.0f, t.emission.y / 8.0f * 255.0f);
-    p[26] = (uint8_t)std::min(255.0f, t.emission.z / 8.0f * 255.0f);
+    // glow (0..16): the face shows its own colours this many times brighter than lit
+    p[24] = p[25] = p[26] = (uint8_t)std::clamp((int)std::lround(t.glow / 16.0f * 255.0f), 0, 255);
   }
   glBindTexture(GL_TEXTURE_2D, texDef_);
   glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA8, 8, n, 0, GL_RGBA, GL_UNSIGNED_BYTE, data.data());
@@ -277,6 +276,110 @@ void Renderer::uploadTexDefs(const Registry& r) {
   matUploaded_ = 0;
   matRows_ = 0;
   clearIconCache();
+}
+
+// The average colour of every texture as the world shader draws it: the colour of its light when it glows
+// and of the light it passes on. Drawn once (one pixel per texel, 32 textures per pass) and read back; kept in
+// a file under a hash of everything the pattern library reads, so later starts skip it.
+void Renderer::measureTextures(Registry& r, const std::string& cachePath) {
+  int n = r.textureCount();
+  if (n == 0) return;
+  std::string fs = measureFS();
+  uint64_t key = hash64(fs.data(), fs.size(), 0x7472766fu + 1);
+  for (int i = 0; i < n; i++) {
+    const TextureDef& t = r.tex(i);
+    uint8_t h[24] = {t.pattern, (uint8_t)t.alpha, (uint8_t)t.anim, (uint8_t)std::max(0, t.imageLayer)};
+    memcpy(h + 4, t.params, 4);
+    memcpy(h + 8, t.colors, 16);
+    key = hash64(h, sizeof h, key);
+  }
+  for (auto& im : r.images) key = hash64(im.data(), im.size() * 4, key);
+  std::vector<vec3> means((size_t)n);
+  std::vector<uint8_t> file;
+  if (!cachePath.empty() && readFile(cachePath, file) && file.size() == 12 + (size_t)n * 12) {
+    uint64_t k;
+    uint32_t cnt;
+    memcpy(&k, file.data(), 8);
+    memcpy(&cnt, file.data() + 8, 4);
+    if (k == key && (int)cnt == n) {
+      memcpy(means.data(), file.data() + 12, (size_t)n * 12);
+      for (int i = 0; i < n; i++) r.setAlbedo(i, means[(size_t)i]);
+      return;
+    }
+  }
+  static const char* kVS = "void main(){ gl_Position = vec4(gl_VertexID == 1 ? 3.0 : -1.0, gl_VertexID == 2 ? 3.0 : -1.0, 0.0, 1.0); }\n";
+  GLuint prog = glCompileProgram("measure", kVS, fs.c_str());
+  if (!prog) return;  // keeps the estimate from the palette
+  const int W = 256, PER = 32, H = 64 * PER;
+  GLuint fbo = 0, tex = 0;
+  glGenFramebuffers(1, &fbo);
+  glGenTextures(1, &tex);
+  glBindTexture(GL_TEXTURE_2D, tex);
+  glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA8, W, H, 0, GL_RGBA, GL_UNSIGNED_BYTE, nullptr);
+  glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
+  glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
+  glBindFramebuffer(GL_FRAMEBUFFER, fbo);
+  glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, tex, 0);
+  bool ok = glCheckFramebufferStatus(GL_FRAMEBUFFER) == GL_FRAMEBUFFER_COMPLETE;
+  if (ok) {
+    glUseProgram(prog);
+    glUniform1i(glGetUniformLocation(prog, "uTexDef"), 0);
+    glUniform1i(glGetUniformLocation(prog, "uMat"), 1);
+    glUniform1i(glGetUniformLocation(prog, "uLight"), 2);
+    glUniform1i(glGetUniformLocation(prog, "uImages"), 3);
+    glUniform1i(glGetUniformLocation(prog, "uNoise"), 4);
+    GLint uTex0 = glGetUniformLocation(prog, "uTex0");
+    bindWorldCommon(prog, Camera(), SkyState(), 0, 0);
+    glDisable(GL_DEPTH_TEST);
+    glDisable(GL_BLEND);
+    glDisable(GL_SCISSOR_TEST);
+    glDisable(GL_CULL_FACE);
+    glBindVertexArray(skyVao_);
+    std::vector<uint8_t> px((size_t)W * H * 4);
+    for (int t0 = 0; t0 < n; t0 += PER) {
+      int cnt = std::min(PER, n - t0);
+      glViewport(0, 0, W, 64 * cnt);
+      glUniform1i(uTex0, t0);
+      glDrawArrays(GL_TRIANGLES, 0, 3);
+      glReadPixels(0, 0, W, 64 * cnt, GL_RGBA, GL_UNSIGNED_BYTE, px.data());
+      for (int k = 0; k < cnt; k++) {
+        // faces: top, two sides, bottom (a block shows one top, four sides and one bottom)
+        const float wFace[4] = {1, 2, 2, 1};
+        vec3 total(0, 0, 0);
+        for (int f = 0; f < 4; f++) {
+          double sr = 0, sg = 0, sb = 0, sa = 0, pr = 0, pg = 0, pb = 0;
+          for (int y = 0; y < 64; y++)
+            for (int x = 0; x < 64; x++) {
+              const uint8_t* q = &px[(((size_t)(k * 64 + y)) * W + (size_t)(f * 64 + x)) * 4];
+              double cr = q[0] / 255.0, cg = q[1] / 255.0, cb = q[2] / 255.0, a = q[3] / 255.0;
+              cr *= cr; cg *= cg; cb *= cb;  // the shader lights c * c
+              sr += cr * a; sg += cg * a; sb += cb * a; sa += a;
+              pr += cr; pg += cg; pb += cb;
+            }
+          // what is drawn of the face: texels weighted by their opacity (cut out holes show nothing)
+          vec3 m = sa > 1.0 ? vec3((float)(sr / sa), (float)(sg / sa), (float)(sb / sa)) : vec3((float)(pr / 4096), (float)(pg / 4096), (float)(pb / 4096));
+          total += m * (wFace[f] / 6.0f);
+        }
+        means[(size_t)(t0 + k)] = total;
+      }
+    }
+    glBindVertexArray(0);
+    glEnable(GL_DEPTH_TEST);
+  }
+  glBindFramebuffer(GL_FRAMEBUFFER, 0);
+  glDeleteFramebuffers(1, &fbo);
+  glDeleteTextures(1, &tex);
+  glDeleteProgram(prog);
+  if (!ok) { logError("texture colours: render target incomplete, using palette estimates"); return; }
+  for (int i = 0; i < n; i++) r.setAlbedo(i, means[(size_t)i]);
+  if (!cachePath.empty()) {
+    file.assign(12 + (size_t)n * 12, 0);
+    uint32_t cnt = (uint32_t)n;
+    memcpy(file.data(), &key, 8);
+    memcpy(file.data() + 8, &cnt, 4);
+    memcpy(file.data() + 12, means.data(), (size_t)n * 12);
+    writeFile(cachePath, file.data(), file.size());
+  }
 }
 
 void Renderer::syncMaterials(const Registry& r) {

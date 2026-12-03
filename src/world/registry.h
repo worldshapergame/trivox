@@ -36,8 +36,12 @@ struct TextureDef {
   AlphaMode alpha = AlphaMode::Opaque;
   Physics physics = Physics::None;
   Anim anim = Anim::None;
-  vec3 emission{0, 0, 0};        // emitted light (linear, ~0..8)
-  vec3 albedo{0.5f, 0.5f, 0.5f}; // average linear colour (computed)
+  // Light: a glowing face shows its own colours times `glow`, so the light it gives is its average colour
+  // (albedo) times glow. Mods set glow as `emission = 6`; an old style colour {r, g, b} only sets the strength.
+  float glow = 0;
+  vec3 emitLegacy{0, 0, 0};      // `emission = {r, g, b}` from a mod (converted to glow)
+  vec3 emission{0, 0, 0};        // light given (linear, = albedo * glow, computed)
+  vec3 albedo{0.5f, 0.5f, 0.5f}; // average linear colour of the face as drawn (measured by the renderer)
   float flammability = 0;        // 0..1 chance per fire tick to ignite
   float density = 1;             // powders/liquids sink through lighter ones
   float decay = 0;               // gases: chance per tick to vanish
@@ -91,6 +95,7 @@ enum StateFlags : uint16_t {
   SF_COLLIDE = 16,
   SF_LIQUID = 32,
   SF_CUTOUT = 64,
+  SF_EMIT_VARIES = 128, // a mix of textures that glow differently: each block's light depends on where it is
 };
 
 struct BlockState {
@@ -104,6 +109,10 @@ struct BlockState {
   vec3 emission{0, 0, 0};
   vec3 albedo{0, 0, 0};
   uint32_t mat[MAX_LAYERS] = {0, 0, 0, 0};
+  // per layer: the texture whose behaviour it has (the majority of its mix, see world/mixshare.h) and how it
+  // is drawn (luma shows B's alpha, a mix the less opaque of both)
+  uint16_t ptex[MAX_LAYERS] = {0, 0, 0, 0};
+  AlphaMode alpha[MAX_LAYERS] = {AlphaMode::Opaque, AlphaMode::Opaque, AlphaMode::Opaque, AlphaMode::Opaque};
   // rigid-body physics: 4x4 contact mask per face (bit v*4+u in the face plane; opposite faces use the
   // same u/v axes so two cells bond across face f when contact[f] & other.contact[f^1] != 0)
   uint16_t contact[6] = {0, 0, 0, 0, 0, 0};
@@ -122,6 +131,11 @@ struct Material {
   uint16_t texA = 0, texB = 0;
   uint8_t mix = 0;
   uint8_t p[4] = {128, 128, 128, 0};
+  // derived (not part of the identity): the texture whose behaviour it has, the share of B (0..1), and its
+  // average colour and light, both weighted by the share of each texture
+  uint16_t prop = 0;
+  float shareB = 0;
+  vec3 albedo{0, 0, 0}, emission{0, 0, 0};
   bool operator==(const Material& o) const { return texA == o.texA && texB == o.texB && mix == o.mix && !memcmp(p, o.p, 4); }
 };
 
@@ -168,6 +182,16 @@ class Registry {
   uint32_t withLayer(uint32_t state, const Layer& l);
   uint32_t withoutLayer(uint32_t state, int layerIndex);
   void resetStates();
+  // the renderer measured a texture's average colour as drawn: its light and every mix using it follow
+  void setAlbedo(int tex, vec3 albedo);
+  // recompute what materials and states derive from textures (after setAlbedo; no world may be running)
+  void refreshDerived();
+  // The light a block gives: the average colour of its glowing faces. For a mix this depends on the block's
+  // position (patterns are laid out in world space), so a block that shows little of the glowing texture
+  // gives little light.
+  vec3 emissionAt(uint32_t state, ivec3 cell) const;
+  // the texture whose behaviour layer i of a state has
+  const TextureDef& propTex(const BlockState& s, int i) const { return textures_[s.ptex[i]]; }
 
   // materials
   uint32_t internMaterial(const Material& m);
@@ -195,6 +219,8 @@ class Registry {
 
  private:
   void derive(BlockState& s);
+  void deriveMaterial(Material& m) const;
+  void finishTexture(TextureDef& t) const;
   std::vector<TextureDef> textures_;
   std::vector<ModelDef> models_;
   std::unordered_map<std::string, int> texByName_, modelByName_;

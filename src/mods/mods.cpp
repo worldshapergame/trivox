@@ -126,14 +126,16 @@ static int l_texture(lua_State* L) {
   t.physics = ph == "powder" ? Physics::Powder : ph == "liquid" ? Physics::Liquid : ph == "gas" ? Physics::Gas : ph == "fire" ? Physics::Fire : Physics::None;
   std::string an = optString(L, 1, "anim", "none");
   t.anim = an == "flow" ? Anim::Flow : an == "flicker" ? Anim::Flicker : an == "pulse" ? Anim::Pulse : Anim::None;
+  // light: `emission = 6` glows with the texture's own colours (the light is its average colour times 6);
+  // an old style colour {r, g, b} sets the same brightness, the colour still comes from the texture
   lua_getfield(L, 1, "emission");
   if (lua_istable(L, -1))
     for (int i = 1; i <= 3; i++) {
       lua_rawgeti(L, -1, i);
-      t.emission[i - 1] = (float)luaL_optnumber(L, -1, 0);
+      t.emitLegacy[i - 1] = (float)luaL_optnumber(L, -1, 0);
       lua_pop(L, 1);
     }
-  else if (lua_isnumber(L, -1)) t.emission = vec3(1, 1, 1) * (float)lua_tonumber(L, -1);
+  else if (lua_isnumber(L, -1)) t.glow = std::max(0.0f, (float)lua_tonumber(L, -1));
   lua_pop(L, 1);
   t.flammability = (float)optNumber(L, 1, "flammability", 0);
   t.density = (float)optNumber(L, 1, "density", 1);

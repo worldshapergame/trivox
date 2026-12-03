@@ -217,7 +217,7 @@ void meshChunk(const Registry& reg, const uint32_t* cells, MeshData& out) {
                 int o[3];
                 o[n] = (int)(plane + 0.5f); o[U] = (int)(mn[U] + 0.5f); o[V] = (int)(mn[V] + 0.5f);
                 int base16[3] = {x * 16, y * 16, z * 16};
-                bool liquidTop = f == 2 && boundary && reg.tex(L.texA).physics == Physics::Liquid && !(nbs[2] && reg.state(nbs[2]).flags & SF_LIQUID);
+                bool liquidTop = f == 2 && boundary && reg.propTex(st, li).physics == Physics::Liquid && !(nbs[2] && reg.state(nbs[2]).flags & SF_LIQUID);
                 QuadInst q = packQuad(base16[0] + o[0], base16[1] + o[1], base16[2] + o[2], w, h, f, L.rot, false, liquidTop, mat, alpha, lightCount);
                 (alpha == 0 ? out.opaque : alpha == 1 ? out.cutout : out.translucent).push_back(q);
                 LightFace lf;

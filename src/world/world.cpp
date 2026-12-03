@@ -492,7 +492,8 @@ bool rayCell(const Registry& reg, uint32_t s, vec3 base, vec3 o, vec3 d, bool hi
   for (int li = 0; li < st.n; li++) {
     const Layer& L = st.l[li];
     const ModelDef& m = reg.model(L.model);
-    if (!hitLiquids && reg.tex(L.texA).physics != Physics::None && reg.tex(L.texA).physics != Physics::Powder) continue;
+    Physics lp = reg.propTex(st, li).physics;
+    if (!hitLiquids && lp != Physics::None && lp != Physics::Powder) continue;
     for (auto& b : m.boxes) {
       vec3 p0 = rotatePoint16(L.rot, vec3(b.a[0], b.a[1], b.a[2])) / 16.0f, p1 = rotatePoint16(L.rot, vec3(b.b[0], b.b[1], b.b[2])) / 16.0f;
       vec3 mn(std::min(p0.x, p1.x), std::min(p0.y, p1.y), std::min(p0.z, p1.z)), mx(std::max(p0.x, p1.x), std::max(p0.y, p1.y), std::max(p0.z, p1.z));
@@ -535,9 +536,9 @@ bool rayCellLight(const Registry& reg, uint32_t s, vec3 base, vec3 o, vec3 d, fl
   for (int li = 0; li < st.n; li++) {
     const Layer& L = st.l[li];
     const ModelDef& m = reg.model(L.model);
-    const TextureDef& t = reg.tex(L.texA);
-    if (t.alpha == AlphaMode::Translucent) continue;
-    if (t.alpha == AlphaMode::Cutout && !(m.collide && m.volume > 0.02f)) continue;
+    const TextureDef& t = reg.propTex(st, li);
+    if (st.alpha[li] == AlphaMode::Translucent) continue;
+    if (st.alpha[li] == AlphaMode::Cutout && !(m.collide && m.volume > 0.02f)) continue;
     if (t.physics == Physics::Liquid || t.physics == Physics::Gas || t.physics == Physics::Fire) continue;
     for (auto& b : m.boxes) {
       vec3 p0 = rotatePoint16(L.rot, vec3(b.a[0], b.a[1], b.a[2])) / 16.0f, p1 = rotatePoint16(L.rot, vec3(b.b[0], b.b[1], b.b[2])) / 16.0f;
@@ -573,7 +574,7 @@ void cellCollision(const Registry& reg, uint32_t s, vec3 base, std::vector<AABB>
   if (!(st.flags & SF_COLLIDE)) return;
   for (int li = 0; li < st.n; li++) {
     const Layer& L = st.l[li];
-    const TextureDef& t = reg.tex(L.texA);
+    const TextureDef& t = reg.propTex(st, li);
     if (t.physics == Physics::Liquid || t.physics == Physics::Gas || t.physics == Physics::Fire) continue;
     const ModelDef& m = reg.model(L.model);
     if (!m.collide) continue;
@@ -638,7 +639,7 @@ bool World::isLiquidAt(vec3 p) const {
   if (!s) return false;
   const BlockState& st = reg_.state(s);
   for (int i = 0; i < st.n; i++)
-    if (reg_.tex(st.l[i].texA).physics == Physics::Liquid) return true;
+    if (reg_.propTex(st, i).physics == Physics::Liquid) return true;
   return false;
 }
 

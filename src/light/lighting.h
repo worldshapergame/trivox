@@ -10,6 +10,7 @@
 #include <memory>
 #include <unordered_map>
 #include <shared_mutex>
+#include <mutex>
 #include <atomic>
 #include <vector>
 #include "core/math.h"
@@ -134,6 +135,10 @@ class Lighting {
   bool auto_ = false, cull_ = true, guard_ = true;
   const class Occlusion* occ_ = nullptr;
   double detailClock_ = 0;
+  // light of glowing mixed blocks, which depends on where each is (see Registry::emissionAt)
+  vec3 emitterLight(uint32_t state, ivec3 cell);
+  std::mutex emMu_;
+  std::unordered_map<uint64_t, vec3> emCache_;
   // frame-time guard
   int jobLimit_ = -1;
   float busyFrame_ = 1 / 60.0f, idleFrame_ = 1 / 60.0f;

@@ -105,7 +105,7 @@ void WorldGen::buildStates(Registry& reg) {
   S.grassLush = mix("dirt", "grass_lush", MIX_TOP, 130, 150, 190, 3);
   S.grassCold = mix("dirt", "grass_cold", MIX_TOP, 100, 150, 150, 4);
   S.podzol = mix("dirt", "podzol", MIX_TOP, 120, 160, 140, 5);
-  S.snowGrass = mix("dirt", "snow", MIX_TOP, 120, 120, 200, 6);
+  S.snowGrass = mix("dirt", "snow", MIX_TOP, 95, 120, 200, 6);  // 48% snow: the ground stays dirt (snow is powder)
   S.sand = simple("sand");
   S.redSand = simple("red_sand");
   S.sandstone = simple("sandstone");

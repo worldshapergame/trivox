@@ -1,5 +1,6 @@
 #include "world/registry.h"
 #include "core/util.h"
+#include "world/mixshare.h"
 #include <cstring>
 #include <algorithm>
 #include <cmath>
@@ -117,12 +118,27 @@ void Registry::clearContent() {
   customPatterns.clear();
 }
 
+static float lum(vec3 c) { return c.x * 0.2126f + c.y * 0.7152f + c.z * 0.0722f; }
+
+// light given by a texture: its average colour times its glow (an old style colour sets the same brightness)
+void Registry::finishTexture(TextureDef& t) const {
+  if (t.emitLegacy.x + t.emitLegacy.y + t.emitLegacy.z > 0) t.glow = lum(t.emitLegacy) / std::max(lum(t.albedo), 0.02f);
+  t.emission = t.albedo * t.glow;
+}
+
+void Registry::setAlbedo(int id, vec3 albedo) {
+  if (id < 0 || id >= (int)textures_.size()) return;
+  textures_[(size_t)id].albedo = albedo;
+  finishTexture(textures_[(size_t)id]);
+}
+
 int Registry::addTexture(TextureDef t) {
   // albedo from weighted palette
   const float w[4] = {0.4f, 0.3f, 0.2f, 0.1f};
   vec3 a(0, 0, 0);
   for (int i = 0; i < 4; i++) a += srgbToLin(t.colors[i]) * w[i];
   t.albedo = a;
+  finishTexture(t);
   auto it = texByName_.find(t.name);
   if (it != texByName_.end()) { textures_[(size_t)it->second] = t; return it->second; }  // mods may override
   int id = (int)textures_.size();
@@ -355,9 +371,18 @@ void Registry::derive(BlockState& s) {
     const ModelDef& m = models_[L.model];
     const TextureDef& ta = textures_[L.texA];
     const TextureDef& tb = textures_[L.texB < textures_.size() ? L.texB : L.texA];
+    Material mat;
+    mat.texA = L.texA; mat.texB = L.texB < textures_.size() ? L.texB : L.texA; mat.mix = L.mix;
+    memcpy(mat.p, L.p, 4);
+    s.mat[i] = internMaterial(mat);
+    const Material& M = material(s.mat[i]);
+    // behaviour comes from the texture that covers most of the layer (sand falls, water flows, wood burns)
+    s.ptex[i] = M.prop < textures_.size() ? M.prop : L.texA;
+    const TextureDef& tp = textures_[s.ptex[i]];
     bool mixing = L.mix != MIX_NONE && L.mix != MIX_LUMA && L.mix != MIX_TINT;
     AlphaMode am = L.mix == MIX_LUMA ? tb.alpha : ta.alpha;  // luma shows B's pattern (in A's colour)
     if (mixing && (int)tb.alpha > (int)am) am = tb.alpha;
+    s.alpha[i] = am;
     uint8_t mc = modelCover(m), rc = 0;
     for (int f = 0; f < 6; f++)
       if (mc & (1 << f)) rc |= (uint8_t)(1 << rotateFace(L.rot, f));
@@ -368,9 +393,9 @@ void Registry::derive(BlockState& s) {
     // light blocking: opaque geometry, and cutout geometry with real volume (leaves); thin cutout plants and
     // translucent layers let light through. The tracer intersects the exact model shape.
     if (am == AlphaMode::Opaque || (am == AlphaMode::Cutout && m.collide && m.volume > 0.02f)) s.flags |= SF_SOLID_LIGHT;
-    bool fluid = ta.physics == Physics::Liquid || ta.physics == Physics::Gas || ta.physics == Physics::Fire;
+    bool fluid = tp.physics == Physics::Liquid || tp.physics == Physics::Gas || tp.physics == Physics::Fire;
     if (m.collide && !fluid) s.flags |= SF_COLLIDE;
-    bool solidMatter = ta.physics == Physics::None;
+    bool solidMatter = tp.physics == Physics::None;
     if (solidMatter) {
       s.bonds = true;
       layerContacts(m, L.rot, s.contact);
@@ -381,21 +406,20 @@ void Registry::derive(BlockState& s) {
           s.colTop = (uint8_t)std::max<int>(s.colTop, (int)std::ceil(cb.b[1]));
         }
     }
-    vec3 e = mixing ? (ta.emission + tb.emission) * 0.5f : ta.emission;
-    if (e.x + e.y + e.z > 0) { s.flags |= SF_EMISSIVE; s.emission = vec3(std::max(s.emission.x, e.x), std::max(s.emission.y, e.y), std::max(s.emission.z, e.z)); }
-    vec3 alb = mixing ? (ta.albedo + tb.albedo) * 0.5f : ta.albedo;
-    if (i == 0) s.albedo = alb;
-    Material mat;
-    mat.texA = L.texA; mat.texB = L.texB; mat.mix = L.mix;
-    memcpy(mat.p, L.p, 4);
-    s.mat[i] = internMaterial(mat);
+    // light: the average colour of the glowing faces times their glow, every layer adds its own
+    if (M.emission.x + M.emission.y + M.emission.z > 0) {
+      s.flags |= SF_EMISSIVE;
+      s.emission += M.emission;
+      if (mixing && M.texA != M.texB && length(ta.emission - tb.emission) > 1e-6f) s.flags |= SF_EMIT_VARIES;
+    }
+    if (i == 0) s.albedo = M.albedo;
   }
   if (s.colTop == 0) s.colBot = 0;
   if (s.n == 1) {
     const Layer& L = s.l[0];
     if (L.model < models_.size() && models_[L.model].full && s.cover == 63) s.flags |= SF_FULL_OPAQUE;
     if (L.texA < textures_.size()) {
-      s.physics = textures_[L.texA].physics;
+      s.physics = textures_[s.ptex[0]].physics;
       if (s.physics == Physics::Liquid) s.flags |= SF_LIQUID;
     }
   }
@@ -479,8 +503,52 @@ uint32_t Registry::internMaterial(const Material& m) {
   uint32_t id = matCount_.load(std::memory_order_relaxed);
   if ((id >> PAGE_BITS) >= MAX_PAGES) return 0;
   if (!matPages_[id >> PAGE_BITS]) matPages_[id >> PAGE_BITS].reset(new Material[PAGE]);
-  matPages_[id >> PAGE_BITS][id & (PAGE - 1)] = m;
+  Material d = m;
+  deriveMaterial(d);
+  matPages_[id >> PAGE_BITS][id & (PAGE - 1)] = d;
   matCount_.store(id + 1, std::memory_order_release);
   bucket.push_back(id);
   return id;
+}
+
+// The texture that covers most of the material gives it its behaviour; half and half (to the 1% the sliders
+// show) goes to the simpler, more static one. Colour and light are the share-weighted averages.
+void Registry::deriveMaterial(Material& m) const {
+  int n = (int)textures_.size();
+  if (n == 0 || m.texA >= n) { m.prop = 0; m.shareB = 0; m.albedo = m.emission = vec3(0, 0, 0); return; }
+  int a = m.texA, b = m.texB < n ? m.texB : m.texA;
+  const TextureDef &A = textures_[(size_t)a], &B = textures_[(size_t)b];
+  float share = mixShareB(m);
+  int pct = mixSharePercent(m, share);
+  m.shareB = share;
+  m.prop = (uint16_t)(pct > 50 ? b : pct < 50 ? a : (simplerTexture(A, a, B, b) ? a : b));
+  bool mixing = m.mix != MIX_NONE && m.mix != MIX_LUMA && m.mix != MIX_TINT && a != b;
+  m.albedo = mixing ? A.albedo * (1 - share) + B.albedo * share : A.albedo;
+  m.emission = mixing ? A.emission * (1 - share) + B.emission * share : A.emission;
+}
+
+void Registry::refreshDerived() {
+  {
+    std::lock_guard<std::mutex> lk(matMu_);
+    uint32_t n = matCount_.load();
+    for (uint32_t id = 0; id < n; id++) deriveMaterial(matPages_[id >> PAGE_BITS][id & (PAGE - 1)]);
+  }
+  std::lock_guard<std::mutex> lk(stateMu_);
+  uint32_t n = stateCount_.load();
+  for (uint32_t id = 1; id < n; id++) derive(pages_[id >> PAGE_BITS][id & (PAGE - 1)]);
+}
+
+vec3 Registry::emissionAt(uint32_t sid, ivec3 cell) const {
+  const BlockState& s = state(sid);
+  if (!(s.flags & SF_EMIT_VARIES)) return s.emission;
+  vec3 e(0, 0, 0);
+  for (int i = 0; i < s.n; i++) {
+    const Material& M = material(s.mat[i]);
+    bool mixing = M.mix != MIX_NONE && M.mix != MIX_LUMA && M.mix != MIX_TINT && M.texA != M.texB;
+    if (!mixing || M.texB >= textures_.size()) { e += M.emission; continue; }
+    const TextureDef &A = textures_[M.texA], &B = textures_[M.texB];
+    float sh = blockShare(M, cell);
+    e += A.emission * (1 - sh) + B.emission * sh;
+  }
+  return e;
 }

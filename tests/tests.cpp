@@ -11,9 +11,11 @@
 #include "world/chunk.h"
 #include "world/registry.h"
 #include "world/world.h"
+#include "world/mixshare.h"
 #include "gen/worldgen.h"
 #include "mods/mods.h"
 #include "sim/sim.h"
+#include "game/player.h"
 #include "phys/bodies.h"
 #include "mesh/mesher.h"
 #include "gfx/renderer.h"
@@ -167,6 +169,97 @@ static void testContent(Content& c, const std::string& tmp) {
   CHECK(rayCellLight(reg, sStair, vec3(0, 0, 0), vec3(0.5f, 0.6f, 0.9f), normalize(vec3(0, 0.2f, -1)), 1e-3f, t, f));
 }
 
+// Blocks behave like the texture they are made of; a mix like the texture covering most of it, half and half
+// like the simpler, more static one. Glowing faces give light of their own average colour.
+static void testMaterials(Content& c) {
+  Registry& reg = c.reg;
+  int stone = reg.textureId("stone"), sand = reg.textureId("sand"), water = reg.textureId("water"), lamp = reg.textureId("lamp_warm"),
+      gravel = reg.textureId("gravel"), full = reg.modelFull, stairs = reg.modelId("stairs"), slab = reg.modelId("slab");
+  CHECK(stone >= 0 && sand >= 0 && water >= 0 && lamp >= 0 && gravel >= 0 && stairs >= 0 && slab >= 0);
+  if (stone < 0 || sand < 0 || water < 0 || lamp < 0 || gravel < 0 || stairs < 0 || slab < 0) return;
+  auto phys = [&](uint32_t s) { return reg.state(s).physics; };
+  auto mixP = [&](int a, int b, int mode, int p0, int p1, int p2) {
+    uint8_t p[4] = {(uint8_t)p0, (uint8_t)p1, (uint8_t)p2, 3};
+    return reg.mixed(full, a, b, mode, p);
+  };
+  // any model made of sand is sand, of water is water
+  CHECK(phys(reg.simple(stairs, sand)) == Physics::Powder);
+  CHECK(phys(reg.simple(slab, water)) == Physics::Liquid);
+  CHECK(reg.state(reg.simple(slab, water)).flags & SF_LIQUID);
+  CHECK(!(reg.state(reg.simple(stairs, water)).flags & SF_COLLIDE));
+  // the majority decides
+  CHECK(phys(mixP(stone, sand, MIX_NOISE, 100, 180, 100)) == Physics::Powder);  // 71% sand
+  CHECK(phys(mixP(stone, sand, MIX_NOISE, 100, 70, 100)) == Physics::None);     // 27% sand
+  CHECK(phys(mixP(sand, stone, MIX_NOISE, 100, 70, 100)) == Physics::Powder);   // 73% sand (A)
+  CHECK(phys(mixP(stone, water, MIX_STRIPES, 100, 200, 0)) == Physics::Liquid);
+  // half and half (0.50 on the slider): the simpler, more static texture, whichever is A
+  CHECK(phys(mixP(stone, sand, MIX_NOISE, 100, 128, 100)) == Physics::None);
+  CHECK(phys(mixP(sand, stone, MIX_NOISE, 100, 127, 100)) == Physics::None);
+  CHECK(phys(mixP(water, sand, MIX_NOISE, 100, 128, 100)) == Physics::Powder);  // powder before liquid
+  CHECK(phys(mixP(sand, water, MIX_CHECKER, 50, 0, 0)) == Physics::Powder);
+  CHECK(phys(mixP(water, stone, MIX_GRADIENT_V, 100, 30, 100)) == Physics::None);
+  CHECK(phys(mixP(water, stone, MIX_DITHER, 0, 128, 0)) == Physics::None);
+  // luma and tint only recolour A
+  CHECK(phys(mixP(stone, water, MIX_LUMA, 0, 255, 0)) == Physics::None);
+  // shaped patterns are measured: thin veins stay a minority, a deep top cover is a majority
+  {
+    Material m;
+    m.texA = (uint16_t)stone; m.texB = (uint16_t)sand; m.mix = MIX_VEINS;
+    m.p[0] = 100; m.p[1] = 20; m.p[2] = 40;
+    float thin = mixShareB(m);
+    m.p[1] = 255; m.p[2] = 255;
+    float wide = mixShareB(m);
+    CHECK(thin > 0.0f && thin < 0.5f && wide > thin);
+    m.mix = MIX_TOP; m.p[0] = 255; m.p[1] = 0; m.p[2] = 255;
+    CHECK(mixShareB(m) > 0.7f);  // top fully, sides almost fully
+    m.p[0] = 30;
+    CHECK(mixShareB(m) < 0.35f);
+    m.mix = MIX_EDGE; m.p[0] = 0; m.p[1] = 0;
+    CHECK(std::fabs(mixShareB(m) - 60.0f / 256.0f) < 0.01f);  // a one texel border
+  }
+  // the generator's terrain keeps the behaviour of its base material
+  WorldGen g;
+  GenParams gp;
+  g.init(gp, reg);
+  CHECK(phys(g.S.snowGrass) == Physics::None);  // snow cover on dirt is dirt
+  CHECK(phys(g.S.grass) == Physics::None && phys(g.S.mossStone) == Physics::None && phys(g.S.swampTop) == Physics::None);
+  CHECK(phys(g.S.gravelBed) == Physics::Powder && phys(g.S.sandBed) == Physics::Powder);
+  for (int i = 0; i < 6; i++) CHECK(phys(g.S.ores[i]) == Physics::None && phys(g.S.stoneVar[i]) == Physics::None);
+  // light: a glowing face gives its own average colour times its glow
+  const TextureDef& lt = reg.tex(lamp);
+  CHECK(lt.glow > 1.0f);
+  CHECK(length(lt.emission - lt.albedo * lt.glow) < 1e-4f);
+  const BlockState& ls = reg.state(reg.simple(full, lamp));
+  CHECK((ls.flags & SF_EMISSIVE) && length(ls.emission - lt.emission) < 1e-4f);
+  CHECK(!(reg.state(reg.simple(full, stone)).flags & SF_EMISSIVE));
+  // a lamp mixed into stone glows by its share, in the lamp's colour
+  uint32_t part = mixP(stone, lamp, MIX_NOISE, 100, 77, 100);  // 30% lamp
+  vec3 pe = reg.state(part).emission;
+  float sh = reg.material(reg.state(part).mat[0]).shareB;
+  CHECK(sh > 0.05f && sh < 0.3f);  // noise at 0.30 covers less than 30% (its values gather near the middle)
+  CHECK(length(pe - lt.emission * sh) < 1e-3f);
+  // each block of the mix gives the light of its own faces: on average the mix's, but blocks that show little
+  // of the lamp give little light
+  CHECK(reg.state(part).flags & SF_EMIT_VARIES);
+  {
+    vec3 sum(0, 0, 0);
+    float lo = 1e9f, hi = 0;
+    for (int i = 0; i < 400; i++) {
+      vec3 e = reg.emissionAt(part, ivec3(i * 7 - 1400, (i % 13) * 5 - 30, i * 3 - 600));
+      sum += e;
+      lo = std::min(lo, e.x + e.y + e.z);
+      hi = std::max(hi, e.x + e.y + e.z);
+    }
+    vec3 avg = sum / 400.0f, want = reg.state(part).emission;
+    float tot = want.x + want.y + want.z;
+    CHECK(std::fabs((avg.x + avg.y + avg.z) - tot) < tot * 0.25f);
+    CHECK(lo < tot * 0.3f && hi > tot * 2.0f);
+  }
+  // the light's colour follows the texture: red lamps give red light, blue lamps blue light
+  vec3 red = reg.tex(reg.textureId("lamp_red")).emission, blue = reg.tex(reg.textureId("lamp_blue")).emission;
+  CHECK(red.x > red.z * 2 && blue.z > blue.x * 2);
+}
+
 static void testWorldgen(Content& c) {
   GenParams p;
   p.seed = 4242;
@@ -245,6 +338,15 @@ static void testSim(Content& c, const std::string& tmp) {
         if (wall && std::abs(z) <= 2) w.set(x, y, z, stoneS);
       }
   for (int i = 0; i < 8; i++) w.set(9, gy + 6 + i, 0, water);
+  // a sand staircase and a block mostly of sand fall like sand; a block mostly of stone stays
+  uint32_t sandStairs = reg.simple(reg.modelId("stairs"), reg.textureId("sand"));
+  uint8_t mp[4] = {100, 190, 100, 0};
+  uint32_t mostlySand = reg.mixed(reg.modelFull, reg.textureId("stone"), reg.textureId("sand"), MIX_NOISE, mp);
+  mp[1] = 60;
+  uint32_t mostlyStone = reg.mixed(reg.modelFull, reg.textureId("stone"), reg.textureId("sand"), MIX_NOISE, mp);
+  w.set(-4, gy + 8, 3, sandStairs);
+  w.set(-4, gy + 8, -3, mostlySand);
+  w.set(-4, gy + 8, 0, mostlyStone);
   for (int i = 0; i < 300; i++) {
     sim.update(0.05f);
     g_jobs.runMainQueue(0.05);
@@ -258,12 +360,39 @@ static void testSim(Content& c, const std::string& tmp) {
         if (s == sand) { sandCount++; if (y > gy + 3) sandHigh++; }
         if (s == water) { waterCount++; if (y > gy + 1) waterAbove++; }
       }
+  CHECK(w.get(-4, gy + 1, 3) == sandStairs && w.get(-4, gy + 8, 3) == 0);
+  CHECK(w.get(-4, gy + 1, -3) == mostlySand && w.get(-4, gy + 8, -3) == 0);
+  CHECK(w.get(-4, gy + 8, 0) == mostlyStone);
   CHECK(sandCount == 6);
   CHECK(sandHigh == 0);  // collapsed into a low pile
   CHECK(waterCount == 8);
   CHECK(waterAbove == 0);  // 9 floor cells in the pit: everything ends up in the bottom layer
   sim.shutdown();
   w.onChange = nullptr;
+
+  // flying passes through everything; walking does not
+  for (int y = gy + 1; y <= gy + 12; y++)
+    for (int x = -3; x <= 3; x++) w.set(x, y, -20, stoneS);
+  Player pl;
+  pl.pos = vec3(0.5f, (float)gy + 1, -14.5f);
+  pl.yaw = 0;  // facing -z, toward the wall
+  PlayerInput in;
+  in.move = vec2(0, 1);
+  for (int i = 0; i < 120; i++) pl.update(1 / 60.0f, in, w, nullptr);
+  CHECK(pl.pos.z > -19.0f);  // stopped by the wall
+  pl.flying = true;
+  pl.pos.y = (float)gy + 3;
+  for (int i = 0; i < 60 && pl.pos.z > -26.0f; i++) pl.update(1 / 60.0f, in, w, nullptr);
+  CHECK(pl.pos.z < -25.0f);  // flew through it
+  in.move = vec2(0, 0);
+  in.down = true;
+  for (int i = 0; i < 60 && pl.pos.y > (float)gy - 6; i++) pl.update(1 / 60.0f, in, w, nullptr);
+  CHECK(pl.pos.y < (float)gy - 4 && pl.pos.z > -40.0f);  // and down through the ground
+  // landing inside the ground: lifted out to free space
+  in.down = false;
+  pl.flying = false;
+  for (int i = 0; i < 120; i++) pl.update(1 / 60.0f, in, w, nullptr);
+  CHECK(pl.pos.y >= (float)gy + 1 - 0.01f && pl.fits(w, nullptr, pl.pos, Player::STAND_H));
 }
 
 static void testBodies(Content& c, const std::string& tmp) {
@@ -507,6 +636,7 @@ int main() {
   testContent(c, tmp);
   if (c.ok) {
     testWorldgen(c);
+    testMaterials(c);
     testSim(c, tmp);
     testBodies(c, tmp);
     testModImport(c, tmp);

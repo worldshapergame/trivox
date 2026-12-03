@@ -237,6 +237,8 @@ void Lighting::clear() {
   for (auto& kv : parts_) releaseDetail(*kv.second);
   chunks_.clear();
   parts_.clear();
+  std::lock_guard<std::mutex> l(emMu_);
+  emCache_.clear();
 }
 
 void Lighting::releaseDetail(LightChunk& lc) {
@@ -621,7 +623,9 @@ void Lighting::runJob(std::vector<std::shared_ptr<LightChunk>> batch, SkyState s
               uint32_t s = ch->blocks.get(i);
               const BlockState& st = reg.state(s);
               if (!(st.flags & SF_EMISSIVE)) continue;
-              ems.push_back({(cp * CS).f() + vec3(x + 0.5f, y + 0.5f, z + 0.5f), st.emission});
+              vec3 em = (st.flags & SF_EMIT_VARIES) ? emitterLight(s, cp * CS + ivec3(x, y, z)) : st.emission;
+              if (em.x + em.y + em.z < 1e-4f) continue;  // this block of the mix shows none of what glows
+              ems.push_back({(cp * CS).f() + vec3(x + 0.5f, y + 0.5f, z + 0.5f), em});
             }
           }
       for (;;) {
@@ -633,6 +637,21 @@ void Lighting::runJob(std::vector<std::shared_ptr<LightChunk>> batch, SkyState s
   }
   jobMicros_ += (uint64_t)((nowSeconds() - tStart) * 1e6);
   running_--;
+}
+
+vec3 Lighting::emitterLight(uint32_t state, ivec3 cell) {
+  uint64_t key = mix64(((uint64_t)(uint32_t)cell.x * 73856093u) ^ ((uint64_t)(uint32_t)cell.y << 21) ^
+                       ((uint64_t)(uint32_t)cell.z << 42) ^ ((uint64_t)state * 0x9E3779B97F4A7C15ull));
+  {
+    std::lock_guard<std::mutex> l(emMu_);
+    auto it = emCache_.find(key);
+    if (it != emCache_.end()) return it->second;
+  }
+  vec3 e = world_->reg().emissionAt(state, cell);
+  std::lock_guard<std::mutex> l(emMu_);
+  if (emCache_.size() > 65536) emCache_.clear();
+  emCache_[key] = e;
+  return e;
 }
 
 bool Lighting::runSlice(LightChunk& lc, Tracer& tr, const std::vector<Emitter>& ems, const SkyState& sky, int mode, int tgt) {
