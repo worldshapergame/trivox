@@ -100,7 +100,13 @@ jobs:
             echo "$KEYSTORE_B64" | base64 -d > "$RUNNER_TEMP/release.jks"
             echo "TRIVOX_KEYSTORE=$RUNNER_TEMP/release.jks" >> "$GITHUB_ENV"
           fi
+      # We never run a Gradle wrapper jar: Gradle itself is installed below. SDL's sample project ships one
+      # that wrapper validation does not recognise; it is unused, so it is removed rather than trusted.
+      - name: Remove SDL's unused Gradle wrapper
+        run: rm -f third_party/SDL3/android-project/gradle/wrapper/gradle-wrapper.jar
       - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: "8.12"
       - name: Build APK
         working-directory: android
         env:
@@ -108,8 +114,7 @@ jobs:
           TRIVOX_KEY_ALIAS: ${{ secrets.TRIVOX_KEY_ALIAS }}
           TRIVOX_KEY_PASSWORD: ${{ secrets.TRIVOX_KEY_PASSWORD }}
         run: |
-          chmod +x gradlew
-          ./gradlew --no-daemon assembleRelease -PtrivoxVersionCode=${{ github.run_number }} -PtrivoxVersionName=0.1.${{ github.run_number }}
+          gradle --no-daemon assembleRelease -PtrivoxVersionCode=${{ github.run_number }} -PtrivoxVersionName=0.1.${{ github.run_number }}
           cp app/build/outputs/apk/release/app-release.apk ../trivox-android.apk
       - uses: actions/upload-artifact@v4
         with:

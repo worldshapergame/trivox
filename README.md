@@ -77,6 +77,13 @@ cmake -B build-win -G Ninja -DCMAKE_TOOLCHAIN_FILE=cmake/mingw-w64.cmake -DCMAKE
 cmake --build build-win
 ```
 
+To build the APK you need JDK 17, the Android SDK with NDK 27.2.12479018, and Gradle 8.12. Open `android/` in Android Studio, or run:
+
+```sh
+cd android
+gradle assembleRelease    # app/build/outputs/apk/release/app-release.apk
+```
+
 ### Third-party libraries
 
 All libraries are vendored under `third_party/`. SDL3 is a submodule.
