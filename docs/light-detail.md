@@ -8,18 +8,24 @@ Settings > Graphics > **Light detail** gives each block face N×N light values (
 - Detail is then added to the faces you can see, nearest first.
 - **Auto** chooses N for you.
 
-Each texel is path traced or shadow traced on its own, so N×N detail costs up to N² times the work of plain light. Three things keep that cost down:
+Each texel is path traced or shadow traced on its own, so N×N detail costs up to N² times the work of plain light. Four things keep that cost down:
 
 1. **Faces you can't see get only plain light.**
    - Chunks outside the view frustum are skipped.
    - So are faces turned away from the camera. A face pointing +x can only be seen from the +x side of it; polygons, which are drawn two sided, always count as visible.
    - Hidden faces are refined one texel at a time, only until the face as a whole has the samples a plain texel gets. That is all bounce light needs from them.
    - When they come into view they are refined in full. Nothing is thrown away.
-2. **No texel smaller than about 4 pixels on screen.**
+2. **Chunks behind solid ground count as out of view (cave culling).**
+   - The frustum alone still includes everything underground below the view: caves, ore pockets, the far side of hills.
+   - When a chunk is meshed, a flood fill over its open cells (anything but full opaque cubes) records which of its six sides are joined by open space. That is 15 bits per chunk.
+   - Each frame, a search starts at the camera's chunk. It steps to a neighbour only through a side that connects to the side it came in by, never back against a direction it already moved in, and only into chunks inside the frustum. A straight line of sight can't turn back, so a chunk the search never reaches can't be seen.
+   - Those chunks are neither drawn nor lit in detail. The same result drives the renderer and the lighting.
+   - A chunk with no record yet (not meshed, or all air) counts as open, so nothing visible is ever culled. Screenshots with cave culling on and off are identical.
+3. **No texel smaller than about 4 pixels on screen.**
    - A chunk's detail is capped by how large its faces appear: `N ≤ focal_px / distance / 4`.
    - Detail beyond that cap cannot be seen, so it is never computed.
    - Atlas memory goes to the nearest visible chunks first.
-3. **A frame-time guard.**
+4. **A frame-time guard.**
    - Lighting jobs run on worker threads.
    - The guard lowers how many run at once when frames get slower than they are without lighting work, and raises it again when there is room.
    - Each job works on a batch of chunks for about a frame and a half.

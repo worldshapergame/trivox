@@ -10,6 +10,7 @@ struct Settings {
   bool lightDetailAuto = false;  // pick the highest detail that keeps 60 fps
   // not saved: switches for measuring what view-dependent lighting work saves
   bool lightCull = true, lightGuard = true;
+  bool caveCull = true;          // skip chunks hidden behind solid ground (off only to measure it)
   bool lod = false;           // unlimited view distance
   int lodRings = 6;           // LOD levels when enabled
   float guiScale = 1.0f;

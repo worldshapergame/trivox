@@ -28,9 +28,20 @@ struct LightFace {
   int8_t u[3], v[3]; // half extents of the face along its two tangents (1/16 units): light is sampled over the area
 };
 
+// Which faces of a chunk see each other through open space: bit connBit(a, b) is set when an open path (cells that
+// are not full opaque cubes) joins chunk face a to chunk face b (faces in DIRS order). Used for cave culling.
+inline int connBit(int a, int b) {
+  if (a > b) { int t = a; a = b; b = t; }
+  static constexpr int base[6] = {0, 5, 9, 12, 14, 15};
+  return base[a] + (b - a - 1);
+}
+inline bool connected(uint16_t conn, int a, int b) { return a == b || (conn >> connBit(a, b) & 1); }
+constexpr uint16_t CONN_ALL = 0x7fff;
+
 struct MeshData {
   ivec3 cpos;
   uint32_t version = 0;
+  uint16_t conn = CONN_ALL;      // face-to-face visibility through the chunk
   std::vector<QuadInst> opaque, cutout, translucent;
   std::vector<TriVert> tris;
   std::vector<LightFace> faces;
@@ -42,3 +53,5 @@ struct MeshData {
 class Registry;
 // cells: PAD^3 padded snapshot of block state ids
 void meshChunk(const Registry& reg, const uint32_t* cells, MeshData& out);
+// face-to-face connectivity of the chunk's own cells (see connBit)
+uint16_t chunkConnectivity(const Registry& reg, const uint32_t* cells);

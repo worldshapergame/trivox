@@ -97,6 +97,8 @@ class Lighting {
   void setCulling(bool on) { cull_ = on; }
   // frame-time guard: limits concurrent light jobs so tracing never drags the frame rate down
   void setGuard(bool on) { guard_ = on; }
+  // cave culling: chunks hidden behind solid ground count as out of view (null: frustum only)
+  void setOcclusion(const class Occlusion* o) { occ_ = o; }
   // called on the main thread after the renderer uploaded a chunk mesh
   void onChunkMeshed(const MeshData& md, int lightBase);
   void onChunkRemoved(ivec3 cpos);
@@ -130,6 +132,7 @@ class Lighting {
   void balanceDetail(const std::vector<std::shared_ptr<LightChunk>>& list, const Camera& cam);
   int detail_ = 1, autoN_ = 1, autoUp_ = 0;
   bool auto_ = false, cull_ = true, guard_ = true;
+  const class Occlusion* occ_ = nullptr;
   double detailClock_ = 0;
   // frame-time guard
   int jobLimit_ = -1;

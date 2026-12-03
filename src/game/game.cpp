@@ -61,7 +61,9 @@ bool Game::start(const std::string& d, const std::string& n, const GenParams& pa
   lighting.init(world.get(), &ren);
   lighting.setMode(g_settings.lightMode);
   lighting.setQuality(g_settings.lightQuality);
-  view.init(world.get(), &ren, &lighting, &bodies);
+  view.init(world.get(), &ren, &lighting, &bodies, &occlusion);
+  ren.occlusion = &occlusion;
+  lighting.setOcclusion(&occlusion);
   sim->init(world.get());
   bodies.toast = [this](const std::string& s) { toast(s); };
   world->onChange = [this](ivec3 p, uint32_t o, uint32_t nw, int flags) {
@@ -118,6 +120,7 @@ void Game::stop() {
   bodies.onRemoved = nullptr;
   bodies.clear();
   view.shutdown();
+  ren.occlusion = nullptr;
   lighting.clear();
   world->onChange = nullptr;
   world.reset();
@@ -487,6 +490,7 @@ void Game::frame(float dt, UI& ui) {
   lighting.setDetail(g_settings.lightDetail, g_settings.lightDetailAuto);
   lighting.setCulling(g_settings.lightCull);
   lighting.setGuard(g_settings.lightGuard);
+  occlusion.update(cam, g_settings.caveCull);
   lighting.update(cam, sky, dt);
   if (g_settings.lightDetailAuto) g_settings.lightDetail = lighting.stats.autoDetail;  // the slider shows Auto's pick
 
@@ -744,6 +748,11 @@ void Game::drawHUD(UI& ui) {
                                  ls.autoDetail, ls.autoDetail, g_settings.lightDetailAuto ? " auto" : "", ls.inView, ls.detailChunks,
                                  ls.visibleFaces, ls.viewDone ? "view lit" : "lighting", ls.jobLimit, ls.evalRate / 1000);
       ui.label(ui.u(64), ui.u(26), lt, ui.theme.textDim, 0.5f);
+      const RenderStats& rs = ren.stats;
+      std::string dr = strFormat("drawn %d chunks, %d draw calls, %dk quads, %dk tris  cave culling %s: %d hidden, search %d chunks %.2f ms",
+                                 rs.chunksDrawn, rs.drawCalls, rs.quads / 1000, rs.tris / 1000, g_settings.caveCull ? "on" : "off",
+                                 rs.occluded, occlusion.reached(), occlusion.searchMs());
+      ui.label(ui.u(64), ui.u(34), dr, ui.theme.textDim, 0.5f);
     }
   }
   if (g_mods) g_mods->lua.drawHud(ui.sw, ui.sh);

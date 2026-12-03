@@ -1,4 +1,5 @@
 #include "light/lighting.h"
+#include "gfx/occlusion.h"
 #include "world/world.h"
 #include "phys/bodies.h"
 #include "core/jobs.h"
@@ -912,6 +913,7 @@ void Lighting::update(const Camera& cam, const SkyState& sky, float frameDt) {
     vec3 dv(std::max(std::max(mn.x, -mx.x), 0.0f), std::max(std::max(mn.y, -mx.y), 0.0f), std::max(std::max(mn.z, -mx.z), 0.0f));
     lc->dist = length(dv);
     bool fr = cam.frustum.boxVisible(mn - vec3(1, 1, 1), mx + vec3(1, 1, 1));
+    if (fr && occ_ && !lc->body && !occ_->visible(lc->cpos)) fr = false;  // behind solid ground
     lc->inView = fr;
     inView += fr;
     uint8_t v = 0x3f;

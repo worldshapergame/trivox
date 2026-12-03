@@ -15,6 +15,9 @@
 #include "mods/mods.h"
 #include "sim/sim.h"
 #include "phys/bodies.h"
+#include "mesh/mesher.h"
+#include "gfx/renderer.h"
+#include "gfx/occlusion.h"
 
 static int g_pass = 0, g_fail = 0;
 #define CHECK(c)                                                         \
@@ -347,6 +350,63 @@ static void testModImport(Content& c, const std::string& tmp) {
   (void)tmp;
 }
 
+// cave culling: chunk face connectivity and the visibility search
+static void testOcclusion(Content& c) {
+  Registry& reg = c.reg;
+  uint32_t stone = reg.simple(reg.modelFull, reg.textureId("stone"));
+  uint32_t glass = reg.simple(reg.modelFull, reg.textureId("glass"));
+  std::vector<uint32_t> cells((size_t)PAD * PAD * PAD, 0);
+  CHECK(chunkConnectivity(reg, cells.data()) == CONN_ALL);  // all air
+  std::fill(cells.begin(), cells.end(), stone);
+  CHECK(chunkConnectivity(reg, cells.data()) == 0);         // solid rock
+  std::fill(cells.begin(), cells.end(), glass);
+  CHECK(chunkConnectivity(reg, cells.data()) == CONN_ALL);  // glass can be seen through
+  // rock with one tunnel along x
+  std::fill(cells.begin(), cells.end(), stone);
+  for (int x = 0; x < CS; x++) cells[pidx(x, 5, 5)] = 0;
+  uint16_t tunnel = chunkConnectivity(reg, cells.data());
+  CHECK(connected(tunnel, 0, 1));
+  CHECK(!connected(tunnel, 0, 2) && !connected(tunnel, 1, 4) && !connected(tunnel, 2, 3));
+  // an L-shaped cave from -x up to +y
+  std::fill(cells.begin(), cells.end(), stone);
+  for (int x = 0; x <= 7; x++) cells[pidx(x, 7, 9)] = 0;
+  for (int y = 7; y < CS; y++) cells[pidx(7, y, 9)] = 0;
+  uint16_t ell = chunkConnectivity(reg, cells.data());
+  CHECK(connected(ell, 1, 2) && !connected(ell, 0, 1) && !connected(ell, 1, 3));
+
+  // the search: camera near the top of chunk (0,0,0) looking along +x
+  Camera cam;
+  cam.pos = vec3(16, 30, 16);
+  cam.yaw = PI / 2;
+  cam.pitch = 0;
+  cam.w = cam.h = 100;
+  cam.update();
+  Occlusion occ;
+  for (int x = -2; x <= 5; x++)
+    for (int y = -2; y <= 2; y++)
+      for (int z = -2; z <= 2; z++) occ.set(ivec3(x, y, z), CONN_ALL);
+  occ.update(cam, true);
+  CHECK(occ.visible(ivec3(0, 0, 0)) && occ.visible(ivec3(3, 0, 0)));
+  CHECK(!occ.visible(ivec3(-2, 0, 0)));  // behind the camera
+  occ.set(ivec3(1, 0, 0), 0);            // a wall of rock in front
+  occ.update(cam, true);
+  CHECK(occ.visible(ivec3(1, 0, 0)));    // the wall itself is seen
+  CHECK(!occ.visible(ivec3(2, 0, 0)) && !occ.visible(ivec3(3, 0, 0)));  // what is behind it is not
+  CHECK(occ.visible(ivec3(2, 1, 0)));    // over the top of it is
+  cam.pos = vec3(16, 4, 16);             // from low down, the wall hides that too
+  cam.update();
+  occ.update(cam, true);
+  CHECK(!occ.visible(ivec3(2, 1, 0)));
+  cam.pos = vec3(16, 30, 16);
+  cam.update();
+  occ.set(ivec3(1, 0, 0), tunnel);       // a tunnel through the wall
+  occ.update(cam, true);
+  CHECK(occ.visible(ivec3(2, 0, 0)) && occ.visible(ivec3(3, 0, 0)));
+  occ.set(ivec3(1, 0, 0), 0);
+  occ.update(cam, false);                // culling off: everything counts as visible
+  CHECK(occ.visible(ivec3(3, 0, 0)));
+}
+
 int main() {
   std::string tmp = "trivox_test_data";
   removeTree(tmp);
@@ -362,6 +422,7 @@ int main() {
     testSim(c, tmp);
     testBodies(c, tmp);
     testModImport(c, tmp);
+    testOcclusion(c);
   }
   g_jobs.stop();
   removeTree(tmp);

@@ -103,7 +103,7 @@ class App {
   double waitWorld_ = 0, worldChanged_ = 0;  // waitworld: until streaming has settled
   int worldCount_ = -1;
   // lightbench: measures light work until the view (or everything) is lit at its detail
-  struct Bench { bool on = false, all = false; std::string label; uint64_t t0 = 0, last = 0; double timeout = 60;
+  struct Bench { bool on = false, all = false; std::string label; uint64_t t0 = 0, last = 0; double timeout = 60, minTime = 0.6;
                  uint64_t evals0 = 0, rays0 = 0, up0 = 0; std::vector<float> frames; };
   Bench bench_;
   std::string shotDir_ = ".";

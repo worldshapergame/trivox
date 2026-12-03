@@ -45,6 +45,7 @@ class Game {
   std::unique_ptr<World> world;
   Bodies bodies;
   Lighting lighting;
+  Occlusion occlusion;          // cave culling (shared by drawing and lighting)
   WorldView view;
   Player player;
   Camera cam;

@@ -8,6 +8,7 @@
 #include "mesh/mesher.h"
 
 class Registry;
+class Occlusion;
 
 struct Camera {
   vec3 pos;          // world position (voxels)
@@ -62,7 +63,7 @@ struct ChunkGPU {
   uint32_t version = 0;
 };
 
-struct RenderStats { int chunksDrawn = 0, quads = 0, tris = 0, drawCalls = 0; };
+struct RenderStats { int chunksDrawn = 0, quads = 0, tris = 0, drawCalls = 0, occluded = 0; };
 
 class Renderer {
  public:
@@ -82,6 +83,7 @@ class Renderer {
   void setPartLightDetail(uint64_t key, int base, int sub);
   bool hasChunk(ivec3 pos) const { return chunks_.count(pos) != 0; }
   void render(const Camera& cam, const SkyState& sky, float fogStart, float fogEnd);
+  const Occlusion* occlusion = nullptr;  // cave culling for world chunks (null: frustum only)
   void renderTranslucent(const Camera& cam, const SkyState& sky, float fogStart, float fogEnd);
   void renderSky(const Camera& cam, const SkyState& sky);
   // UI icons: draws a block state (rotating) into a pixel rect of the current framebuffer

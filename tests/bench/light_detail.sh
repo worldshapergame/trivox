@@ -1,7 +1,10 @@
 #!/bin/sh
 # Measures what view-dependent lighting saves: runs the same scene with it on and off, in shadows and
 # path-traced mode, at light detail 4, plus Auto detail for a wide view and a close-up one.
+# Then the same for cave culling (chunks hidden behind solid ground): frame times and draw calls for four
+# views, path-traced detail 4, and Auto.
 # usage: tests/bench/light_detail.sh [path/to/trivox] [workdir]      (needs a display, e.g. Xvfb :99)
+#        ONLY=detail|auto|cave runs one section
 set -e
 BIN=$(realpath "${1:-build/trivox}")
 DIR=${2:-/tmp/trivox_light_bench}
@@ -38,6 +41,7 @@ cat <<S
 setting light $1
 setting detail 1
 setting lightcull $2
+setting cavecull 0
 waitworld 180
 lightbench warm 400 all
 setting detail 4
@@ -54,9 +58,45 @@ scene
 cat <<S
 setting light 1
 setting lightcull $1
+setting cavecull 0
 setting detail 1
 waitworld 180
 lightbench warm 400 all
+setting detailauto 1
+wait 40
+lightbench auto_wide 400
+look 30 -85
+wait 40
+lightbench auto_down 400
+quit
+S
+}
+# CAVE (1 on, 0 off): cave culling, with the other view-dependent work on in both
+cave_script() {
+scene
+cat <<S
+setting cavecull $1
+setting light 0
+setting detail 1
+waitworld 180
+lightbench warm 400 all
+look 30 -18
+wait 5
+framebench frames_wide 6
+look 30 -85
+wait 5
+framebench frames_down 6
+look 120 0
+wait 5
+framebench frames_flat 6
+look 200 30
+wait 5
+framebench frames_up 6
+look 30 -18
+setting light 1
+lightbench pt_plain 600 all
+setting detail 4
+lightbench pt_view 600
 setting detailauto 1
 wait 40
 lightbench auto_wide 400
@@ -73,5 +113,7 @@ run() {  # name script-text
   echo "== $1"
   grep -h "\[bench\]" "$1.log" | sed 's/^.*\[bench\] /  /'
 }
-for m in 0 1; do for c in 1 0; do run "detail_mode${m}_cull${c}" "$(detail_script $m $c)"; done; done
-for c in 1 0; do run "auto_cull${c}" "$(auto_script $c)"; done
+want() { [ -z "$ONLY" ] || [ "$ONLY" = "$1" ]; }
+if want detail; then for m in 0 1; do for c in 1 0; do run "detail_mode${m}_cull${c}" "$(detail_script $m $c)"; done; done; fi
+if want auto; then for c in 1 0; do run "auto_cull${c}" "$(auto_script $c)"; done; fi
+if want cave; then for c in 1 0; do run "cave${c}" "$(cave_script $c)"; done; fi

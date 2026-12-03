@@ -819,7 +819,7 @@ void App::testStep() {
     double el = (t - bench_.t0) * 1e-9;
     const LightingStats& ls = game->lighting.stats;
     bool done = bench_.all ? ls.allDone : ls.viewDone;
-    if (!((done && el > 0.6) || el > bench_.timeout)) return;
+    if (!((done && el > bench_.minTime) || el > bench_.timeout)) return;
     std::vector<float> fr = bench_.frames;
     std::sort(fr.begin(), fr.end());
     double sum = 0;
@@ -829,9 +829,13 @@ void App::testStep() {
     for (float x : fr) slow += x > 1000.0f / 60.0f;
     logInfo("[bench] %s: %s %.2f s | texel evals %.0fk rays %.1fM uploaded %.2f MB | frame avg %.2f ms p95 %.2f ms max %.2f ms, %d/%d over 16.7 ms | "
             "detail %d, in view %d chunks (%d detailed), %d faces in view, detail texels %.0fk, jobs<=%d, rate %.0fk/s",
-            bench_.label.c_str(), done ? "done after" : "TIMEOUT at", el, (ls.evals - bench_.evals0) / 1000.0, (ls.rays - bench_.rays0) / 1e6,
+            bench_.label.c_str(), done ? "done after" : bench_.minTime >= bench_.timeout ? "measured" : "TIMEOUT at", el, (ls.evals - bench_.evals0) / 1000.0, (ls.rays - bench_.rays0) / 1e6,
             (ls.uploaded - bench_.up0) * 4.0 / 1e6, avg, p95, mx, slow, (int)fr.size(), ls.autoDetail, ls.inView, ls.detailChunks, ls.visibleFaces,
             ls.detailTexels / 1000.0, ls.jobLimit, ls.evalRate / 1000);
+    const RenderStats& rs = game->ren.stats;
+    logInfo("[bench] %s: drawn %d chunks, %d draw calls, %dk quads, %dk tris | cave culling %s: %d hidden, search %d chunks %.3f ms",
+            bench_.label.c_str(), rs.chunksDrawn, rs.drawCalls, rs.quads / 1000, rs.tris / 1000,
+            g_settings.caveCull ? "on" : "off", rs.occluded, game->occlusion.reached(), game->occlusion.searchMs());
     bench_.on = false;
   }
   while (scriptPos_ < script_.size()) {
@@ -943,6 +947,19 @@ void App::testStep() {
       logInfo("[test] player %.2f %.2f %.2f", game->player.pos.x, game->player.pos.y, game->player.pos.z);
       continue;
     }
+    if (c == "framebench" && game) {  // framebench label seconds: frame times over a fixed time
+      bench_ = Bench();
+      bench_.on = true;
+      bench_.label = a.size() > 1 ? a[1] : "frames";
+      bench_.minTime = bench_.timeout = f(2, 5);
+      bench_.all = true;
+      bench_.t0 = SDL_GetTicksNS();
+      const LightingStats& ls = game->lighting.stats;
+      bench_.evals0 = ls.evals;
+      bench_.rays0 = ls.rays;
+      bench_.up0 = ls.uploaded;
+      return;
+    }
     if (c == "lightbench" && game) {  // lightbench label [timeout] [all]
       bench_ = Bench();
       bench_.on = true;
@@ -966,6 +983,7 @@ void App::testStep() {
       if (k == "detail") g_settings.lightDetail = std::clamp((int)f(2), 1, 8), g_settings.lightDetailAuto = false;
       if (k == "detailauto") g_settings.lightDetailAuto = f(2) != 0;
       if (k == "lightcull") g_settings.lightCull = f(2) != 0;
+      if (k == "cavecull") g_settings.caveCull = f(2) != 0;
       if (k == "lightguard") g_settings.lightGuard = f(2) != 0;
       if (k == "settingstab") settingsTab_ = (int)f(2);
       continue;

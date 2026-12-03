@@ -5,8 +5,9 @@
 #include "core/jobs.h"
 #include "core/util.h"
 
-void WorldView::init(World* w, Renderer* r, Lighting* l, Bodies* b) {
+void WorldView::init(World* w, Renderer* r, Lighting* l, Bodies* b, Occlusion* occ) {
   w_ = w;
+  occ_ = occ;
   ren_ = r;
   light_ = l;
   bodies_ = b;
@@ -55,6 +56,7 @@ void WorldView::shutdown() {
     ren_->removeChunk(c);
     light_->onChunkRemoved(c);
   }
+  occ_->clear();
 }
 
 void WorldView::meshBody(Body& b) {
@@ -132,6 +134,7 @@ void WorldView::update(vec3 cam, int radius) {
               uint32_t ver = ch->version.load();
               w->snapshot(ch->pos, cells.data());
               meshChunk(*reg, cells.data(), *md);
+              md->conn = chunkConnectivity(*reg, cells.data());
               md->cpos = ch->pos;
               md->version = ver;
             }
@@ -141,6 +144,7 @@ void WorldView::update(vec3 cam, int radius) {
               if (alive.expired()) return;
               if (!w_->chunk(ch->pos)) return;  // unloaded meanwhile
               ch->meshedVersion = md->version;
+              occ_->set(md->cpos, md->conn);
               int lb = ren_->uploadChunk(*md);
               if (md->empty()) light_->onChunkRemoved(md->cpos);
               else light_->onChunkMeshed(*md, lb);
@@ -160,5 +164,6 @@ void WorldView::update(vec3 cam, int radius) {
       ren_->removeChunk(c);
       light_->onChunkRemoved(c);
     }
+    occ_->retain([this](ivec3 c) { return w_->chunk(c) != nullptr; });
   }
 }

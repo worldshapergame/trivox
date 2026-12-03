@@ -47,6 +47,49 @@ inline bool hiddenBy(const Registry& reg, uint32_t nb, int f, int texA, int alph
 }
 }  // namespace
 
+uint16_t chunkConnectivity(const Registry& reg, const uint32_t* cells) {
+  static thread_local std::vector<uint8_t> closed;  // 1 = full opaque cube or already flooded
+  closed.assign((size_t)CS3, 0);
+  int nSolid = 0;
+  for (int y = 0; y < CS; y++)
+    for (int z = 0; z < CS; z++)
+      for (int x = 0; x < CS; x++) {
+        uint32_t s = cells[pidx(x, y, z)];
+        if (s && (reg.state(s).flags & SF_FULL_OPAQUE)) {
+          closed[(size_t)cidx(x, y, z)] = 1;
+          nSolid++;
+        }
+      }
+  if (nSolid == 0) return CONN_ALL;
+  if (nSolid == CS3) return 0;
+  uint16_t conn = 0;
+  static thread_local std::vector<uint16_t> stack;
+  for (int start = 0; start < CS3; start++) {
+    if (closed[(size_t)start]) continue;
+    // flood one open region and note which chunk faces it touches
+    int faces = 0;
+    stack.clear();
+    stack.push_back((uint16_t)start);
+    closed[(size_t)start] = 1;
+    while (!stack.empty()) {
+      int i = stack.back();
+      stack.pop_back();
+      int x = i & (CS - 1), z = (i >> CS_BITS) & (CS - 1), y = i >> (2 * CS_BITS);
+      if (x == CS - 1) faces |= 1; else if (!closed[(size_t)(i + 1)]) { closed[(size_t)(i + 1)] = 1; stack.push_back((uint16_t)(i + 1)); }
+      if (x == 0) faces |= 2; else if (!closed[(size_t)(i - 1)]) { closed[(size_t)(i - 1)] = 1; stack.push_back((uint16_t)(i - 1)); }
+      if (y == CS - 1) faces |= 4; else if (!closed[(size_t)(i + CS2)]) { closed[(size_t)(i + CS2)] = 1; stack.push_back((uint16_t)(i + CS2)); }
+      if (y == 0) faces |= 8; else if (!closed[(size_t)(i - CS2)]) { closed[(size_t)(i - CS2)] = 1; stack.push_back((uint16_t)(i - CS2)); }
+      if (z == CS - 1) faces |= 16; else if (!closed[(size_t)(i + CS)]) { closed[(size_t)(i + CS)] = 1; stack.push_back((uint16_t)(i + CS)); }
+      if (z == 0) faces |= 32; else if (!closed[(size_t)(i - CS)]) { closed[(size_t)(i - CS)] = 1; stack.push_back((uint16_t)(i - CS)); }
+    }
+    for (int a = 0; a < 6; a++)
+      for (int b = a + 1; b < 6; b++)
+        if ((faces >> a & 1) && (faces >> b & 1)) conn |= (uint16_t)(1u << connBit(a, b));
+    if (conn == CONN_ALL) break;
+  }
+  return conn;
+}
+
 void meshChunk(const Registry& reg, const uint32_t* cells, MeshData& out) {
   out.opaque.clear(); out.cutout.clear(); out.translucent.clear(); out.tris.clear(); out.faces.clear(); out.lookup.clear();
   uint32_t lightCount = 0;

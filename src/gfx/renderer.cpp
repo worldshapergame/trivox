@@ -1,4 +1,5 @@
 #include "gfx/renderer.h"
+#include "gfx/occlusion.h"
 #include "gfx/shaders.h"
 #include "world/registry.h"
 #include "core/util.h"
@@ -442,17 +443,21 @@ void Renderer::render(const Camera& cam, const SkyState& sky, float fogStart, fl
 
   std::vector<Vis> vis;
   vis.reserve(chunks_.size() + parts_.size());
-  auto consider = [&](ChunkGPU& g) {
+  auto consider = [&](ChunkGPU& g, bool world) {
     vec3 mn = g.origin - cam.pos;
     vec3 mx = mn + vec3(CS, CS, CS);
     if (!cam.frustum.boxVisible(mn, mx)) return;
     vec3 c = mn + vec3(CS / 2, CS / 2, CS / 2);
     float d = length(c);
     if (d > fogEnd + CS) return;
+    if (world && occlusion && !occlusion->visible(g.pos)) {  // behind solid ground
+      stats.occluded++;
+      return;
+    }
     vis.push_back({&g, d});
   };
-  for (auto& kv : chunks_) consider(kv.second);
-  for (auto& kv : parts_) consider(kv.second);
+  for (auto& kv : chunks_) consider(kv.second, true);
+  for (auto& kv : parts_) consider(kv.second, false);
   std::sort(vis.begin(), vis.end(), [](const Vis& a, const Vis& b) { return a.d < b.d; });
   float t = (float)std::fmod(time_, 3600.0);
 
@@ -517,15 +522,16 @@ void Renderer::render(const Camera& cam, const SkyState& sky, float fogStart, fl
 void Renderer::renderTranslucent(const Camera& cam, const SkyState& sky, float fogStart, float fogEnd) {
   bindWorldCommon(0, cam, sky, fogStart, fogEnd);
   std::vector<Vis> vis;
-  auto consider = [&](ChunkGPU& g) {
+  auto consider = [&](ChunkGPU& g, bool world) {
     if (!g.count[2]) return;
     vec3 mn = g.origin - cam.pos;
     vec3 mx = mn + vec3(CS, CS, CS);
     if (!cam.frustum.boxVisible(mn, mx)) return;
+    if (world && occlusion && !occlusion->visible(g.pos)) return;
     vis.push_back({&g, length(mn + vec3(CS / 2, CS / 2, CS / 2))});
   };
-  for (auto& kv : chunks_) consider(kv.second);
-  for (auto& kv : parts_) consider(kv.second);
+  for (auto& kv : chunks_) consider(kv.second, true);
+  for (auto& kv : parts_) consider(kv.second, false);
   std::sort(vis.begin(), vis.end(), [](const Vis& a, const Vis& b) { return a.d > b.d; });
   vec3 fogc = sky.skyHorizon;
   fogc = vec3(std::sqrt(clampf(fogc.x, 0, 1)), std::sqrt(clampf(fogc.y, 0, 1)), std::sqrt(clampf(fogc.z, 0, 1)));
