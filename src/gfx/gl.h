@@ -104,6 +104,8 @@ typedef ptrdiff_t GLintptr;
 #define GL_INFO_LOG_LENGTH 0x8B84
 #define GL_SHADING_LANGUAGE_VERSION 0x8B8C
 #define GL_TEXTURE_2D_ARRAY 0x8C1A
+#define GL_TEXTURE_3D 0x806F
+#define GL_TEXTURE_WRAP_R 0x8072
 #define GL_READ_FRAMEBUFFER 0x8CA8
 #define GL_DRAW_FRAMEBUFFER 0x8CA9
 #define GL_FRAMEBUFFER_COMPLETE 0x8CD5
@@ -289,6 +291,25 @@ TV_GL_FUNCS(TV_DECL)
 
 // Returns false if any function failed to load.
 bool glLoadFunctions(void* (*getProc)(const char*));
+
+// Optional entry points: null when the driver lacks them.
+#define GL_TIME_ELAPSED 0x88BF        // GL 3.3 core; GL_TIME_ELAPSED_EXT on GLES (EXT_disjoint_timer_query)
+#define GL_QUERY_RESULT 0x8866
+#define GL_QUERY_RESULT_AVAILABLE 0x8867
+#define GL_GPU_DISJOINT_EXT 0x8FBB
+struct GLOptional {
+  void(TVGLAPI* genQueries)(GLsizei, GLuint*) = nullptr;
+  void(TVGLAPI* deleteQueries)(GLsizei, const GLuint*) = nullptr;
+  void(TVGLAPI* beginQuery)(GLenum, GLuint) = nullptr;
+  void(TVGLAPI* endQuery)(GLenum) = nullptr;
+  void(TVGLAPI* getQueryObjectuiv)(GLuint, GLenum, GLuint*) = nullptr;
+  void(TVGLAPI* getQueryObjectui64v)(GLuint, GLenum, uint64_t*) = nullptr;
+  void(TVGLAPI* invalidateFramebuffer)(GLenum, GLsizei, const GLenum*) = nullptr;  // GLES 3.0 / GL 4.3
+  bool timer() const { return genQueries && beginQuery && endQuery && getQueryObjectuiv && getQueryObjectui64v; }
+};
+extern GLOptional g_glx;
+// hasExt: whether the context lists an extension (GPU timing on GLES needs EXT_disjoint_timer_query)
+void glLoadOptional(void* (*getProc)(const char*), bool (*hasExt)(const char*));
 extern bool g_glES;  // true when running on an OpenGL ES 3 context
 extern int g_shaderErrors;  // shaders that failed to compile or link (a test run fails on any)
 

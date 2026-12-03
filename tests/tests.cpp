@@ -18,6 +18,7 @@
 #include "mesh/mesher.h"
 #include "gfx/renderer.h"
 #include "gfx/occlusion.h"
+#include "gfx/scenetarget.h"
 
 static int g_pass = 0, g_fail = 0;
 #define CHECK(c)                                                         \
@@ -407,7 +408,94 @@ static void testOcclusion(Content& c) {
   CHECK(occ.visible(ivec3(3, 0, 0)));
 }
 
+// The 3D resolution Auto: simulated devices whose GPU time grows with the pixel count (scale^2).
+static void testResolutionAuto() {
+  const double target = 1000.0 / 60.0;
+  // run `secs` of frames; gpuFull: GPU ms at full resolution; timer: GPU timing available; frames wait for the
+  // next display refresh (vsync), and take at least minFrame ms (a display or power mode limited to 30 fps);
+  // reported: the GPU time the driver reports, if not the real one; returns the scale changes in the last 5 s
+  auto run = [&](ResolutionAuto& ra, double gpuFull, double cpu, bool timer, double secs, double minFrame = 0,
+                 double reported = -1) {
+    int changes = 0;
+    float last = ra.scale;
+    for (double t = 0; t < secs;) {
+      double gpu = gpuFull * ra.scale * ra.scale;
+      double frame = std::max(minFrame, std::max(cpu, gpu));
+      frame = std::ceil(frame / target - 1e-6) * target;  // vsync
+      ra.update(frame / 1000.0, timer ? (reported >= 0 ? reported : gpu) : -1, cpu, target);
+      t += frame / 1000.0;
+      if (ra.scale != last && t > secs - 5) changes++;
+      last = ra.scale;
+    }
+    return changes;
+  };
+  {  // a phone at 60 ms per frame at full resolution: about 0.47 fits 13.3 ms of GPU time
+    ResolutionAuto ra;
+    int ch = run(ra, 60, 4, true, 20);
+    CHECK(ra.scale > 0.42f && ra.scale < 0.52f);
+    CHECK(60 * ra.scale * ra.scale < target);
+    CHECK(ch <= 1);  // settled
+  }
+  {  // fast device: stays sharp
+    ResolutionAuto ra;
+    run(ra, 6, 4, true, 10);
+    CHECK(ra.scale == 1.0f);
+  }
+  {  // CPU-bound (40 ms of CPU work, little GPU work): lowering resolution would not help
+    ResolutionAuto ra;
+    run(ra, 8, 40, true, 10);
+    CHECK(ra.scale == 1.0f);
+    ResolutionAuto rb;
+    run(rb, 8, 40, false, 10);
+    CHECK(rb.scale == 1.0f);
+  }
+  {  // no GPU timing: the frame time alone (with vsync) finds a scale that holds 60 fps
+    ResolutionAuto ra;
+    run(ra, 60, 4, false, 60);
+    CHECK(60 * ra.scale * ra.scale <= target);
+    CHECK(ra.scale >= 0.45f);
+  }
+  {  // too slow even at the lowest scale: stops at the minimum
+    ResolutionAuto ra;
+    run(ra, 400, 4, true, 20);
+    CHECK(ra.scale == ResolutionAuto::MIN);
+  }
+  {  // a timer that reports a tiny GPU time while frames are slow (a tile-based GPU timed before it draws):
+     // not believed; the frame time finds the scale, as without a timer
+    ResolutionAuto ra;
+    run(ra, 60, 4, true, 60, 0, 0.6);
+    CHECK(60 * ra.scale * ra.scale <= target);
+    CHECK(ra.scale >= 0.45f);
+  }
+  {  // frames held at 30 fps by the display, GPU and CPU idle: lowering the resolution cannot help, so a trial
+     // is undone and not repeated soon; the view stays sharp
+    ResolutionAuto ra;
+    int ch = run(ra, 5, 4, false, 50, 1000.0 / 30.0);
+    CHECK(ra.scale == 1.0f);
+    CHECK(ch == 0);
+    CHECK(ra.noGain > 0);
+    ResolutionAuto rb;  // the same with a working timer: not even tried (with a pause after a trial)
+    run(rb, 5, 4, true, 50, 1000.0 / 30.0);
+    CHECK(rb.scale == 1.0f);
+  }
+  {  // slow frames while the scale is set by hand, then Auto is switched on: it acts at once
+    ResolutionAuto ra;
+    for (int i = 0; i < 3000; i++) ra.update(0.06, 2.0, 4, target, false);  // 3 minutes, an implausible timer
+    CHECK(ra.scale == 1.0f);
+    run(ra, 60, 4, true, 10, 0, 2.0);
+    CHECK(ra.scale < 0.6f);
+  }
+  {  // a single long stall (loading) does not lower the resolution of a fast device
+    ResolutionAuto ra;
+    run(ra, 6, 4, false, 5);
+    ra.update(3.0, -1, 4, target);
+    run(ra, 6, 4, false, 5);
+    CHECK(ra.scale == 1.0f);
+  }
+}
+
 int main() {
+  testResolutionAuto();
   std::string tmp = "trivox_test_data";
   removeTree(tmp);
   makeDirs(tmp);

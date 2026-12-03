@@ -1,6 +1,8 @@
 #include "gfx/gl.h"
 #include "core/util.h"
 #include <string>
+#include <cstdio>
+#include <cstdlib>
 #include <vector>
 
 #define TV_DEF(ret, name, args) PFN_##name tv_##name = nullptr;
@@ -8,6 +10,27 @@ TV_GL_FUNCS(TV_DEF)
 #undef TV_DEF
 
 bool g_glES = false;
+GLOptional g_glx;
+
+void glLoadOptional(void* (*getProc)(const char*), bool (*hasExt)(const char*)) {
+  g_glx = GLOptional();
+  g_glx.invalidateFramebuffer = (decltype(g_glx.invalidateFramebuffer))getProc("glInvalidateFramebuffer");
+  if (g_glES && !hasExt("GL_EXT_disjoint_timer_query")) return;
+  g_glx.genQueries = (decltype(g_glx.genQueries))getProc("glGenQueries");
+  g_glx.deleteQueries = (decltype(g_glx.deleteQueries))getProc("glDeleteQueries");
+  g_glx.beginQuery = (decltype(g_glx.beginQuery))getProc("glBeginQuery");
+  g_glx.endQuery = (decltype(g_glx.endQuery))getProc("glEndQuery");
+  g_glx.getQueryObjectuiv = (decltype(g_glx.getQueryObjectuiv))getProc("glGetQueryObjectuiv");
+  g_glx.getQueryObjectui64v = (decltype(g_glx.getQueryObjectui64v))getProc(g_glES ? "glGetQueryObjectui64vEXT" : "glGetQueryObjectui64v");
+  if (g_glES) {  // the extension's own names, for drivers that only export those
+    if (!g_glx.genQueries) g_glx.genQueries = (decltype(g_glx.genQueries))getProc("glGenQueriesEXT");
+    if (!g_glx.deleteQueries) g_glx.deleteQueries = (decltype(g_glx.deleteQueries))getProc("glDeleteQueriesEXT");
+    if (!g_glx.beginQuery) g_glx.beginQuery = (decltype(g_glx.beginQuery))getProc("glBeginQueryEXT");
+    if (!g_glx.endQuery) g_glx.endQuery = (decltype(g_glx.endQuery))getProc("glEndQueryEXT");
+    if (!g_glx.getQueryObjectuiv) g_glx.getQueryObjectuiv = (decltype(g_glx.getQueryObjectuiv))getProc("glGetQueryObjectuivEXT");
+  }
+}
+static const char* kESHeader = "#version 300 es\nprecision highp float;\nprecision highp int;\nprecision highp usampler2D;\nprecision mediump sampler2DArray;\n";
 int g_shaderErrors = 0;
 
 bool glLoadFunctions(void* (*getProc)(const char*)) {
@@ -23,7 +46,7 @@ bool glLoadFunctions(void* (*getProc)(const char*)) {
 static GLuint compile(GLenum type, const char* name, const char* src) {
   std::string full;
   if (g_glES)
-    full = "#version 300 es\nprecision highp float;\nprecision highp int;\nprecision highp usampler2D;\nprecision mediump sampler2DArray;\n";
+    full = kESHeader;
   else
     full = "#version 330 core\n";
   full += src;
@@ -46,7 +69,19 @@ static GLuint compile(GLenum type, const char* name, const char* src) {
   return s;
 }
 
+// TRIVOX_DUMP_SHADERS=dir writes every program's full GLSL ES source (for offline mobile-GPU compilers)
+static void dumpShader(const char* name, const char* stage, const char* src) {
+  const char* dir = getenv("TRIVOX_DUMP_SHADERS");
+  if (!dir || !*dir) return;
+  std::string full = kESHeader;
+  full += src;
+  std::string path = std::string(dir) + "/" + name + "." + stage;
+  if (FILE* f = fopen(path.c_str(), "wb")) { fwrite(full.data(), 1, full.size(), f); fclose(f); }
+}
+
 GLuint glCompileProgram(const char* name, const char* vs, const char* fs) {
+  dumpShader(name, "vert", vs);
+  dumpShader(name, "frag", fs);
   GLuint v = compile(GL_VERTEX_SHADER, name, vs);
   GLuint f = compile(GL_FRAGMENT_SHADER, name, fs);
   if (!v || !f) return 0;

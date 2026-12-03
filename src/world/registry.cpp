@@ -356,7 +356,7 @@ void Registry::derive(BlockState& s) {
     const TextureDef& ta = textures_[L.texA];
     const TextureDef& tb = textures_[L.texB < textures_.size() ? L.texB : L.texA];
     bool mixing = L.mix != MIX_NONE && L.mix != MIX_LUMA && L.mix != MIX_TINT;
-    AlphaMode am = ta.alpha;
+    AlphaMode am = L.mix == MIX_LUMA ? tb.alpha : ta.alpha;  // luma shows B's pattern (in A's colour)
     if (mixing && (int)tb.alpha > (int)am) am = tb.alpha;
     uint8_t mc = modelCover(m), rc = 0;
     for (int f = 0; f < 6; f++)

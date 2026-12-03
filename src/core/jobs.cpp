@@ -1,6 +1,7 @@
 #include "core/jobs.h"
 #include "core/util.h"
 #include <algorithm>
+#include <SDL3/SDL.h>
 
 JobSystem g_jobs;
 
@@ -57,6 +58,9 @@ void JobSystem::runInline(double budget) {
   }
 }
 void JobSystem::workerLoop() {
+  // Background work (meshing, lighting, generation) must never take a core from the thread that draws the
+  // frames, nor from the graphics driver's own threads: on phones those share a few fast cores with it.
+  SDL_SetCurrentThreadPriority(SDL_THREAD_PRIORITY_LOW);
   while (true) {
     Job j;
     {

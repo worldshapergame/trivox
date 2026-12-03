@@ -121,6 +121,9 @@ void Game::stop() {
   bodies.clear();
   view.shutdown();
   ren.occlusion = nullptr;
+  scene_.release();
+  gpuTimer_.release();
+  lastFrameT0_ = 0;
   lighting.clear();
   world->onChange = nullptr;
   world.reset();
@@ -390,6 +393,15 @@ void Game::handleWorldPointers(UI& ui, WidgetId worldId) {
 // ------------------------------------------------------------------ frame
 void Game::frame(float dt, UI& ui) {
   if (!world) return;
+  double frameT0 = nowSeconds();
+  // the 3D resolution. Auto measures the real interval between frames: dt is capped (and fixed in test runs)
+  double interval = lastFrameT0_ > 0 ? frameT0 - lastFrameT0_ : 0;
+  lastFrameT0_ = frameT0;
+  if (!resAutoInit_) { resAuto_.scale = std::clamp(g_settings.resScale, ResolutionAuto::MIN, ResolutionAuto::MAX); resAutoInit_ = true; }
+  // (also keeps the averages the statistics show while the scale is set by hand)
+  resAuto_.update(interval, gpuTimer_.ms(), cpuMs_, 1000.0 / 60.0, g_settings.resAuto);
+  if (g_settings.resAuto) g_settings.resScale = resAuto_.scale;  // the slider shows Auto's pick
+  else resAuto_.scale = std::clamp(g_settings.resScale, ResolutionAuto::MIN, ResolutionAuto::MAX);
   dt = std::min(dt, 0.1f);
   sessionTime += dt;
   fps_ = fps_ * 0.95f + (dt > 0 ? 1.0f / dt : 0) * 0.05f;
@@ -494,8 +506,9 @@ void Game::frame(float dt, UI& ui) {
   lighting.update(cam, sky, dt);
   if (g_settings.lightDetailAuto) g_settings.lightDetail = lighting.stats.autoDetail;  // the slider shows Auto's pick
 
-  // render 3D
-  glViewport(0, 0, ui.fw, ui.fh);
+  // render 3D, at the chosen resolution (scene_ stretches it over the screen)
+  gpuTimer_.begin();
+  scene_.begin(ui.fw, ui.fh, resAuto_.scale);
   glClearColor(sky.skyHorizon.x, sky.skyHorizon.y, sky.skyHorizon.z, 1);
   glClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT);
   ren.syncMaterials(reg);
@@ -512,11 +525,14 @@ void Game::frame(float dt, UI& ui) {
     for (int i : e) L.push_back(c[i]);
     ren.drawLines(cam, L, Color(255, 230, 120));
   }
+  scene_.end();
+  gpuTimer_.end();
   ui.d.restoreState();
   drawHUD(ui);
 
   if (nowSeconds() - lastSave_ > 60) { lastSave_ = nowSeconds(); save(); }
   while (!toasts.empty() && toasts.front().until < sessionTime) toasts.pop_front();
+  cpuMs_ = (nowSeconds() - frameT0) * 1000.0;
 }
 
 // ------------------------------------------------------------------ HUD
@@ -753,6 +769,11 @@ void Game::drawHUD(UI& ui) {
                                  rs.chunksDrawn, rs.drawCalls, rs.quads / 1000, rs.tris / 1000, g_settings.caveCull ? "on" : "off",
                                  rs.occluded, occlusion.reached(), occlusion.searchMs());
       ui.label(ui.u(64), ui.u(34), dr, ui.theme.textDim, 0.5f);
+      double gms = gpuTimer_.ms();
+      std::string pf = strFormat("3D %dx%d (%.0f%%%s)  frame %.1f ms  CPU %.1f ms  GPU %s", scene_.width(), scene_.height(),
+                                 resAuto_.scale * 100, g_settings.resAuto ? " auto" : "", resAuto_.frameAvg, resAuto_.cpuAvg,
+                                 gms >= 0 ? strFormat("%.1f ms", resAuto_.gpuAvg).c_str() : (gpuTimer_.available() ? "..." : "n/a"));
+      ui.label(ui.u(64), ui.u(42), pf, ui.theme.textDim, 0.5f);
     }
   }
   if (g_mods) g_mods->lua.drawHud(ui.sw, ui.sh);

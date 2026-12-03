@@ -187,7 +187,9 @@ bool App::init(int argc, char** argv) {
     logError("missing OpenGL functions");
     return false;
   }
-  logInfo("GL: %s / %s", (const char*)glGetString(GL_VERSION), (const char*)glGetString(GL_RENDERER));
+  glLoadOptional(glProc, [](const char* e) { return (bool)SDL_GL_ExtensionSupported(e); });
+  logInfo("GL: %s / %s%s", (const char*)glGetString(GL_VERSION), (const char*)glGetString(GL_RENDERER),
+          g_glx.timer() ? " (GPU timing)" : "");
 
   // folders
   if (!dataOverride.empty()) dataDir = dataOverride;
@@ -202,7 +204,13 @@ bool App::init(int argc, char** argv) {
   g_settings.load(pathJoin(dataDir, "settings.json"));
 
   int cores = SDL_GetNumLogicalCPUCores();
+#if defined(__ANDROID__)
+  // Phones: half the cores are small power-saving ones, and every busy core heats the phone, which then slows
+  // its GPU too. Leave room for the main thread and the graphics driver.
+  g_jobs.start(std::max(1, std::min(4, cores / 2)));
+#else
   g_jobs.start(std::max(1, std::min(12, cores - 1)));
+#endif
 
   // content: the base game is itself a Lua mod
   g_reg = &reg;
@@ -666,6 +674,22 @@ void App::drawSettings() {
   if (settingsTab_ == 0) {
     ui.sliderInt(ui.id("s_rd"), {list.x, y, w, rowH}, "Render distance (chunks)", s.renderDistance, 3, 24);
     y += rowH + gap;
+    {
+      // the 3D view drawn with fewer pixels than the screen and stretched over it; the interface stays sharp
+      float aw = ui.u(64);
+      int pct = (int)std::lround(s.resScale * 100);
+      std::string rl = strFormat("3D resolution: %d%%", pct);
+      if (ui.sliderInt(ui.id("s_res"), {list.x, y, w - aw - gap, rowH}, rl, pct, 40, 100, "")) {
+        s.resScale = (float)pct / 100.0f;
+        s.resAuto = false;
+      }
+      if (ui.button(ui.id("s_resa"), {list.x + w - aw, y, aw, rowH}, s.resAuto ? "Auto: on" : "Auto", true, s.resAuto))
+        s.resAuto = !s.resAuto;
+      y += rowH + ui.u(2);
+      ui.label(list.x, y, s.resAuto ? "Auto: as sharp as keeps 60 fps" : "Lower is faster on phones. Auto picks the sharpest that keeps 60 fps",
+               ui.theme.textDim, 0.5f);
+      y += ui.u(10) + gap;
+    }
     ui.cycle(ui.id("s_lm"), {list.x, y, w, rowH}, "Lighting", s.lightMode, {"Shadows", "Path traced"});
     y += rowH + gap;
     ui.cycle(ui.id("s_lq"), {list.x, y, w, rowH}, "Light quality", s.lightQuality, {"Low", "Medium", "High"});
@@ -847,6 +871,7 @@ void App::testStep() {
     uint64_t t = SDL_GetTicksNS();
     if (bench_.last) bench_.frames.push_back((float)((t - bench_.last) * 1e-6));
     bench_.last = t;
+    if (game->gpuMs() >= 0) bench_.gpuSum += game->gpuMs(), bench_.gpuN++;
     double el = (t - bench_.t0) * 1e-9;
     const LightingStats& ls = game->lighting.stats;
     bool done = bench_.all ? ls.allDone : ls.viewDone;
@@ -867,6 +892,9 @@ void App::testStep() {
     logInfo("[bench] %s: drawn %d chunks, %d draw calls, %dk quads, %dk tris | cave culling %s: %d hidden, search %d chunks %.3f ms",
             bench_.label.c_str(), rs.chunksDrawn, rs.drawCalls, rs.quads / 1000, rs.tris / 1000,
             g_settings.caveCull ? "on" : "off", rs.occluded, game->occlusion.reached(), game->occlusion.searchMs());
+    logInfo("[bench] %s: 3D view %dx%d (%.0f%% %s), GPU %s", bench_.label.c_str(), game->viewWidth(), game->viewHeight(),
+            g_settings.resScale * 100, g_settings.resAuto ? "auto" : "fixed",
+            bench_.gpuN ? strFormat("%.2f ms avg over %d frames", bench_.gpuSum / bench_.gpuN, bench_.gpuN).c_str() : "not measured");
     bench_.on = false;
   }
   while (scriptPos_ < script_.size()) {
@@ -960,11 +988,25 @@ void App::testStep() {
       continue;
     }
     if (c == "time" && game) { game->world->time = f(1); continue; }
-    if (c == "fill" && game) {  // fill dx0 dy0 dz0 dx1 dy1 dz1 model texture (relative to the player's feet, voxels)
+    if (c == "fill" && game) {
+      // fill dx0 dy0 dz0 dx1 dy1 dz1 model texture [textureB mix p0 p1 p2 p3] (relative to the player's feet,
+      // voxels; mix: a mixing mode by name, spaces as _, e.g. Gradient_V; parameters 0-255)
       ivec3 o(ifloor(game->player.pos.x), ifloor(game->player.pos.y), ifloor(game->player.pos.z));
       int m = a.size() > 7 ? reg.modelId(a[7]) : reg.modelFull;
       int t = a.size() > 8 ? reg.textureId(a[8]) : reg.texStone;
       uint32_t st = (a.size() > 8 && a[8] == "air") ? 0u : reg.simple(std::max(0, m), std::max(0, t));
+      if (st && a.size() > 10) {
+        int tb = std::max(0, reg.textureId(a[9])), mix = 0;
+        for (int i = 0; i < MIX_COUNT; i++) {
+          std::string n = kMixNames[i];
+          std::replace(n.begin(), n.end(), ' ', '_');
+          if (n == a[10]) mix = i;
+        }
+        uint8_t p[4] = {128, 128, 128, 0};
+        for (int i = 0; i < 4; i++)
+          if (a.size() > (size_t)(11 + i)) p[i] = (uint8_t)std::clamp((int)f(11 + i), 0, 255);
+        st = reg.mixed(std::max(0, m), std::max(0, t), tb, mix, p);
+      }
       int x0 = (int)f(1), y0 = (int)f(2), z0 = (int)f(3), x1 = (int)f(4), y1 = (int)f(5), z1 = (int)f(6);
       for (int y = std::min(y0, y1); y <= std::max(y0, y1); y++)
         for (int z = std::min(z0, z1); z <= std::max(z0, z1); z++)
@@ -1016,6 +1058,8 @@ void App::testStep() {
       if (k == "lightcull") g_settings.lightCull = f(2) != 0;
       if (k == "cavecull") g_settings.caveCull = f(2) != 0;
       if (k == "lightguard") g_settings.lightGuard = f(2) != 0;
+      if (k == "res") g_settings.resScale = std::clamp((float)f(2), 0.4f, 1.0f), g_settings.resAuto = false;
+      if (k == "resauto") g_settings.resAuto = f(2) != 0;
       if (k == "settingstab") settingsTab_ = (int)f(2);
       continue;
     }

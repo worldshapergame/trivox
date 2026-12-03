@@ -169,16 +169,19 @@ void Renderer::loadProg(Prog& p, GLuint id) {
   glUniform1i(glGetUniformLocation(id, "uMat"), 1);
   glUniform1i(glGetUniformLocation(id, "uLight"), 2);
   glUniform1i(glGetUniformLocation(id, "uImages"), 3);
+  glUniform1i(glGetUniformLocation(id, "uNoise"), 4);
 }
 
 bool Renderer::init() {
-  std::string fs = worldFS();
+  std::string fs = worldFS(), fso = worldFS(true);
   GLuint q = glCompileProgram("world_quads", worldQuadVS().c_str(), fs.c_str());
+  GLuint o = glCompileProgram("world_opaque", worldQuadVS().c_str(), fso.c_str());
   GLuint t = glCompileProgram("world_tris", worldTriVS().c_str(), fs.c_str());
   skyProg_ = glCompileProgram("sky", kSkyVS, kSkyFS);
   lineProg = glCompileProgram("lines", kLineVS, kLineFS);
-  if (!q || !t || !skyProg_ || !lineProg) return false;
+  if (!q || !o || !t || !skyProg_ || !lineProg) return false;
   loadProg(quadProg_, q);
+  loadProg(opaqueProg_, o);
   loadProg(triProg_, t);
   glGenVertexArrays(1, &skyVao_);
   glGenVertexArrays(1, &lineVao_);
@@ -199,6 +202,23 @@ bool Renderer::init() {
   glTexParameteri(GL_TEXTURE_2D_ARRAY, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
   glTexParameteri(GL_TEXTURE_2D_ARRAY, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
   {
+    // Random values on a 64^3 lattice that wraps. Linear filtering interpolates 8 of them in one fetch, which is
+    // what smooth value noise does with 8 hashes per lookup. Generated, never loaded: the same on every device.
+    const int N = 64;
+    std::vector<uint8_t> v((size_t)N * N * N);
+    for (size_t i = 0; i < v.size(); i++) v[i] = (uint8_t)(mix64(i + 0x2545f4914f6cdd1dull) >> 56);
+    glGenTextures(1, &noise_);
+    glBindTexture(GL_TEXTURE_3D, noise_);
+    glPixelStorei(GL_UNPACK_ALIGNMENT, 1);
+    glTexImage3D(GL_TEXTURE_3D, 0, GL_R8, N, N, N, 0, GL_RED, GL_UNSIGNED_BYTE, v.data());
+    glPixelStorei(GL_UNPACK_ALIGNMENT, 4);
+    glTexParameteri(GL_TEXTURE_3D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
+    glTexParameteri(GL_TEXTURE_3D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
+    glTexParameteri(GL_TEXTURE_3D, GL_TEXTURE_WRAP_S, GL_REPEAT);
+    glTexParameteri(GL_TEXTURE_3D, GL_TEXTURE_WRAP_T, GL_REPEAT);
+    glTexParameteri(GL_TEXTURE_3D, GL_TEXTURE_WRAP_R, GL_REPEAT);
+  }
+  {
     // light atlas: 1024 wide, as tall as the GPU allows up to 4096 rows (16 MB): finer per-face light
     // ("light detail") is budgeted inside it, nearest chunks first
     GLint maxTex = 2048;
@@ -209,13 +229,21 @@ bool Renderer::init() {
 }
 
 bool Renderer::recompileWorld() {
-  std::string fs = worldFS();
+  std::string fs = worldFS(), fso = worldFS(true);
   GLuint q = glCompileProgram("world_quads", worldQuadVS().c_str(), fs.c_str());
+  GLuint o = glCompileProgram("world_opaque", worldQuadVS().c_str(), fso.c_str());
   GLuint t = glCompileProgram("world_tris", worldTriVS().c_str(), fs.c_str());
-  if (!q || !t) return false;
+  if (!q || !o || !t) {
+    if (q) glDeleteProgram(q);
+    if (o) glDeleteProgram(o);
+    if (t) glDeleteProgram(t);
+    return false;
+  }
   if (quadProg_.id) glDeleteProgram(quadProg_.id);
+  if (opaqueProg_.id) glDeleteProgram(opaqueProg_.id);
   if (triProg_.id) glDeleteProgram(triProg_.id);
   loadProg(quadProg_, q);
+  loadProg(opaqueProg_, o);
   loadProg(triProg_, t);
   clearIconCache();
   return true;
@@ -404,6 +432,7 @@ void Renderer::bindWorldCommon(GLuint, const Camera&, const SkyState&, float, fl
   glActiveTexture(GL_TEXTURE1); glBindTexture(GL_TEXTURE_2D, matTex_);
   glActiveTexture(GL_TEXTURE2); glBindTexture(GL_TEXTURE_2D, light.tex);
   glActiveTexture(GL_TEXTURE3); glBindTexture(GL_TEXTURE_2D_ARRAY, images_);
+  glActiveTexture(GL_TEXTURE4); glBindTexture(GL_TEXTURE_3D, noise_);
   glActiveTexture(GL_TEXTURE0);
 }
 
@@ -481,18 +510,19 @@ void Renderer::render(const Camera& cam, const SkyState& sky, float fogStart, fl
     glUniform1ui(p.uDetailBase, det ? (unsigned)g->detailBase : 0u);
   };
 
-  // opaque quads
-  setCommon(quadProg_);
-  glUniform1i(quadProg_.uPass, 0);
+  // opaque quads, nearest first, with a program that never discards: hidden pixels are rejected before shading
+  setCommon(opaqueProg_);
+  glUniform1i(opaqueProg_.uPass, 0);
   for (auto& v : vis) {
     if (!v.g->count[0]) continue;
-    setChunk2(quadProg_, v.g);
+    setChunk2(opaqueProg_, v.g);
     glBindVertexArray(v.g->vao[0]);
     glDrawArraysInstanced(GL_TRIANGLES, 0, 6, v.g->count[0]);
     stats.quads += v.g->count[0];
     stats.drawCalls++;
   }
   // cutout quads
+  setCommon(quadProg_);
   glUniform1i(quadProg_.uPass, 1);
   for (auto& v : vis) {
     if (!v.g->count[1]) continue;

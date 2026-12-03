@@ -1,0 +1,72 @@
+#!/bin/sh
+# Phone-sized frame benchmark: one scene at a phone's screen size (default 2400x1080) on the OpenGL ES path,
+# with the 3D view at full resolution, at 70% and 50%, and on Auto. Screenshots of each view at full
+# resolution are kept for comparing builds.
+# Run it on Mesa's software renderer (LIBGL_ALWAYS_SOFTWARE=1): like a phone GPU, its frame time follows the
+# cost of shading each pixel, which is what limits the game on phones.
+# usage: tests/bench/phone.sh [path/to/trivox] [workdir] [WxH]
+#        needs a display at least that large, e.g. Xvfb :98 -screen 0 2560x1440x24 and DISPLAY=:98
+#        SCALES="1 0.7 0.5 auto" picks the runs; DIST=3 a short render distance (fewer vertices, mostly pixels)
+set -e
+BIN=$(realpath "${1:-build/trivox}")
+DIR=${2:-/tmp/trivox_phone_bench}
+SIZE=${3:-2400x1080}
+SCALES=${SCALES:-"1 0.7 0.5 auto"}
+mkdir -p "$DIR" && cd "$DIR"
+views() {  # $1: label suffix; $2: 1 to take screenshots
+cat <<S
+look 30 -18
+wait 3
+S
+[ "$2" = 1 ] && echo "shot view_wide.png"
+cat <<S
+framebench wide_$1 6
+look 30 -60
+wait 3
+S
+[ "$2" = 1 ] && echo "shot view_down.png"
+cat <<S
+framebench down_$1 6
+look 120 0
+wait 3
+S
+[ "$2" = 1 ] && echo "shot view_flat.png"
+cat <<S
+framebench flat_$1 6
+S
+}
+{
+cat <<S
+create 42
+waitready 120
+setting stats 1
+setting light 0
+setting detail 1
+setting distance ${DIST:-8}
+time 0.4
+fly on
+fill 0 -1 -20 14 -1 -6 full stone
+fill 0 0 -20 14 10 -6 full air
+fill 4 0 -10 4 5 -10 full stone
+fill 10 0 -10 10 5 -10 full stone
+fill 4 0 -16 4 5 -16 full stone
+fill 10 0 -16 10 5 -16 full stone
+fill 4 6 -16 10 6 -10 slab stone_bricks
+fill 6 0 -13 6 0 -13 wedge stone
+fill 8 0 -13 8 0 -13 stairs stone
+fill 2 0 -8 2 3 -8 pillar_4 stone
+wait 20
+waitworld 180
+lightbench warm 400 all
+S
+first=1
+for s in $SCALES; do
+  if [ "$s" = auto ]; then echo "setting res 1"; echo "wait 1"; echo "setting resauto 1"; echo "wait 8";
+  else echo "setting res $s"; fi
+  views "$s" "$first"
+  first=0
+done
+echo quit
+} > phone.txt
+LIBGL_ALWAYS_SOFTWARE=${LIBGL_ALWAYS_SOFTWARE:-1} timeout 3000 "$BIN" --gles --size "$SIZE" --test phone.txt --shots . --data data > phone.log 2>&1 || true
+grep "\[bench\]" phone.log | grep -v "drawn " | sed 's/ | detail.*//'

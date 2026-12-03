@@ -104,8 +104,10 @@ class Renderer {
   struct Prog { GLuint id = 0; GLint uViewProj, uChunkOffset, uChunkTexel, uLightBase, uLightSub, uDetailBase, uFogColor, uFogStart, uFogEnd, uPass, uFlatLight, uFlatDir, uTime, uCamWorld; };
   void loadProg(Prog& p, GLuint id);
   Prog quadProg_, triProg_;
+  Prog opaqueProg_;  // quads of the opaque pass: the world shader without discard, so early depth tests work
   GLuint skyProg_ = 0, skyVao_ = 0;
   GLuint texDef_ = 0, matTex_ = 0, images_ = 0;
+  GLuint noise_ = 0;  // 64^3 random lattice values: value noise in one filtered fetch (see vn in shaders.cpp)
   int matRows_ = 0;
   uint32_t matUploaded_ = 0;
   std::unordered_map<ivec3, ChunkGPU, IVec3Hash> chunks_;

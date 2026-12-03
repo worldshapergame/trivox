@@ -7,15 +7,17 @@
 #include <string>
 
 static std::string rotTable() {
-  // inverse (= transpose) rotation matrices as int rows for the 24 orientations
-  std::string s = "const int ROTI[216] = int[216](";
+  // The 24 orientations, inverted (world to model space), as signed axis permutations: for each model axis k,
+  // bits 3k..3k+1 name the world axis it reads and bit 3k+2 says it is negated.
+  std::string s = "const uint ROTC[24] = uint[24](";
   for (int r = 0; r < 24; r++) {
     const Orientation& o = orientation(r);
-    for (int row = 0; row < 3; row++)
-      for (int col = 0; col < 3; col++) {
-        s += std::to_string(o.m[col][row]);  // transpose
-        if (!(r == 23 && row == 2 && col == 2)) s += ",";
-      }
+    unsigned code = 0;
+    for (int k = 0; k < 3; k++)      // row k of the inverse = column k of o.m
+      for (int j = 0; j < 3; j++)
+        if (o.m[j][k] != 0) code |= (unsigned)(j | (o.m[j][k] < 0 ? 4 : 0)) << (3 * k);
+    s += std::to_string(code) + "u";
+    if (r < 23) s += ",";
   }
   s += ");\n";
   return s;
@@ -26,18 +28,28 @@ uniform highp sampler2D uTexDef;  // 8 x N RGBA8 texture definitions (highp: ids
 uniform highp usampler2D uMat; // 1024 x M material table
 uniform highp sampler2D uLight;   // face light atlas (1024 wide)
 uniform mediump sampler2DArray uImages;
+uniform mediump sampler3D uNoise;  // 64^3 random lattice values, linear filtering, wraps
 uniform float uTime;
 
 uint hsh(uint x){ x ^= x >> 16; x *= 0x7feb352du; x ^= x >> 15; x *= 0x846ca68bu; x ^= x >> 16; return x; }
-uint hsh3(uvec3 p, uint s){ return hsh(p.x * 0x8da6b343u ^ hsh(p.y * 0xd8163841u ^ hsh(p.z * 0xcb1ab31fu ^ s))); }
-float hf(uvec3 p, uint s){ return float(hsh3(p, s) >> 8) * (1.0/16777216.0); }
-// smooth value noise on the integer texel lattice with cell size S (texels). p is offset-positive.
+// Position hash. One multiply per axis, summed, then one finaliser: phones multiply 32-bit integers slowly
+// (three instructions each on Adreno, a slow special-function unit on Mali), so hashes are kept few and cheap.
+// Hashes of the same position share the products, and neighbouring cells differ only by adding a constant.
+const uint HX = 0x8da6b343u, HY = 0xd8163841u, HZ = 0xcb1ab31fu;
+uint hb(uvec3 p){ return p.x * HX + p.y * HY + p.z * HZ; }
+float hu(uint x){ return float(hsh(x) >> 8) * (1.0/16777216.0); }
+uint hsh3(uvec3 p, uint s){ return hsh(hb(p) + s); }
+float hf(uvec3 p, uint s){ return hu(hb(p) + s); }
+// Smooth value noise on the integer texel lattice with cell size S (texels); p is offset-positive.
+// Random values at the lattice points, interpolated with smoothstep weights. The values come from uNoise,
+// whose linear filter blends the 8 corners in one fetch at the smoothstep-warped position, instead of 8
+// hashes. The lattice wraps every 64 cells (64 * S texels); each seed shifts it.
 float vn(uvec3 p, uint S, uint s){
-  uvec3 c = p / S; vec3 f = (vec3(p % S) + 0.5) / float(S);
+  uvec3 c = p / S; vec3 f = (vec3(p - c * S) + 0.5) / float(S);
   f = f * f * (3.0 - 2.0 * f);
-  float a = hf(c, s), b = hf(c + uvec3(1u,0u,0u), s), cc = hf(c + uvec3(0u,1u,0u), s), d = hf(c + uvec3(1u,1u,0u), s);
-  float e = hf(c + uvec3(0u,0u,1u), s), g = hf(c + uvec3(1u,0u,1u), s), h = hf(c + uvec3(0u,1u,1u), s), k = hf(c + uvec3(1u,1u,1u), s);
-  return mix(mix(mix(a,b,f.x), mix(cc,d,f.x), f.y), mix(mix(e,g,f.x), mix(h,k,f.x), f.y), f.z);
+  uint o = s * 0x9e3779b9u;
+  vec3 q = vec3((c + uvec3(o >> 26u, o >> 20u, o >> 14u)) & 63u) + f + 0.5;
+  return texture(uNoise, q * (1.0 / 64.0)).r;
 }
 vec4 tdef(int t, int k){ return texelFetch(uTexDef, ivec2(k, t), 0); }
 vec4 ramp(int t, float v){
@@ -360,32 +372,50 @@ float mixWeight(uint mode, vec4 pr, uint seed, uvec3 p, ivec3 n, vec3 wp){
   return 0.0;
 }
 
-// Evaluate a material (texA/texB/mix) at world texel wt (offset-positive) with orientation rot.
-vec4 materialColor(uint matId, uint rot, uvec3 wt, ivec3 wn, vec3 lp, vec3 wp, out vec3 emis){
+// Evaluate a material (texA/texB/mix) at world texel wt (offset-positive); pm, mn: the texel and normal in
+// model space (the block's orientation undone), see modelTexel().
+vec4 materialColor(uint matId, uvec3 pm, ivec3 mn, uvec3 wt, ivec3 wn, vec3 lp, vec3 wp, out vec3 emis){
   uvec4 m = texelFetch(uMat, ivec2(int(matId & 1023u), int(matId >> 10u)), 0);
   int ta = int(m.r & 65535u), tb = int(m.r >> 16u);
   uint mode = m.g & 255u;
   vec4 pr = vec4(float((m.g >> 8u) & 255u), float((m.g >> 16u) & 255u), float(m.g >> 24u), float(m.b & 255u)) / 255.0;
   uint seed = (m.b & 255u) * 977u + 101u;
-  // model-space coordinates (rotation about the world origin keeps patterns continuous)
-  int ri = int(rot) * 9;
-  ivec3 iw = ivec3(wt - uvec3(OFS));
-  ivec3 im = ivec3(ROTI[ri]*iw.x + ROTI[ri+1]*iw.y + ROTI[ri+2]*iw.z,
-                   ROTI[ri+3]*iw.x + ROTI[ri+4]*iw.y + ROTI[ri+5]*iw.z,
-                   ROTI[ri+6]*iw.x + ROTI[ri+7]*iw.y + ROTI[ri+8]*iw.z);
-  ivec3 mn = ivec3(ROTI[ri]*wn.x + ROTI[ri+1]*wn.y + ROTI[ri+2]*wn.z,
-                   ROTI[ri+3]*wn.x + ROTI[ri+4]*wn.y + ROTI[ri+5]*wn.z,
-                   ROTI[ri+6]*wn.x + ROTI[ri+7]*wn.y + ROTI[ri+8]*wn.z);
-  uvec3 pm = uvec3(im + ivec3(int(OFS)));
   float w = 0.0;
   if (mode != 0u && mode != 12u && mode != 13u) w = mixWeight(mode, pr, seed, wt, wn, wp);
-  vec4 c;
-  if (w <= 0.001) { c = texColor(ta, pm, mn, lp); emis = tdef(ta, 6).rgb * 8.0; }
-  else if (w >= 0.999) { c = texColor(tb, pm, mn, lp); emis = tdef(tb, 6).rgb * 8.0; }
-  else { c = mix(texColor(ta, pm, mn, lp), texColor(tb, pm, mn, lp), w); emis = mix(tdef(ta,6).rgb, tdef(tb,6).rgb, w) * 8.0; }
-  if (mode == 12u) { vec4 b = texColor(tb, pm, mn, lp); float l = dot(b.rgb, vec3(0.3, 0.59, 0.11)); c.rgb *= mix(1.0, l * 2.0, pr.y); emis = tdef(ta,6).rgb * 8.0; }
-  if (mode == 13u) { vec4 b = tdef(tb, 2); c.rgb = mix(c.rgb, c.rgb * b.rgb * 2.0, pr.y); emis = tdef(ta,6).rgb * 8.0; }
+  // One texture per pixel. texColor is by far the largest function and GPUs inline every call: a second
+  // evaluation (a second call, or a loop of two) doubles the code and makes Mali's compiler spill registers to
+  // memory across the whole shader, slowing every pixel. Where a mix is soft (0 < w < 1), each texel shows the
+  // pattern of A or B at random, B with probability w, mixed with the other texture's mean colour by that
+  // texture's weight. Every texel then has the mean colour of the true blend; only the fine pattern in it comes
+  // from one texture instead of both.
+  bool soft = w > 0.0 && w < 1.0;
+  bool useB = mode == 12u || (soft ? hf(wt, seed * 31u + 0x2c1b3c6du) < w : w >= 0.5);
+  int t = useB ? tb : ta, o = useB ? ta : tb;
+  vec4 c = texColor(t, pm, mn, lp);
+  emis = tdef(mode == 12u ? ta : t, 6).rgb * 8.0;
+  if (soft) {
+    float k = useB ? 1.0 - w : w;  // the other texture's weight
+    c.rgb = mix(c.rgb, (tdef(o, 3).rgb + tdef(o, 4).rgb) * 0.5, k);
+    emis = mix(emis, tdef(o, 6).rgb * 8.0, k);
+  }
+  // luma: the light and dark of B's pattern in A's colour
+  if (mode == 12u) { vec3 a = (tdef(ta, 3).rgb + tdef(ta, 4).rgb) * 0.5; float l = dot(c.rgb, vec3(0.3, 0.59, 0.11)); c.rgb = mix(c.rgb, a * l * 2.0, pr.y); }
+  if (mode == 13u) { vec4 tc = tdef(tb, 2); c.rgb = mix(c.rgb, c.rgb * tc.rgb * 2.0, pr.y); }
   return c;
+}
+
+// Model-space texel from the world texel w (without the offset). The orientation is a signed axis permutation
+// (rc, from ROTC: per model axis 2 bits world axis + 1 bit sign), so a pixel only selects and negates.
+// Rotation is about the world origin: patterns stay continuous across blocks.
+uvec3 modelTexel(ivec3 w, uint rc){
+  int x = w[int(rc & 3u)], y = w[int((rc >> 3u) & 3u)], z = w[int((rc >> 6u) & 3u)];
+  return uvec3(ivec3((rc & 4u) != 0u ? -x : x, (rc & 32u) != 0u ? -y : y, (rc & 256u) != 0u ? -z : z) + ivec3(int(OFS)));
+}
+// the model-space normal of world axis ax with sign sg
+ivec3 modelNormal(int ax, int sg, uint rc){
+  uvec3 a = uvec3(rc, rc >> 3u, rc >> 6u);
+  ivec3 s = ivec3(((a & 4u) != uvec3(0u)) ? ivec3(-sg) : ivec3(sg));
+  return ivec3(equal(a & 3u, uvec3(uint(ax)))) * s;
 }
 
 vec3 decodeLight(uint idx){
@@ -398,12 +428,22 @@ vec3 toneMap(vec3 c){
 }
 )";
 
+// What both world vertex shaders pass on per face, packed into one value: phone GPUs (Mali above all) write
+// every vertex's outputs to memory, so fewer outputs is less memory traffic.
+//   bits 0-5 width, 6-11 height (voxels, greedy quads), 12-14 face (axis * 2 + negative), 15 greedy,
+//   16-24 orientation (ROTC code)
+static const char* kPackVS = R"(
+uint packFace(uint w, uint h, uint face, uint greedy, uint rot){
+  return min(w, 63u) | (min(h, 63u) << 6u) | (face << 12u) | (greedy << 15u) | (ROTC[rot] << 16u);
+}
+)";
+
 static const char* kQuadVS = R"(
 layout(location=0) in highp uvec4 aQuad;
 uniform mat4 uViewProj;
 uniform vec3 uChunkOffset;   // chunk origin relative to camera (voxels)
-out vec3 vLocal; out vec3 vView; out vec2 vCells;
-flat out uint vMat; flat out uint vLight; flat out uint vW; flat out uint vH; flat out uint vRot; flat out ivec3 vN; flat out uint vGreedy;
+out vec3 vLocal; out vec2 vCells;
+flat out uint vMat; flat out uint vLight; flat out uint vPack;
 const int CORN[12] = int[12](0,1,2,0,2,3, 0,2,1,0,3,2);
 void main(){
   uint a = aQuad.x, b = aQuad.y;
@@ -420,11 +460,10 @@ void main(){
   if (((b >> 29u) & 1u) == 1u) pos.y -= 0.125;
   vLocal = pos;
   vec3 vp = pos + uChunkOffset;
-  vView = vp;
   vCells = vec2(w * cu, h * cv);
-  vMat = aQuad.z; vLight = aQuad.w; vW = uint(max(1.0, w)); vH = uint(max(1.0, h));
-  vRot = (b >> 23u) & 31u; vGreedy = (b >> 28u) & 1u;
-  ivec3 n = ivec3(0); int ax = int(face) / 2; n[ax] = (face % 2u == 0u) ? 1 : -1; vN = n;
+  vMat = aQuad.z; vLight = aQuad.w;
+  // face: axis = face / 2, positive when even
+  vPack = packFace(uint(max(1.0, w)), uint(max(1.0, h)), face, (b >> 28u) & 1u, (b >> 23u) & 31u);
   gl_Position = uViewProj * vec4(vp, 1.0);
 }
 )";
@@ -437,26 +476,28 @@ layout(location=3) in highp uint aMat;
 layout(location=4) in highp uint aLight;
 uniform mat4 uViewProj;
 uniform vec3 uChunkOffset;
-out vec3 vLocal; out vec3 vView; out vec2 vCells;
-flat out uint vMat; flat out uint vLight; flat out uint vW; flat out uint vH; flat out uint vRot; flat out ivec3 vN; flat out uint vGreedy;
+out vec3 vLocal; out vec2 vCells;
+flat out uint vMat; flat out uint vLight; flat out uint vPack;
 void main(){
   vec3 pos = aPos / 16.0;
-  vLocal = pos; vec3 vp = pos + uChunkOffset; vView = vp; vCells = vec2(0.0);
-  vMat = aMat; vLight = aLight; vW = 1u; vH = 1u; vRot = aRot; vGreedy = 0u;
+  vLocal = pos; vec3 vp = pos + uChunkOffset; vCells = vec2(0.0);
+  vMat = aMat; vLight = aLight;
+  // the axis the normal is closest to
   vec3 an = abs(aNorm);
-  ivec3 n = ivec3(0);
-  if (an.y >= an.x && an.y >= an.z) n.y = aNorm.y > 0.0 ? 1 : -1;
-  else if (an.x >= an.z) n.x = aNorm.x > 0.0 ? 1 : -1;
-  else n.z = aNorm.z > 0.0 ? 1 : -1;
-  vN = n;
+  uint face;
+  if (an.y >= an.x && an.y >= an.z) face = aNorm.y > 0.0 ? 2u : 3u;
+  else if (an.x >= an.z) face = aNorm.x > 0.0 ? 0u : 1u;
+  else face = aNorm.z > 0.0 ? 4u : 5u;
+  vPack = packFace(1u, 1u, face, 0u, aRot);
   gl_Position = uViewProj * vec4(vp, 1.0);
 }
 )";
 
 static const char* kWorldFS = R"(
-in vec3 vLocal; in vec3 vView; in vec2 vCells;
-flat in uint vMat; flat in uint vLight; flat in uint vW; flat in uint vH; flat in uint vRot; flat in ivec3 vN; flat in uint vGreedy;
+in vec3 vLocal; in vec2 vCells;
+flat in uint vMat; flat in uint vLight; flat in uint vPack;
 uniform ivec3 uChunkTexel;   // chunk origin in texels (offset-positive)
+uniform vec3 uChunkOffset;   // chunk origin relative to the camera (voxels)
 uniform uint uLightBase;
 uniform uint uLightSub;      // >1: N x N light texels per voxel face, read from uDetailBase
 uniform uint uDetailBase;
@@ -467,13 +508,20 @@ uniform vec3 uFlatDir;
 uniform vec3 uCamWorld;      // camera world position (for mixing world coords)
 out vec4 oColor;
 void main(){
+  // unpack the face (see packFace)
+  uint vW = vPack & 63u, vH = (vPack >> 6u) & 63u, face = (vPack >> 12u) & 7u, vGreedy = (vPack >> 15u) & 1u, rc = vPack >> 16u;
+  int ax = int(face >> 1u), sg = (face & 1u) == 0u ? 1 : -1;
+  ivec3 vN = ivec3(ax == 0 ? sg : 0, ax == 1 ? sg : 0, ax == 2 ? sg : 0);
+  vec3 vView = vLocal + uChunkOffset;
   vec3 nf = vec3(vN);
   ivec3 lt = ivec3(floor(vLocal * 16.0 - nf * 0.5));
   uvec3 wt = uvec3(lt + uChunkTexel);
   vec3 wp = vec3(wt - uvec3(OFS)) / 16.0;
   vec3 emis;
-  vec4 c = materialColor(vMat & 16777215u, vRot, wt, vN, vLocal, wp, emis);
+  vec4 c = materialColor(vMat & 16777215u, modelTexel(lt + uChunkTexel - ivec3(int(OFS)), rc), modelNormal(ax, sg, rc), wt, vN, vLocal, wp, emis);
+#ifndef WORLD_OPAQUE
   if (uPass == 1 && c.a < 0.5) discard;
+#endif
   if (uPass == 0) c.a = 1.0;
   vec3 L;
   if (uFlatLight > 0.0) {
@@ -504,8 +552,8 @@ void main(){
 }
 )";
 
-std::string worldQuadVS() { return kQuadVS; }
-std::string worldTriVS() { return kTriVS; }
+std::string worldQuadVS() { return rotTable() + kPackVS + kQuadVS; }
+std::string worldTriVS() { return rotTable() + kPackVS + kTriVS; }
 static std::string g_modGlsl;
 void setModPatterns(const Registry& reg) {
   // custom patterns from mods: each body sees t, p, n, lp, r, prm, s, fu, fv, fd and assigns c
@@ -520,7 +568,7 @@ static std::string common() {
   size_t at = c.find("@MODPATTERNS@");
   std::string mp = g_modGlsl.empty() ? std::string("vec4 modPattern(int pat, int t, uvec3 p, ivec3 n, vec3 lp, float r, vec4 prm, uint s, uint fu, uint fv, uint fd){ return vec4(1.0,0.0,1.0,1.0); }\n") : g_modGlsl;
   c.replace(at, 13, mp);
-  return rotTable() + c;
+  return c;
 }
-std::string worldFS() { return common() + kWorldFS; }
+std::string worldFS(bool opaque) { return (opaque ? "#define WORLD_OPAQUE 1\n" : "") + common() + kWorldFS; }
 std::string worldCommon() { return common(); }

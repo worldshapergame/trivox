@@ -34,6 +34,10 @@ Every push to `main` is built for all three platforms. The files are on the [Lat
   - **Light detail** (Settings > Graphics): each block face can hold N×N light values instead of one, from 1×1 up to 8×8, which gives sharper shadows and finer light. The **Auto** button picks the most detail the device can handle while keeping 60 fps.
   - Lighting work follows what you can see. Faces that are off screen or turned away from you get only basic light, and detail goes to the nearest visible faces first, never finer than a few pixels on screen. With fewer faces in view, Auto can afford more detail for each.
   - A frame-time guard limits how many lighting threads run, so lighting never drags the frame rate down.
+- **Runs on phones.** Every texture is computed per pixel, so phones are limited by how many pixels they shade.
+  - **3D resolution** (Settings > Graphics) draws the world with fewer pixels than the screen and stretches it to fit; the interface stays sharp. **Auto** (the default) measures the GPU time of each frame (or, where the phone can't, the frame times) and picks the sharpest resolution that keeps 60 fps.
+  - Settings > Graphics > Show statistics shows the frame, CPU and GPU time and the 3D resolution in use.
+  - How the shaders were made cheaper for phone GPUs, and the measurements: [docs/phone-performance.md](docs/phone-performance.md).
 - **Lua 5.4 mods.** The base game is itself a mod. Import a single `.lua` file, a mod `.zip`, or a zip containing many mods, and manage them in the Mods screen.
 
 ## Controls (identical on every platform)

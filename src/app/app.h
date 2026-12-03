@@ -107,7 +107,7 @@ class App {
   int worldCount_ = -1;
   // lightbench: measures light work until the view (or everything) is lit at its detail
   struct Bench { bool on = false, all = false; std::string label; uint64_t t0 = 0, last = 0; double timeout = 60, minTime = 0.6;
-                 uint64_t evals0 = 0, rays0 = 0, up0 = 0; std::vector<float> frames; };
+                 uint64_t evals0 = 0, rays0 = 0, up0 = 0; std::vector<float> frames; double gpuSum = 0; int gpuN = 0; };
   Bench bench_;
   std::string shotDir_ = ".";
   struct FakePointer { int64_t id; float x0, y0, x1, y1; int frames, total; bool up; };

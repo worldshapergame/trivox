@@ -27,7 +27,7 @@ inline QuadInst packQuad(int px, int py, int pz, int w, int h, int face, int rot
 
 int materialAlpha(const Registry& reg, uint32_t matId) {
   const Material& m = reg.material(matId);
-  int a = (int)reg.tex(m.texA).alpha;
+  int a = (int)reg.tex(m.mix == MIX_LUMA ? m.texB : m.texA).alpha;  // luma shows B's pattern
   bool mixing = m.mix != MIX_NONE && m.mix != MIX_LUMA && m.mix != MIX_TINT;
   if (mixing) a = std::max(a, (int)reg.tex(m.texB).alpha);
   return a;

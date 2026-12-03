@@ -18,7 +18,8 @@ struct Settings {
   float sensitivity = 1.0f;
   bool invertY = false;
   bool crouchToggle = false;
-  float resScale = 1.0f;      // 3D render resolution scale
+  float resScale = 1.0f;      // 3D render resolution scale (0.4-1 per axis)
+  bool resAuto = true;        // pick the scale that keeps 60 fps
   bool showStats = false;
   bool dayCycle = false;
   std::string playerName = "Player";

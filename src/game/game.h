@@ -10,6 +10,7 @@
 #include "game/worldview.h"
 #include "game/player.h"
 #include "ui/ui.h"
+#include "gfx/scenetarget.h"
 
 class Sim;
 class CreativeMenu;
@@ -64,6 +65,10 @@ class Game {
   std::function<void(ivec3, uint32_t)> onLocalEdit;  // network: local player edited a cell
   std::function<void(const std::vector<std::pair<ivec3, uint32_t>>&)> onSimEdits;  // network (host)
 
+  double gpuMs() const { return gpuTimer_.ms(); }  // GPU time of the last measured 3D view (< 0: none)
+  int viewWidth() const { return scene_.width(); }   // the 3D view's resolution
+  int viewHeight() const { return scene_.height(); }
+
   // actions (also used by the network host for remote players)
   bool placeAt(vec3 origin, vec3 dir, uint32_t item, ToolMode m);
   uint32_t orientedState(uint32_t item, const RayHit& h, vec3 lookDir, ivec3 target) const;
@@ -86,4 +91,11 @@ class Game {
   bool chatFocused_ = false;
   float fps_ = 0;
   double lastSave_ = 0;
+  // the 3D view's resolution (Settings > Graphics > 3D resolution) and what measures it
+  SceneTarget scene_;
+  GpuTimer gpuTimer_;
+  ResolutionAuto resAuto_;
+  bool resAutoInit_ = false;
+  double cpuMs_ = -1;  // CPU time of the last frame, without waiting for the display
+  double lastFrameT0_ = 0;  // when the last frame started: Auto measures the real interval
 };
