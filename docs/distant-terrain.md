@@ -74,6 +74,19 @@ A tile holds about 2,000–2,900 quads (greedy meshing, the same 16-byte quads a
 
 ## Measurements
 
+Frame times from the ground at the spawn of seed 42, 1280×720 at full resolution, measured with Mesa llvmpipe. llvmpipe draws on the CPU, so every number is far slower than on any real GPU. Compare the rows with each other, not with 16.7 ms.
+
+| Setup | Terrain reaches | Frame (avg) | Chunk quads | Distant quads |
+|---|---|---|---|---|
+| Render distance 8, distant terrain off | 85 m | 79 ms | 83k | — |
+| Render distance 24, distant terrain off | 256 m | 397 ms | 793k | — |
+| Render distance 8, distant terrain Medium, 8 km | 8 km | 135 ms | 131k | 106k |
+| Render distance 8, distant terrain High, 16 km | 16 km | 172 ms | 131k | 211k |
+
+- Reaching 16 km costs less than half of what reaching 256 m costs with chunks alone: fewer than half the quads, and less than half the frame time.
+- With distant terrain on, the chunks are drawn to the corners of the loaded area instead of stopping at the fog, so they draw more quads (131k instead of 83k) at the same render distance.
+- The distant terrain to 16 km takes 606 tiles: 28 MB of GPU memory and 29 MB of CPU memory.
+
 Grouping the quads and drawing only the groups that can show halved the distant quads drawn, measured with Mesa llvmpipe at 1280×720 at the spawn of seed 42:
 - from the ground: 441k to 223k;
 - from 130 m up: 385k to 189k.
