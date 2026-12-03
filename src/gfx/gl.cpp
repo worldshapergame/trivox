@@ -8,6 +8,7 @@ TV_GL_FUNCS(TV_DEF)
 #undef TV_DEF
 
 bool g_glES = false;
+int g_shaderErrors = 0;
 
 bool glLoadFunctions(void* (*getProc)(const char*)) {
   bool ok = true;
@@ -38,6 +39,7 @@ static GLuint compile(GLenum type, const char* name, const char* src) {
     std::vector<char> log((size_t)len + 1);
     glGetShaderInfoLog(s, len, nullptr, log.data());
     logError("Shader '%s' (%s) compile error:\n%s", name, type == GL_VERTEX_SHADER ? "vs" : "fs", log.data());
+    g_shaderErrors++;
     glDeleteShader(s);
     return 0;
   }
@@ -62,6 +64,7 @@ GLuint glCompileProgram(const char* name, const char* vs, const char* fs) {
     std::vector<char> log((size_t)len + 1);
     glGetProgramInfoLog(p, len, nullptr, log.data());
     logError("Program '%s' link error:\n%s", name, log.data());
+    g_shaderErrors++;
     glDeleteProgram(p);
     return 0;
   }

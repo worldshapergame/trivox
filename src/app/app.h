@@ -113,6 +113,10 @@ class App {
   struct FakePointer { int64_t id; float x0, y0, x1, y1; int frames, total; bool up; };
   std::vector<FakePointer> fakes_;
   bool testMode_ = false;
+  bool testFailed_ = false;
+ public:
+  bool testFailed() const { return testFailed_; }
+ private:
   int frameNo_ = 0;
 };
 

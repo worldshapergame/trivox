@@ -290,6 +290,7 @@ TV_GL_FUNCS(TV_DECL)
 // Returns false if any function failed to load.
 bool glLoadFunctions(void* (*getProc)(const char*));
 extern bool g_glES;  // true when running on an OpenGL ES 3 context
+extern int g_shaderErrors;  // shaders that failed to compile or link (a test run fails on any)
 
 // Shader helpers. Sources are written in GLSL ES 3.00 style without the #version line.
 GLuint glCompileProgram(const char* name, const char* vs, const char* fs);

@@ -130,6 +130,7 @@ App::~App() = default;
 bool App::init(int argc, char** argv) {
   g_app = this;
   int winW = 1280, winH = 720;
+  bool forceES = false;
   std::string testScript, dataOverride;
   for (int i = 1; i < argc; i++) {
     std::string a = argv[i];
@@ -137,6 +138,7 @@ bool App::init(int argc, char** argv) {
     else if (a == "--shots" && i + 1 < argc) shotDir_ = argv[++i];
     else if (a == "--data" && i + 1 < argc) dataOverride = argv[++i];
     else if (a == "--size" && i + 1 < argc) sscanf(argv[++i], "%dx%d", &winW, &winH);
+    else if (a == "--gles") forceES = true;
     else if (a == "--insets" && i + 1 < argc)  // left,top,right,bottom pixels: test a phone's notch / bars on a PC
       sscanf(argv[++i], "%d,%d,%d,%d", &testInsets_[0], &testInsets_[1], &testInsets_[2], &testInsets_[3]);
   }
@@ -149,15 +151,20 @@ bool App::init(int argc, char** argv) {
     return false;
   }
 #if defined(__ANDROID__)
-  SDL_GL_SetAttribute(SDL_GL_CONTEXT_PROFILE_MASK, SDL_GL_CONTEXT_PROFILE_ES);
-  SDL_GL_SetAttribute(SDL_GL_CONTEXT_MAJOR_VERSION, 3);
-  SDL_GL_SetAttribute(SDL_GL_CONTEXT_MINOR_VERSION, 0);
-  g_glES = true;
+  bool es = true;
 #else
-  SDL_GL_SetAttribute(SDL_GL_CONTEXT_PROFILE_MASK, SDL_GL_CONTEXT_PROFILE_CORE);
-  SDL_GL_SetAttribute(SDL_GL_CONTEXT_MAJOR_VERSION, 3);
-  SDL_GL_SetAttribute(SDL_GL_CONTEXT_MINOR_VERSION, 3);
+  bool es = forceES;  // --gles: run the phones' OpenGL ES 3.0 path on a PC (Mesa supports it)
 #endif
+  if (es) {
+    SDL_GL_SetAttribute(SDL_GL_CONTEXT_PROFILE_MASK, SDL_GL_CONTEXT_PROFILE_ES);
+    SDL_GL_SetAttribute(SDL_GL_CONTEXT_MAJOR_VERSION, 3);
+    SDL_GL_SetAttribute(SDL_GL_CONTEXT_MINOR_VERSION, 0);
+    g_glES = true;
+  } else {
+    SDL_GL_SetAttribute(SDL_GL_CONTEXT_PROFILE_MASK, SDL_GL_CONTEXT_PROFILE_CORE);
+    SDL_GL_SetAttribute(SDL_GL_CONTEXT_MAJOR_VERSION, 3);
+    SDL_GL_SetAttribute(SDL_GL_CONTEXT_MINOR_VERSION, 3);
+  }
   SDL_GL_SetAttribute(SDL_GL_DEPTH_SIZE, 24);
   SDL_GL_SetAttribute(SDL_GL_DOUBLEBUFFER, 1);
   SDL_WindowFlags wflags = SDL_WINDOW_OPENGL | SDL_WINDOW_RESIZABLE | SDL_WINDOW_HIGH_PIXEL_DENSITY;
@@ -1027,7 +1034,14 @@ void App::testStep() {
       continue;
     }
     if (c == "save" && game) { game->save(); continue; }
-    if (c == "quit") { quitting = true; return; }
+    if (c == "quit") {
+      if (g_shaderErrors) {
+        logError("[test] FAILED: %d shader(s) did not compile on %s", g_shaderErrors, g_glES ? "OpenGL ES" : "OpenGL");
+        testFailed_ = true;
+      }
+      quitting = true;
+      return;
+    }
     logError("[test] unknown command: %s", line.c_str());
   }
   if (scriptPos_ >= script_.size() && fakes_.empty()) quitting = true;

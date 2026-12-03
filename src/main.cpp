@@ -15,7 +15,9 @@ SDL_AppResult SDL_AppEvent(void* appstate, SDL_Event* event) {
 }
 
 SDL_AppResult SDL_AppIterate(void* appstate) {
-  return static_cast<App*>(appstate)->iterate() ? SDL_APP_CONTINUE : SDL_APP_SUCCESS;
+  App* app = static_cast<App*>(appstate);
+  if (app->iterate()) return SDL_APP_CONTINUE;
+  return app->testFailed() ? SDL_APP_FAILURE : SDL_APP_SUCCESS;
 }
 
 void SDL_AppQuit(void* appstate, SDL_AppResult) {

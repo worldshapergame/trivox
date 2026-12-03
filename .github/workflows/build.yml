@@ -35,6 +35,13 @@ jobs:
         run: cmake --build build
       - name: Unit tests
         run: ./build/trivox_tests
+      # phones run OpenGL ES: every shader must compile there too (Mesa's software renderer does both)
+      - name: Smoke test on OpenGL and OpenGL ES
+        run: |
+          sudo apt-get install -y xvfb libgl1-mesa-dri
+          export LIBGL_ALWAYS_SOFTWARE=1
+          timeout 600 xvfb-run -a -s "-screen 0 1280x720x24" ./build/trivox --test tests/smoke.txt --data "$RUNNER_TEMP/smoke_gl"
+          timeout 600 xvfb-run -a -s "-screen 0 1280x720x24" ./build/trivox --gles --test tests/smoke.txt --data "$RUNNER_TEMP/smoke_gles"
       - name: Package
         run: |
           mkdir -p trivox-linux-x86_64

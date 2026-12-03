@@ -1,0 +1,14 @@
+# Smoke test: every screen that draws in 3D (title blocks, world, creative icons), then quit.
+# Fails (exit code 1) if any shader did not compile. CI runs it on desktop OpenGL and on OpenGL ES.
+wait 10
+screen settings
+wait 5
+screen title
+create 42
+waitready 180
+wait 20
+creative on
+wait 10
+creative off
+wait 5
+quit

@@ -22,9 +22,9 @@ static std::string rotTable() {
 }
 
 static const char* kCommon = R"(
-uniform sampler2D uTexDef;     // 8 x N RGBA8 texture definitions
+uniform highp sampler2D uTexDef;  // 8 x N RGBA8 texture definitions (highp: ids are rebuilt from bytes)
 uniform highp usampler2D uMat; // 1024 x M material table
-uniform sampler2D uLight;      // face light atlas (1024 wide)
+uniform highp sampler2D uLight;   // face light atlas (1024 wide)
 uniform mediump sampler2DArray uImages;
 uniform float uTime;
 
@@ -89,8 +89,8 @@ vec4 texColor(int t, uvec3 p, ivec3 n, vec3 lp){
     if (hf(p, s + 4u) > 0.985) c = tdef(t,5);
   }
   else if (pat == 6) { // grass
-    float patch = vn(p, 9u, s);
-    c = ramp(t, patch * 0.5 + r * 0.5 * (0.5 + prm.y));
+    float patchN = vn(p, 9u, s);
+    c = ramp(t, patchN * 0.5 + r * 0.5 * (0.5 + prm.y));
     if (hf(p, s + 5u) > 0.97) c = tdef(t,5);
   }
   else if (pat == 7) { // sand
