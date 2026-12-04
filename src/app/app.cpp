@@ -1562,8 +1562,8 @@ void App::testStep() {
     if (c == "join") {
       std::string code = a.size() > 1 ? a[1] : "";
       if (a.size() > 1 && fileExists(a[1])) readTextFile(a[1], code);
-      else if (a.size() > 1 && a[1].find('/') != std::string::npos) {  // a file not written yet
-        if (realWaitUntil_ == 0) realWaitUntil_ = SDL_GetTicks() / 1000.0 + 60;
+      else if (a.size() > 1 && a[1].find('/') != std::string::npos) {  // a file not written yet (the host is still loading)
+        if (realWaitUntil_ == 0) realWaitUntil_ = SDL_GetTicks() / 1000.0 + 300;
         if (SDL_GetTicks() / 1000.0 < realWaitUntil_) { scriptPos_--; return; }
         realWaitUntil_ = 0;
         logError("[test] FAILED: no room code in %s", a[1].c_str());
