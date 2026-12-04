@@ -1,0 +1,1298 @@
+#include "net/netgame.h"
+#include <algorithm>
+#include <cmath>
+#include <cstring>
+#include "app/app.h"
+#include "app/settings.h"
+#include "core/json.h"
+#include "core/util.h"
+#include "game/game.h"
+#include "mods/mods.h"
+#include "sim/sim.h"
+
+namespace {
+// reliable messages: client -> host
+enum : uint8_t { C_HELLO = 1, C_MODREQ, C_READY, C_CHUNKREQ, C_SETS, C_CHAT, C_BODYREQ, C_MODMSG, C_BYE };
+// reliable messages: host -> client
+enum : uint8_t {
+  H_WELCOME = 101, H_REJECT, H_MODDATA, H_START, H_CHUNK, H_SETS, H_CHAT, H_JOIN, H_LEAVE, H_TIME,
+  H_BODY, H_BODYPOS, H_BODYDEL, H_HELD, H_TOAST, H_MODMSG, H_BYE
+};
+// datagrams
+enum : uint8_t { U_PLAYER = 201, U_PLAYERS = 202 };
+// signalling notes (through the brokers, encrypted)
+enum : uint8_t { S_OFFER = 1, S_ANSWER = 2, S_FULL = 3 };
+
+constexpr uint32_t kMagic = 0x31585654;  // "TVX1"
+constexpr int kMaxPlayers = 8;
+constexpr size_t kModPart = 48 * 1024;
+
+void putF64(ByteWriter& w, double d) { uint64_t u; memcpy(&u, &d, 8); w.u64(u); }
+double getF64(ByteReader& r) { uint64_t u = r.u64(); double d; memcpy(&d, &u, 8); return d; }
+void putVec(ByteWriter& w, vec3 v) { w.f32(v.x); w.f32(v.y); w.f32(v.z); }
+vec3 getVec(ByteReader& r) { vec3 v; v.x = r.f32(); v.y = r.f32(); v.z = r.f32(); return v; }
+void putIvec(ByteWriter& w, ivec3 v) { w.i32(v.x); w.i32(v.y); w.i32(v.z); }
+ivec3 getIvec(ByteReader& r) { ivec3 v; v.x = r.i32(); v.y = r.i32(); v.z = r.i32(); return v; }
+bool finite3(vec3 v) { return std::isfinite(v.x) && std::isfinite(v.y) && std::isfinite(v.z); }
+
+uint32_t colorFor(const std::string& name) {
+  uint64_t h = hash64(name.data(), name.size(), 77);
+  float hue = (float)(h % 360) / 60.0f, s = 0.6f, v = 0.72f;
+  int i = (int)hue;
+  float f = hue - (float)i, p = v * (1 - s), q = v * (1 - s * f), t = v * (1 - s * (1 - f));
+  float r, g, b;
+  switch (i % 6) {
+    case 0: r = v; g = t; b = p; break;
+    case 1: r = q; g = v; b = p; break;
+    case 2: r = p; g = v; b = t; break;
+    case 3: r = p; g = q; b = v; break;
+    case 4: r = t; g = p; b = v; break;
+    default: r = v; g = p; b = q; break;
+  }
+  return (uint32_t)(r * 255) | (uint32_t)(g * 255) << 8 | (uint32_t)(b * 255) << 16;
+}
+Color toColor(uint32_t c) { return Color((uint8_t)(c & 255), (uint8_t)((c >> 8) & 255), (uint8_t)((c >> 16) & 255)); }
+std::string platformName() {
+#if defined(__ANDROID__)
+  return "Android";
+#elif defined(_WIN32)
+  return "Windows";
+#else
+  return "Linux";
+#endif
+}
+ivec3 chunkOf(ivec3 p) { return ivec3(p.x >> CS_BITS, p.y >> CS_BITS, p.z >> CS_BITS); }
+}  // namespace
+
+NetGame::NetGame(App& app) : app_(app) {
+  removeTree(sessionDir());  // what a visit that ended badly left behind
+}
+
+NetGame::~NetGame() { reset(); }
+
+std::string NetGame::sessionDir() const { return pathJoin(app_.dataDir, "visit"); }
+Game* NetGame::game() const { return app_.game.get(); }
+
+int NetGame::readyClients() const {
+  int n = 0;
+  for (auto& c : clients_) n += c->st == Client::Ready;
+  return n;
+}
+
+std::vector<NetGame::PlayerInfo> NetGame::playerList() const {
+  std::vector<PlayerInfo> r;
+  r.push_back({myId_, g_settings.playerName, colorFor(g_settings.playerName)});
+  if (role == Role::Host)
+    for (auto& c : clients_)
+      if (c->st == Client::Ready) r.push_back({c->id, c->r.name, c->r.color});
+  if (role == Role::Client)
+    for (auto& o : others_) r.push_back({o.id, o.name, o.color});
+  return r;
+}
+
+// ------------------------------------------------------------------ shared
+void NetGame::reset() {
+  pump_.stop();
+  sig_.stop();
+  clients_.clear();
+  host_.reset();
+  outEdits_.clear();
+  pending_.clear();
+  bodiesSent_.clear();
+  modZips_.clear();
+  others_.clear();
+  need_.clear();
+  requested_.clear();
+  {
+    std::lock_guard<std::mutex> l(arrivedMu_);
+    arrived_.clear();
+  }
+  myEdits_.clear();
+  dl_.clear();
+  dlSize_.clear();
+  mods.clear();
+  dlDone = dlTotal = 0;
+  pendingStart_.clear();
+  role = Role::Off;
+  step = Step::None;
+  code.clear();
+  myId_ = 0;
+  nextId_ = 1;
+}
+
+void NetGame::fail(const std::string& why) {
+  logInfo("[net] %s", why.c_str());
+  leave(why);
+}
+
+void NetGame::writeEdits(ByteWriter& w, const std::vector<std::pair<ivec3, uint32_t>>& e) {
+  ByteWriter raw;
+  raw.varu(e.size());
+  for (auto& x : e) {
+    putIvec(raw, x.first);
+    game()->world->writeState(raw, x.second);
+  }
+  if (raw.buf.size() > 600) {
+    w.u8(1);
+    w.blob(compressBytes(raw.buf.data(), raw.buf.size(), 1));
+  } else {
+    w.u8(0);
+    w.bytes(raw.buf.data(), raw.buf.size());
+  }
+}
+
+std::vector<std::pair<ivec3, uint32_t>> NetGame::readEdits(ByteReader& r) {
+  std::vector<std::pair<ivec3, uint32_t>> out;
+  std::vector<uint8_t> unpacked;
+  ByteReader* rr = &r;
+  ByteReader sub(nullptr, 0);
+  if (r.u8() == 1) {
+    auto b = r.blob();
+    if (!decompressBytes(b.data(), b.size(), unpacked)) return out;
+    sub = ByteReader(unpacked);
+    rr = &sub;
+  }
+  size_t n = (size_t)rr->varu();
+  if (n > 2000000) return out;
+  out.reserve(n);
+  for (size_t i = 0; i < n && !rr->err; i++) {
+    ivec3 p = getIvec(*rr);
+    uint32_t s = game()->world->readState(*rr);
+    if (!rr->err) out.push_back({p, s});
+  }
+  return out;
+}
+
+void NetGame::detachGame() {
+  Game* g = game();
+  if (!g) return;
+  g->shared = false;
+  g->onWorldEdit = nullptr;
+  g->onSimEdits = nullptr;
+  g->onBulkEdits = nullptr;
+  g->onChatSend = nullptr;
+  g->onRemoteToast = nullptr;
+  g->extraCenters.clear();
+  g->avatars.clear();
+  g->bodies.onNetRequest = nullptr;
+  for (auto& c : clients_) g->bodies.dropHolder(c->id);
+  g_modHooks.netSend = nullptr;
+}
+
+void NetGame::leave(const std::string& why) {
+  if (leaving_) return;
+  leaving_ = true;
+  if (role == Role::Host) {
+    ByteWriter w;
+    w.u8(H_BYE);
+    broadcast(w.buf);
+    // give the goodbye a moment to leave (it is also noticed when the connection goes quiet)
+    double t = nowSeconds();
+    while (nowSeconds() - t < 0.15) {
+      size_t b = 0;
+      for (auto& c : clients_) b += c->peer->backlog();
+      if (!b) break;
+      std::this_thread::sleep_for(std::chrono::milliseconds(10));
+    }
+    detachGame();
+    reset();
+    if (!why.empty()) app_.message(why);
+  } else if (role == Role::Client) {
+    if (host_ && host_->connected()) {
+      ByteWriter w;
+      w.u8(C_BYE);
+      host_->send(w.buf);
+      std::this_thread::sleep_for(std::chrono::milliseconds(60));
+    }
+    bool hadGame = step == Step::Loading || step == Step::Playing;
+    detachGame();
+    reset();
+    if (hadGame && app_.game) app_.leaveWorld();
+    // the visit is over: the downloaded mods and the world copy go, and the player's own mods come back
+    auto& M = app_.mods;
+    bool wasSession = M.sessionActive;
+    M.sessionActive = false;
+    M.session.clear();
+    removeTree(sessionDir());
+    if (wasSession) {
+      std::string err;
+      app_.reloadContent(err);
+    }
+    app_.screen = Screen::Multiplayer;
+    status = why;
+    if (!why.empty()) app_.message(why);
+  }
+  leaving_ = false;
+}
+
+// ------------------------------------------------------------------ host
+bool NetGame::openToFriends(std::string& err) {
+  if (!game() || !game()->world) { err = "Open a world first"; return false; }
+  if (role != Role::Off) return role == Role::Host;
+  std::string c = newRoomCode();
+  keys_ = roomKeys(c);
+  code = formatRoomCode(c);
+  sig_.start(keys_.key);
+  sig_.listen(keys_.topic);
+  role = Role::Host;
+  myId_ = 0;
+  t0_ = nowSeconds();
+  // the mods of this game, packed once for whoever needs them
+  for (auto& m : app_.mods.active())
+    if (m.enabled) modZips_[m.id] = app_.mods.packMod(m);
+  attachHost();
+  status = "Open to friends";
+  logInfo("[net] hosting, room %s", code.c_str());
+  return true;
+}
+
+void NetGame::attachHost() {
+  Game* g = game();
+  g->shared = true;
+  g->onWorldEdit = [this](ivec3 p, uint32_t s) { outEdits_.push_back({p, s, 0}); };
+  auto bulk = [this](const std::vector<std::pair<ivec3, uint32_t>>& e) {
+    for (auto& x : e) outEdits_.push_back({x.first, x.second, 0});
+  };
+  g->onSimEdits = bulk;
+  g->onBulkEdits = bulk;
+  g->onChatSend = [this](const std::string& msg) {
+    ByteWriter w;
+    w.u8(H_CHAT);
+    w.str("<" + g_settings.playerName + "> " + msg);
+    broadcast(w.buf);
+  };
+  g->onRemoteToast = [this](int holder, const std::string& s) {
+    for (auto& c : clients_)
+      if (c->id == holder) {
+        ByteWriter w;
+        w.u8(H_TOAST);
+        w.str(s);
+        sendTo(*c, w.buf);
+      }
+  };
+  g_modHooks.netSend = [this](const std::string& ch, const std::string& data) {
+    ByteWriter w;
+    w.u8(H_MODMSG);
+    w.str(g_settings.playerName);
+    w.str(ch);
+    w.str(data);
+    broadcast(w.buf);
+  };
+}
+
+void NetGame::sendTo(Client& c, const std::vector<uint8_t>& m) {
+  if (c.peer) c.peer->send(m);
+}
+void NetGame::broadcast(const std::vector<uint8_t>& m, int except) {
+  for (auto& c : clients_)
+    if (c->st == Client::Ready && c->id != except) sendTo(*c, m);
+}
+
+void NetGame::hostSignal() {
+  for (auto& msg : sig_.poll()) {
+    if (msg.first != keys_.topic) continue;
+    ByteReader r(msg.second);
+    if (r.u8() != S_OFFER) continue;
+    std::string from = r.str(), sdp = r.str(), name = r.str();
+    if (r.err || from.size() != 16 || from.find_first_not_of("0123456789abcdef") != std::string::npos) continue;
+    Client* c = nullptr;
+    for (auto& x : clients_)
+      if (x->sigId == from) c = x.get();
+    if (!c) {
+      if ((int)clients_.size() + 1 >= kMaxPlayers) {
+        ByteWriter w;
+        w.u8(S_FULL);
+        sig_.send(keys_.topic + "/" + from, w.buf);
+        continue;
+      }
+      auto nc = std::make_unique<Client>();
+      nc->id = nextId_++;
+      nc->sigId = from;
+      nc->created = nowSeconds();
+      nc->r.name = name.substr(0, 32);
+      nc->r.id = nc->id;
+      nc->peer = std::make_shared<Peer>();
+      if (!nc->peer->start() || !nc->peer->setRemote(sdp)) continue;
+      pump_.add(nc->peer);
+      logInfo("[net] %s wants to join", nc->r.name.c_str());
+      clients_.push_back(std::move(nc));
+    } else if (!c->answer.empty() && nowSeconds() - c->lastAnswer > 1.0) {
+      // the answer may have been lost on the way: send it again
+      ByteWriter w;
+      w.u8(S_ANSWER);
+      w.str(c->answer);
+      sig_.send(keys_.topic + "/" + c->sigId, w.buf);
+      c->lastAnswer = nowSeconds();
+    }
+  }
+  // answers go out once this side knows its addresses (or after a short wait for slow STUN)
+  for (auto& c : clients_) {
+    if (!c->answer.empty() || c->st != Client::Ice) continue;
+    if (!c->peer->gathered() && nowSeconds() - c->created < 3.0) continue;
+    c->answer = c->peer->localDescription();
+    ByteWriter w;
+    w.u8(S_ANSWER);
+    w.str(c->answer);
+    sig_.send(keys_.topic + "/" + c->sigId, w.buf);
+    c->lastAnswer = nowSeconds();
+  }
+}
+
+std::vector<uint8_t> NetGame::welcomeFor(const Client& c) {
+  Game* g = game();
+  World& W = *g->world;
+  ByteWriter w;
+  w.u8(H_WELCOME);
+  w.u16(TRIVOX_PROTOCOL);
+  w.u32((uint32_t)c.id);
+  w.str(g->name);
+  w.str(W.gen().params().toJson().dump());
+  putF64(w, W.time);
+  putVec(w, g->player.pos);
+  w.varu(W.texNameTable.size());
+  for (auto& t : W.texNameTable) w.str(t);
+  w.varu(W.modelNameTable.size());
+  for (auto& m : W.modelNameTable) w.str(m);
+  std::vector<const ModInfo*> list;
+  for (auto& m : app_.mods.active())
+    if (m.enabled) list.push_back(&m);
+  w.varu(list.size());
+  for (auto* m : list) {
+    w.str(m->id);
+    w.str(m->name);
+    w.str(m->version);
+    w.str(m->hash);
+    auto it = modZips_.find(m->id);
+    w.u32(it == modZips_.end() ? 0u : (uint32_t)it->second.size());
+  }
+  return w.buf;
+}
+
+std::vector<uint8_t> NetGame::startFor(const Client& c) {
+  Game* g = game();
+  ByteWriter w;
+  w.u8(H_START);
+  // every chunk the host has changed (the client fetches them as it comes near)
+  ByteWriter mods;
+  auto list = g->world->modifiedList();
+  mods.varu(list.size());
+  for (ivec3 m : list) putIvec(mods, m);
+  w.blob(compressBytes(mods.buf.data(), mods.buf.size(), 6));
+  // the loose bodies as they are now
+  auto& bl = g->bodies.list();
+  w.varu(bl.size());
+  for (auto& b : bl) {
+    w.u32(b->id);
+    g->bodies.writeBody(w, *b);
+  }
+  // who is here
+  std::vector<const Client*> here;
+  for (auto& o : clients_)
+    if (o->st == Client::Ready && o->id != c.id) here.push_back(o.get());
+  w.varu(here.size() + 1);
+  w.u32(0);
+  w.str(g_settings.playerName);
+  w.u32(colorFor(g_settings.playerName));
+  for (auto* o : here) {
+    w.u32((uint32_t)o->id);
+    w.str(o->r.name);
+    w.u32(o->r.color);
+  }
+  return w.buf;
+}
+
+void NetGame::hostDropClient(size_t i, const std::string& why) {
+  Client& c = *clients_[i];
+  logInfo("[net] %s left (%s)", c.r.name.c_str(), why.c_str());
+  if (c.st == Client::Ready) {
+    if (game()) {
+      game()->bodies.dropHolder(c.id);
+      game()->addChat(c.r.name + " left");
+    }
+    ByteWriter w;
+    w.u8(H_LEAVE);
+    w.u32((uint32_t)c.id);
+    broadcast(w.buf, c.id);
+  }
+  pump_.remove(c.peer);
+  clients_.erase(clients_.begin() + (long)i);
+}
+
+void NetGame::hostMessage(Client& c, const std::vector<uint8_t>& m) {
+  Game* g = game();
+  if (m.empty() || !g) return;
+  ByteReader r(m);
+  uint8_t type = r.u8();
+  switch (type) {
+    case C_HELLO: {
+      uint32_t magic = r.u32();
+      uint16_t proto = r.u16();
+      std::string name = r.str(), platform = r.str(), version = r.str();
+      if (magic != kMagic || proto != TRIVOX_PROTOCOL) {
+        ByteWriter w;
+        w.u8(H_REJECT);
+        w.str(strFormat("The game versions differ (yours %s, the host's %s). Both players need the latest build.", version.c_str(), TRIVOX_VERSION));
+        sendTo(c, w.buf);
+        return;
+      }
+      c.r.name = name.empty() ? "Player" : name.substr(0, 32);
+      c.r.color = colorFor(c.r.name);
+      c.st = Client::Hello;
+      logInfo("[net] %s (%s, %s) connected via %s", c.r.name.c_str(), platform.c_str(), version.c_str(), c.peer->route().c_str());
+      sendTo(c, welcomeFor(c));
+      break;
+    }
+    case C_MODREQ: {
+      std::string id = r.str();
+      auto it = modZips_.find(id);
+      if (it == modZips_.end()) return;
+      c.modSends.push_back({it->second, id, 0});
+      break;
+    }
+    case C_READY: {
+      hostFlushBodies(true);
+      c.st = Client::Ready;
+      sendTo(c, startFor(c));
+      ByteWriter w;
+      w.u8(H_JOIN);
+      w.u32((uint32_t)c.id);
+      w.str(c.r.name);
+      w.u32(c.r.color);
+      broadcast(w.buf, c.id);
+      g->addChat(c.r.name + " joined");
+      break;
+    }
+    case C_CHUNKREQ: {
+      size_t n = (size_t)r.varu();
+      for (size_t i = 0; i < n && i < 256 && !r.err; i++) c.chunkReqs.push_back(getIvec(r));
+      break;
+    }
+    case C_SETS: {
+      auto edits = readEdits(r);
+      for (auto& e : edits) {
+        ivec3 ch = chunkOf(e.first);
+        if (g->world->chunkStage(ch) == ChunkStage::Ready) {
+          g->world->set(e.first, e.second, World::SET_NOTIFY | World::SET_FROM_NET);
+          outEdits_.push_back({e.first, e.second, c.id});
+        } else {
+          pending_.push_back({e.first, e.second, c.id, nowSeconds() + 30});
+        }
+      }
+      break;
+    }
+    case C_CHAT: {
+      std::string msg = r.str().substr(0, 400);
+      if (msg.empty()) return;
+      if (g_mods && !g_mods->lua.chat(c.r.name, msg)) return;
+      std::string line = "<" + c.r.name + "> " + msg;
+      g->addChat(line);
+      ByteWriter w;
+      w.u8(H_CHAT);
+      w.str(line);
+      broadcast(w.buf, c.id);
+      break;
+    }
+    case C_BODYREQ: {
+      Bodies::NetRequest q;
+      q.kind = r.u8();
+      q.body = r.u32();
+      q.cell = getIvec(r);
+      q.face = r.u8();
+      q.layer = r.u8();
+      q.state = g->world->readState(r);
+      q.dist = r.f32();
+      q.box.mn = getVec(r);
+      q.box.mx = getVec(r);
+      q.move = getVec(r);
+      if (r.err || q.kind >= Bodies::NetRequest::KindCount || !std::isfinite(q.dist) || !finite3(q.box.mn) || !finite3(q.box.mx) || !finite3(q.move))
+        return;
+      q.dist = std::clamp(q.dist, 2.0f, 200.0f);
+      g->bodies.execute(q, c.id);
+      break;
+    }
+    case C_MODMSG: {
+      std::string ch = r.str(), data = r.str();
+      if (g_mods) g_mods->lua.netMessage(c.r.name, ch, data);
+      ByteWriter w;
+      w.u8(H_MODMSG);
+      w.str(c.r.name);
+      w.str(ch);
+      w.str(data);
+      broadcast(w.buf, c.id);
+      break;
+    }
+    case C_BYE: c.bye = true; break;  // dropped below
+    default: break;
+  }
+}
+
+void NetGame::hostDatagram(Client& c, const std::vector<uint8_t>& m) {
+  ByteReader r(m);
+  if (r.u8() != U_PLAYER) return;
+  vec3 p = getVec(r);
+  float yaw = r.f32(), pitch = r.f32();
+  uint8_t flags = r.u8();
+  vec3 eye = getVec(r), dir = getVec(r);
+  if (r.err || !finite3(p) || !finite3(eye) || !finite3(dir) || !std::isfinite(yaw) || !std::isfinite(pitch)) return;
+  c.r.pos = p;
+  if (!c.r.hasState) c.r.shown = p;
+  c.r.hasState = true;
+  c.r.yaw = yaw;
+  c.r.pitch = pitch;
+  c.r.flags = flags;
+  c.r.eye = eye;
+  c.r.dir = dir;
+  c.r.lastState = nowSeconds();
+  if (game()) game()->bodies.setHoldTarget(eye, normalize(dir), c.id);
+}
+
+void NetGame::hostFlushBodies(bool force) {
+  Game* g = game();
+  if (!g) return;
+  double now = nowSeconds();
+  if (!force && now - lastBodies_ < 0.05) return;
+  lastBodies_ = now;
+  bool anyone = readyClients() > 0;
+  std::vector<uint8_t> msgs;
+  ByteWriter pos;
+  pos.u8(H_BODYPOS);
+  ByteWriter posBody;
+  size_t moved = 0;
+  std::unordered_set<uint32_t> alive;
+  for (auto& bp : g->bodies.list()) {
+    Body& b = *bp;
+    alive.insert(b.id);
+    auto it = bodiesSent_.find(b.id);
+    if (it == bodiesSent_.end() || it->second.mesh != b.meshVersion) {
+      if (anyone) {
+        ByteWriter w;
+        w.u8(H_BODY);
+        w.u32(b.id);
+        g->bodies.writeBody(w, b);
+        broadcast(w.buf);
+      }
+      bodiesSent_[b.id] = {b.meshVersion, b.pos, b.state};
+    } else if (length(it->second.pos - b.pos) > 1e-4f || it->second.state != b.state) {
+      posBody.u32(b.id);
+      putVec(posBody, b.pos);
+      posBody.u8(b.state);
+      moved++;
+      it->second.pos = b.pos;
+      it->second.state = b.state;
+    }
+  }
+  if (moved && anyone) {
+    pos.varu(moved);
+    pos.bytes(posBody.buf.data(), posBody.buf.size());
+    broadcast(pos.buf);
+  }
+  std::vector<uint32_t> gone;
+  for (auto& kv : bodiesSent_)
+    if (!alive.count(kv.first)) gone.push_back(kv.first);
+  if (!gone.empty()) {
+    for (uint32_t id : gone) bodiesSent_.erase(id);
+    if (anyone) {
+      ByteWriter w;
+      w.u8(H_BODYDEL);
+      w.varu(gone.size());
+      for (uint32_t id : gone) w.u32(id);
+      broadcast(w.buf);
+    }
+  }
+}
+
+void NetGame::hostUpdate(float dt) {
+  Game* g = game();
+  if (!g) { leave(""); return; }
+  hostSignal();
+  double now = nowSeconds();
+  // connections: messages, timeouts
+  for (size_t i = 0; i < clients_.size();) {
+    Client& c = *clients_[i];
+    std::vector<uint8_t> m;
+    while (c.peer->takeMessage(m)) hostMessage(c, m);
+    while (c.peer->takeDatagram(m)) hostDatagram(c, m);
+    bool dead = c.bye || c.peer->failed() || (c.st == Client::Ice && now - c.created > 45) ||
+                (c.st != Client::Ice && now - c.peer->lastHeard() > 20);
+    if (dead) { hostDropClient(i, c.bye ? "left the game" : c.peer->failed() ? "connection failed" : "no answer"); continue; }
+    if (c.st == Client::Ice && c.peer->connected() && c.answer.size()) {
+      // (waits for HELLO)
+    }
+    // mods on their way, a part at a time while the line is free
+    while (!c.modSends.empty() && c.peer->backlog() < 256 * 1024) {
+      auto& ms = c.modSends.front();
+      size_t k = std::min(kModPart, ms.zip.size() - ms.off);
+      ByteWriter w;
+      w.u8(H_MODDATA);
+      w.str(ms.id);
+      w.u32((uint32_t)ms.zip.size());
+      w.u32((uint32_t)ms.off);
+      w.blob(std::vector<uint8_t>(ms.zip.begin() + (long)ms.off, ms.zip.begin() + (long)(ms.off + k)));
+      sendTo(c, w.buf);
+      ms.off += k;
+      if (ms.off >= ms.zip.size()) c.modSends.pop_front();
+    }
+    i++;
+  }
+  // edits that waited for their chunk to load
+  for (size_t i = 0; i < pending_.size();) {
+    auto& p = pending_[i];
+    if (g->world->chunkStage(chunkOf(p.p)) == ChunkStage::Ready) {
+      g->world->set(p.p, p.s, World::SET_NOTIFY | World::SET_FROM_NET);
+      outEdits_.push_back({p.p, p.s, p.from});
+    } else if (now < p.until) {
+      i++;
+      continue;
+    }
+    pending_[i] = pending_.back();
+    pending_.pop_back();
+  }
+  // chunks the clients asked for (a few a frame, while their line is free)
+  int budget = 24;
+  for (auto& c : clients_) {
+    while (budget > 0 && !c->chunkReqs.empty() && c->peer->backlog() < 384 * 1024) {
+      ivec3 ch = c->chunkReqs.front();
+      c->chunkReqs.pop_front();
+      std::vector<uint8_t> blob;
+      g->world->chunkBlob(ch, blob);  // (empty: never changed)
+      ByteWriter w;
+      w.u8(H_CHUNK);
+      putIvec(w, ch);
+      w.blob(blob);
+      sendTo(*c, w.buf);
+      budget--;
+    }
+  }
+  // edits made here or by anyone, to everyone else
+  if (!outEdits_.empty()) {
+    for (auto& c : clients_) {
+      if (c->st != Client::Ready) continue;
+      std::vector<std::pair<ivec3, uint32_t>> e;
+      for (auto& o : outEdits_)
+        if (o.from != c->id) e.push_back({o.p, o.s});
+      if (e.empty()) continue;
+      ByteWriter w;
+      w.u8(H_SETS);
+      writeEdits(w, e);
+      sendTo(*c, w.buf);
+    }
+    outEdits_.clear();
+  }
+  hostFlushBodies(false);
+  // what each player carries
+  for (auto& c : clients_) {
+    if (c->st != Client::Ready) continue;
+    uint32_t h = g->bodies.heldId(c->id);
+    if (h != c->heldSent) {
+      c->heldSent = h;
+      ByteWriter w;
+      w.u8(H_HELD);
+      w.u32(h);
+      sendTo(*c, w.buf);
+    }
+  }
+  // where everyone is, 20 times a second
+  if (now - lastPlayers_ > 0.05) {
+    lastPlayers_ = now;
+    for (auto& c : clients_) {
+      if (c->st != Client::Ready) continue;
+      ByteWriter w;
+      w.u8(U_PLAYERS);
+      std::vector<const Remote*> list;
+      for (auto& o : clients_)
+        if (o->st == Client::Ready && o->id != c->id && o->r.hasState) list.push_back(&o->r);
+      w.u8((uint8_t)(list.size() + 1));
+      w.u16(0);
+      putVec(w, g->player.pos);
+      w.f32(g->player.yaw);
+      w.f32(g->player.pitch);
+      w.u8((uint8_t)((g->player.crouching ? 1 : 0) | (g->player.flying ? 2 : 0)));
+      for (auto* o : list) {
+        w.u16((uint16_t)o->id);
+        putVec(w, o->pos);
+        w.f32(o->yaw);
+        w.f32(o->pitch);
+        w.u8(o->flags);
+      }
+      c->peer->sendDatagram(w.buf);
+    }
+  }
+  if (now - lastTime_ > 5) {
+    lastTime_ = now;
+    ByteWriter w;
+    w.u8(H_TIME);
+    putF64(w, g->world->time);
+    broadcast(w.buf);
+  }
+  // keep the chunks around every player loaded here (their edits, sand and bodies happen on this device)
+  g->extraCenters.clear();
+  for (auto& c : clients_)
+    if (c->st == Client::Ready && c->r.hasState) g->extraCenters.push_back(c->r.pos);
+  setAvatars(dt);
+}
+
+void NetGame::setAvatars(float dt) {
+  Game* g = game();
+  if (!g) return;
+  g->avatars.clear();
+  auto add = [&](Remote& o) {
+    if (!o.hasState) return;
+    vec3 d = o.pos - o.shown;
+    if (length(d) > 30) o.shown = o.pos;
+    else o.shown += d * (1.0f - std::exp(-dt * 14.0f));
+    Game::Avatar a;
+    a.id = o.id;
+    a.pos = o.shown;
+    a.yaw = o.yaw;
+    a.pitch = o.pitch;
+    a.crouching = o.flags & 1;
+    a.flying = (o.flags & 2) != 0;
+    a.name = o.name;
+    a.color = toColor(o.color);
+    g->avatars.push_back(a);
+  };
+  if (role == Role::Host)
+    for (auto& c : clients_)
+      if (c->st == Client::Ready) add(c->r);
+  if (role == Role::Client)
+    for (auto& o : others_) add(o);
+}
+
+// ------------------------------------------------------------------ client
+void NetGame::join(const std::string& typed) {
+  std::string c = normalizeRoomCode(typed);
+  if (c.empty()) { status = "That is not a room code (8 letters and digits, like ABCD-2345)"; return; }
+  if (role != Role::Off) leave("");
+  reset();
+  keys_ = roomKeys(c);
+  code = formatRoomCode(c);
+  role = Role::Client;
+  step = Step::Finding;
+  stepT0_ = t0_ = nowSeconds();
+  mySig_ = randomHex(8);
+  sig_.start(keys_.key);
+  sig_.listen(keys_.topic + "/" + mySig_);
+  host_ = std::make_shared<Peer>();
+  if (!host_->start()) { fail("Could not start networking on this device"); return; }
+  pump_.add(host_);
+  status = "Looking for the game " + code + "...";
+  logInfo("[net] joining %s", code.c_str());
+}
+
+void NetGame::sendHost(const std::vector<uint8_t>& m) {
+  if (host_) host_->send(m);
+}
+
+void NetGame::acceptMods(bool yes) {
+  if (step != Step::ConfirmMods) return;
+  if (!yes) { leave(""); return; }
+  step = Step::Downloading;
+  stepT0_ = nowSeconds();
+  dlDone = 0;
+  dlTotal = 0;
+  for (auto& m : mods)
+    if (!m.have) {
+      dlTotal += m.size;
+      ByteWriter w;
+      w.u8(C_MODREQ);
+      w.str(m.id);
+      sendHost(w.buf);
+    }
+  status = "Downloading mods...";
+}
+
+void NetGame::startLoading() {
+  step = Step::Loading;
+  status = "Loading the world...";
+  auto& M = app_.mods;
+  // leave the player's own world (it is saved)
+  if (app_.game) app_.leaveWorld();
+  // the game's mods, in its order: the player's own copy where it is the same, else the download
+  std::vector<ModInfo> list;
+  for (auto& need : mods) {
+    ModInfo mi;
+    bool found = false;
+    if (need.have)
+      for (auto& own : M.mods)
+        if (own.id == need.id && own.hash == need.hash) { mi = own; found = true; }
+    if (!found) {
+      mi = M.modFromDir(need.id, pathJoin(pathJoin(sessionDir(), "mods"), need.id));
+      if (mi.hash != need.hash) { fail("A downloaded mod did not arrive intact. Try joining again."); return; }
+    }
+    mi.enabled = true;
+    list.push_back(mi);
+  }
+  M.session = list;
+  M.sessionActive = true;
+  std::string err;
+  app_.reloadContent(err);
+  if (!err.empty()) logInfo("[net] mod errors: %s", err.c_str());
+  // a copy of the world for this visit: the host's ids for blocks, nothing saved back
+  std::string wdir = pathJoin(sessionDir(), "world");
+  removeTree(wdir);
+  makeDirs(wdir);
+  Json j = Json::object();
+  j["name"] = worldName_;
+  j["params"] = Json::parse(paramsJson_);
+  j["time"] = hostTime_;
+  Json tex = Json::array(), mdl = Json::array();
+  for (auto& t : texNames_) tex.push(t);
+  for (auto& m : modelNames_) mdl.push(m);
+  j["textures"] = tex;
+  j["models"] = mdl;
+  writeTextFile(pathJoin(wdir, "world.json"), j.dump());
+  GenParams gp;
+  gp.fromJson(Json::parse(paramsJson_));
+  if (!app_.startWorld(wdir, worldName_, gp, false)) { fail("Could not open the game's world"); return; }
+  Game* g = game();
+  g->simulate = false;
+  g->bodies.remote = true;
+  g->player.pos = spawn_;
+  besideHost_ = true;
+  g->player.vel = vec3(0, 0, 0);
+  g->ready = false;
+  attachClient();
+  ByteWriter w;
+  w.u8(C_READY);
+  sendHost(w.buf);
+  step = Step::Playing;
+  status = "Playing in " + worldName_;
+  if (!pendingStart_.empty()) {
+    auto ps = std::move(pendingStart_);
+    pendingStart_.clear();
+    clientMessage(ps);
+  }
+}
+
+void NetGame::attachClient() {
+  Game* g = game();
+  g->shared = true;
+  g->onWorldEdit = [this](ivec3 p, uint32_t s) { myEdits_.push_back({p, s}); };
+  g->onChatSend = [this](const std::string& msg) {
+    ByteWriter w;
+    w.u8(C_CHAT);
+    w.str(msg);
+    sendHost(w.buf);
+  };
+  g->bodies.onNetRequest = [this](const Bodies::NetRequest& q) {
+    Game* gg = game();
+    if (!gg) return;
+    ByteWriter w;
+    w.u8(C_BODYREQ);
+    w.u8(q.kind);
+    w.u32(q.body);
+    putIvec(w, q.cell);
+    w.u8(q.face);
+    w.u8(q.layer);
+    gg->world->writeState(w, q.state);
+    w.f32(q.dist);
+    putVec(w, q.box.mn);
+    putVec(w, q.box.mx);
+    putVec(w, q.move);
+    sendHost(w.buf);
+  };
+  g_modHooks.netSend = [this](const std::string& ch, const std::string& data) {
+    ByteWriter w;
+    w.u8(C_MODMSG);
+    w.str(ch);
+    w.str(data);
+    sendHost(w.buf);
+  };
+  // chunks the host changed come from the host, even when they arrive while the chunk is being made here
+  g->world->chunkOverride = [this](ivec3 c, std::vector<uint8_t>& out) {
+    std::lock_guard<std::mutex> l(arrivedMu_);
+    auto it = arrived_.find(c);
+    if (it == arrived_.end()) return false;
+    out = std::move(it->second);
+    arrived_.erase(it);
+    return true;
+  };
+}
+
+void NetGame::clientMessage(const std::vector<uint8_t>& m) {
+  if (m.empty()) return;
+  ByteReader r(m);
+  uint8_t type = r.u8();
+  Game* g = game();
+  switch (type) {
+    case H_REJECT: fail(r.str()); return;
+    case H_BYE: fail("The host closed the game"); return;
+    case H_WELCOME: {
+      if (step != Step::Welcome) return;
+      uint16_t proto = r.u16();
+      if (proto != TRIVOX_PROTOCOL) { fail("The game versions differ: update Trivox"); return; }
+      myId_ = (int)r.u32();
+      worldName_ = r.str();
+      paramsJson_ = r.str();
+      hostTime_ = getF64(r);
+      spawn_ = getVec(r);
+      texNames_.clear();
+      modelNames_.clear();
+      size_t nt = (size_t)r.varu();
+      for (size_t i = 0; i < nt && i < 65536 && !r.err; i++) texNames_.push_back(r.str());
+      size_t nm = (size_t)r.varu();
+      for (size_t i = 0; i < nm && i < 65536 && !r.err; i++) modelNames_.push_back(r.str());
+      size_t nmods = (size_t)r.varu();
+      mods.clear();
+      for (size_t i = 0; i < nmods && i < 512 && !r.err; i++) {
+        ModNeed n;
+        n.id = r.str();
+        n.name = r.str();
+        n.version = r.str();
+        n.hash = r.str();
+        n.size = r.u32();
+        for (auto& own : app_.mods.mods)
+          if (own.id == n.id && own.hash == n.hash) n.have = true;
+        // only plain folder names
+        bool okId = !n.id.empty() && n.id.size() <= 64 && n.id.find_first_not_of("abcdefghijklmnopqrstuvwxyz0123456789_-") == std::string::npos;
+        if (!okId) { fail("The game sent a mod with an invalid name"); return; }
+        mods.push_back(n);
+      }
+      if (r.err || !finite3(spawn_)) { fail("The game sent something this version cannot read"); return; }
+      bool missing = false;
+      for (auto& n : mods) missing |= !n.have;
+      logInfo("[net] welcome to %s (%zu mods, %s)", worldName_.c_str(), mods.size(), missing ? "some to download" : "all here");
+      if (missing) {
+        step = Step::ConfirmMods;
+        status = "This game uses mods you don't have";
+        app_.screen = Screen::Multiplayer;
+      } else {
+        startLoading();
+      }
+      return;
+    }
+    case H_MODDATA: {
+      std::string id = r.str();
+      uint32_t total = r.u32(), off = r.u32();
+      auto part = r.blob();
+      if (r.err || total > (256u << 20)) return;
+      bool asked = false;
+      for (auto& n : mods) asked |= (!n.have && n.id == id);
+      if (!asked) return;
+      auto& buf = dl_[id];
+      if (buf.size() != total) buf.assign(total, 0);
+      if ((size_t)off + part.size() > total) return;
+      memcpy(buf.data() + off, part.data(), part.size());
+      dlSize_[id] += (uint32_t)part.size();
+      dlDone += part.size();
+      // all there?
+      bool all = true;
+      for (auto& n : mods)
+        if (!n.have && (!dlSize_.count(n.id) || dlSize_[n.id] < dl_[n.id].size() || dl_[n.id].empty())) all = false;
+      if (all) {
+        for (auto& n : mods) {
+          if (n.have) continue;
+          std::string dir = pathJoin(pathJoin(sessionDir(), "mods"), n.id);
+          removeTree(dir);
+          if (!ModManager::unpackZip(dl_[n.id], dir)) { fail("A downloaded mod could not be unpacked"); return; }
+        }
+        dl_.clear();
+        startLoading();
+      }
+      return;
+    }
+    default: break;
+  }
+  if (!g || step != Step::Playing) {
+    if (type == H_START) pendingStart_ = m;  // (arrives before the world is up only if loading was quick)
+    return;
+  }
+  switch (type) {
+    case H_START: {
+      auto blob = r.blob();
+      std::vector<uint8_t> raw;
+      if (decompressBytes(blob.data(), blob.size(), raw)) {
+        ByteReader mr(raw);
+        size_t n = (size_t)mr.varu();
+        for (size_t i = 0; i < n && !mr.err; i++) need_.insert(getIvec(mr));
+      }
+      size_t nb = (size_t)r.varu();
+      for (size_t i = 0; i < nb && !r.err; i++) {
+        uint32_t id = r.u32();
+        vec3 pos;
+        float vy;
+        uint8_t st;
+        ivec3 texel;
+        auto sh = g->bodies.readBody(r, pos, vy, st, texel);
+        if (!sh) break;
+        g->bodies.netUpsert(id, sh, pos, texel, st);
+      }
+      size_t np = (size_t)r.varu();
+      others_.clear();
+      for (size_t i = 0; i < np && i < 64 && !r.err; i++) {
+        Remote o;
+        o.id = (int)r.u32();
+        o.name = r.str();
+        o.color = r.u32();
+        others_.push_back(o);
+      }
+      logInfo("[net] in the game: %zu changed chunks, %zu bodies, %zu others", need_.size(), nb, others_.size());
+      break;
+    }
+    case H_CHUNK: {
+      ivec3 c = getIvec(r);
+      auto blob = r.blob();
+      if (r.err) return;
+      requested_.erase(c);
+      need_.erase(c);
+      if (blob.empty()) return;
+      ChunkStage st = g->world->chunkStage(c);
+      if (st == ChunkStage::Ready) {
+        g->world->replaceChunkData(c, blob);
+        vec3 mn = (c * CS).f();
+        g->lighting.onRegionChanged(mn, mn + vec3((float)CS, (float)CS, (float)CS));
+      } else if (st == ChunkStage::Generating) {
+        std::lock_guard<std::mutex> l(arrivedMu_);
+        arrived_[c] = std::move(blob);
+      } else {
+        g->world->storeChunk(c, std::move(blob));
+      }
+      break;
+    }
+    case H_SETS: {
+      auto edits = readEdits(r);
+      std::vector<ivec3> notReady;
+      g->applyRemoteEdits(edits, &notReady);
+      for (ivec3 p : notReady) need_.insert(chunkOf(p));  // fetched fresh when it is here
+      break;
+    }
+    case H_CHAT: g->addChat(r.str()); break;
+    case H_JOIN: {
+      Remote o;
+      o.id = (int)r.u32();
+      o.name = r.str();
+      o.color = r.u32();
+      others_.push_back(o);
+      g->addChat(o.name + " joined");
+      break;
+    }
+    case H_LEAVE: {
+      int id = (int)r.u32();
+      for (size_t i = 0; i < others_.size(); i++)
+        if (others_[i].id == id) {
+          g->addChat(others_[i].name + " left");
+          others_.erase(others_.begin() + (long)i);
+          break;
+        }
+      break;
+    }
+    case H_TIME: {
+      double t = getF64(r);
+      if (std::isfinite(t)) g->world->time = t - std::floor(t);
+      break;
+    }
+    case H_BODY: {
+      uint32_t id = r.u32();
+      vec3 pos;
+      float vy;
+      uint8_t st;
+      ivec3 texel;
+      auto sh = g->bodies.readBody(r, pos, vy, st, texel);
+      if (sh) g->bodies.netUpsert(id, sh, pos, texel, st);
+      break;
+    }
+    case H_BODYPOS: {
+      size_t n = (size_t)r.varu();
+      for (size_t i = 0; i < n && !r.err; i++) {
+        uint32_t id = r.u32();
+        vec3 p = getVec(r);
+        uint8_t st = r.u8();
+        if (!r.err && finite3(p)) g->bodies.netMove(id, p, st);
+      }
+      break;
+    }
+    case H_BODYDEL: {
+      size_t n = (size_t)r.varu();
+      for (size_t i = 0; i < n && !r.err; i++) g->bodies.netRemove(r.u32());
+      break;
+    }
+    case H_HELD: g->bodies.netSetHeld(r.u32()); break;
+    case H_TOAST: g->toast(r.str()); break;
+    case H_MODMSG: {
+      std::string from = r.str(), ch = r.str(), data = r.str();
+      if (g_mods) g_mods->lua.netMessage(from, ch, data);
+      break;
+    }
+    default: break;
+  }
+}
+
+void NetGame::clientDatagram(const std::vector<uint8_t>& m) {
+  ByteReader r(m);
+  if (r.u8() != U_PLAYERS) return;
+  int n = r.u8();
+  for (int i = 0; i < n && !r.err; i++) {
+    int id = r.u16();
+    vec3 p = getVec(r);
+    float yaw = r.f32(), pitch = r.f32();
+    uint8_t flags = r.u8();
+    if (r.err || !finite3(p)) break;
+    for (auto& o : others_)
+      if (o.id == id) {
+        if (!o.hasState) o.shown = p;
+        o.hasState = true;
+        o.pos = p;
+        o.yaw = yaw;
+        o.pitch = pitch;
+        o.flags = flags;
+        o.lastState = nowSeconds();
+      }
+  }
+}
+
+void NetGame::clientChunks() {
+  Game* g = game();
+  if (!g || need_.empty()) return;
+  // what arrived while its chunk was still being made: in place once it is ready (or kept for later)
+  {
+    std::lock_guard<std::mutex> l(arrivedMu_);
+    for (auto it = arrived_.begin(); it != arrived_.end();) {
+      ChunkStage st = g->world->chunkStage(it->first);
+      if (st == ChunkStage::Ready) {
+        g->world->replaceChunkData(it->first, it->second);
+        vec3 mn = (it->first * CS).f();
+        g->lighting.onRegionChanged(mn, mn + vec3((float)CS, (float)CS, (float)CS));
+        it = arrived_.erase(it);
+      } else if (st == ChunkStage::Empty) {
+        g->world->storeChunk(it->first, std::move(it->second));
+        it = arrived_.erase(it);
+      } else {
+        ++it;
+      }
+    }
+  }
+  // ask for the nearest changed chunks (a few at a time)
+  if (requested_.size() >= 12) return;
+  ivec3 pc(ifloor(g->player.pos.x) >> CS_BITS, ifloor(g->player.pos.y) >> CS_BITS, ifloor(g->player.pos.z) >> CS_BITS);
+  int R = g_settings.renderDistance + 1;
+  std::vector<std::pair<int, ivec3>> cand;
+  for (ivec3 c : need_) {
+    if (requested_.count(c)) continue;
+    ivec3 d = c - pc;
+    int d2 = d.x * d.x + d.z * d.z;
+    if (d2 > R * R || std::abs(d.y) > 12) continue;
+    cand.push_back({d2 + d.y * d.y, c});
+  }
+  if (cand.empty()) return;
+  size_t take = std::min<size_t>(cand.size(), 12 - requested_.size());
+  std::partial_sort(cand.begin(), cand.begin() + (long)take, cand.end(), [](auto& a, auto& b) { return a.first < b.first; });
+  ByteWriter w;
+  w.u8(C_CHUNKREQ);
+  w.varu(take);
+  for (size_t i = 0; i < take; i++) {
+    putIvec(w, cand[i].second);
+    requested_.insert(cand[i].second);
+  }
+  sendHost(w.buf);
+}
+
+void NetGame::clientUpdate(float dt) {
+  double now = nowSeconds();
+  // signalling: offer until the host answers
+  if (step == Step::Finding) {
+    for (auto& msg : sig_.poll()) {
+      ByteReader r(msg.second);
+      uint8_t t = r.u8();
+      if (t == S_FULL) { fail("That game is full"); return; }
+      if (t != S_ANSWER) continue;
+      std::string sdp = r.str();
+      if (r.err || !host_->setRemote(sdp)) continue;
+      step = Step::Connecting;
+      stepT0_ = now;
+      status = "Connecting to the host...";
+      logInfo("[net] the host answered");
+      break;
+    }
+    if (step == Step::Finding) {
+      bool ready = host_->gathered() || now - t0_ > 3.0;
+      if (ready && sig_.connectedCount() > 0 && now - lastOffer_ > 2.5) {
+        lastOffer_ = now;
+        ByteWriter w;
+        w.u8(S_OFFER);
+        w.str(mySig_);
+        w.str(host_->localDescription());
+        w.str(g_settings.playerName);
+        sig_.send(keys_.topic, w.buf);
+      }
+      if (sig_.connectedCount() == 0 && now - t0_ > 12) {
+        fail("Can't reach the room servers. The network may block them (port 1883).");
+        return;
+      }
+      if (now - t0_ > 40) { fail("No game with the code " + code + " answered. Check the code, and that the game is open to friends."); return; }
+    }
+  }
+  if (step == Step::Connecting) {
+    if (host_->connected()) {
+      ByteWriter w;
+      w.u8(C_HELLO);
+      w.u32(kMagic);
+      w.u16(TRIVOX_PROTOCOL);
+      w.str(g_settings.playerName);
+      w.str(platformName());
+      w.str(TRIVOX_VERSION);
+      host_->send(w.buf);
+      step = Step::Welcome;
+      stepT0_ = now;
+      status = "Connected, joining...";
+      logInfo("[net] connected via %s", host_->route().c_str());
+      sig_.stop();  // (no longer needed)
+    } else if (host_->failed() || now - stepT0_ > 30) {
+      fail("Couldn't connect to the host's device. Both networks may block direct connections; try another network.");
+      return;
+    }
+  }
+  if (step >= Step::Welcome) {
+    if (host_->failed() || now - host_->lastHeard() > 20) { fail("Lost the connection to the host"); return; }
+    if (step == Step::Welcome && now - stepT0_ > 30) { fail("The host did not let us in"); return; }
+    std::vector<uint8_t> m;
+    while (role == Role::Client && host_ && host_->takeMessage(m)) clientMessage(m);
+    while (role == Role::Client && host_ && host_->takeDatagram(m)) clientDatagram(m);
+    if (role != Role::Client) return;
+  }
+  if (step != Step::Playing || !game()) return;
+  Game* g = game();
+  // arrive 2 m from the host, standing on the ground, once that place is here (at the host's feet if no spot fits)
+  if (besideHost_ && g->ready) {
+    besideHost_ = false;
+    auto spot = [&](vec3 q) {
+      return g->player.fits(*g->world, &g->bodies, q, Player::STAND_H) &&
+             !g->player.fits(*g->world, &g->bodies, q - vec3(0, 0.5f, 0), Player::STAND_H);
+    };
+    const vec3 offs[] = {{6, 0, 0}, {-6, 0, 0}, {0, 0, 6}, {0, 0, -6}, {4, 0, 4}, {-4, 0, 4}, {4, 0, -4}, {-4, 0, -4}};
+    bool placed = false;
+    for (vec3 o : offs)
+      for (int dy : {0, 1, -1, 2, -2, 3})
+        if (!placed && spot(spawn_ + o + vec3(0, (float)dy, 0))) {
+          g->player.pos = spawn_ + o + vec3(0, (float)dy, 0);
+          placed = true;
+        }
+  }
+  // my edits, in one message a frame
+  if (!myEdits_.empty()) {
+    ByteWriter w;
+    w.u8(C_SETS);
+    writeEdits(w, myEdits_);
+    sendHost(w.buf);
+    myEdits_.clear();
+  }
+  clientChunks();
+  // where I am (and where I look, for what I carry), 20 times a second
+  if (now - lastSend_ > 0.05) {
+    lastSend_ = now;
+    ByteWriter w;
+    w.u8(U_PLAYER);
+    putVec(w, g->player.pos);
+    w.f32(g->player.yaw);
+    w.f32(g->player.pitch);
+    w.u8((uint8_t)((g->player.crouching ? 1 : 0) | (g->player.flying ? 2 : 0)));
+    putVec(w, g->cam.pos);
+    putVec(w, g->cam.forward());
+    host_->sendDatagram(w.buf);
+  }
+  setAvatars(dt);
+}
+
+void NetGame::update(float dt) {
+  if (role == Role::Host) hostUpdate(dt);
+  else if (role == Role::Client) clientUpdate(dt);
+}

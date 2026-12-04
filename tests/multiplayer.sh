@@ -1,0 +1,81 @@
+#!/usr/bin/env bash
+# Two players on one machine: a host on desktop OpenGL and a visitor on OpenGL ES (as on a phone), connected the
+# real way (room code, encrypted notes through a message broker, a direct connection) with a local broker.
+# Checks: joining, the host's mod downloaded for the visit (and gone afterwards, with the visitor's own mod back),
+# changed chunks, edits both ways, chat and leaving.
+# usage: tests/multiplayer.sh BUILD/trivox WORKDIR      (needs python3 and xvfb-run)
+set -u
+BIN=$(realpath "$1")
+W=$(realpath -m "$2")
+HERE=$(cd "$(dirname "$0")" && pwd)
+PORT=${MP_PORT:-18830}
+rm -rf "$W"
+mkdir -p "$W/host/mods/hostmod" "$W/visitor/mods/ownmod"
+echo '{"name": "Host mod", "version": "1.0", "description": "only the host has this"}' > "$W/host/mods/hostmod/mod.json"
+echo 'game.log("hostmod running")' > "$W/host/mods/hostmod/init.lua"
+echo 'game.log("ownmod running")' > "$W/visitor/mods/ownmod/init.lua"
+
+cat > "$W/host.txt" <<EOF
+name Alice
+create 42 4
+waitready 240
+tp 0.5 5 0.5
+wait 30
+lua game.set(0, 13, 6, game.state({model="full", tex="stone_bricks"}))
+host $W/code.txt
+netwait players 1 300
+waitfor 120 game.get(2, 13, -6) ~= 0
+lua game.set(-2, 13, 6, game.state({model="full", tex="planks_oak"}))
+say hello from Alice
+screen mp
+sleep 25
+quit
+EOF
+cat > "$W/visitor.txt" <<EOF
+name Bob
+join $W/code.txt
+netwait mods 300
+acceptmods
+netwait playing 300
+check game.get(0, 13, 6) ~= 0
+lua game.set(2, 13, -6, game.state({model="full", tex="glass"}))
+waitfor 120 game.get(-2, 13, 6) ~= 0
+sleep 3
+netlog
+leave
+sleep 3
+quit
+EOF
+
+python3 "$HERE/mqtt_broker.py" "$PORT" > "$W/broker.log" 2>&1 &
+BROKER=$!
+trap 'kill $BROKER 2>/dev/null' EXIT
+sleep 1
+export TRIVOX_MQTT=127.0.0.1:$PORT TRIVOX_STUN=none LIBGL_ALWAYS_SOFTWARE=1
+timeout 900 xvfb-run -a -s "-screen 0 960x540x24" "$BIN" --size 960x540 --test "$W/host.txt" --data "$W/host" > "$W/host.log" 2>&1 &
+HOST=$!
+sleep 3  # (two xvfb-run -a at once can pick the same display)
+timeout 900 xvfb-run -a -s "-screen 0 960x540x24" "$BIN" --gles --size 960x540 --test "$W/visitor.txt" --data "$W/visitor" > "$W/visitor.log" 2>&1
+V=$?
+wait $HOST
+H=$?
+
+fail=0
+expect() {  # expect FILE PATTERN WHAT
+  if ! grep -q -- "$2" "$1"; then echo "FAILED: $3"; fail=1; fi
+}
+[ $H -eq 0 ] || { echo "FAILED: the host's test run (exit $H)"; fail=1; }
+[ $V -eq 0 ] || { echo "FAILED: the visitor's test run (exit $V)"; fail=1; }
+expect "$W/visitor.log" "\[net\] welcome to" "the visitor was let in"
+expect "$W/visitor.log" "\[mod hostmod\] hostmod running" "the host's mod was downloaded and ran on the visitor"
+expect "$W/visitor.log" "chat: <Alice> hello from Alice" "chat from the host reached the visitor"
+expect "$W/host.log" "Bob left (left the game)" "the host saw the visitor leave"
+[ "$(grep -c '\[mod ownmod\] ownmod running' "$W/visitor.log")" -ge 2 ] || { echo "FAILED: the visitor's own mod is back after leaving"; fail=1; }
+[ ! -e "$W/visitor/visit" ] || { echo "FAILED: the visit's downloads were not deleted"; fail=1; }
+[ ! -e "$W/visitor/mods/hostmod" ] || { echo "FAILED: the host's mod was installed among the visitor's own"; fail=1; }
+if [ $fail -ne 0 ]; then
+  echo "---- host"; grep -E "\[net\]|\[test\] FAILED|error" "$W/host.log" | tail -30
+  echo "---- visitor"; grep -E "\[net\]|\[test\] FAILED|error" "$W/visitor.log" | tail -30
+  exit 1
+fi
+echo "multiplayer: all checks passed"

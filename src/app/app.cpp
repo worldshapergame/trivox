@@ -1,4 +1,6 @@
 #include "app/app.h"
+#include "net/netgame.h"
+#include "net/tcp.h"
 #include <algorithm>
 #include <ctime>
 #include "app/settings.h"
@@ -203,6 +205,7 @@ bool App::init(int argc, char** argv) {
   worldsDir = pathJoin(dataDir, "worlds");
   makeDirs(worldsDir);
   g_settings.load(pathJoin(dataDir, "settings.json"));
+  netStartup();
 
   int cores = SDL_GetNumLogicalCPUCores();
 #if defined(__ANDROID__)
@@ -228,6 +231,7 @@ bool App::init(int argc, char** argv) {
   newParams_ = GenParams();
   lastTime = SDL_GetTicks() / 1000.0;
   refreshWorlds();
+  netGame = std::make_unique<NetGame>(*this);
 
   if (!testScript.empty()) {
     std::string text;
@@ -268,7 +272,9 @@ bool App::reloadContent(std::string& errors) {
 }
 
 void App::quit() {
+  if (netGame && netGame->busy()) netGame->leave();
   if (game) leaveWorld();
+  netGame.reset();
   g_settings.save(pathJoin(dataDir, "settings.json"));
   g_jobs.stop();
   if (gl) SDL_GL_DestroyContext(gl);
@@ -310,6 +316,7 @@ bool App::startWorld(const std::string& dir, const std::string& name, const GenP
 }
 
 void App::leaveWorld() {
+  if (netGame && netGame->busy()) netGame->leave();  // (a visit also ends here: back to the player's own mods)
   if (!game) return;
   game->stop();
   game.reset();
@@ -464,24 +471,8 @@ bool App::iterate() {
       mouseCaptured_ = capture;
     }
   }
-  if (screen == Screen::Playing && game) {
-    if (game->wantsPause) { game->wantsPause = false; game->paused = true; }
-    game->frame(dt, ui);
-    if (game->paused) drawPause();
-  } else {
-    glClearColor(0.45f, 0.62f, 0.85f, 1);
-    glClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT);
-    drawBackground();
-    switch (screen) {
-      case Screen::Title: drawTitle(); break;
-      case Screen::Worlds: drawWorlds(); break;
-      case Screen::Create: drawCreate(); break;
-      case Screen::Settings: drawSettings(); break;
-      case Screen::Mods: drawMods(); break;
-      case Screen::Multiplayer: drawMultiplayer(); break;
-      default: screen = Screen::Title; break;
-    }
-  }
+  if (netGame) netGame->update(dt);
+  drawScreen(dt);
   if (!msg_.empty() && now < msgUntil_) {
     float tw = ui.d.textWidth(msg_, ui.fontScale);
     Rect r{ui.sw * 0.5f - tw * 0.5f - ui.u(6), ui.sh - ui.u(64), tw + ui.u(12), ui.u(16)};
@@ -507,6 +498,35 @@ bool App::iterate() {
 }
 
 // ------------------------------------------------------------------ screens
+void App::drawScreen(float dt) {
+  if (screen == Screen::Playing && game) {
+    if (game->wantsPause) { game->wantsPause = false; game->paused = true; }
+    game->frame(dt, ui);
+    if (game->paused) drawPause();
+    return;
+  }
+  if (game && game->shared) {
+    // menus opened from the pause menu of a world others play in: it keeps going (and shows) behind them
+    game->paused = true;
+    game->frame(dt, ui);
+    ui.d.rect(ui.full(), Color(0, 0, 0, 90));
+    ui.blocker(ui.full());
+  } else {
+    glClearColor(0.45f, 0.62f, 0.85f, 1);
+    glClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT);
+    drawBackground();
+  }
+  switch (screen) {
+    case Screen::Title: drawTitle(); break;
+    case Screen::Worlds: drawWorlds(); break;
+    case Screen::Create: drawCreate(); break;
+    case Screen::Settings: drawSettings(); break;
+    case Screen::Mods: drawMods(); break;
+    case Screen::Multiplayer: drawMultiplayer(); break;
+    default: screen = Screen::Title; break;
+  }
+}
+
 void App::drawBackground() {
   float W = (float)ui.sw, H = (float)ui.sh;  // the safe area
   ui.d.gradientRect(ui.full(), Color(92, 142, 210), Color(186, 214, 236));
@@ -892,19 +912,122 @@ void App::drawPause() {
   ui.labelCentered({0, y - ui.u(24), W, ui.u(16)}, "Paused", ui.theme.text, 1.5f);
   if (ui.button(ui.id("p_resume"), {x, y, bw, bh}, "Resume", true, true)) game->paused = false;
   y += bh + ui.u(6);
-  if (ui.button(ui.id("p_mp"), {x, y, bw, bh}, "Play together")) { game->paused = false; screen = Screen::Multiplayer; }
+  std::string mpLabel = "Play together";
+  if (netGame && netGame->role == NetGame::Role::Host) mpLabel = "Open to friends: " + netGame->code;
+  else if (netGame && netGame->role == NetGame::Role::Client) mpLabel = "Players and code";
+  if (ui.button(ui.id("p_mp"), {x, y, bw, bh}, mpLabel)) { game->paused = false; screen = Screen::Multiplayer; }
   y += bh + ui.u(6);
   if (ui.button(ui.id("p_set"), {x, y, bw, bh}, "Settings")) { settingsBack = Screen::Playing; screen = Screen::Settings; game->paused = false; }
   y += bh + ui.u(6);
-  if (ui.button(ui.id("p_quit"), {x, y, bw, bh}, "Save & quit")) leaveWorld();
+  bool visiting = netGame && netGame->role == NetGame::Role::Client;
+  if (ui.button(ui.id("p_quit"), {x, y, bw, bh}, visiting ? "Leave the game" : "Save & quit")) leaveWorld();
 }
 
 void App::drawMultiplayer() {
   float W = (float)ui.sw, H = (float)ui.sh;  // the safe area
-  Rect panel{W * 0.5f - ui.u(190), ui.u(20), ui.u(380), H - ui.u(40)};
+  Rect panel{W * 0.5f - ui.u(200), ui.u(14), ui.u(400), H - ui.u(28)};
+  if (panel.x < ui.u(4)) { panel.x = ui.u(4); panel.w = W - ui.u(8); }
   ui.panel(panel, ui.theme.panel);
   ui.labelCentered({panel.x, panel.y + ui.u(6), panel.w, ui.u(14)}, "Play together", ui.theme.text);
-  ui.labelCentered({panel.x, panel.y + ui.u(40), panel.w, ui.u(12)}, "Multiplayer is being set up in this build.", ui.theme.textDim, 0.75f);
+  NetGame& N = *netGame;
+  float x = panel.x + ui.u(12), y = panel.y + ui.u(28), w = panel.w - ui.u(24);
+  // text that wraps at the panel's width
+  auto para = [&](const std::string& text, Color c, float scale = 0.75f) {
+    std::string line;
+    for (auto& word : strSplit(text, ' ')) {
+      std::string t = line.empty() ? word : line + " " + word;
+      if (!line.empty() && ui.d.textWidth(t, ui.fontScale * scale) > w) {
+        ui.label(x, y, line, c, scale);
+        y += 10 * ui.fontScale * scale + ui.u(2);
+        line = word;
+      } else {
+        line = t;
+      }
+    }
+    if (!line.empty()) { ui.label(x, y, line, c, scale); y += 10 * ui.fontScale * scale + ui.u(2); }
+  };
+  auto players = [&]() {
+    auto list = N.playerList();
+    para(strFormat("Players (%d):", (int)list.size()), ui.theme.textDim);
+    for (auto& p : list) {
+      ui.d.rect({x + ui.u(2), y + ui.u(1), ui.u(8), ui.u(8)}, Color((uint8_t)(p.color & 255), (uint8_t)((p.color >> 8) & 255), (uint8_t)((p.color >> 16) & 255)));
+      ui.label(x + ui.u(14), y, p.name + (p.id == 0 ? "  (host)" : ""), ui.theme.text, 0.75f);
+      y += ui.u(12);
+    }
+  };
+  auto codeBox = [&](const std::string& intro) {
+    para(intro, ui.theme.textDim);
+    y += ui.u(2);
+    float ts = std::max(1.0f, std::floor(ui.fontScale * 2));
+    ui.d.textCentered({panel.x, y, panel.w, ui.u(26)}, N.code, ts, Color(255, 236, 150));
+    y += ui.u(30);
+    if (ui.button(ui.id("mp_copy"), {panel.cx() - ui.u(60), y, ui.u(120), ui.u(24)}, "Copy code")) {
+      SDL_SetClipboardText(N.code.c_str());
+      message("Code copied");
+    }
+    y += ui.u(32);
+  };
+  float bw = ui.u(170), bh = ui.u(26);
+  if (N.role == NetGame::Role::Host) {
+    codeBox("Your world is open to friends. They choose Play together and type this code (any of them can pass it on):");
+    players();
+    if (ui.button(ui.id("mp_stop"), {panel.r() - ui.u(12) - bw, panel.b() - ui.u(32), bw, bh}, "Close to friends")) N.leave("");
+  } else if (N.role == NetGame::Role::Client) {
+    switch (N.step) {
+      case NetGame::Step::ConfirmMods: {
+        para("This game uses mods you don't have. They are downloaded for this visit only and deleted when you leave; "
+             "your own mods stay as they are. Mods run code, so join only people you trust.", ui.theme.text);
+        y += ui.u(4);
+        for (auto& m : N.mods)
+          if (!m.have) para("- " + m.name + " " + m.version + strFormat("  (%.0f KB)", m.size / 1024.0), ui.theme.textDim);
+        if (ui.button(ui.id("mp_dl"), {panel.r() - ui.u(12) - bw, panel.b() - ui.u(32), bw, bh}, "Download and join", true, true)) N.acceptMods(true);
+        if (ui.button(ui.id("mp_no"), {panel.r() - ui.u(18) - bw * 2, panel.b() - ui.u(32), bw * 0.7f, bh}, "Cancel")) N.acceptMods(false);
+        break;
+      }
+      case NetGame::Step::Downloading: {
+        para(N.status, ui.theme.text);
+        Rect bar{x, y + ui.u(4), w, ui.u(10)};
+        ui.d.rect(bar, Color(0, 0, 0, 90));
+        float f = N.dlTotal ? std::min(1.0f, (float)N.dlDone / (float)N.dlTotal) : 0.0f;
+        ui.d.rect({bar.x, bar.y, bar.w * f, bar.h}, ui.theme.accent);
+        if (ui.button(ui.id("mp_cancel"), {panel.r() - ui.u(12) - bw, panel.b() - ui.u(32), bw, bh}, "Cancel")) N.leave("");
+        break;
+      }
+      case NetGame::Step::Loading:
+      case NetGame::Step::Playing:
+        codeBox("You are in a friend's game. Others can join with the same code:");
+        players();
+        if (ui.button(ui.id("mp_leave"), {panel.r() - ui.u(12) - bw, panel.b() - ui.u(32), bw, bh}, "Leave the game")) leaveWorld();
+        break;
+      default:
+        para(N.status, ui.theme.text);
+        if (ui.button(ui.id("mp_cancel"), {panel.r() - ui.u(12) - bw, panel.b() - ui.u(32), bw, bh}, "Cancel")) N.leave("");
+        break;
+    }
+  } else {
+    para("Your name", ui.theme.textDim);
+    ui.textField(ui.id("mp_name"), {x, y, std::min(w, ui.u(200)), ui.u(24)}, g_settings.playerName, "Player", 24);
+    y += ui.u(32);
+    para("Join a friend: type the code they share with you.", ui.theme.textDim);
+    float fw = std::min(w - ui.u(96), ui.u(220));
+    ui.textField(ui.id("mp_code"), {x, y, fw, ui.u(24)}, joinCode_, "ABCD-2345", 12);
+    if (ui.button(ui.id("mp_join"), {x + fw + ui.u(8), y, ui.u(88), ui.u(24)}, "Join", !joinCode_.empty(), true)) N.join(joinCode_);
+    y += ui.u(34);
+    if (game) {
+      para("Or let friends into this world:", ui.theme.textDim);
+      if (ui.button(ui.id("mp_host"), {x, y, bw + ui.u(30), bh}, "Open to friends", true, true)) {
+        std::string err;
+        if (!N.openToFriends(err)) message(err);
+      }
+      y += bh + ui.u(8);
+    } else {
+      para("To host, open one of your worlds and choose Play together in its pause menu.", ui.theme.textDim);
+    }
+    y += ui.u(4);
+    if (!N.status.empty()) para(N.status, Color(255, 220, 120));
+    para("Friends can play on any device: phones and computers mix. Devices connect directly, so nothing needs "
+         "setting up; a few networks (some offices and mobile carriers) block that.", ui.theme.textDim, 0.62f);
+  }
   if (ui.button(ui.id("mp_back"), {panel.x + ui.u(6), panel.b() - ui.u(32), ui.u(110), ui.u(26)}, "Back")) screen = game ? Screen::Playing : Screen::Title;
 }
 
@@ -994,7 +1117,7 @@ void App::testStep() {
     auto a = strSplit(line, ' ');
     std::string c = a[0];
     auto f = [&](size_t i, float def = 0) { return i < a.size() ? (float)atof(a[i].c_str()) : def; };
-    logInfo("[test] %s", line.c_str());
+    if (realWaitUntil_ == 0) logInfo("[test] %s", line.c_str());  // (once, not every frame of a wait)
     if (c == "wait") { waitFrames_ = (int)f(1, 1); return; }
     if (c == "waitworld") { waitWorld_ = SDL_GetTicks() / 1000.0 + f(1, 120); worldCount_ = -1; worldChanged_ = SDL_GetTicks() / 1000.0; return; }
     if (c == "waitready") { waitUntil_ = SDL_GetTicks() / 1000.0 + f(1, 60); return; }
@@ -1015,19 +1138,7 @@ void App::testStep() {
       std::string path = pathJoin(shotDir_, a.size() > 1 ? a[1] : "shot.png");
       // draw a frame now so the capture shows the current state
       ui.beginFrame(pw, ph, safeArea(), SDL_GetTicks() / 1000.0);
-      if (screen == Screen::Playing && game) { game->frame(0.0001f, ui); if (game->paused) drawPause(); }
-      else {
-        glClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT);
-        drawBackground();
-        switch (screen) {
-          case Screen::Title: drawTitle(); break;
-          case Screen::Worlds: drawWorlds(); break;
-          case Screen::Create: drawCreate(); break;
-          case Screen::Settings: drawSettings(); break;
-          case Screen::Mods: drawMods(); break;
-          default: drawMultiplayer(); break;
-        }
-      }
+      drawScreen(0.0001f);
       ui.endFrame();
       logInfo("[test] screenshot %s: %s", path.c_str(), screenshot(path) ? "ok" : "FAILED");
       continue;
@@ -1181,6 +1292,75 @@ void App::testStep() {
       continue;
     }
     if (c == "controls") { pcControls_ = a.size() > 1 && a[1] == "pc"; if (game) game->pcControls = pcControls_; continue; }
+    // multiplayer between two test runs: "host FILE" opens the world and writes its code to FILE, "join FILE"
+    // waits for that file and joins; "netwait playing|players N [seconds]" waits for the game to be joined
+    if (c == "host") {
+      std::string err;
+      if (!netGame->openToFriends(err)) { logError("[test] FAILED: host: %s", err.c_str()); testFailed_ = true; continue; }
+      if (a.size() > 1) writeTextFile(a[1], netGame->code);
+      logInfo("[test] room %s", netGame->code.c_str());
+      continue;
+    }
+    if (c == "join") {
+      std::string code = a.size() > 1 ? a[1] : "";
+      if (a.size() > 1 && fileExists(a[1])) readTextFile(a[1], code);
+      else if (a.size() > 1 && a[1].find('/') != std::string::npos) {  // a file not written yet
+        if (realWaitUntil_ == 0) realWaitUntil_ = SDL_GetTicks() / 1000.0 + 60;
+        if (SDL_GetTicks() / 1000.0 < realWaitUntil_) { scriptPos_--; return; }
+        realWaitUntil_ = 0;
+        logError("[test] FAILED: no room code in %s", a[1].c_str());
+        testFailed_ = true;
+        continue;
+      }
+      realWaitUntil_ = 0;
+      netGame->join(strTrim(code));
+      continue;
+    }
+    if (c == "netwait") {
+      std::string what = a.size() > 1 ? a[1] : "playing";
+      double secs = what == "players" ? f(3, 60) : f(2, 60);
+      bool ok = what == "players" ? netGame->readyClients() >= (int)f(2, 1)
+              : what == "mods"    ? netGame->step == NetGame::Step::ConfirmMods
+                                  : (netGame->step == NetGame::Step::Playing && game && game->ready);
+      if (!ok) {
+        if (realWaitUntil_ == 0) realWaitUntil_ = SDL_GetTicks() / 1000.0 + secs;
+        if (SDL_GetTicks() / 1000.0 < realWaitUntil_) { scriptPos_--; return; }
+        logError("[test] FAILED: netwait %s timed out (%s)", what.c_str(), netGame->status.c_str());
+        testFailed_ = true;
+      }
+      realWaitUntil_ = 0;
+      continue;
+    }
+    if (c == "acceptmods") { netGame->acceptMods(true); continue; }
+    if (c == "sleep") {  // real seconds (the other test run keeps its own pace)
+      if (realWaitUntil_ == 0) realWaitUntil_ = SDL_GetTicks() / 1000.0 + f(1, 1);
+      if (SDL_GetTicks() / 1000.0 < realWaitUntil_) { scriptPos_--; return; }
+      realWaitUntil_ = 0;
+      continue;
+    }
+    if (c == "say" && game) { game->sendChat(line.substr(4)); continue; }
+    if (c == "netlog") {
+      logInfo("[test] net role %d step %d status '%s' code %s", (int)netGame->role, (int)netGame->step, netGame->status.c_str(), netGame->code.c_str());
+      for (auto& p : netGame->playerList()) logInfo("[test]   player %d %s", p.id, p.name.c_str());
+      if (game) {
+        for (auto& av : game->avatars) logInfo("[test]   avatar %s at %.1f %.1f %.1f", av.name.c_str(), av.pos.x / 3, av.pos.y / 3, av.pos.z / 3);
+        for (auto& ch : game->chat) logInfo("[test]   chat: %s", ch.text.c_str());
+        logInfo("[test]   mods active: %d (session %d)", (int)mods.active().size(), (int)mods.sessionActive);
+      }
+      continue;
+    }
+    if (c == "avatar" && game) {  // avatar NAME x y z yaw [crouch]: a stand-in player (metres, degrees)
+      Game::Avatar av;
+      av.id = 900 + (int)game->avatars.size();
+      av.name = a.size() > 1 ? a[1] : "Someone";
+      av.pos = vec3(f(2), f(3), f(4)) * 3.0f;
+      av.yaw = f(5) * PI / 180;
+      av.crouching = a.size() > 6 && a[6] == "crouch";
+      av.color = Color(90, 160, 220);
+      game->avatars.push_back(av);
+      continue;
+    }
+    if (c == "name") { g_settings.playerName = a.size() > 1 ? a[1] : "Player"; continue; }
     if (c == "click" && game) {  // click left|right|middle [down|up|press]: PC mouse buttons
       std::string b = a.size() > 1 ? a[1] : "left", how = a.size() > 2 ? a[2] : "press";
       int btn = b == "right" ? SDL_BUTTON_RIGHT : b == "middle" ? SDL_BUTTON_MIDDLE : SDL_BUTTON_LEFT;
@@ -1192,6 +1372,23 @@ void App::testStep() {
     if (c == "creative" && game) { game->creative->open = a.size() > 1 && a[1] == "on"; continue; }
     if (c == "search" && game) { game->creative->setSearch(line.size() > 7 ? line.substr(7) : ""); continue; }
     if (c == "mixing" && game) { game->creative->mixing = a.size() > 1 && a[1] == "on"; game->creative->settings = a.size() > 2 && a[2] == "settings"; continue; }
+    if (c == "check" || c == "waitfor") {
+      // check EXPR: a Lua expression that must be true; waitfor SECS EXPR: until it is (real seconds)
+      size_t at = line.find(' ');
+      if (c == "waitfor" && at != std::string::npos) at = line.find(' ', at + 1);
+      std::string expr = at == std::string::npos ? "false" : line.substr(at + 1), err;
+      bool ok = mods.lua.run("if not (" + expr + ") then error('false', 0) end", "check", err);
+      if (!ok && c == "waitfor") {
+        if (realWaitUntil_ == 0) realWaitUntil_ = SDL_GetTicks() / 1000.0 + f(1, 60);
+        if (SDL_GetTicks() / 1000.0 < realWaitUntil_) { scriptPos_--; return; }
+      }
+      realWaitUntil_ = 0;
+      if (!ok) {
+        logError("[test] FAILED: %s (%s)", line.c_str(), err.c_str());
+        testFailed_ = true;
+      }
+      continue;
+    }
     if (c == "lua") {
       std::string code = line.substr(4), err;
       if (!mods.lua.run(code, "test", err)) logError("[test] lua: %s", err.c_str());

@@ -30,6 +30,41 @@ bool replaceable(const Registry& reg, uint32_t s) {
 }
 }  // namespace
 
+// Another player, made of boxes: legs, body, arms and a head with eyes facing where they look.
+void avatarTris(const Game::Avatar& a, std::vector<Renderer::SolidVert>& out) {
+  vec3 fwd(std::sin(a.yaw), 0, -std::cos(a.yaw)), right(std::cos(a.yaw), 0, std::sin(a.yaw)), up(0, 1, 0);
+  float k = a.crouching ? 0.5f : 1.0f;  // crouching: half the height
+  auto col = [](Color c) { return (uint32_t)c.r | (uint32_t)c.g << 8 | (uint32_t)c.b << 16 | 0xff000000u; };
+  auto box = [&](float x0, float x1, float y0, float y1, float z0, float z1, uint32_t c) {
+    vec3 lo(x0, y0 * k, z0), hi(x1, y1 * k, z1);
+    auto P = [&](float x, float y, float z) { return a.pos + right * x + up * y + fwd * z; };
+    const int faces[6][4][3] = {
+        {{1, 0, 0}, {1, 1, 0}, {1, 1, 1}, {1, 0, 1}}, {{0, 0, 0}, {0, 0, 1}, {0, 1, 1}, {0, 1, 0}},
+        {{0, 1, 0}, {0, 1, 1}, {1, 1, 1}, {1, 1, 0}}, {{0, 0, 0}, {1, 0, 0}, {1, 0, 1}, {0, 0, 1}},
+        {{0, 0, 1}, {1, 0, 1}, {1, 1, 1}, {0, 1, 1}}, {{0, 0, 0}, {0, 1, 0}, {1, 1, 0}, {1, 0, 0}}};
+    const vec3 ln[6] = {{1, 0, 0}, {-1, 0, 0}, {0, 1, 0}, {0, -1, 0}, {0, 0, 1}, {0, 0, -1}};
+    for (int f = 0; f < 6; f++) {
+      vec3 v[4];
+      for (int i = 0; i < 4; i++)
+        v[i] = P(faces[f][i][0] ? hi.x : lo.x, faces[f][i][1] ? hi.y : lo.y, faces[f][i][2] ? hi.z : lo.z);
+      vec3 n = right * ln[f].x + up * ln[f].y + fwd * ln[f].z;
+      int tri[6] = {0, 1, 2, 0, 2, 3};
+      // wind counter-clockwise seen from outside, whichever way the basis turns
+      if (dot(cross(v[1] - v[0], v[2] - v[0]), n) < 0) { tri[1] = 2; tri[2] = 1; tri[4] = 3; tri[5] = 2; }
+      for (int i : tri) out.push_back({v[i], n, c});
+    }
+  };
+  uint32_t shirt = col(a.color), skin = col(Color(190, 150, 120)), legs = col(Color(58, 66, 88)), eye = col(Color(30, 30, 40));
+  box(-0.58f, -0.02f, 0.0f, 2.7f, -0.3f, 0.3f, legs);
+  box(0.02f, 0.58f, 0.0f, 2.7f, -0.3f, 0.3f, legs);
+  box(-0.75f, 0.75f, 2.7f, 4.95f, -0.38f, 0.38f, shirt);
+  box(-1.2f, -0.77f, 2.85f, 4.95f, -0.27f, 0.27f, shirt);
+  box(0.77f, 1.2f, 2.85f, 4.95f, -0.27f, 0.27f, shirt);
+  box(-0.5f, 0.5f, 4.98f, 5.98f, -0.5f, 0.5f, skin);
+  box(-0.33f, -0.1f, 5.45f, 5.62f, 0.5f, 0.53f, eye);
+  box(0.1f, 0.33f, 5.45f, 5.62f, 0.5f, 0.53f, eye);
+}
+
 Game::Game(Registry& r, Renderer& rn) : reg(r), ren(rn) {
   creative = std::make_unique<CreativeMenu>();
   sim = std::make_unique<Sim>();
@@ -68,18 +103,24 @@ bool Game::start(const std::string& d, const std::string& n, const GenParams& pa
   ren.occlusion = &occlusion;
   lighting.setOcclusion(&occlusion);
   sim->init(world.get());
-  bodies.toast = [this](const std::string& s) { toast(s); };
+  bodies.toast = [this](int holder, const std::string& s) {
+    if (holder == 0) toast(s);
+    else if (onRemoteToast) onRemoteToast(holder, s);
+  };
   world->onChange = [this](ivec3 p, uint32_t o, uint32_t nw, int flags) {
     bodies.onWorldChange(p, o, nw, flags);
     const Registry& reg = world->reg();
     bool glow = (o && (reg.state(o).flags & SF_EMISSIVE)) || (nw && (reg.state(nw).flags & SF_EMISSIVE));
     lighting.onBlockChanged(p, glow);  // only the light near it is worked out again (all a lamp reaches)
-    sim->wake(p);
+    if (simulate) sim->wake(p);
+    if (onWorldEdit && !(flags & World::SET_FROM_NET)) onWorldEdit(p, nw);
   };
   auto prevBulk = bodies.onBulkEdit;
   bodies.onBulkEdit = [this, prevBulk](const std::vector<std::pair<ivec3, uint32_t>>& edits, const std::vector<ivec3>& chunks) {
     if (prevBulk) prevBulk(edits, chunks);
-    for (auto& e : edits) sim->wake(e.first);
+    if (simulate)
+      for (auto& e : edits) sim->wake(e.first);
+    if (onBulkEdits) onBulkEdits(edits);
   };
   sim->onEdits = [this](const std::vector<std::pair<ivec3, uint32_t>>& edits, const std::vector<uint32_t>& old,
                         const std::vector<ivec3>& chunks) {
@@ -119,6 +160,7 @@ bool Game::start(const std::string& d, const std::string& n, const GenParams& pa
   g_modHooks.playerFlying = [this]() { return player.flying; };
   g_modHooks.setFlying = [this](bool f) { player.flying = f; };
   g_modHooks.toast = [this](const std::string& s) { toast(s); };
+  g_modHooks.chat = [this](const std::string& s) { sendChat(s); };
   g_modHooks.getTime = [this]() { return world->time; };
   g_modHooks.setTime = [this](double t) { world->time = t - std::floor(t); };
   g_modHooks.heldSlot = [this]() { return selected; };
@@ -281,6 +323,45 @@ void Game::addChat(const std::string& s) {
   chat.push_back({s, sessionTime});
   while (chat.size() > 50) chat.pop_front();
 }
+void Game::sendChat(const std::string& msg) {
+  if (msg.empty()) return;
+  addChat("<" + g_settings.playerName + "> " + msg);
+  if (onChatSend) onChatSend(msg);
+}
+
+void Game::applyRemoteEdits(const std::vector<std::pair<ivec3, uint32_t>>& edits, std::vector<ivec3>* notReady) {
+  if (!world || edits.empty()) return;
+  const Registry& reg = world->reg();
+  std::vector<std::pair<ivec3, uint32_t>> ready;
+  std::vector<uint32_t> old;
+  ready.reserve(edits.size());
+  for (auto& e : edits) {
+    ivec3 c(e.first.x >> CS_BITS, e.first.y >> CS_BITS, e.first.z >> CS_BITS);
+    if (world->chunkStage(c) != ChunkStage::Ready) {
+      if (notReady) notReady->push_back(e.first);
+      continue;
+    }
+    old.push_back(world->get(e.first));
+    ready.push_back(e);
+  }
+  if (ready.empty()) return;
+  if (ready.size() <= 8) {
+    // single edits: the normal path (bodies, light near each)
+    for (auto& e : ready) world->set(e.first, e.second, World::SET_NOTIFY | World::SET_FROM_NET);
+    return;
+  }
+  world->setBulk(ready);
+  bodies.onSimEdits(ready, old);
+  std::vector<ivec3> plain, glow;
+  for (size_t i = 0; i < ready.size(); i++) {
+    uint32_t a = old[i], b = ready[i].second;
+    bool g = (a && (reg.state(a).flags & SF_EMISSIVE)) || (b && (reg.state(b).flags & SF_EMISSIVE));
+    (g ? glow : plain).push_back(ready[i].first);
+    if (simulate) sim->wake(ready[i].first);
+  }
+  if (!plain.empty()) lighting.onBlocksChanged(plain);
+  if (!glow.empty()) lighting.onBlocksChanged(glow, 28.0f);
+}
 
 // ------------------------------------------------------------------ placement
 uint32_t Game::orientedState(uint32_t item, const RayHit& h, vec3 look, ivec3 target) const {
@@ -348,9 +429,7 @@ bool Game::placeAt(vec3 o, vec3 d, uint32_t item, ToolMode m) {
       for (auto& b : boxes)
         if (b.overlaps(pb)) return false;
       if (g_mods && !g_mods->lua.place(t, s)) return false;
-      if (!world->set(t, s)) return false;
-      if (onLocalEdit) onLocalEdit(t, s);
-      return true;
+      return world->set(t, s);
     }
     case ToolMode::Break: {
       if (onBody) return bodies.breakCell(bh);
@@ -359,9 +438,7 @@ bool Game::placeAt(vec3 o, vec3 d, uint32_t item, ToolMode m) {
       const BlockState& st = reg.state(cur);
       uint32_t ns = st.n > 1 ? reg.withoutLayer(cur, wh.layer) : 0;
       if (g_mods && !g_mods->lua.breakBlock(wh.cell, cur)) return false;
-      if (!world->set(wh.cell, ns)) return false;
-      if (onLocalEdit) onLocalEdit(wh.cell, ns);
-      return true;
+      return world->set(wh.cell, ns);
     }
     case ToolMode::Inside: {
       if (!item) return false;
@@ -378,9 +455,7 @@ bool Game::placeAt(vec3 o, vec3 d, uint32_t item, ToolMode m) {
       for (int i = 0; i < ns.n && res; i++) res = reg.withLayer(res, ns.l[i]);
       if (!res || res == cur) { toast("No room inside"); return false; }
       if (g_mods && !g_mods->lua.place(wh.cell, res)) return false;
-      if (!world->set(wh.cell, res)) return false;
-      if (onLocalEdit) onLocalEdit(wh.cell, res);
-      return true;
+      return world->set(wh.cell, res);
     }
     case ToolMode::Grab: {
       if (bodies.heldId()) { bodies.release(); return true; }
@@ -532,7 +607,7 @@ void Game::frame(float dt, UI& ui) {
 
   // streaming
   int R = g_settings.renderDistance;
-  world->update(player.pos, R, std::max(3, R / 2));
+  world->update(player.pos, R, std::max(3, R / 2), extraCenters, std::min(R, 4));
   view.update(player.pos, R);
   if (!ready) {
     ivec3 pc(ifloor(player.pos.x) >> CS_BITS, ifloor(player.pos.y) >> CS_BITS, ifloor(player.pos.z) >> CS_BITS);
@@ -589,13 +664,13 @@ void Game::frame(float dt, UI& ui) {
   // simulation
   bodies.setHoldTarget(cam.pos, cam.forward());
   bodies.addLoose(world->takeLoose());
-  if (!paused) {
+  if (!paused || shared) {  // (a world others play in keeps going while this player is in a menu)
     bodies.update(dt);
     std::vector<Sim::BodyRef> refs;
-    if (sim->activeCount() > 0)
+    if (simulate && sim->activeCount() > 0)
       for (auto& b : bodies.list())
         if (b->state != Body::Held) refs.push_back({b->shape, b->pos});
-    sim->update(dt, std::move(refs));
+    if (simulate) sim->update(dt, std::move(refs));
     if (g_mods) g_mods->lua.tick(dt);
   }
   // bodies cast shadows: hand the tracer a fresh snapshot whenever one moved or changed shape
@@ -682,6 +757,13 @@ void Game::frame(float dt, UI& ui) {
     ren.render(cam, sky, fogStart, fogEnd);
     ren.renderSky(cam, sky);
     ren.renderTranslucent(cam, sky, fogStart, fogEnd);
+  }
+  // the other players
+  if (!avatars.empty()) {
+    std::vector<Renderer::SolidVert> tris;
+    for (auto& a : avatars)
+      if (length(a.pos - cam.pos) < cam.zfar) avatarTris(a, tris);
+    ren.drawSolid(cam, sky, tris);
   }
   // outline of the carried body
   if (Body* hb = bodies.find(bodies.heldId())) {
@@ -908,6 +990,22 @@ void Game::drawHUD(UI& ui) {
     }
   }
 
+  // ---------------------------------------------------------- names over the other players
+  for (auto& a : avatars) {
+    vec3 rel = a.pos + vec3(0, (a.crouching ? 3.4f : 6.6f), 0) - cam.pos;
+    float dist = length(rel);
+    if (dist > 240) continue;
+    vec4 c = cam.viewProj * vec4(rel.x, rel.y, rel.z, 1);
+    if (c.w <= 0.1f) continue;
+    float sx = (c.x / c.w * 0.5f + 0.5f) * (float)ui.fw, sy = (0.5f - c.y / c.w * 0.5f) * (float)ui.fh;
+    float x = sx - ui.ox, y = sy - ui.oy;  // framebuffer -> UI
+    float tw = d.textWidth(a.name, ui.fontScale * 0.75f);
+    Rect r{x - tw * 0.5f - ui.u(3), y - ui.u(12), tw + ui.u(6), ui.u(11)};
+    if (r.r() < 0 || r.x > W || r.b() < 0 || r.y > H) continue;
+    d.rect(r, Color(0, 0, 0, 120));
+    ui.labelCentered(r, a.name, Color(255, 255, 255), 0.75f);
+  }
+
   // ---------------------------------------------------------- chat
   {
     float y = ui.u(36);
@@ -926,10 +1024,7 @@ void Game::drawHUD(UI& ui) {
         std::string msg = chatInput;
         chatInput.clear();
         chatOpen = false;
-        if (!msg.empty() && (!g_mods || g_mods->lua.chat(g_settings.playerName, msg))) {
-          addChat("<" + g_settings.playerName + "> " + msg);
-          if (g_modHooks.chat) g_modHooks.chat(msg);
-        }
+        if (!msg.empty() && (!g_mods || g_mods->lua.chat(g_settings.playerName, msg))) sendChat(msg);
       }
     } else if (chatFocused_) {
       chatFocused_ = false;

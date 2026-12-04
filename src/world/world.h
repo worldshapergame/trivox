@@ -83,7 +83,9 @@ class World {
   uint32_t readState(ByteReader& r) const;
 
   // streaming
-  void update(vec3 center, int radiusChunks, int vRadiusChunks);
+  // extra: more places to keep loaded (the host of a multiplayer game loads the chunks around every player, so
+  // their edits, falling sand and bodies work there), within extraRadius chunks of each
+  void update(vec3 center, int radiusChunks, int vRadiusChunks, const std::vector<vec3>& extra = {}, int extraRadius = 0);
   bool chunkReady(ivec3 c) const;
   bool neighborsReady(ivec3 c) const;
   void snapshot(ivec3 c, uint32_t* padded) const;  // PAD^3
@@ -95,6 +97,11 @@ class World {
   std::vector<ivec3> takeMeshDirty();
   size_t loadedCount() const;
   int pendingGeneration() const { return genPending_.load(); }
+  // a modified chunk as saved bytes (serializeChunk), loaded or not; false if it was never modified
+  bool chunkBlob(ivec3 c, std::vector<uint8_t>& out);
+  std::vector<ivec3> modifiedList() const;
+  void storeChunk(ivec3 c, std::vector<uint8_t> data);  // saved bytes for a chunk that is not loaded (network)
+  ChunkStage chunkStage(ivec3 c) const;  // (Empty when not loaded)
   // for clients: a function that supplies authoritative chunk data instead of the generator
   std::function<bool(ivec3, std::vector<uint8_t>&)> chunkOverride;
   void replaceChunkData(ivec3 c, const std::vector<uint8_t>& data);  // network: authoritative data arrived
@@ -156,7 +163,8 @@ class World {
   std::vector<Want> want_;
   size_t wantCursor_ = 0;  // every wanted chunk before this one is loaded or being generated
   ivec3 wantCenter_{INT32_MIN, 0, 0};
-  int wantR_ = -1, wantVR_ = -1;
+  int wantR_ = -1, wantVR_ = -1, wantExtraR_ = 0;
+  std::vector<ivec3> wantExtra_;
   std::unordered_map<uint64_t, int> surfaceChunk_;  // column -> chunk y of its terrain surface
   std::mutex looseMu_;
   std::vector<LooseCheck> loose_;

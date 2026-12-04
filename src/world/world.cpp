@@ -398,47 +398,63 @@ void World::replaceChunkData(ivec3 cpos, const std::vector<uint8_t>& data) {
   for (int f = 0; f < 6; f++) { auto n = chunk(cpos + DIRS[f]); if (n) markMesh(*n); }
 }
 
-void World::update(vec3 center, int radius, int vRadius) {
-  ivec3 pc(ifloor(center.x) >> CS_BITS, ifloor(center.y) >> CS_BITS, ifloor(center.z) >> CS_BITS);
-  // The wanted chunks only change when the centre chunk or the radius does: build the list (nearest first) then,
+void World::update(vec3 center, int radius, int vRadius, const std::vector<vec3>& extra, int extraR) {
+  auto chunkOf = [](vec3 p) { return ivec3(ifloor(p.x) >> CS_BITS, ifloor(p.y) >> CS_BITS, ifloor(p.z) >> CS_BITS); };
+  ivec3 pc = chunkOf(center);
+  std::vector<ivec3> ec;
+  for (vec3 e : extra) ec.push_back(chunkOf(e));
+  // The wanted chunks only change when a centre chunk or the radius does: build the list (nearest first) then,
   // and unload what is now too far, instead of every frame
-  if (pc != wantCenter_ || radius != wantR_ || vRadius != wantVR_) {
+  if (pc != wantCenter_ || radius != wantR_ || vRadius != wantVR_ || ec != wantExtra_ || extraR != wantExtraR_) {
     wantCenter_ = pc;
     wantR_ = radius;
     wantVR_ = vRadius;
+    wantExtra_ = ec;
+    wantExtraR_ = extraR;
     want_.clear();
     wantCursor_ = 0;
     if (surfaceChunk_.size() > 200000) surfaceChunk_.clear();
-    int r2 = radius * radius;
-    for (int dz = -radius; dz <= radius; dz++)
-      for (int dx = -radius; dx <= radius; dx++) {
-        int d2 = dx * dx + dz * dz;
-        if (d2 > r2) continue;
-        int cx = pc.x + dx, cz = pc.z + dz;
-        int ylo = pc.y - vRadius, yhi = pc.y + vRadius;
-        // always include the terrain surface of this column (mountains / valleys)
-        uint64_t key = ((uint64_t)(uint32_t)cx << 32) | (uint32_t)cz;
-        auto it = surfaceChunk_.find(key);
-        if (it == surfaceChunk_.end())
-          it = surfaceChunk_.emplace(key, ifloor(gen_.column(cx * CS + CS / 2, cz * CS + CS / 2).height) >> CS_BITS).first;
-        int sc = it->second;
-        ylo = std::min(ylo, sc - 1);
-        yhi = std::max(yhi, sc + 1);
-        ylo = std::max(ylo, pc.y - vRadius - 4);
-        yhi = std::min(yhi, pc.y + vRadius + 8);
-        for (int cy = ylo; cy <= yhi; cy++) {
-          int dy = cy - pc.y;
-          want_.push_back({{cx, cy, cz}, d2 + dy * dy / 4});
+    std::unordered_set<ivec3, IVec3Hash> added;
+    auto around = [&](ivec3 c0, int rad, int vRad) {
+      int r2 = rad * rad;
+      for (int dz = -rad; dz <= rad; dz++)
+        for (int dx = -rad; dx <= rad; dx++) {
+          int d2 = dx * dx + dz * dz;
+          if (d2 > r2) continue;
+          int cx = c0.x + dx, cz = c0.z + dz;
+          int ylo = c0.y - vRad, yhi = c0.y + vRad;
+          // always include the terrain surface of this column (mountains / valleys)
+          uint64_t key = ((uint64_t)(uint32_t)cx << 32) | (uint32_t)cz;
+          auto it = surfaceChunk_.find(key);
+          if (it == surfaceChunk_.end())
+            it = surfaceChunk_.emplace(key, ifloor(gen_.column(cx * CS + CS / 2, cz * CS + CS / 2).height) >> CS_BITS).first;
+          int sc = it->second;
+          ylo = std::min(ylo, sc - 1);
+          yhi = std::max(yhi, sc + 1);
+          ylo = std::max(ylo, c0.y - vRad - 4);
+          yhi = std::min(yhi, c0.y + vRad + 8);
+          for (int cy = ylo; cy <= yhi; cy++) {
+            int dy = cy - c0.y;
+            ivec3 c(cx, cy, cz);
+            if (added.insert(c).second) want_.push_back({c, d2 + dy * dy / 4});
+          }
         }
-      }
+    };
+    around(pc, radius, vRadius);
+    for (ivec3 c : ec) around(c, extraR, 2);
     std::sort(want_.begin(), want_.end(), [](const Want& a, const Want& b) { return a.d < b.d; });
     // unload far chunks
     std::vector<ivec3> drop;
     std::unique_lock<std::shared_mutex> l(mapMu_);
-    int ur = radius + 2;
+    int ur = radius + 2, er = extraR + 2;
     for (auto& kv : chunks_) {
       ivec3 d = kv.first - pc;
-      if (d.x * d.x + d.z * d.z > ur * ur || d.y < -vRadius - 8 || d.y > vRadius + 12) {
+      bool far = d.x * d.x + d.z * d.z > ur * ur || d.y < -vRadius - 8 || d.y > vRadius + 12;
+      for (size_t i = 0; i < ec.size() && far; i++) {
+        ivec3 e = kv.first - ec[i];
+        far = e.x * e.x + e.z * e.z > er * er || e.y < -2 - 8 || e.y > 2 + 12;
+      }
+      if (far) {
         if (kv.second->stage.load() != ChunkStage::Ready) continue;
         drop.push_back(kv.first);
       }
@@ -514,6 +530,33 @@ bool World::modifiedCells(ivec3 c, uint32_t* out) {
   std::vector<uint8_t> data;
   return store_.load(c, data) && deserializeChunk(data, out);
 }
+bool World::chunkBlob(ivec3 c, std::vector<uint8_t>& out) {
+  {
+    std::lock_guard<std::mutex> l(modMu_);
+    if (!modified_.count(c)) return false;
+  }
+  if (auto ch = chunk(c)) {
+    if (ch->stage.load(std::memory_order_acquire) == ChunkStage::Ready && ch->modified) {
+      std::lock_guard<std::mutex> l(ch->mu);
+      out = serializeChunk(*ch);
+      return true;
+    }
+  }
+  return store_.load(c, out);
+}
+void World::storeChunk(ivec3 c, std::vector<uint8_t> data) {
+  store_.put(c, std::move(data));
+  markModified(c);
+}
+std::vector<ivec3> World::modifiedList() const {
+  std::lock_guard<std::mutex> l(modMu_);
+  return std::vector<ivec3>(modified_.begin(), modified_.end());
+}
+ChunkStage World::chunkStage(ivec3 c) const {
+  auto ch = chunk(c);
+  return ch ? ch->stage.load(std::memory_order_acquire) : ChunkStage::Empty;
+}
+
 std::vector<ivec3> World::takeModifiedQueue() {
   std::lock_guard<std::mutex> l(modMu_);
   std::vector<ivec3> r;

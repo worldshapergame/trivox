@@ -150,6 +150,9 @@ class Renderer {
   std::unordered_map<ivec3, ChunkGPU, IVec3Hash>& chunks() { return chunks_; }
   GLuint lineProg = 0;
   void drawLines(const Camera& cam, const std::vector<vec3>& pts, Color c);  // world-space line list
+  // simple shaded triangles (other players): position, normal, colour; lit by the sun and the sky
+  struct SolidVert { vec3 p, n; uint32_t rgba; };
+  void drawSolid(const Camera& cam, const SkyState& sky, const std::vector<SolidVert>& tris);
 
  private:
   void bindWorldCommon(GLuint prog, const Camera& cam, const SkyState& sky, float fs, float fe);
@@ -190,5 +193,6 @@ class Renderer {
   std::unordered_map<uint32_t, IconMesh> icons_;
   int screenW_ = 1, screenH_ = 1;
   GLuint lineVao_ = 0, lineVbo_ = 0;
+  GLuint solidProg_ = 0, solidVao_ = 0, solidVbo_ = 0;
   double time_ = 0;
 };

@@ -2,7 +2,7 @@
 
 Trivox is an original creative-mode voxel sandbox written in C++. Each block is a third of a metre, so a person is 6 blocks tall. The same code and the same touch-first controls run on Android, Windows and Linux, and players on all three can play together.
 
-Status: early development. The world, building, physics, lighting, unlimited view distance, the creative menu and mods all work. Multiplayer is still in progress.
+Status: early development. The world, building, physics, lighting, unlimited view distance, the creative menu, mods and multiplayer all work.
 
 ## Download
 
@@ -58,6 +58,29 @@ Every push to `main` is built for all three platforms. The files are on the [Lat
   - Settings > Graphics > Show statistics shows the frame, CPU and GPU time and the 3D resolution in use.
   - How the shaders were made cheaper for phone GPUs, and the measurements: [docs/phone-performance.md](docs/phone-performance.md).
 - **Lua 5.4 mods.** The base game is itself a mod. Import a single `.lua` file, a mod `.zip`, or a zip containing many mods, and manage them in the Mods screen.
+
+## Playing together
+
+Friends can join your world from anywhere, on any mix of Android, Windows and Linux. No server or account is needed,
+and nobody has to change router settings.
+
+1. **Host:** open one of your worlds, press Pause and choose **Play together**, then **Open to friends**. You get a
+   code like `N7JS-AXKV`. Send it to your friends any way you like (**Copy code** puts it on the clipboard).
+2. **Friends:** on the title screen choose **Play together**, type the code and press **Join**.
+
+- Up to 8 players. Everyone sees the others, their names and what they build, and can chat (T, or the chat button).
+- The code works for anyone already in the game: a friend who is visiting finds it under Pause > Players and code,
+  and anyone they give it to joins the same game.
+- The world stays the host's. Visitors' edits are saved in it, and the host's world keeps running while the host is
+  in a menu. When the host closes the game to friends or quits, everyone else goes back to the menu.
+- **Mods:** a visitor plays with exactly the host's mods. Mods the visitor already has (the same version) are used as
+  they are; the others are listed with their size and downloaded from the host once the visitor agrees. Downloaded
+  mods are kept apart from the visitor's own and deleted when they leave, so their own mods, settings and worlds are
+  never changed.
+- **How it connects:** devices connect directly to each other (peer to peer over UDP). To find each other they leave
+  short, encrypted notes on public message brokers (MQTT on TCP port 1883); the brokers can't read them and never see
+  the game itself. Some networks (a few offices and mobile carriers) block direct connections. If joining fails,
+  try another network, such as Wi-Fi instead of mobile data or a phone hotspot.
 
 ## Controls
 

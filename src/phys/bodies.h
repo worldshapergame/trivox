@@ -19,7 +19,9 @@
 #include <functional>
 #include <atomic>
 #include <string>
+#include <unordered_map>
 #include "core/math.h"
+#include "core/util.h"
 #include "world/world.h"
 #include "mesh/mesher.h"
 
@@ -89,15 +91,42 @@ class Bodies {
   bool place(const BodyHit& h, uint32_t state);
   bool addLayer(const BodyHit& h, const Layer& l);
   bool breakCell(const BodyHit& h);
-  // grabbing
-  void grabBody(uint32_t id, float dist);
-  void grabWorld(ivec3 cell, float dist);
-  void release();
-  uint32_t heldId() const { return held_; }
-  bool grabPending() const { return grabRequest_ || searchPending_; }  // a grab may still be looked up
-  void setHoldTarget(vec3 eye, vec3 dir) { holdEye_ = eye; holdDir_ = dir; }
+  // grabbing. Each player carries at most one body; holder 0 is the local player, the others are players of a
+  // multiplayer game (the host carries for them)
+  void grabBody(uint32_t id, float dist, int holder = 0);
+  void grabWorld(ivec3 cell, float dist, int holder = 0);
+  void release(int holder = 0);
+  uint32_t heldId(int holder = 0) const;
+  bool grabPending(int holder = 0) const;  // a grab may still be looked up
+  void setHoldTarget(vec3 eye, vec3 dir, int holder = 0);
+  void dropHolder(int holder);  // a player left: what they carried falls
   // the player walked into a body with this intended move
   void pushFrom(const AABB& player, vec3 move);
+
+  // ---- multiplayer. On a client (remote) the host owns every body: nothing is searched or simulated here, the
+  // bodies are copies the host sends (netUpsert / netMove / netRemove), and edits, grabs and pushes become
+  // requests (onNetRequest) that the host carries out with execute().
+  bool remote = false;
+  struct NetRequest {
+    enum Kind : uint8_t { GrabBody = 0, GrabWorld, Release, Place, AddLayer, Break, Push, KindCount };
+    uint8_t kind = GrabBody;
+    uint32_t body = 0;
+    ivec3 cell{0, 0, 0};
+    uint8_t face = 2, layer = 0;
+    uint32_t state = 0;  // Place / AddLayer (a one-layer state)
+    float dist = 8;
+    AABB box{{0, 0, 0}, {0, 0, 0}};
+    vec3 move{0, 0, 0};
+  };
+  std::function<void(const NetRequest&)> onNetRequest;
+  void execute(const NetRequest& r, int holder);
+  void netUpsert(uint32_t id, std::shared_ptr<BodyShape> shape, vec3 pos, ivec3 texel, uint8_t state);
+  void netMove(uint32_t id, vec3 pos, uint8_t state);
+  void netRemove(uint32_t id);
+  void netSetHeld(uint32_t id) { netHeld_ = id; netGrabPending_ = false; }
+  // one body (shape, position, state) as bytes: save files and the network
+  void writeBody(ByteWriter& w, const Body& b) const;
+  std::shared_ptr<BodyShape> readBody(ByteReader& r, vec3& pos, float& vy, uint8_t& state, ivec3& texel) const;
 
   std::vector<std::unique_ptr<Body>>& list() { return bodies_; }
   Body* find(uint32_t id);
@@ -112,8 +141,9 @@ class Bodies {
   std::function<void(Body&)> onRemoved;        // drop meshes
   std::function<void(Body&)> onMoved;          // move meshes (pos changed)
   std::function<void(Body&)> onRest;           // came to rest (re-light)
-  std::function<void(const std::string&)> toast;
+  std::function<void(int holder, const std::string&)> toast;
   // bulk world edits made by bodies (detach / merge): lighting, simulation wake-ups, network
+  // many cells changed at once (a body broke loose or landed): each cell and its new state
   std::function<void(const std::vector<std::pair<ivec3, uint32_t>>&, const std::vector<ivec3>& chunks)> onBulkEdit;
 
   std::vector<uint8_t> save() const;
@@ -134,7 +164,7 @@ class Bodies {
     bool grabbed = false;
   };
   void startSearch();
-  void finishSearch(std::vector<Found>& found, bool grab, float grabDist, bool grabAnchored);
+  void finishSearch(std::vector<Found>& found, bool grab, int grabHolder, float grabDist, bool grabAnchored);
   void startStep(float dt);
   uint32_t addBody(std::shared_ptr<BodyShape> shape, vec3 pos, ivec3 texel);
   void collisionBoxesOf(const Body& b, const AABB& area, std::vector<AABB>& out) const;
@@ -151,15 +181,20 @@ class Bodies {
   const Registry* reg_ = nullptr;
   std::vector<std::unique_ptr<Body>> bodies_;
   uint32_t nextId_ = 1;
-  uint32_t held_ = 0;
-  vec3 holdEye_, holdDir_{0, 0, -1};
+  struct Hold { int holder; uint32_t body; };
+  std::vector<Hold> holds_;
+  struct Target { vec3 eye{0, 0, 0}, dir{0, 0, -1}; };
+  std::unordered_map<int, Target> targets_;  // where each holder looks
+  struct GrabReq { int holder; ivec3 cell; float dist; };
+  std::vector<GrabReq> grabReqs_;
+  int searchGrabHolder_ = -1;  // the holder whose grab the running search looks up
+  uint32_t netHeld_ = 0;       // client: what the host says the local player carries
+  bool netGrabPending_ = false;
+  uint32_t addBodyWithId(uint32_t id, std::shared_ptr<BodyShape> shape, vec3 pos, ivec3 texel);
   std::vector<ivec3> seeds_;
   std::vector<LooseCheck> loose_;
   void checkLoose();
   bool looseFloats(const LooseCheck& lc) const;
-  bool grabRequest_ = false;
-  ivec3 grabCell_;
-  float grabDist_ = 8;
   std::atomic<bool> searching_{false};
   std::atomic<bool> stepping_{false};
   bool searchPending_ = false, stepPending_ = false;  // results not yet applied on the main thread

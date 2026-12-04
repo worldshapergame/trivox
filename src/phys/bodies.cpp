@@ -127,8 +127,11 @@ void Bodies::clear() {
   bodies_.clear();
   seeds_.clear();
   loose_.clear();
-  held_ = 0;
-  grabRequest_ = false;
+  holds_.clear();
+  grabReqs_.clear();
+  searchGrabHolder_ = -1;
+  netHeld_ = 0;
+  netGrabPending_ = false;
   searchPending_ = stepPending_ = false;
   simAcc_ = 0;
 }
@@ -145,9 +148,12 @@ int Bodies::fallingCount() const {
   return n;
 }
 
-uint32_t Bodies::addBody(std::shared_ptr<BodyShape> shape, vec3 pos, ivec3 texel) {
+uint32_t Bodies::addBody(std::shared_ptr<BodyShape> shape, vec3 pos, ivec3 texel) { return addBodyWithId(nextId_++, std::move(shape), pos, texel); }
+
+uint32_t Bodies::addBodyWithId(uint32_t id, std::shared_ptr<BodyShape> shape, vec3 pos, ivec3 texel) {
   auto b = std::make_unique<Body>();
-  b->id = nextId_++;
+  b->id = id;
+  nextId_ = std::max(nextId_, id + 1);
   b->shape = std::move(shape);
   b->pos = pos;
   b->texel = texel;
@@ -165,7 +171,8 @@ void Bodies::removeBody(uint32_t id) {
       Body& b = *bodies_[i];
       wakeNear(b.mn() - vec3(0.1f, 0.1f, 0.1f), b.mx() + vec3(0.1f, 1.1f, 0.1f), id);
       if (onRemoved) onRemoved(b);
-      if (held_ == id) held_ = 0;
+      holds_.erase(std::remove_if(holds_.begin(), holds_.end(), [&](const Hold& h) { return h.body == id; }), holds_.end());
+      if (netHeld_ == id) netHeld_ = 0;
       bodies_.erase(bodies_.begin() + (long)i);
       return;
     }
@@ -189,7 +196,7 @@ void Bodies::wakeNear(vec3 mn, vec3 mx, uint32_t except) {
 
 // ------------------------------------------------------------------ world edits -> detachment search
 void Bodies::onWorldChange(ivec3 p, uint32_t oldS, uint32_t newS, int flags) {
-  if (!reg_) return;
+  if (!reg_ || remote) return;
   const BlockState& os = reg_->state(oldS);
   const BlockState& ns = reg_->state(newS);
   bool oldMatters = oldS && (os.bonds || os.colTop > 0);
@@ -205,7 +212,7 @@ void Bodies::onWorldChange(ivec3 p, uint32_t oldS, uint32_t newS, int flags) {
 }
 
 void Bodies::onSimEdits(const std::vector<std::pair<ivec3, uint32_t>>& edits, const std::vector<uint32_t>& old) {
-  if (!reg_) return;
+  if (!reg_ || remote) return;
   std::unordered_map<ivec3, AABB, IVec3Hash> areas;  // per chunk bounds of the edits
   for (size_t i = 0; i < edits.size(); i++) {
     ivec3 p = edits[i].first;
@@ -224,28 +231,39 @@ void Bodies::onSimEdits(const std::vector<std::pair<ivec3, uint32_t>>& edits, co
   for (auto& kv : areas) wakeNear(kv.second.mn, kv.second.mx, 0);
 }
 
-void Bodies::grabWorld(ivec3 cell, float dist) {
-  grabRequest_ = true;
-  grabCell_ = cell;
-  grabDist_ = dist;
+void Bodies::grabWorld(ivec3 cell, float dist, int holder) {
+  if (remote) {
+    NetRequest r;
+    r.kind = NetRequest::GrabWorld;
+    r.cell = cell;
+    r.dist = dist;
+    netGrabPending_ = true;
+    if (onNetRequest) onNetRequest(r);
+    return;
+  }
+  for (auto& g : grabReqs_)
+    if (g.holder == holder) { g.cell = cell; g.dist = dist; return; }
+  grabReqs_.push_back({holder, cell, dist});
 }
 
 void Bodies::startSearch() {
-  if (searchPending_ || (seeds_.empty() && !grabRequest_)) return;
+  if (searchPending_ || (seeds_.empty() && grabReqs_.empty())) return;
   searchPending_ = true;
   searching_ = true;
   std::vector<ivec3> seeds;
   seeds.swap(seeds_);
-  bool grab = grabRequest_;
-  ivec3 gcell = grabCell_;
-  float gdist = grabDist_;
-  grabRequest_ = false;
+  bool grab = !grabReqs_.empty();  // one grab per search
+  ivec3 gcell = grab ? grabReqs_.front().cell : ivec3(0, 0, 0);
+  float gdist = grab ? grabReqs_.front().dist : 8.0f;
+  int gholder = grab ? grabReqs_.front().holder : -1;
+  if (grab) grabReqs_.erase(grabReqs_.begin());
+  searchGrabHolder_ = gholder;
   World* w = w_;
   const Registry* reg = reg_;
   int limit = searchLimit, depth = searchDepth, glimit = grabLimit;
   std::weak_ptr<int> alive = alive_;
   g_jobs.submit(
-      [this, w, reg, seeds = std::move(seeds), grab, gcell, gdist, limit, depth, glimit, alive]() mutable {
+      [this, w, reg, seeds = std::move(seeds), grab, gcell, gdist, gholder, limit, depth, glimit, alive]() mutable {
         CellReader rd(w);
         std::unordered_map<uint64_t, int> seen;
         std::vector<char> compAnchored;
@@ -369,29 +387,34 @@ void Bodies::startSearch() {
           if (exists && !anchored) detach(cells, states, false);
           if (seen.size() > budget) break;
         }
-        g_jobs.postMain([this, alive, found = std::move(found), grab, gdist, grabAnchored]() mutable {
+        g_jobs.postMain([this, alive, found = std::move(found), grab, gholder, gdist, grabAnchored]() mutable {
           if (alive.expired()) return;
-          finishSearch(found, grab, gdist, grabAnchored);
+          finishSearch(found, grab, gholder, gdist, grabAnchored);
         });
         searching_ = false;
       },
       40);
 }
 
-void Bodies::finishSearch(std::vector<Found>& found, bool grab, float grabDist, bool grabAnchored) {
+void Bodies::finishSearch(std::vector<Found>& found, bool grab, int grabHolder, float grabDist, bool grabAnchored) {
   searchPending_ = false;
+  searchGrabHolder_ = -1;
   for (auto& fd : found) {
     uint32_t id = addBody(fd.shape, fd.origin.f(), fd.origin);
     if (fd.grabbed) {
-      if (held_) release();
+      if (heldId(grabHolder)) release(grabHolder);
       Body* b = find(id);
       b->state = Body::Held;
       b->holdDist = grabDist;
-      held_ = id;
+      holds_.push_back({grabHolder, id});
     }
-    if (onBulkEdit) onBulkEdit(fd.removed, fd.chunks);
+    if (onBulkEdit) {  // (the new states: the cells are empty now)
+      std::vector<std::pair<ivec3, uint32_t>> cleared(fd.removed);
+      for (auto& e : cleared) e.second = 0;
+      onBulkEdit(cleared, fd.chunks);
+    }
   }
-  if (grab && grabAnchored && toast) toast("Can't pick that up");
+  if (grab && grabAnchored && toast) toast(grabHolder, "Can't pick that up");
 }
 
 // ------------------------------------------------------------------ physics step (worker)
@@ -542,6 +565,7 @@ void Bodies::startStep(float dt) {
 
 // ------------------------------------------------------------------ main thread update
 void Bodies::addLoose(std::vector<LooseCheck>&& v) {
+  if (remote) return;  // (the host checks)
   for (auto& l : v) loose_.push_back(std::move(l));
 }
 
@@ -586,6 +610,19 @@ void Bodies::checkLoose() {
 void Bodies::update(float dt) {
   if (!w_) return;
   clock += dt;
+  if (remote) {
+    // copies of the host's bodies glide to the positions it sends (20 times a second)
+    float k = 1.0f - std::exp(-dt * 18.0f);
+    for (auto& bp : bodies_) {
+      Body& b = *bp;
+      vec3 d = b.vel - b.pos;  // (vel holds the target on clients)
+      if (d.x == 0 && d.y == 0 && d.z == 0) continue;
+      if (std::fabs(d.x) + std::fabs(d.y) + std::fabs(d.z) > 24 || std::fabs(d.x) + std::fabs(d.y) + std::fabs(d.z) < 0.01f) b.pos = b.vel;
+      else b.pos += d * k;
+      if (onMoved) onMoved(b);
+    }
+    return;
+  }
   checkLoose();
   startSearch();
   if (fallingCount() > 0) {
@@ -692,27 +729,60 @@ bool Bodies::tryMove(Body& b, ivec3 delta) {
 }
 
 void Bodies::moveHeld() {
-  if (!held_) return;
-  Body* b = find(held_);
-  if (!b) { held_ = 0; return; }
-  vec3 half = b->shape->size.f() * 0.5f;
-  vec3 target = holdEye_ + holdDir_ * (b->holdDist + std::max(half.x, half.z) * 0.5f) - half;
-  for (int a = 0; a < 3; a++) {
-    for (int step = 0; step < 4; step++) {
-      float diff = target[a] - b->pos[a];
-      if (std::fabs(diff) < 0.75f) break;
-      ivec3 d(0, 0, 0);
-      d[a] = diff > 0 ? 1 : -1;
-      if (!tryMove(*b, d)) break;
+  for (size_t i = 0; i < holds_.size(); i++) {
+    Body* b = find(holds_[i].body);
+    if (!b) continue;
+    const Target& tg = targets_[holds_[i].holder];
+    vec3 half = b->shape->size.f() * 0.5f;
+    vec3 target = tg.eye + tg.dir * (b->holdDist + std::max(half.x, half.z) * 0.5f) - half;
+    for (int a = 0; a < 3; a++) {
+      for (int step = 0; step < 4; step++) {
+        float diff = target[a] - b->pos[a];
+        if (std::fabs(diff) < 0.75f) break;
+        ivec3 d(0, 0, 0);
+        d[a] = diff > 0 ? 1 : -1;
+        if (!tryMove(*b, d)) break;
+      }
     }
   }
 }
 
-void Bodies::grabBody(uint32_t id, float dist) {
+uint32_t Bodies::heldId(int holder) const {
+  if (remote) return holder == 0 ? netHeld_ : 0;
+  for (auto& h : holds_)
+    if (h.holder == holder) return h.body;
+  return 0;
+}
+bool Bodies::grabPending(int holder) const {
+  if (remote) return holder == 0 && netGrabPending_;
+  if (searchPending_ && searchGrabHolder_ == holder) return true;
+  for (auto& g : grabReqs_)
+    if (g.holder == holder) return true;
+  return false;
+}
+void Bodies::setHoldTarget(vec3 eye, vec3 dir, int holder) { targets_[holder] = {eye, dir}; }
+void Bodies::dropHolder(int holder) {
+  release(holder);
+  grabReqs_.erase(std::remove_if(grabReqs_.begin(), grabReqs_.end(), [&](const GrabReq& g) { return g.holder == holder; }), grabReqs_.end());
+  targets_.erase(holder);
+}
+
+void Bodies::grabBody(uint32_t id, float dist, int holder) {
+  if (remote) {
+    NetRequest r;
+    r.kind = NetRequest::GrabBody;
+    r.body = id;
+    r.dist = dist;
+    netGrabPending_ = true;
+    if (onNetRequest) onNetRequest(r);
+    return;
+  }
   Body* b = find(id);
   if (!b) return;
-  if (held_ && held_ != id) release();
-  if (b->shape->count > grabLimit) { if (toast) toast("Too heavy"); return; }
+  for (auto& h : holds_)
+    if (h.body == id && h.holder != holder) { if (toast) toast(holder, "Someone is carrying that"); return; }
+  if (heldId(holder) && heldId(holder) != id) release(holder);
+  if (b->shape->count > grabLimit) { if (toast) toast(holder, "Too heavy"); return; }
   // carried bodies live on the integer grid so they slot into gaps
   float ry = std::round(b->pos.y);
   if (std::fabs(ry - b->pos.y) > 1e-4f) {
@@ -725,12 +795,21 @@ void Bodies::grabBody(uint32_t id, float dist) {
   b->vel = vec3(0, 0, 0);
   b->simVersion++;
   b->holdDist = dist;
-  held_ = id;
+  if (heldId(holder) != id) holds_.push_back({holder, id});
 }
 
-void Bodies::release() {
-  Body* b = find(held_);
-  held_ = 0;
+void Bodies::release(int holder) {
+  if (remote) {
+    if (holder != 0) return;
+    NetRequest r;
+    r.kind = NetRequest::Release;
+    netHeld_ = 0;
+    if (onNetRequest) onNetRequest(r);
+    return;
+  }
+  uint32_t id = heldId(holder);
+  holds_.erase(std::remove_if(holds_.begin(), holds_.end(), [&](const Hold& h) { return h.holder == holder; }), holds_.end());
+  Body* b = find(id);
   if (!b) return;
   b->state = Body::Falling;
   b->vel = vec3(0, 0, 0);
@@ -744,6 +823,19 @@ void Bodies::pushFrom(const AABB& player, vec3 move) {
   ex.mn.y += 0.05f;  // ignore whatever the player stands on
   if (move[a] > 0) ex.mx[a] += move[a] + 0.02f;
   else ex.mn[a] += move[a] - 0.02f;
+  if (remote) {
+    // the host pushes (only asked when a body is actually in the way)
+    for (auto& bp : bodies_)
+      if (bp->state != Body::Held && ex.overlaps(AABB{bp->mn(), bp->mx()})) {
+        NetRequest r;
+        r.kind = NetRequest::Push;
+        r.box = player;
+        r.move = move;
+        if (onNetRequest) onNetRequest(r);
+        break;
+      }
+    return;
+  }
   std::vector<AABB> boxes;
   for (size_t i = 0; i < bodies_.size(); i++) {
     Body& b = *bodies_[i];
@@ -847,7 +939,19 @@ void Bodies::replaceShape(Body& b, std::shared_ptr<BodyShape> s, ivec3 shift) {
   wakeNear(oldMn - vec3(0.1f, 0.1f, 0.1f), oldMx + vec3(0.1f, 1.1f, 0.1f), b.id);
 }
 
+static void netEdit(Bodies& B, uint8_t kind, const BodyHit& h, uint32_t state) {
+  Bodies::NetRequest r;
+  r.kind = kind;
+  r.body = h.body;
+  r.cell = h.cell;
+  r.face = (uint8_t)h.face;
+  r.layer = (uint8_t)h.layer;
+  r.state = state;
+  if (B.onNetRequest) B.onNetRequest(r);
+}
+
 bool Bodies::place(const BodyHit& h, uint32_t state) {
+  if (remote) { netEdit(*this, NetRequest::Place, h, state); return state != 0; }
   Body* b = find(h.body);
   if (!b || !state) return false;
   const BodyShape& S = *b->shape;
@@ -883,6 +987,7 @@ bool Bodies::place(const BodyHit& h, uint32_t state) {
 }
 
 bool Bodies::addLayer(const BodyHit& h, const Layer& l) {
+  if (remote) { netEdit(*this, NetRequest::AddLayer, h, const_cast<Registry*>(reg_)->internLayers(&l, 1)); return true; }
   Body* b = find(h.body);
   if (!b) return false;
   const BodyShape& S = *b->shape;
@@ -898,6 +1003,7 @@ bool Bodies::addLayer(const BodyHit& h, const Layer& l) {
 }
 
 bool Bodies::breakCell(const BodyHit& h) {
+  if (remote) { netEdit(*this, NetRequest::Break, h, 0); return true; }
   Body* b = find(h.body);
   if (!b) return false;
   const BodyShape& S = *b->shape;
@@ -995,36 +1101,63 @@ void Bodies::meshPart(const Registry& reg, const BodyShape& s, ivec3 part, MeshD
 }
 
 // ------------------------------------------------------------------ persistence
+void Bodies::writeBody(ByteWriter& w, const Body& b) const {
+  const BodyShape& S = *b.shape;
+  w.f32(b.pos.x); w.f32(b.pos.y); w.f32(b.pos.z);
+  w.f32(b.vel.y);
+  w.u8(b.state);
+  w.i32(b.texel.x); w.i32(b.texel.y); w.i32(b.texel.z);
+  w.varu((uint64_t)S.size.x); w.varu((uint64_t)S.size.y); w.varu((uint64_t)S.size.z);
+  std::unordered_map<uint32_t, uint32_t> pal;
+  std::vector<uint32_t> palList;
+  for (uint32_t s : S.cells)
+    if (pal.emplace(s, (uint32_t)palList.size()).second) palList.push_back(s);
+  w.varu(palList.size());
+  for (uint32_t s : palList) w_->writeState(w, s);
+  // run-length encoded palette indices
+  size_t i = 0;
+  while (i < S.cells.size()) {
+    uint32_t v = pal[S.cells[i]];
+    size_t j = i;
+    while (j < S.cells.size() && pal[S.cells[j]] == v) j++;
+    w.varu(v);
+    w.varu(j - i);
+    i = j;
+  }
+}
+
+std::shared_ptr<BodyShape> Bodies::readBody(ByteReader& r, vec3& pos, float& vy, uint8_t& state, ivec3& texel) const {
+  pos.x = r.f32(); pos.y = r.f32(); pos.z = r.f32();
+  vy = r.f32();
+  state = r.u8();
+  texel.x = r.i32(); texel.y = r.i32(); texel.z = r.i32();
+  auto sh = std::make_shared<BodyShape>();
+  sh->size.x = (int)r.varu(); sh->size.y = (int)r.varu(); sh->size.z = (int)r.varu();
+  size_t total = (size_t)sh->size.x * sh->size.y * sh->size.z;
+  if (r.err || total == 0 || total > 64u * 1024 * 1024 || sh->size.x <= 0 || sh->size.y <= 0 || sh->size.z <= 0) return nullptr;
+  size_t np = (size_t)r.varu();
+  if (np > total) return nullptr;
+  std::vector<uint32_t> palList;
+  for (size_t i = 0; i < np && !r.err; i++) palList.push_back(w_->readState(r));
+  sh->cells.assign(total, 0u);
+  size_t i = 0;
+  while (i < total && !r.err) {
+    uint32_t v = (uint32_t)r.varu();
+    size_t len = (size_t)r.varu();
+    uint32_t s = v < palList.size() ? palList[v] : 0;
+    for (size_t j = 0; j < len && i < total; j++) sh->cells[i++] = s;
+  }
+  if (r.err) return nullptr;
+  sh->build(*reg_);
+  return sh;
+}
+
 std::vector<uint8_t> Bodies::save() const {
   ByteWriter w;
   w.u32(0x44425654);  // "TVBD"
   w.u8(1);
   w.varu(bodies_.size());
-  for (auto& bp : bodies_) {
-    const Body& b = *bp;
-    const BodyShape& S = *b.shape;
-    w.f32(b.pos.x); w.f32(b.pos.y); w.f32(b.pos.z);
-    w.f32(b.vel.y);
-    w.u8(b.state == Body::Resting ? 1 : 0);
-    w.i32(b.texel.x); w.i32(b.texel.y); w.i32(b.texel.z);
-    w.varu((uint64_t)S.size.x); w.varu((uint64_t)S.size.y); w.varu((uint64_t)S.size.z);
-    std::unordered_map<uint32_t, uint32_t> pal;
-    std::vector<uint32_t> palList;
-    for (uint32_t s : S.cells)
-      if (pal.emplace(s, (uint32_t)palList.size()).second) palList.push_back(s);
-    w.varu(palList.size());
-    for (uint32_t s : palList) w_->writeState(w, s);
-    // run-length encoded palette indices
-    size_t i = 0;
-    while (i < S.cells.size()) {
-      uint32_t v = pal[S.cells[i]];
-      size_t j = i;
-      while (j < S.cells.size() && pal[S.cells[j]] == v) j++;
-      w.varu(v);
-      w.varu(j - i);
-      i = j;
-    }
-  }
+  for (auto& bp : bodies_) writeBody(w, *bp);
   return w.buf;
 }
 
@@ -1036,37 +1169,64 @@ void Bodies::load(const std::vector<uint8_t>& data) {
   size_t n = (size_t)r.varu();
   for (size_t k = 0; k < n && !r.err; k++) {
     vec3 pos;
-    pos.x = r.f32(); pos.y = r.f32(); pos.z = r.f32();
-    float vy = r.f32();
-    bool resting = r.u8() == 1;
+    float vy;
+    uint8_t st;
     ivec3 texel;
-    texel.x = r.i32(); texel.y = r.i32(); texel.z = r.i32();
-    auto sh = std::make_shared<BodyShape>();
-    sh->size.x = (int)r.varu(); sh->size.y = (int)r.varu(); sh->size.z = (int)r.varu();
-    size_t total = (size_t)sh->size.x * sh->size.y * sh->size.z;
-    if (r.err || total == 0 || total > 64u * 1024 * 1024) break;
-    size_t np = (size_t)r.varu();
-    std::vector<uint32_t> palList;
-    for (size_t i = 0; i < np && !r.err; i++) palList.push_back(w_->readState(r));
-    sh->cells.assign(total, 0u);
-    size_t i = 0;
-    while (i < total && !r.err) {
-      uint32_t v = (uint32_t)r.varu();
-      size_t len = (size_t)r.varu();
-      uint32_t s = v < palList.size() ? palList[v] : 0;
-      for (size_t j = 0; j < len && i < total; j++) sh->cells[i++] = s;
-    }
-    if (r.err) break;
-    sh->build(*reg_);
+    auto sh = readBody(r, pos, vy, st, texel);
+    if (!sh) break;
     if (sh->count == 0) continue;
     pos.x = std::round(pos.x);
     pos.z = std::round(pos.z);
     uint32_t id = addBody(sh, pos, texel);
     Body* b = find(id);
     b->vel.y = vy;
-    b->state = resting ? Body::Resting : Body::Falling;
+    b->state = st == Body::Resting ? Body::Resting : Body::Falling;  // (a carried body drops)
   }
 }
+
+// ------------------------------------------------------------------ multiplayer
+void Bodies::execute(const NetRequest& r, int holder) {
+  BodyHit h;
+  h.hit = true;
+  h.body = r.body;
+  h.cell = r.cell;
+  h.face = std::min<int>(r.face, 5);
+  h.layer = r.layer;
+  switch (r.kind) {
+    case NetRequest::GrabBody: grabBody(r.body, r.dist, holder); break;
+    case NetRequest::GrabWorld: grabWorld(r.cell, r.dist, holder); break;
+    case NetRequest::Release: release(holder); break;
+    case NetRequest::Place: place(h, r.state); break;
+    case NetRequest::AddLayer: if (r.state && reg_->state(r.state).n) addLayer(h, reg_->state(r.state).l[0]); break;
+    case NetRequest::Break: breakCell(h); break;
+    case NetRequest::Push: pushFrom(r.box, r.move); break;
+    default: break;
+  }
+}
+
+void Bodies::netUpsert(uint32_t id, std::shared_ptr<BodyShape> shape, vec3 pos, ivec3 texel, uint8_t state) {
+  Body* b = find(id);
+  if (!b) {
+    addBodyWithId(id, std::move(shape), pos, texel);
+    b = find(id);
+  } else {
+    b->shape = std::move(shape);
+    b->texel = texel;
+    b->pos = pos;
+    b->meshVersion++;
+    if (onShapeChanged) onShapeChanged(*b);
+    if (onMoved) onMoved(*b);
+  }
+  b->vel = pos;  // the target position (see update)
+  b->state = state;
+}
+void Bodies::netMove(uint32_t id, vec3 pos, uint8_t state) {
+  Body* b = find(id);
+  if (!b) return;
+  b->vel = pos;
+  b->state = state;
+}
+void Bodies::netRemove(uint32_t id) { removeBody(id); }
 
 Bodies::~Bodies() {
   onRemoved = nullptr;

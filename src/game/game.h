@@ -15,7 +15,6 @@
 
 class Sim;
 class CreativeMenu;
-class NetSession;
 
 enum class ToolMode : int { Place = 0, Break = 1, Inside = 2, Grab = 3 };
 
@@ -42,6 +41,7 @@ class Game {
   void mouseButton(int button, bool down);  // SDL_BUTTON_LEFT / MIDDLE / RIGHT
   void toast(const std::string& s, double secs = 2.5);
   void addChat(const std::string& s);
+  void sendChat(const std::string& msg);  // as the local player (shown here, and sent to the others)
 
   bool paused = false;
   bool wantsPause = false;      // HUD pause button pressed (the app shows its pause menu)
@@ -61,7 +61,6 @@ class Game {
   SkyState sky;
   std::unique_ptr<Sim> sim;
   std::unique_ptr<CreativeMenu> creative;
-  NetSession* net = nullptr;    // set by the app while multiplayer is active
   uint32_t hotbar[9] = {};
   int selected = 0;
   ToolMode mode = ToolMode::Place;
@@ -70,8 +69,26 @@ class Game {
   double sessionTime = 0;
   std::deque<Toast> toasts;
   std::deque<ChatLine> chat;
-  std::function<void(ivec3, uint32_t)> onLocalEdit;  // network: local player edited a cell
-  std::function<void(const std::vector<std::pair<ivec3, uint32_t>>&)> onSimEdits;  // network (host)
+  // ---- multiplayer (set by NetGame)
+  std::function<void(ivec3, uint32_t)> onWorldEdit;  // a cell changed here (not one that came from the network)
+  std::function<void(const std::vector<std::pair<ivec3, uint32_t>>&)> onSimEdits;   // falling sand, water, fire
+  std::function<void(const std::vector<std::pair<ivec3, uint32_t>>&)> onBulkEdits;  // bodies coming loose / landing
+  std::function<void(const std::string&)> onChatSend;
+  std::function<void(int holder, const std::string&)> onRemoteToast;  // a message for another player
+  bool simulate = true;              // false on clients: the host runs falling sand and bodies
+  bool shared = false;               // others play in this world: pausing (menus) does not stop it
+  std::vector<vec3> extraCenters;    // host: chunks stay loaded around the other players too
+  struct Avatar {
+    int id = 0;
+    vec3 pos;            // feet (voxels)
+    float yaw = 0, pitch = 0;
+    bool crouching = false, flying = false;
+    std::string name;
+    Color color;
+  };
+  std::vector<Avatar> avatars;       // the other players
+  // apply cells that came from the network (lighting, meshes; never sent on again)
+  void applyRemoteEdits(const std::vector<std::pair<ivec3, uint32_t>>& edits, std::vector<ivec3>* notReady = nullptr);
 
   double gpuMs() const { return gpuTimer_.ms(); }  // GPU time of the last measured 3D view (< 0: none)
   int viewWidth() const { return scene_.width(); }   // the 3D view's resolution

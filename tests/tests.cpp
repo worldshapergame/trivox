@@ -593,7 +593,7 @@ static void testBodies(Content& c, const std::string& tmp) {
       bodies.update(1.0f / 60);
       g_jobs.runMainQueue(0.05);
       std::this_thread::sleep_for(std::chrono::milliseconds(4));
-      if (!bodies.busy() && bodies.fallingCount() == 0 && now() - t0 > 0.5) break;
+      if (!bodies.busy() && bodies.fallingCount() == 0 && bodies.looseWaiting() == 0 && now() - t0 > 0.5) break;
     }
   };
   settle(2);

@@ -189,6 +189,30 @@ uniform vec4 uColor; out vec4 oColor;
 void main(){ oColor = uColor; }
 )";
 
+static const char* kSolidVS = R"(
+layout(location=0) in vec3 aPos;
+layout(location=1) in vec3 aNormal;
+layout(location=2) in vec4 aColor;
+uniform mat4 uViewProj;
+out vec3 vN; out vec4 vC; out float vDist;
+void main(){ gl_Position = uViewProj * vec4(aPos, 1.0); vN = aNormal; vC = aColor; vDist = length(aPos); }
+)";
+static const char* kSolidFS = R"(
+in vec3 vN; in vec4 vC; in float vDist;
+uniform vec3 uSunDir; uniform vec3 uSun; uniform vec3 uAmbient; uniform vec3 uFog; uniform float uFogEnd; uniform float uExposure;
+out vec4 oColor;
+void main(){
+  vec3 n = normalize(vN);
+  vec3 alb = vC.rgb * vC.rgb;
+  vec3 light = uAmbient * (0.75 + 0.25 * n.y) + uSun * max(dot(n, uSunDir), 0.0);
+  vec3 col = alb * light * uExposure;
+  col = col / (1.0 + 0.25 * max(vec3(0.0), col - 1.0));
+  col = sqrt(clamp(col, 0.0, 1.0));
+  float f = clamp(vDist / max(uFogEnd, 1.0), 0.0, 1.0);
+  oColor = vec4(mix(col, uFog, f * f), 1.0);
+}
+)";
+
 // the world shader's tone map (toneMap in shaders.cpp), for colours set from the CPU (fog)
 static vec3 toneMapCpu(vec3 c) {
   auto f = [](float v) {
@@ -249,7 +273,8 @@ bool Renderer::init() {
   GLuint lo = glCompileProgram("lod_opaque", lodVS().c_str(), fso.c_str());
   skyProg_ = glCompileProgram("sky", kSkyVS, kSkyFS);
   lineProg = glCompileProgram("lines", kLineVS, kLineFS);
-  if (!q || !o || !t || !lq || !lo || !skyProg_ || !lineProg) return false;
+  solidProg_ = glCompileProgram("solid", kSolidVS, kSolidFS);
+  if (!q || !o || !t || !lq || !lo || !skyProg_ || !lineProg || !solidProg_) return false;
   loadProg(quadProg_, q);
   loadProg(opaqueProg_, o);
   loadProg(triProg_, t);
@@ -262,6 +287,17 @@ bool Renderer::init() {
   glBindBuffer(GL_ARRAY_BUFFER, lineVbo_);
   glEnableVertexAttribArray(0);
   glVertexAttribPointer(0, 3, GL_FLOAT, GL_FALSE, 12, (void*)0);
+  glBindVertexArray(0);
+  glGenVertexArrays(1, &solidVao_);
+  glGenBuffers(1, &solidVbo_);
+  glBindVertexArray(solidVao_);
+  glBindBuffer(GL_ARRAY_BUFFER, solidVbo_);
+  glEnableVertexAttribArray(0);
+  glVertexAttribPointer(0, 3, GL_FLOAT, GL_FALSE, sizeof(SolidVert), (void*)0);
+  glEnableVertexAttribArray(1);
+  glVertexAttribPointer(1, 3, GL_FLOAT, GL_FALSE, sizeof(SolidVert), (void*)12);
+  glEnableVertexAttribArray(2);
+  glVertexAttribPointer(2, 4, GL_UNSIGNED_BYTE, GL_TRUE, sizeof(SolidVert), (void*)24);
   glBindVertexArray(0);
 
   glGenTextures(1, &texDef_);
@@ -1159,5 +1195,30 @@ void Renderer::drawLines(const Camera& cam, const std::vector<vec3>& pts, Color 
   glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
   glEnable(GL_DEPTH_TEST);
   glDrawArrays(GL_LINES, 0, (GLsizei)rel.size());
+  glBindVertexArray(0);
+}
+
+void Renderer::drawSolid(const Camera& cam, const SkyState& sky, const std::vector<SolidVert>& tris) {
+  if (tris.empty() || !solidProg_) return;
+  std::vector<SolidVert> rel(tris);
+  for (auto& v : rel) v.p = v.p - cam.pos;
+  glUseProgram(solidProg_);
+  glUniformMatrix4fv(glGetUniformLocation(solidProg_, "uViewProj"), 1, GL_FALSE, cam.viewProj.m);
+  glUniform3f(glGetUniformLocation(solidProg_, "uSunDir"), sky.sunDir.x, sky.sunDir.y, sky.sunDir.z);
+  vec3 sun = sky.sunColor * (sky.sunDir.y > 0 ? 1.0f : 0.0f);
+  glUniform3f(glGetUniformLocation(solidProg_, "uSun"), sun.x, sun.y, sun.z);
+  glUniform3f(glGetUniformLocation(solidProg_, "uAmbient"), sky.ambient.x, sky.ambient.y, sky.ambient.z);
+  vec3 fog = toneMapCpu(sky.skyHorizon * exposure);
+  glUniform3f(glGetUniformLocation(solidProg_, "uFog"), fog.x, fog.y, fog.z);
+  glUniform1f(glGetUniformLocation(solidProg_, "uFogEnd"), cam.zfar);
+  glUniform1f(glGetUniformLocation(solidProg_, "uExposure"), exposure);
+  glBindVertexArray(solidVao_);
+  glBindBuffer(GL_ARRAY_BUFFER, solidVbo_);
+  glBufferData(GL_ARRAY_BUFFER, (GLsizeiptr)(rel.size() * sizeof(SolidVert)), rel.data(), GL_STREAM_DRAW);
+  glDisable(GL_BLEND);
+  glEnable(GL_DEPTH_TEST);
+  glDepthMask(GL_TRUE);
+  glEnable(GL_CULL_FACE);
+  glDrawArrays(GL_TRIANGLES, 0, (GLsizei)rel.size());
   glBindVertexArray(0);
 }

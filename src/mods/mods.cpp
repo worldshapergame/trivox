@@ -890,9 +890,50 @@ std::vector<uint8_t> ModManager::packMod(const ModInfo& m) const {
   return out;
 }
 
+ModInfo ModManager::modFromDir(const std::string& id, const std::string& dir) const {
+  ModInfo m;
+  m.id = id;
+  m.name = id;
+  m.dir = dir;
+  const_cast<ModManager*>(this)->readMeta(m);
+  computeHash(m);
+  return m;
+}
+
+bool ModManager::unpackZip(const std::vector<uint8_t>& bytes, const std::string& dir) {
+  mz_zip_archive zip;
+  memset(&zip, 0, sizeof(zip));
+  if (!mz_zip_reader_init_mem(&zip, bytes.data(), bytes.size(), 0)) return false;
+  bool ok = true;
+  makeDirs(dir);
+  int n = (int)mz_zip_reader_get_num_files(&zip);
+  for (int i = 0; i < n && ok; i++) {
+    mz_zip_archive_file_stat st;
+    if (!mz_zip_reader_file_stat(&zip, (mz_uint)i, &st)) { ok = false; break; }
+    if (st.m_is_directory) continue;
+    std::string name = st.m_filename;
+    // only plain relative paths inside the folder
+    if (name.empty() || name[0] == '/' || name[0] == '\\' || name.find("..") != std::string::npos || name.find(':') != std::string::npos ||
+        name.find('\\') != std::string::npos || st.m_uncomp_size > (64u << 20)) {
+      ok = false;
+      break;
+    }
+    size_t sz = 0;
+    void* data = mz_zip_reader_extract_to_heap(&zip, (mz_uint)i, &sz, 0);
+    if (!data) { ok = false; break; }
+    std::string p = pathJoin(dir, name);
+    size_t slash = p.find_last_of('/');
+    if (slash != std::string::npos) makeDirs(p.substr(0, slash));
+    ok = writeFile(p, data, sz);
+    mz_free(data);
+  }
+  mz_zip_reader_end(&zip);
+  return ok;
+}
+
 std::vector<std::string> ModManager::enabledList() const {
   std::vector<std::string> r;
-  for (auto& m : mods)
+  for (auto& m : active())
     if (m.enabled) r.push_back(m.id + "@" + m.hash);
   return r;
 }
@@ -907,16 +948,19 @@ bool ModManager::loadAll(Registry& reg, std::string& errors) {
   reg.resetStates();
   lua.reset(&reg);
   bool ok = true;
+  auto& list = active();
   // dependency check
-  for (auto& m : mods) {
+  for (auto& m : list) {
     m.error.clear();
     if (!m.enabled) continue;
     for (auto& d : m.deps) {
-      int k = find(d);
-      if (k < 0 || !mods[(size_t)k].enabled) { m.error = "missing dependency: " + d; }
+      const ModInfo* dep = nullptr;
+      for (auto& o : list)
+        if (o.id == d) dep = &o;
+      if (!dep || !dep->enabled) { m.error = "missing dependency: " + d; }
     }
   }
-  for (auto& m : mods) {
+  for (auto& m : list) {
     if (!m.enabled || !m.error.empty()) {
       if (!m.error.empty()) { errors += m.id + ": " + m.error + "\n"; ok = false; }
       continue;

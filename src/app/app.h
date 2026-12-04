@@ -12,7 +12,7 @@
 #include "mods/mods.h"
 
 class Game;
-class NetSession;
+class NetGame;
 
 enum class Screen { Title, Worlds, Create, Playing, Settings, Mods, Multiplayer };
 
@@ -49,7 +49,7 @@ class App {
   Registry reg;
   ModManager mods;
   std::unique_ptr<Game> game;
-  NetSession* net = nullptr;
+  std::unique_ptr<NetGame> netGame;  // multiplayer (hosting or visiting)
   Screen screen = Screen::Title;
   Screen settingsBack = Screen::Title;
   std::string dataDir, worldsDir;
@@ -70,6 +70,7 @@ class App {
   void drawMultiplayer();
   void drawPause();
   void drawBackground();
+  void drawScreen(float dt);  // the current screen (a running game, its pause menu, or a menu screen)
 
   // actions
   void refreshWorlds();
@@ -108,7 +109,8 @@ class App {
   bool contentDirty_ = false;
   bool textInputOn_ = false;
   // multiplayer UI
-  std::string joinCode_, roomCode_;
+  std::string joinCode_;
+  double realWaitUntil_ = 0;  // test driver: waiting in real time (netwait, sleep, waitfor)
   // test driver
   std::vector<std::string> script_;
   size_t scriptPos_ = 0;

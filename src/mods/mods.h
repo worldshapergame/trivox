@@ -96,6 +96,14 @@ class ModManager {
   std::vector<uint8_t> packMod(const ModInfo& m) const;        // zip of the mod (network transfer)
   std::string fingerprint() const;                             // ids+hashes of enabled mods
   std::vector<std::string> enabledList() const;                // "id@hash"
+  // multiplayer: the mods of the world being visited, in its order (the player's own copies where they are the
+  // same, the rest downloaded for this visit); loadAll uses them instead of the player's own list while active
+  std::vector<ModInfo> session;
+  bool sessionActive = false;
+  std::vector<ModInfo>& active() { return sessionActive ? session : mods; }
+  const std::vector<ModInfo>& active() const { return sessionActive ? session : mods; }
+  ModInfo modFromDir(const std::string& id, const std::string& dir) const;  // a mod folder (name, hash...)
+  static bool unpackZip(const std::vector<uint8_t>& zip, const std::string& dir);
   LuaHost lua;
   std::string modsDir;
   bool dirty = false;  // content changed: reload needed

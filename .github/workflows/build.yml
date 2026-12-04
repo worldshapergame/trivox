@@ -42,6 +42,9 @@ jobs:
           export LIBGL_ALWAYS_SOFTWARE=1
           timeout 600 xvfb-run -a -s "-screen 0 1280x720x24" ./build/trivox --test tests/smoke.txt --data "$RUNNER_TEMP/smoke_gl"
           timeout 600 xvfb-run -a -s "-screen 0 1280x720x24" ./build/trivox --gles --test tests/smoke.txt --data "$RUNNER_TEMP/smoke_gles"
+      # two players (desktop GL host, GL ES visitor) through a local message broker: join, mods, edits, chat, leave
+      - name: Multiplayer test
+        run: tests/multiplayer.sh build/trivox "$RUNNER_TEMP/mp"
       - name: Package
         run: |
           mkdir -p trivox-linux-x86_64

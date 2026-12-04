@@ -4,6 +4,14 @@
 #include <SDL3/SDL_main.h>
 #include "app/app.h"
 
+#ifdef _WIN32
+// Laptops with two GPUs: run on the fast one (NVIDIA Optimus, AMD switchable graphics read these exports)
+extern "C" {
+__declspec(dllexport) unsigned long NvOptimusEnablement = 1;
+__declspec(dllexport) int AmdPowerXpressRequestHighPerformance = 1;
+}
+#endif
+
 SDL_AppResult SDL_AppInit(void** appstate, int argc, char* argv[]) {
   App* app = new App();
   *appstate = app;
