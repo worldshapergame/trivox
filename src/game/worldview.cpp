@@ -63,9 +63,12 @@ void WorldView::relightBody(Body& body) {
 
 void WorldView::shutdown() {
   alive_ = std::make_shared<int>(1);
-  double t0 = nowSeconds();
-  while (inflight_.load() > 0 && nowSeconds() - t0 < 5) {
+  // Wait for every mesh job, and run the results they posted: each one counts itself off on the main thread, so
+  // none may be left in the queue once this object is gone (it would write into freed memory). The world they
+  // read is still there until the game has stopped.
+  while (inflight_.load() > 0) {
     g_jobs.runInline(0.005);
+    g_jobs.runMainQueue(0.001);
     std::this_thread::sleep_for(std::chrono::milliseconds(1));
   }
   std::vector<ivec3> all;

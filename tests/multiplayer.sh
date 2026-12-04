@@ -37,7 +37,7 @@ join $W/code.txt
 netwait mods 300
 acceptmods
 netwait playing 300
-check game.get(0, 13, 6) ~= 0
+waitfor 120 game.get(0, 13, 6) ~= 0
 lua game.set(2, 13, -6, game.state({model="full", tex="glass"}))
 waitfor 120 game.get(-2, 13, 6) ~= 0
 sleep 3
@@ -76,6 +76,9 @@ expect "$W/host.log" "Bob left (left the game)" "the host saw the visitor leave"
 if [ $fail -ne 0 ]; then
   echo "---- host"; grep -E "\[net\]|\[test\] FAILED|error" "$W/host.log" | tail -30
   echo "---- visitor"; grep -E "\[net\]|\[test\] FAILED|error" "$W/visitor.log" | tail -30
+  # where each one got to (a crash shows as the last step it reached)
+  echo "---- host log, last lines"; tail -15 "$W/host.log"
+  echo "---- visitor log, last lines"; tail -15 "$W/visitor.log"
   exit 1
 fi
 echo "multiplayer: all checks passed"

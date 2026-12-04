@@ -104,8 +104,8 @@ void LodManager::init(World* w, Renderer* r, WorldView* v) {
 
 void LodManager::shutdown() {
   alive_ = std::make_shared<int>(1);  // results of running jobs are dropped
-  double t0 = nowSeconds();
-  while (inflight_.load() > 0 && nowSeconds() - t0 < 10) {
+  // every job counts itself off on the main thread: wait for all of them (see WorldView::shutdown)
+  while (inflight_.load() > 0) {
     g_jobs.runInline(0.005);
     g_jobs.runMainQueue(0.001);
     std::this_thread::sleep_for(std::chrono::milliseconds(1));

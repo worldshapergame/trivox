@@ -85,9 +85,8 @@ std::vector<ivec3> ChunkStore::allChunks() {
 
 // ------------------------------------------------------------------ World
 World::~World() {
-  shutting_ = true;
-  double t0 = nowSeconds();
-  while (genPending_.load() > 0 && nowSeconds() - t0 < 10) {
+  shutting_ = true;  // queued generation jobs return at once
+  while (genPending_.load() > 0) {
     g_jobs.runInline(0.01);
     std::this_thread::sleep_for(std::chrono::milliseconds(2));
   }

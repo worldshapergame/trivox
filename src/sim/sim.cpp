@@ -83,7 +83,10 @@ void Sim::init(World* w) {
 }
 
 void Sim::shutdown() {
-  while (running_.load()) std::this_thread::sleep_for(std::chrono::milliseconds(1));
+  while (running_.load()) {
+    g_jobs.runInline(0.005);  // (no worker threads: the step is still queued)
+    std::this_thread::sleep_for(std::chrono::milliseconds(1));
+  }
   alive_ = std::make_shared<int>(1);
   active_.clear();
   pending_ = false;

@@ -388,6 +388,12 @@ void Lighting::dropGpu() {
 
 void Lighting::clear() {
   dropGpu();
+  // light jobs trace through the world and write into these chunks: wait for those still queued or running (the
+  // world is destroyed next)
+  while (running_.load() > 0) {
+    g_jobs.runInline(0.005);
+    std::this_thread::sleep_for(std::chrono::milliseconds(1));
+  }
   std::unique_lock<std::shared_mutex> lk(mu_);
   for (auto& kv : chunks_) releaseDetail(*kv.second);
   for (auto& kv : parts_) releaseDetail(*kv.second);

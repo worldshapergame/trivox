@@ -120,7 +120,10 @@ void Bodies::init(World* w) {
 }
 
 void Bodies::clear() {
-  while (searching_.load() || stepping_.load()) std::this_thread::sleep_for(std::chrono::milliseconds(1));
+  while (searching_.load() || stepping_.load()) {
+    g_jobs.runInline(0.005);  // (no worker threads: the job is still queued)
+    std::this_thread::sleep_for(std::chrono::milliseconds(1));
+  }
   alive_ = std::make_shared<int>(1);  // results posted by old jobs are ignored
   for (auto& b : bodies_)
     if (onRemoved) onRemoved(*b);
