@@ -1509,6 +1509,13 @@ void App::testStep() {
       waitFrames_ = 2;
       return;
     }
+    if (c == "pad" && game) {  // pad reset | pad size N | pad turn ax ay az deg: the rotation pad, as its menu sets it
+      std::string what = a.size() > 1 ? a[1] : "";
+      if (what == "reset") game->pad.resetAll();
+      if (what == "size") game->pad.size = std::clamp((int)f(2, 16), PlacePad::kMinSize, PlacePad::kMaxSize);
+      if (what == "turn") game->pad.turn(ivec3((int)f(2), (int)f(3), (int)f(4)), f(5));
+      continue;
+    }
     if (c == "creative" && game) { game->creative->open = a.size() > 1 && a[1] == "on"; continue; }
     if (c == "search" && game) { game->creative->setSearch(line.size() > 7 ? line.substr(7) : ""); continue; }
     if (c == "mixing" && game) { game->creative->mixing = a.size() > 1 && a[1] == "on"; game->creative->settings = a.size() > 2 && a[2] == "settings"; continue; }

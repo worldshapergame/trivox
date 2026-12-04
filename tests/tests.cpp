@@ -386,6 +386,113 @@ static void testTransforms(Content& c, const std::string& tmp) {
     }
     CHECK(worst < 2e-3f);
   }
+  // a turned block bigger than a voxel: each piece's surfaces and its caps (its cut through the sides of its cell)
+  // close it, facing out, and its pieces add up to the whole block's volume
+  {
+    struct Case { const char* model; float vol; };
+    const Case cases[] = {{"full", 1.0f}, {"wedge", 0.5f}, {"wedge_outer", 1.0f / 3}, {"spike", 1.0f / 3}, {"stairs", 0.75f}};
+    for (const Case& cs : cases) {
+      int model = reg.modelId(cs.model);
+      CHECK(model >= 0);
+      if (model < 0) continue;
+      pad.resetAll();
+      pad.size = 32;
+      pad.turn(U, 45);
+      pad.turn(ivec3(1, 0, 0), 30);
+      Layer L = layerOf(model, pad);
+      ivec3 lo, hi;
+      reg.blockCells(L, lo, hi);
+      Xform x = reg.xform(L.xf);
+      double vol = 0, worstOpen = 0;
+      int capped = 0;
+      for (int z = lo.z; z <= hi.z; z++)
+        for (int y = lo.y; y <= hi.y; y++)
+          for (int xx = lo.x; xx <= hi.x; xx++) {
+            Xform p = x;
+            p.piece[0] = (int8_t)xx; p.piece[1] = (int8_t)y; p.piece[2] = (int8_t)z;
+            Layer P = L;
+            P.xf = reg.internXform(p);
+            const LayerShape& S = reg.shapeOf(P);
+            vec3 area(0, 0, 0);
+            double v6 = 0;
+            auto add = [&](const ModelPoly& q) {
+              for (int i = 1; i + 1 < q.n; i++) {  // (oriented by the polygon's normal: corners may run either way)
+                vec3 c = cross(q.v[i] - q.v[0], q.v[i + 1] - q.v[0]);
+                float sg = dot(c, q.normal) < 0 ? -1.0f : 1.0f;
+                area += c * (0.5f * sg);
+                v6 += sg * dot(q.v[0], cross(q.v[i], q.v[i + 1]));
+              }
+            };
+            for (const ModelPoly& q : S.polys) add(q);
+            for (int f = 0; f < 6; f++) {
+              for (const ModelPoly& q : S.caps[f]) add(q);
+              capped += !S.caps[f].empty();
+            }
+            CHECK(S.boxes.empty());  // (turned: no box stays axis aligned)
+            worstOpen = std::max(worstOpen, (double)length(area));
+            vol += v6 / 6.0 / 4096.0;
+          }
+      if (worstOpen > 0.05 || std::fabs(vol - 8.0 * cs.vol) > 2e-3)
+        std::printf("%s: open %.4f, volume %.4f (want %.4f)\n", cs.model, worstOpen, vol, 8.0 * cs.vol);
+      CHECK(worstOpen < 0.05);
+      CHECK(std::fabs(vol - 8.0 * cs.vol) < 2e-3);
+      CHECK(capped > 0);
+    }
+    // a plant's sheets enclose nothing: no caps
+    pad.resetAll();
+    pad.size = 32;
+    pad.turn(U, 45);
+    Layer L = layerOf(reg.modelId("cross"), pad);
+    ivec3 lo, hi;
+    reg.blockCells(L, lo, hi);
+    Xform x = reg.xform(L.xf);
+    int caps = 0;
+    for (int z = lo.z; z <= hi.z; z++)
+      for (int y = lo.y; y <= hi.y; y++)
+        for (int xx = lo.x; xx <= hi.x; xx++) {
+          Xform p = x;
+          p.piece[0] = (int8_t)xx; p.piece[1] = (int8_t)y; p.piece[2] = (int8_t)z;
+          Layer P = L;
+          P.xf = reg.internXform(p);
+          for (int f = 0; f < 6; f++) caps += (int)reg.shapeOf(P).caps[f].size();
+        }
+    CHECK(caps == 0);
+  }
+  // the mesher draws a cap only where the next piece of the block is gone
+  {
+    pad.resetAll();
+    pad.size = 32;
+    pad.turn(U, 45);
+    Layer L = layerOf(full, pad);
+    ivec3 lo, hi;
+    reg.blockCells(L, lo, hi);
+    Xform x = reg.xform(L.xf);
+    std::vector<uint32_t> cells((size_t)PAD * PAD * PAD, 0);
+    const ivec3 at(8, 8, 8);
+    for (int z = lo.z; z <= hi.z; z++)
+      for (int y = lo.y; y <= hi.y; y++)
+        for (int xx = lo.x; xx <= hi.x; xx++) {
+          Xform p = x;
+          p.piece[0] = (int8_t)xx; p.piece[1] = (int8_t)y; p.piece[2] = (int8_t)z;
+          Layer P = L;
+          P.xf = reg.internXform(p);
+          if (reg.shapeOf(P).empty) continue;
+          cells[pidx(at.x + xx, at.y + y, at.z + z)] = reg.internLayers(&P, 1);
+        }
+    // turned 45 degrees about +Y, the block's own faces point up, down or diagonally: a face pointing along X or Z
+    // can only be a cap
+    auto capTris = [&]() {
+      MeshData md;
+      meshChunk(reg, cells.data(), md);
+      int n = 0;
+      for (size_t i = 0; i + 2 < md.tris.size(); i += 3)
+        n += std::abs(md.tris[i].nx) == 127 || std::abs(md.tris[i].nz) == 127;
+      return n;
+    };
+    CHECK(capTris() == 0);  // whole: no caps inside it
+    cells[pidx(at.x, at.y, at.z)] = 0;  // one piece broken off
+    CHECK(capTris() > 0);
+  }
   // thicker family members: two slabs make a full block, a slab on a 4/16 layer makes a 12/16 one
   {
     CHECK(reg.thickerModel(slab, slab) == full);

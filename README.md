@@ -34,7 +34,7 @@ Every push to `main` is built for all three platforms. The files are on the [Lat
     - bottom corners: turn left or right about the vertical.
     Each press turns by the step (15 degrees at first). The middle shows the block as it will be placed on the ground, seen from where you look and as big as the box takes, with a thin arrow pointing the way you face. Tap it to straighten the block (turn and mirrors back). Hold it for the settings: the step (typed, or one degree at a time with - and +), the size (a quarter of a voxel to 8 voxels) and an offset (to your right, up, toward you), all shown live on a bigger preview with the one-voxel cube drawn around it so you see what sticks out. After each turn or mirror the block shows see-through for a moment where it would go.
     On PC: Up and Down tilt, Left and Right roll, Ctrl + Left and Right turn about the vertical, `/` mirrors sideways, `.` mirrors upside down, Backspace straightens, and R opens the settings (which also list these keys).
-  - Turned, mirrored, scaled and moved blocks are real blocks: they collide, carry weight, cast shadows and are saved and shared in multiplayer like any other. A block bigger than a voxel, or one that sticks out of its cell, is stored in pieces, one per cell it reaches; breaking any piece breaks the whole block.
+  - Turned, mirrored, scaled and moved blocks are real blocks: they collide, carry weight, cast shadows and are saved and shared in multiplayer like any other. A block bigger than a voxel, or one that sticks out of its cell, is stored in pieces, one per cell it reaches. A tap (or click) breaks it like voxels: only the piece in that cell goes. Holding breaks the whole block. Where a piece is gone, the pieces left are closed with flat cut faces, so a block missing pieces (broken, fallen, or placed into another block) never shows holes into its inside.
   - **Blocks behave like their texture.** A block made with the sand texture falls like sand whatever its shape; water flows, wood burns, lamps glow. A mix behaves like the texture that covers most of the block. At exactly half each (as the sliders show it, to 1%), the simpler, more static texture wins: solid before powder, liquid, gas and fire.
 - **Rigid voxel physics.**
   - Anything no longer connected to the ground breaks off and falls as one piece. Cut a roof loose and it drops.
@@ -114,7 +114,7 @@ switches to the touch controls, and clicking the mouse switches back.
 | Jump / fly up | ▲ (double-tap to toggle flying: you then pass through everything) | Space (double-tap to fly) |
 | Crouch (1 m) / fly down | ▼ | Shift |
 | Look | drag anywhere | move the mouse |
-| Break | Break mode, tap the block | left click (hold to keep breaking) |
+| Break | Break mode, tap the block; hold still on a bigger block to break all of it (a ring fills) | left click; hold on a bigger block to break all of it, keep holding to keep breaking |
 | Place | Place mode, tap where it goes | right click (hold to keep placing) |
 | Place inside a block (layers) | Inside mode, tap the block | hold Z and right click |
 | Carry | Grab mode, tap to pick up, tap again to drop | hold the middle button; let go to drop |

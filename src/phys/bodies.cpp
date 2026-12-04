@@ -1019,6 +1019,47 @@ bool Bodies::breakCell(const BodyHit& h) {
   return true;
 }
 
+bool Bodies::breakBlock(const BodyHit& h) {
+  if (remote) { netEdit(*this, NetRequest::BreakBlock, h, 0); return true; }
+  Body* b = find(h.body);
+  if (!b) return false;
+  const BodyShape& S = *b->shape;
+  uint32_t cur = S.at(h.cell.x, h.cell.y, h.cell.z);
+  if (!cur) return false;
+  Registry& reg = *const_cast<Registry*>(reg_);
+  const BlockState& st = reg.state(cur);
+  if (h.layer < 0 || h.layer >= st.n || !st.l[h.layer].xf) return breakCell(h);  // (one cell: all of it)
+  Layer L = st.l[h.layer];
+  Xform x = reg.xform(L.xf);
+  auto n = std::make_shared<BodyShape>(S);
+  n->cells[n->idx(h.cell.x, h.cell.y, h.cell.z)] = st.n > 1 ? reg.withoutLayer(cur, h.layer) : 0u;  // (other layers stay)
+  ivec3 own = h.cell - ivec3(x.piece[0], x.piece[1], x.piece[2]);
+  ivec3 lo, hi;
+  reg.blockCells(L, lo, hi);
+  for (int pz = lo.z; pz <= hi.z; pz++)
+    for (int py = lo.y; py <= hi.y; py++)
+      for (int px = lo.x; px <= hi.x; px++) {
+        ivec3 c = own + ivec3(px, py, pz);
+        if (c == h.cell || !n->inside(c.x, c.y, c.z)) continue;
+        uint32_t s = n->cells[n->idx(c.x, c.y, c.z)];
+        const BlockState& cs = reg.state(s);
+        for (int i = 0; i < cs.n; i++) {
+          const Layer& M = cs.l[i];
+          if (!M.xf || M.model != L.model || M.rot != L.rot || !M.sameMaterial(L)) continue;
+          const Xform& mx = reg.xform(M.xf);
+          if (!mx.sameBlock(x) || mx.piece[0] != px || mx.piece[1] != py || mx.piece[2] != pz) continue;
+          n->cells[n->idx(c.x, c.y, c.z)] = cs.n > 1 ? reg.withoutLayer(s, i) : 0u;
+          break;
+        }
+      }
+  bool any = false;
+  for (uint32_t c : n->cells) any = any || c;
+  if (!any) { removeBody(b->id); return true; }
+  replaceShape(*b, n, ivec3(0, 0, 0));
+  splitAndWake(*b);
+  return true;
+}
+
 // Split a body into its bonded components (after an edit). The biggest keeps the body; the rest become new
 // bodies. Every piece is trimmed to its bounding box and woken so it can fall.
 void Bodies::splitAndWake(Body& b) {
@@ -1202,6 +1243,7 @@ void Bodies::execute(const NetRequest& r, int holder) {
     case NetRequest::Place: place(h, r.state); break;
     case NetRequest::AddLayer: if (r.state && reg_->state(r.state).n) addLayer(h, reg_->state(r.state).l[0]); break;
     case NetRequest::Break: breakCell(h); break;
+    case NetRequest::BreakBlock: breakBlock(h); break;
     case NetRequest::Push: pushFrom(r.box, r.move); break;
     default: break;
   }

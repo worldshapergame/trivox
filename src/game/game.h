@@ -98,6 +98,10 @@ class Game {
 
   // actions
   bool placeAt(vec3 origin, vec3 dir, uint32_t item, ToolMode m);
+  // breaks what the ray hits: one voxel's worth (a bigger block loses just the piece in that cell), or with whole the
+  // whole block (what holding does)
+  bool breakAt(vec3 origin, vec3 dir, bool whole);
+  bool aimsAtBigBlock(vec3 origin, vec3 dir);  // a block reaching more than one cell (a hold breaks all of it)
   // One cell's part of a placed block. Blocks are oriented by the face they are placed against (never the camera),
   // then turned, mirrored, sized and moved as the rotation pad says; one that reaches other cells comes in pieces.
   struct Piece { ivec3 cell; Layer l[MAX_LAYERS]; int n = 0; };
@@ -119,7 +123,7 @@ class Game {
   void mouseActions();  // PC controls: clicks and held buttons, at the crosshair
   bool placePieces(const std::vector<Piece>& pieces, bool inside);
   bool thicken(const RayHit& hit, uint32_t item);
-  bool breakLayer(ivec3 cell, int layer);
+  bool breakLayer(ivec3 cell, int layer, bool whole);
   // the rotation pad: its buttons above the mode button (touch), its settings panel, keys (PC: no buttons), and
   // the ghost in the world
   void drawPad(UI& ui, Rect area);
@@ -138,6 +142,13 @@ class Game {
   float padOrbit_ = 0;            // the settings' preview, turned by dragging it
   static constexpr double kPadHold = 0.45, kGhostTime = 1.6;
   bool lmb_ = false, rmb_ = false, mmb_ = false, keyZ_ = false, keyCtrl_ = false;
+  // breaking a bigger block: a click breaks the piece under it when let go, holding breaks the whole block
+  bool lmbPendingBig_ = false;
+  double lmbDownAt_ = 0;
+  int64_t holdBrokePointer_ = -1;      // the touch whose hold broke a whole block (its release is no tap)
+  static constexpr double kBreakHold = 0.45;
+  vec2 holdRingAt_;                    // a touch hold breaking a whole block: where, and how far along (< 0: none)
+  float holdRingK_ = -1;
   bool lmbClick_ = false, rmbClick_ = false, mmbClick_ = false;  // pressed since the last frame
   double lmbNext_ = 0, rmbNext_ = 0;   // held buttons repeat
   bool mouseGrab_ = false;             // carrying with the middle button: dropped when it is let go

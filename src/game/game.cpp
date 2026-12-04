@@ -553,9 +553,10 @@ bool Game::thicken(const RayHit& wh, uint32_t item) {
   return true;
 }
 
-// Breaks one layer of a cell (the one tapped, when several models share it). A layer that is a piece of a bigger
-// block takes the whole block's pieces with it.
-bool Game::breakLayer(ivec3 cell, int layer) {
+// Breaks one layer of a cell (the one tapped, when several models share it). With whole, a layer that is a piece of
+// a bigger block takes the whole block's pieces with it; without, the block loses that piece alone (the pieces left
+// close themselves where it was: see the mesher's caps).
+bool Game::breakLayer(ivec3 cell, int layer, bool whole) {
   uint32_t cur = world->get(cell);
   const BlockState& st = reg.state(cur);
   if (!st.n) return false;
@@ -564,7 +565,7 @@ bool Game::breakLayer(ivec3 cell, int layer) {
   std::vector<std::pair<ivec3, uint32_t>> sets;
   auto without = [&](uint32_t s, int i) { return reg.state(s).n > 1 ? reg.withoutLayer(s, i) : 0u; };
   sets.push_back({cell, without(cur, layer)});
-  if (L.xf) {
+  if (L.xf && whole) {
     Xform x = reg.xform(L.xf);
     ivec3 own = cell - ivec3(x.piece[0], x.piece[1], x.piece[2]);
     ivec3 lo, hi;
@@ -646,7 +647,7 @@ bool Game::placeAt(vec3 o, vec3 d, uint32_t item, ToolMode m) {
     case ToolMode::Break: {
       if (onBody) return bodies.breakCell(bh);
       if (!wh.hit) return false;
-      return breakLayer(wh.cell, wh.layer);
+      return breakLayer(wh.cell, wh.layer, false);
     }
     case ToolMode::Inside: {
       if (!item) return false;
@@ -665,6 +666,36 @@ bool Game::placeAt(vec3 o, vec3 d, uint32_t item, ToolMode m) {
     }
   }
   return false;
+}
+
+bool Game::breakAt(vec3 o, vec3 d, bool whole) {
+  if (!whole) return placeAt(o, d, 0, ToolMode::Break);
+  d = normalize(d);
+  RayHit wh = world->raycast(o, d, REACH);
+  BodyHit bh = bodies.raycast(o, d, wh.hit ? wh.t : REACH);
+  if (bh.hit && (!wh.hit || bh.t < wh.t)) return bodies.breakBlock(bh);
+  if (!wh.hit) return false;
+  return breakLayer(wh.cell, wh.layer, true);
+}
+
+bool Game::aimsAtBigBlock(vec3 o, vec3 d) {
+  d = normalize(d);
+  RayHit wh = world->raycast(o, d, REACH);
+  BodyHit bh = bodies.raycast(o, d, wh.hit ? wh.t : REACH);
+  uint32_t s = 0;
+  int layer = 0;
+  if (bh.hit && (!wh.hit || bh.t < wh.t)) {
+    if (const Body* b = bodies.find(bh.body)) s = b->shape->at(bh.cell.x, bh.cell.y, bh.cell.z);
+    layer = bh.layer;
+  } else if (wh.hit) {
+    s = world->get(wh.cell);
+    layer = wh.layer;
+  }
+  const BlockState& st = reg.state(s);
+  if (layer < 0 || layer >= st.n || !st.l[layer].xf) return false;
+  ivec3 lo, hi;
+  reg.blockCells(st.l[layer], lo, hi);
+  return lo != hi;
 }
 
 void Game::tapAt(float sx, float sy) {
@@ -732,13 +763,30 @@ void Game::mouseButton(int button, bool down) {
 }
 void Game::mouseActions() {
   bool active = ready && wantsMouseCapture();
+  if (!active) lmbPendingBig_ = false;
   if (active) {
     // a click acts at once; a held button repeats, as in creative block games
     const double kFirst = 0.3, kRepeat = 0.2;
     vec3 o = player.eye(), d = cam.forward();
-    if (lmbClick_ || (lmb_ && sessionTime >= lmbNext_)) {
+    // a bigger block: a click breaks the piece under the crosshair when the button is let go, a hold the whole block
+    if (lmbClick_ && aimsAtBigBlock(o, d)) {
+      lmbPendingBig_ = true;
+      lmbDownAt_ = sessionTime;
+      lmbClick_ = false;
+    }
+    if (lmbPendingBig_) {
+      if (!lmb_) {
+        lmbPendingBig_ = false;
+        breakAt(o, d, false);
+      } else if (sessionTime - lmbDownAt_ >= kBreakHold) {
+        lmbPendingBig_ = false;
+        breakAt(o, d, true);
+        lmbNext_ = sessionTime + kFirst;
+      }
+    } else if (lmbClick_ || (lmb_ && sessionTime >= lmbNext_)) {
+      bool repeat = !lmbClick_;
       lmbNext_ = sessionTime + (lmbClick_ ? kFirst : kRepeat);
-      placeAt(o, d, 0, ToolMode::Break);
+      breakAt(o, d, repeat);  // (held: whole blocks)
     }
     if (rmbClick_ || (rmb_ && sessionTime >= rmbNext_)) {
       rmbNext_ = sessionTime + (rmbClick_ ? kFirst : kRepeat);
@@ -781,6 +829,7 @@ void Game::wheel(float dy) {
 }
 
 void Game::handleWorldPointers(UI& ui, WidgetId worldId) {
+  holdRingK_ = -1;
   float sens = 0.0042f * g_settings.sensitivity * (360.0f / std::max(1.0f, (float)std::min(ui.sw, ui.sh))) * 2.2f;
   for (auto& p : ui.pointers()) {
     if (p.justPressed || p.owner != worldId) continue;
@@ -789,7 +838,22 @@ void Game::handleWorldPointers(UI& ui, WidgetId worldId) {
       player.pitch -= p.dy * sens * (g_settings.invertY ? -1.0f : 1.0f);
       player.pitch = clampf(player.pitch, -1.55f, 1.55f);
     }
-    if (p.released && !p.moved) tapAt(p.x + ui.ox, p.y + ui.oy);  // UI coordinates -> framebuffer pixels
+    // Break: holding still breaks the whole block (a bigger one with all its pieces); a tap one voxel's worth
+    if (mode == ToolMode::Break && ready && !p.released && !p.moved && holdBrokePointer_ != p.id) {
+      double held = nowSeconds() - p.startTime;
+      if (held >= kBreakHold) {
+        holdBrokePointer_ = p.id;
+        breakAt(player.eye(), cam.rayDir(p.x + ui.ox, p.y + ui.oy), true);
+      } else if (held > 0.12) {
+        holdRingK_ = (float)((held - 0.12) / (kBreakHold - 0.12));
+        holdRingAt_ = vec2(p.x, p.y);
+      }
+    }
+    if (p.released) {
+      bool held = holdBrokePointer_ == p.id;
+      if (held) holdBrokePointer_ = -1;
+      if (!p.moved && !held) tapAt(p.x + ui.ox, p.y + ui.oy);  // UI coordinates -> framebuffer pixels
+    }
   }
 }
 
@@ -862,6 +926,17 @@ static void seg2(Draw2D& d, vec2 a, vec2 b, float t, Color c) {
   vec2 n(-v.y / l * t * 0.5f, v.x / l * t * 0.5f);
   d.triangle(a + n, b + n, b - n, c);
   d.triangle(a + n, b - n, a - n, c);
+}
+// a hold filling up: a faint circle, and an arc going round it clockwise from the top as k goes 0..1
+static void holdRing(Draw2D& d, vec2 c, float r, float t, float k) {
+  const int N = 40;
+  k = clampf(k, 0, 1);
+  for (int i = 0; i < N; i++) {
+    float a0 = -PI / 2 + 2 * PI * i / N, a1 = -PI / 2 + 2 * PI * (i + 1) / N;
+    vec2 p0(c.x + r * std::cos(a0), c.y + r * std::sin(a0)), p1(c.x + r * std::cos(a1), c.y + r * std::sin(a1));
+    bool on = (float)(i + 1) / N <= k + 1e-4f;
+    seg2(d, p0, p1, t + (on ? 2.0f : 0.0f), on ? Color(255, 255, 255, 235) : Color(0, 0, 0, 110));
+  }
 }
 // an elliptical arc (angles in radians, screen y down) with an arrowhead where it ends
 static void arcArrow(Draw2D& d, vec2 c, float rx, float ry, float a0, float a1, float t, float head, Color col) {
@@ -1340,7 +1415,10 @@ void Game::drawHUD(UI& ui) {
     d.rect({cx - t / 2 - 1, cy - k - 1, t + 2, 2 * k + 2}, sh);
     d.rect({cx - k, cy - t / 2, 2 * k, t}, c);
     d.rect({cx - t / 2, cy - k, t, 2 * k}, c);
+    if (lmbPendingBig_ && sessionTime - lmbDownAt_ > 0.12)  // holding on a bigger block: the whole of it goes
+      holdRing(d, vec2(cx, cy), ui.u(11), t * 1.5f, (float)((sessionTime - lmbDownAt_ - 0.12) / (kBreakHold - 0.12)));
   }
+  if (touchHud && holdRingK_ >= 0) holdRing(d, holdRingAt_ - vec2(0, ui.u(28)), ui.u(13), std::max(2.0f, ui.s * 1.2f), holdRingK_);
   // ---------------------------------------------------------- joystick (bottom-left)
   if (touchHud) {
     float R = ui.u(38);

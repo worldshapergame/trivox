@@ -38,6 +38,24 @@ int materialAlpha(const Registry& reg, uint32_t matId) {
   return a;
 }
 
+// Does the neighbour across face f hold the next piece of the same bigger block as layer L? Then L's cut side there
+// is inside the block and not drawn; once that piece is gone (broken off, or never placed) it is, and the block
+// stays closed.
+static bool continuesInto(const Registry& reg, uint32_t nb, const Layer& L, int f) {
+  if (!nb || !L.xf) return false;
+  const BlockState& ns = reg.state(nb);
+  const Xform& x = reg.xform(L.xf);
+  for (int i = 0; i < ns.n; i++) {
+    const Layer& M = ns.l[i];
+    if (!M.xf || M.model != L.model || M.rot != L.rot || !M.sameMaterial(L)) continue;
+    const Xform& mx = reg.xform(M.xf);
+    if (mx.sameBlock(x) && mx.piece[0] == x.piece[0] + DIRS[f].x && mx.piece[1] == x.piece[1] + DIRS[f].y &&
+        mx.piece[2] == x.piece[2] + DIRS[f].z)
+      return true;
+  }
+  return false;
+}
+
 // is face `f` of a cell (seen from inside the cell) hidden by neighbour state nb?
 bool hiddenBy(const Registry& reg, uint32_t nb, int f, int texA, int alpha) {
   if (nb == 0) return false;
@@ -205,7 +223,7 @@ void meshChunk(const Registry& reg, const uint32_t* cells, MeshData& out) {
               const float* mn = b.a;
               const float* mx = b.b;
               for (int f = 0; f < 6; f++) {
-                if ((b.open >> f) & 1) continue;  // where a bigger block was cut: inside it
+                if (((b.open >> f) & 1) && continuesInto(reg, nbs[f], L, f)) continue;  // cut, and inside the block
                 int n = f >> 1;
                 bool pos = (f & 1) == 0;
                 int U = kU[f], V = kV[f];
@@ -237,6 +255,53 @@ void meshChunk(const Registry& reg, const uint32_t* cells, MeshData& out) {
                 lightCount++;
               }
             }
+            // a polygon's triangles, all lit by light texel `light`
+            auto emitTris = [&](const ModelPoly& p, uint32_t light) {
+              const vec3* v = p.v;
+              vec3 nn = p.normal;
+              auto mk = [&](vec3 pp) {
+                TriVert t{};
+                t.x = (int16_t)(x * TRI_UNIT + (int)std::lround(pp.x * (TRI_UNIT / 16)));
+                t.y = (int16_t)(y * TRI_UNIT + (int)std::lround(pp.y * (TRI_UNIT / 16)));
+                t.z = (int16_t)(z * TRI_UNIT + (int)std::lround(pp.z * (TRI_UNIT / 16)));
+                t.nx = (int8_t)(nn.x * 127); t.ny = (int8_t)(nn.y * 127); t.nz = (int8_t)(nn.z * 127);
+                t.rot = (uint8_t)S.texRot;
+                t.mat = (mat & 0xffffffu) | ((uint32_t)(alpha == 2 ? 1 : alpha) << 24);
+                t.light = light;
+                return t;
+              };
+              out.tris.push_back(mk(v[0])); out.tris.push_back(mk(v[1])); out.tris.push_back(mk(v[2]));
+              if (p.n == 4) { out.tris.push_back(mk(v[0])); out.tris.push_back(mk(v[2])); out.tris.push_back(mk(v[3])); }
+            };
+            // a light texel for a polygon (sampled on a parallelogram inside it around its centroid)
+            auto lightFor = [&](const ModelPoly& p) {
+              const vec3* v = p.v;
+              vec3 nn = p.normal;
+              vec3 cen(0, 0, 0);
+              for (int i = 0; i < p.n; i++) cen += v[i];
+              cen = cen / (float)p.n;
+              // the centre goes onto the 1/16 grid rounded outward (along the normal), never into the solid behind
+              // the face: a sample traced from in there sees nothing (on a body, whose cells are not in the world to
+              // tell, the face went black)
+              auto out16 = [](float c, float n) { return (int)(n > 0.01f ? std::ceil(c - 1e-3f) : n < -0.01f ? std::floor(c + 1e-3f) : std::round(c)); };
+              LightFace lf;
+              lf.x = (int16_t)(x * 16 + out16(cen.x, nn.x));
+              lf.y = (int16_t)(y * 16 + out16(cen.y, nn.y));
+              lf.z = (int16_t)(z * 16 + out16(cen.z, nn.z));
+              lf.nx = (int8_t)(nn.x * 127); lf.ny = (int8_t)(nn.y * 127); lf.nz = (int8_t)(nn.z * 127);
+              lf.kind = p.n == 4 ? 2 : 3;  // polygon quad / triangle
+              vec3 eu = (v[1] - v[0]) * (p.n == 4 ? 0.45f : 0.25f), ev = ((p.n == 4 ? v[3] : v[2]) - v[0]) * (p.n == 4 ? 0.45f : 0.25f);
+              for (int k3 = 0; k3 < 3; k3++) {
+                lf.u[k3] = (int8_t)std::clamp((int)std::lround(eu[k3]), -127, 127);
+                lf.v[k3] = (int8_t)std::clamp((int)std::lround(ev[k3]), -127, 127);
+              }
+              out.faces.push_back(lf);
+              // dominant axis lookup so bounce rays hitting slopes find a light value
+              int f = std::fabs(nn.y) >= std::fabs(nn.x) && std::fabs(nn.y) >= std::fabs(nn.z) ? (nn.y > 0 ? 2 : 3)
+                      : std::fabs(nn.x) >= std::fabs(nn.z) ? (nn.x > 0 ? 0 : 1) : (nn.z > 0 ? 4 : 5);
+              out.lookup.push_back(((uint64_t)(cell * 8 + f) << 32) | lightCount);
+              return lightCount++;
+            };
             for (const ModelPoly& p : S.polys) {
               const vec3* v = p.v;
               bool onPlane[6] = {true, true, true, true, true, true};
@@ -249,41 +314,22 @@ void meshChunk(const Registry& reg, const uint32_t* cells, MeshData& out) {
               for (int f = 0; f < 6; f++)
                 if (onPlane[f] && hiddenBy(reg, nbs[f], f, L.texA, alpha)) culled = true;
               if (culled) continue;
-              vec3 nn = p.normal;
-              auto mk = [&](vec3 pp) {
-                TriVert t{};
-                t.x = (int16_t)(x * TRI_UNIT + (int)std::lround(pp.x * (TRI_UNIT / 16)));
-                t.y = (int16_t)(y * TRI_UNIT + (int)std::lround(pp.y * (TRI_UNIT / 16)));
-                t.z = (int16_t)(z * TRI_UNIT + (int)std::lround(pp.z * (TRI_UNIT / 16)));
-                t.nx = (int8_t)(nn.x * 127); t.ny = (int8_t)(nn.y * 127); t.nz = (int8_t)(nn.z * 127);
-                t.rot = (uint8_t)S.texRot;
-                t.mat = (mat & 0xffffffu) | ((uint32_t)(alpha == 2 ? 1 : alpha) << 24);
-                t.light = lightCount;
-                return t;
-              };
-              out.tris.push_back(mk(v[0])); out.tris.push_back(mk(v[1])); out.tris.push_back(mk(v[2]));
-              if (p.n == 4) { out.tris.push_back(mk(v[0])); out.tris.push_back(mk(v[2])); out.tris.push_back(mk(v[3])); }
-              vec3 cen(0, 0, 0);
-              for (int i = 0; i < p.n; i++) cen += v[i];
-              cen = cen / (float)p.n;
-              LightFace lf;
-              lf.x = (int16_t)(x * 16 + (int)cen.x); lf.y = (int16_t)(y * 16 + (int)cen.y); lf.z = (int16_t)(z * 16 + (int)cen.z);
-              lf.nx = (int8_t)(nn.x * 127); lf.ny = (int8_t)(nn.y * 127); lf.nz = (int8_t)(nn.z * 127);
-              lf.kind = p.n == 4 ? 2 : 3;  // polygon quad / triangle
-              {
-                // sample a parallelogram inside the polygon around its centroid
-                vec3 eu = (v[1] - v[0]) * (p.n == 4 ? 0.45f : 0.25f), ev = ((p.n == 4 ? v[3] : v[2]) - v[0]) * (p.n == 4 ? 0.45f : 0.25f);
-                for (int k3 = 0; k3 < 3; k3++) {
-                  lf.u[k3] = (int8_t)std::clamp((int)std::lround(eu[k3]), -127, 127);
-                  lf.v[k3] = (int8_t)std::clamp((int)std::lround(ev[k3]), -127, 127);
-                }
+              emitTris(p, lightFor(p));
+            }
+            // where a bigger block was cut and its next piece is missing: closed. A side's caps share one light
+            // texel (the cuts of overlapping parts of one model lie on each other and must look the same).
+            for (int f = 0; f < 6; f++) {
+              const std::vector<ModelPoly>& cp = S.caps[f];
+              if (cp.empty() || continuesInto(reg, nbs[f], L, f) || hiddenBy(reg, nbs[f], f, L.texA, alpha)) continue;
+              size_t big = 0;
+              float bigA = -1;
+              for (size_t i = 0; i < cp.size(); i++) {
+                const ModelPoly& p = cp[i];
+                float a = length(cross(p.v[1] - p.v[0], p.v[2] - p.v[0])) + (p.n == 4 ? length(cross(p.v[2] - p.v[0], p.v[3] - p.v[0])) : 0);
+                if (a > bigA) { bigA = a; big = i; }
               }
-              out.faces.push_back(lf);
-              // dominant axis lookup so bounce rays hitting slopes find a light value
-              int f = std::fabs(nn.y) >= std::fabs(nn.x) && std::fabs(nn.y) >= std::fabs(nn.z) ? (nn.y > 0 ? 2 : 3)
-                      : std::fabs(nn.x) >= std::fabs(nn.z) ? (nn.x > 0 ? 0 : 1) : (nn.z > 0 ? 4 : 5);
-              out.lookup.push_back(((uint64_t)(cell * 8 + f) << 32) | lightCount);
-              lightCount++;
+              uint32_t li2 = lightFor(cp[big]);
+              for (const ModelPoly& p : cp) emitTris(p, li2);
             }
           }
         }

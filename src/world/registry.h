@@ -124,6 +124,10 @@ struct ShapeBox {
 struct LayerShape {
   std::vector<ShapeBox> boxes;      // axis aligned
   std::vector<ModelPoly> polys;     // anything else (3 or 4 corners, normal of unit length)
+  // turned pieces of a bigger block: the block's cut through each side of the cell where it goes on into the next
+  // one, facing out. Drawn only when the next cell no longer holds the block's next piece (broken off, or never
+  // placed), so a block missing pieces stays closed. (Axis-aligned pieces mark the same sides as ShapeBox::open.)
+  std::vector<ModelPoly> caps[6];
   std::vector<ModelBox> collision;  // sorted min/max
   uint16_t contact[6] = {0, 0, 0, 0, 0, 0};  // see BlockState::contact
   uint8_t cover = 0;                // bit f: face f of the cell fully covered

@@ -670,6 +670,100 @@ static void xformShape(const ModelDef& m, int rot, const Xform& x, LayerShape& S
   }
   for (const ModelPoly& p : m.polys) addPoly(p.v, p.n, p.normal);
 
+  // caps: where the solid crosses a side of this cell. Every box is convex, and so is what a model's polygons
+  // enclose, so each part's cut through the side's plane is the convex hull of where its edges cross it, then
+  // clipped to the cell's square.
+  {
+    std::vector<std::vector<vec3>> parts;
+    for (const ModelBox& b : m.boxes) {
+      if (aligned) break;  // (axis-aligned boxes mark their cut sides open instead)
+      std::vector<vec3> c;
+      for (int k = 0; k < 8; k++) c.push_back(map(vec3(k & 1 ? b.b[0] : b.a[0], k & 2 ? b.b[1] : b.a[1], k & 4 ? b.b[2] : b.a[2])));
+      parts.push_back(c);
+    }
+    // the polygons' corners make one part only when they bound something convex: every corner on or behind every
+    // polygon's plane (wedges, spikes). Sheets (plants) and hollow shapes get no caps rather than wrong ones.
+    bool convex = !m.polys.empty();
+    for (const ModelPoly& p : m.polys)
+      for (const ModelPoly& o : m.polys)
+        for (int i = 0; i < o.n && convex; i++) convex = dot(p.normal, o.v[i] - p.v[0]) <= 0.01f;
+    if (convex) {
+      std::vector<vec3> c;
+      for (const ModelPoly& p : m.polys)
+        for (int i = 0; i < p.n; i++) c.push_back(map(p.v[i]));
+      parts.push_back(c);
+    }
+    for (int f = 0; f < 6; f++) {
+      int ax = f >> 1, u = (ax + 1) % 3, v = (ax + 2) % 3;
+      float k = (f & 1) ? P[ax] : P[ax] + 16;
+      vec3 out = vec3(DIRS[f].x, DIRS[f].y, DIRS[f].z);
+      for (const auto& c : parts) {
+        bool above = false, below = false;
+        for (const vec3& q : c) { above |= q[ax] > k + 1e-3f; below |= q[ax] < k - 1e-3f; }
+        if (!above || !below) continue;  // (only touching the side, or not reaching it)
+        std::vector<vec2> pts;
+        for (size_t i = 0; i < c.size(); i++) {
+          float di = c[i][ax] - k;
+          if (std::fabs(di) <= 1e-3f) { pts.push_back(vec2(c[i][u], c[i][v])); continue; }
+          for (size_t j = i + 1; j < c.size(); j++) {
+            float dj = c[j][ax] - k;
+            if ((di > 1e-3f && dj < -1e-3f) || (di < -1e-3f && dj > 1e-3f)) {
+              vec3 q = c[i] + (c[j] - c[i]) * (di / (di - dj));
+              pts.push_back(vec2(q[u], q[v]));
+            }
+          }
+        }
+        // convex hull (monotone chain), counter-clockwise in (u, v)
+        std::sort(pts.begin(), pts.end(), [](vec2 a, vec2 b) { return a.x < b.x || (a.x == b.x && a.y < b.y); });
+        auto crs = [](vec2 o, vec2 a, vec2 b) { return (a.x - o.x) * (b.y - o.y) - (a.y - o.y) * (b.x - o.x); };
+        std::vector<vec2> h(pts.size() * 2);
+        int n = 0;
+        for (size_t i = 0; i < pts.size(); i++) {
+          while (n >= 2 && crs(h[n - 2], h[n - 1], pts[i]) <= 1e-6f) n--;
+          h[n++] = pts[i];
+        }
+        for (int i = (int)pts.size() - 2, lo = n + 1; i >= 0; i--) {
+          while (n >= lo && crs(h[n - 2], h[n - 1], pts[(size_t)i]) <= 1e-6f) n--;
+          h[n++] = pts[(size_t)i];
+        }
+        if (n < 4) continue;  // (a hull of fewer than three corners has no area)
+        h.resize((size_t)n - 1);
+        // clipped to the cell's side
+        float lo2[2] = {P[u], P[v]}, hi2[2] = {P[u] + 16, P[v] + 16};
+        for (int e = 0; e < 4 && h.size() >= 3; e++) {
+          int a2 = e >> 1;
+          bool keepAbove = (e & 1) == 0;
+          float lim = keepAbove ? lo2[a2] : hi2[a2];
+          std::vector<vec2> o;
+          for (size_t i = 0; i < h.size(); i++) {
+            vec2 A2 = h[i], B2 = h[(i + 1) % h.size()];
+            float da = (a2 ? A2.y : A2.x) - lim, db = (a2 ? B2.y : B2.x) - lim;
+            if (!keepAbove) { da = -da; db = -db; }
+            if (da >= 0) o.push_back(A2);
+            if ((da >= 0) != (db >= 0)) o.push_back(A2 + (B2 - A2) * (da / (da - db)));
+          }
+          h = o;
+        }
+        if (h.size() < 3 || h.size() > 16) continue;
+        float area = 0;
+        for (size_t i = 0; i < h.size(); i++) area += h[i].x * h[(i + 1) % h.size()].y - h[(i + 1) % h.size()].x * h[i].y;
+        if (std::fabs(area) < 0.02f) continue;
+        vec3 poly[16];
+        int pn = (int)h.size();
+        for (int i = 0; i < pn; i++) {
+          vec3 q;
+          q[ax] = k; q[u] = h[(size_t)i].x; q[v] = h[(size_t)i].y;
+          poly[i] = q - P;
+        }
+        // corners counter-clockwise seen from outside, like every other surface
+        vec3 nn = cross(poly[1] - poly[0], poly[2] - poly[0]);
+        for (int i = 2; i + 1 < pn && length(nn) < 1e-6f; i++) nn = cross(poly[i] - poly[0], poly[i + 1] - poly[0]);
+        if (dot(nn, out) < 0) std::reverse(poly, poly + pn);
+        addFan(poly, pn, out, S.caps[f]);
+      }
+    }
+  }
+
   // the solid on the 1/16 grid
   S.occ.assign(64, 0);
   std::vector<uint8_t> grid(4096, 0);

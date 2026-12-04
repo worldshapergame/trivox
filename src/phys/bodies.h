@@ -91,6 +91,8 @@ class Bodies {
   bool place(const BodyHit& h, uint32_t state);
   bool addLayer(const BodyHit& h, const Layer& l);
   bool breakCell(const BodyHit& h);
+  // the whole block the hit layer belongs to: a bigger block's pieces in every cell it reaches (with the hit cell)
+  bool breakBlock(const BodyHit& h);
   // grabbing. Each player carries at most one body; holder 0 is the local player, the others are players of a
   // multiplayer game (the host carries for them)
   void grabBody(uint32_t id, float dist, int holder = 0);
@@ -108,7 +110,7 @@ class Bodies {
   // requests (onNetRequest) that the host carries out with execute().
   bool remote = false;
   struct NetRequest {
-    enum Kind : uint8_t { GrabBody = 0, GrabWorld, Release, Place, AddLayer, Break, Push, KindCount };
+    enum Kind : uint8_t { GrabBody = 0, GrabWorld, Release, Place, AddLayer, Break, Push, BreakBlock, KindCount };
     uint8_t kind = GrabBody;
     uint32_t body = 0;
     ivec3 cell{0, 0, 0};
