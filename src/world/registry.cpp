@@ -156,9 +156,10 @@ void Registry::finishTexture(TextureDef& t) const {
   t.emission = t.albedo * t.glow;
 }
 
-void Registry::setAlbedo(int id, vec3 albedo) {
+void Registry::setAlbedo(int id, vec3 albedo, float opacity) {
   if (id < 0 || id >= (int)textures_.size()) return;
   textures_[(size_t)id].albedo = albedo;
+  textures_[(size_t)id].opacity = textures_[(size_t)id].alpha == AlphaMode::Translucent ? std::clamp(opacity, 0.0f, 1.0f) : 1.0f;
   finishTexture(textures_[(size_t)id]);
 }
 
@@ -168,6 +169,7 @@ int Registry::addTexture(TextureDef t) {
   vec3 a(0, 0, 0);
   for (int i = 0; i < 4; i++) a += srgbToLin(t.colors[i]) * w[i];
   t.albedo = a;
+  t.opacity = t.alpha == AlphaMode::Translucent ? 0.5f : 1.0f;  // (until the renderer measures it)
   finishTexture(t);
   auto it = texByName_.find(t.name);
   if (it != texByName_.end()) { textures_[(size_t)it->second] = t; return it->second; }  // mods may override
@@ -386,6 +388,18 @@ static void layerContacts(const ModelDef& m, int rot, uint16_t out[6]) {
   }
 }
 
+// How much of each colour passes through a translucent surface: the light that goes through its clear part plus
+// what its coloured part lets through, the hue of its average colour (darker colours let less through). Volumes
+// (water, smoke) take a little of that per voxel.
+static vec3 transmittance(vec3 albedo, float opacity, bool volume) {
+  float mx = std::max(std::max(albedo.x, albedo.y), std::max(albedo.z, 1e-3f));
+  vec3 filter = albedo * (std::min(1.0f, 0.35f + mx) / mx);
+  float k = volume ? 0.35f * opacity : std::sqrt(opacity);
+  vec3 t = vec3(1, 1, 1) * (1 - k) + filter * k;
+  if (volume) t = t * (1.0f - 0.05f * opacity);
+  return vec3(std::clamp(t.x, 0.0f, 1.0f), std::clamp(t.y, 0.0f, 1.0f), std::clamp(t.z, 0.0f, 1.0f));
+}
+
 void Registry::derive(BlockState& s) {
   s.cover = s.coverAny = 0;
   for (int f = 0; f < 6; f++) s.contact[f] = 0;
@@ -396,6 +410,8 @@ void Registry::derive(BlockState& s) {
   s.emission = vec3(0, 0, 0);
   s.glowLayers = 0;
   s.albedo = vec3(0, 0, 0);
+  s.tint = vec3(1, 1, 1);
+  s.tintVolume = false;
   for (int i = 0; i < s.n; i++) {
     const Layer& L = s.l[i];
     if (L.model >= models_.size() || L.texA >= textures_.size()) continue;
@@ -445,6 +461,13 @@ void Registry::derive(BlockState& s) {
       if (mixing && M.texA != M.texB && length(ta.emission - tb.emission) > 1e-6f) s.flags |= SF_EMIT_VARIES;
     }
     if (i == 0) s.albedo = M.albedo;
+    // light through translucent layers takes their colour (fire glows, it does not filter)
+    if (am == AlphaMode::Translucent && tp.physics != Physics::Fire) {
+      bool vol = tp.physics == Physics::Liquid || tp.physics == Physics::Gas;
+      s.tint = s.tint * transmittance(M.albedo, M.opacity, vol);
+      s.tintVolume = s.tintVolume || vol;
+      s.flags |= SF_TINT;
+    }
   }
   if (s.colTop == 0) s.colBot = 0;
   if (s.n == 1) {
@@ -547,7 +570,7 @@ uint32_t Registry::internMaterial(const Material& m) {
 // show) goes to the simpler, more static one. Colour and light are the share-weighted averages.
 void Registry::deriveMaterial(Material& m) const {
   int n = (int)textures_.size();
-  if (n == 0 || m.texA >= n) { m.prop = 0; m.shareB = 0; m.albedo = m.emission = vec3(0, 0, 0); return; }
+  if (n == 0 || m.texA >= n) { m.prop = 0; m.shareB = 0; m.albedo = m.emission = vec3(0, 0, 0); m.opacity = 1; return; }
   int a = m.texA, b = m.texB < n ? m.texB : m.texA;
   const TextureDef &A = textures_[(size_t)a], &B = textures_[(size_t)b];
   float share = mixShareB(m);
@@ -556,6 +579,7 @@ void Registry::deriveMaterial(Material& m) const {
   m.prop = (uint16_t)(pct > 50 ? b : pct < 50 ? a : (simplerTexture(A, a, B, b) ? a : b));
   bool mixing = m.mix != MIX_NONE && m.mix != MIX_LUMA && m.mix != MIX_TINT && a != b;
   m.albedo = mixing ? A.albedo * (1 - share) + B.albedo * share : A.albedo;
+  m.opacity = mixing ? A.opacity * (1 - share) + B.opacity * share : m.mix == MIX_LUMA ? B.opacity : A.opacity;
   m.emission = mixing ? A.emission * (1 - share) + B.emission * share : A.emission;
 }
 

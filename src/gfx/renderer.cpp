@@ -462,7 +462,7 @@ void Renderer::measureTextures(Registry& r, const std::string& cachePath) {
   int n = r.textureCount();
   if (n == 0) return;
   std::string fs = measureFS();
-  uint64_t key = hash64(fs.data(), fs.size(), 0x7472766fu + 1);
+  uint64_t key = hash64(fs.data(), fs.size(), 0x7472766fu + 2);
   for (int i = 0; i < n; i++) {
     const TextureDef& t = r.tex(i);
     uint8_t h[24] = {t.pattern, (uint8_t)t.alpha, (uint8_t)t.anim, (uint8_t)std::max(0, t.imageLayer)};
@@ -471,16 +471,17 @@ void Renderer::measureTextures(Registry& r, const std::string& cachePath) {
     key = hash64(h, sizeof h, key);
   }
   for (auto& im : r.images) key = hash64(im.data(), im.size() * 4, key);
-  std::vector<vec3> means((size_t)n);
+  // per texture: its average colour (rgb) and opacity
+  std::vector<float> means((size_t)n * 4);
   std::vector<uint8_t> file;
-  if (!cachePath.empty() && readFile(cachePath, file) && file.size() == 12 + (size_t)n * 12) {
+  if (!cachePath.empty() && readFile(cachePath, file) && file.size() == 12 + (size_t)n * 16) {
     uint64_t k;
     uint32_t cnt;
     memcpy(&k, file.data(), 8);
     memcpy(&cnt, file.data() + 8, 4);
     if (k == key && (int)cnt == n) {
-      memcpy(means.data(), file.data() + 12, (size_t)n * 12);
-      for (int i = 0; i < n; i++) r.setAlbedo(i, means[(size_t)i]);
+      memcpy(means.data(), file.data() + 12, (size_t)n * 16);
+      for (int i = 0; i < n; i++) r.setAlbedo(i, vec3(means[(size_t)i * 4], means[(size_t)i * 4 + 1], means[(size_t)i * 4 + 2]), means[(size_t)i * 4 + 3]);
       return;
     }
   }
@@ -524,6 +525,7 @@ void Renderer::measureTextures(Registry& r, const std::string& cachePath) {
         // faces: top, two sides, bottom (a block shows one top, four sides and one bottom)
         const float wFace[4] = {1, 2, 2, 1};
         vec3 total(0, 0, 0);
+        float opacity = 0;
         for (int f = 0; f < 4; f++) {
           double sr = 0, sg = 0, sb = 0, sa = 0, pr = 0, pg = 0, pb = 0;
           for (int y = 0; y < 64; y++)
@@ -537,8 +539,13 @@ void Renderer::measureTextures(Registry& r, const std::string& cachePath) {
           // what is drawn of the face: texels weighted by their opacity (cut out holes show nothing)
           vec3 m = sa > 1.0 ? vec3((float)(sr / sa), (float)(sg / sa), (float)(sb / sa)) : vec3((float)(pr / 4096), (float)(pg / 4096), (float)(pb / 4096));
           total += m * (wFace[f] / 6.0f);
+          opacity += (float)(sa / 4096) * (wFace[f] / 6.0f);
         }
-        means[(size_t)(t0 + k)] = total;
+        float* out = &means[(size_t)(t0 + k) * 4];
+        out[0] = total.x;
+        out[1] = total.y;
+        out[2] = total.z;
+        out[3] = opacity;
       }
     }
     glBindVertexArray(0);
@@ -549,13 +556,13 @@ void Renderer::measureTextures(Registry& r, const std::string& cachePath) {
   glDeleteTextures(1, &tex);
   glDeleteProgram(prog);
   if (!ok) { logError("texture colours: render target incomplete, using palette estimates"); return; }
-  for (int i = 0; i < n; i++) r.setAlbedo(i, means[(size_t)i]);
+  for (int i = 0; i < n; i++) r.setAlbedo(i, vec3(means[(size_t)i * 4], means[(size_t)i * 4 + 1], means[(size_t)i * 4 + 2]), means[(size_t)i * 4 + 3]);
   if (!cachePath.empty()) {
-    file.assign(12 + (size_t)n * 12, 0);
+    file.assign(12 + (size_t)n * 16, 0);
     uint32_t cnt = (uint32_t)n;
     memcpy(file.data(), &key, 8);
     memcpy(file.data() + 8, &cnt, 4);
-    memcpy(file.data() + 12, means.data(), (size_t)n * 12);
+    memcpy(file.data() + 12, means.data(), (size_t)n * 16);
     writeFile(cachePath, file.data(), file.size());
   }
 }

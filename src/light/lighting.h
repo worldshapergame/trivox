@@ -15,7 +15,9 @@
 // the same plane (in this chunk and the chunks beside it). The shader blends the four corners around each pixel,
 // so light changes smoothly from face to face and no face shows as a flat square. Averaging is also the
 // denoiser: while a texel has few samples, its corners average a wider area (4 x 4 texels instead of 2 x 2), and
-// texels weigh by how many samples they hold. Model faces (slabs, stairs, plants) are drawn with their texels.
+// texels weigh by how many samples they hold. Model faces (slopes, slabs, stairs, plants) have no corners: each
+// texel is drawn flat, as the same kind of average of the texels around it, on this face and on the model faces next
+// to it in the same plane (a row of slopes is smoothed like a flat floor).
 //
 // All tracing happens on worker threads; rays test the exact shapes of the cells they cross (boxes and
 // polygons of every model) and of nearby rigid bodies.
@@ -65,6 +67,11 @@ struct LightChunk {
   struct Plane { uint32_t start, end; uint8_t f; uint8_t s; };
   std::vector<Plane> planes;
   std::vector<uint16_t> planeOf;  // per block face
+  // model faces: the model faces in the same plane in the 8 cells around each one across it (the denoiser averages
+  // them, see Lighting::displayModelFace). Per model face (index - greedy) a run of mnList, entries
+  // face | (dU + 1) << 28 | (dV + 1) << 30. Made by the chunk's first job.
+  std::vector<uint32_t> mnStart, mnList;
+  bool mnBuilt = false;
   int lightBase = -1;   // the renderer's block for N = 1
   // face light (the average of its texels, without priors), atlas format, read by bounce rays. Alpha 0: nothing
   // is known (a new face); 1: it changed and has only its old light so far; bounce rays wait for both. 2: worked
@@ -227,6 +234,7 @@ class Lighting {
   // corners of the block faces of planes [p0, p1] and the texels of model faces [m0, m1) (see the top of the file)
   void updateDisplay(LightChunk& lc, uint32_t lo, uint32_t hi, int tgt, bool notify);
   void computePlane(LightChunk& lc, const LightChunk::Plane& P, int tgt, uint8_t* sidesTouched, uint8_t onlySides = 0);
+  void displayModelFace(LightChunk& lc, size_t i, int tgt);
   void refreshBorder(LightChunk& lc, uint8_t sides, int tgt);
   void markDirty(LightChunk& lc, size_t i);
   int keep(int k) const { return mode_ == 1 ? k : 0; }  // shadows mode recomputes, path tracing keeps a little

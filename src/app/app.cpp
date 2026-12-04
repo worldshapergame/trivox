@@ -1232,6 +1232,41 @@ void App::testStep() {
       logInfo("[test] lightcell %s", game->lighting.debugCell(o + ivec3((int)f(1), (int)f(2), (int)f(3))).c_str());
       continue;
     }
+    if (c == "darkscan" && game) {  // polygon faces near the player that are black although lit (tests)
+      ivec3 o(ifloor(game->player.pos.x), ifloor(game->player.pos.y), ifloor(game->player.pos.z));
+      int shown = 0, dark = 0, total = 0;
+      for (int cz = -1; cz <= 1; cz++)
+        for (int cy = -1; cy <= 1; cy++)
+          for (int cx = -1; cx <= 1; cx++) {
+            ivec3 cp((o.x >> CS_BITS) + cx, (o.y >> CS_BITS) + cy, (o.z >> CS_BITS) + cz);
+            auto lc = game->lighting.get(cp);
+            if (!lc) continue;
+            for (size_t i = lc->greedy; i < lc->faces.size(); i++) {
+              const LightFace& lf = lc->faces[i];
+              if (lf.kind < 2) continue;
+              total++;
+              uint32_t en = lc->enc[i].load();
+              auto dl = [](uint32_t v) { float x = (v & 255) / 255.0f; return x * x * 4.0f; };
+              vec3 e(dl(en), dl(en >> 8), dl(en >> 16));
+              if (e.x + e.y + e.z > 0.05f || (lc->enc[i].load() >> 24) != 255) continue;
+              dark++;
+              if (shown++ >= 6) continue;
+              vec3 c = lc->origin + vec3(lf.x, lf.y, lf.z) / 16.0f;
+              ivec3 cell(ifloor(c.x - lf.nx / 127.0f * 0.01f), ifloor(c.y - lf.ny / 127.0f * 0.01f), ifloor(c.z - lf.nz / 127.0f * 0.01f));
+              std::string nb;
+              for (int f = 0; f < 6; f++) {
+                uint32_t st = game->world->get(cell + DIRS[f]);
+                const BlockState& bs = reg.state(st);
+                nb += " " + std::to_string(f) + ":" + (bs.n ? reg.model(bs.l[0].model).name + "/r" + std::to_string(bs.l[0].rot) : std::string("air"));
+              }
+              const BlockState& me = reg.state(game->world->get(cell));
+              logInfo("[test] dark kind %d at %.2f %.2f %.2f n %d %d %d uv (%d %d %d)(%d %d %d) cell %s/r%d |%s", lf.kind, c.x, c.y, c.z, lf.nx, lf.ny, lf.nz,
+                      lf.u[0], lf.u[1], lf.u[2], lf.v[0], lf.v[1], lf.v[2], me.n ? reg.model(me.l[0].model).name.c_str() : "air", me.n ? me.l[0].rot : 0, nb.c_str());
+            }
+          }
+      logInfo("[test] darkscan: %d of %d polygon faces dark", dark, total);
+      continue;
+    }
     if (c == "time" && game) { game->world->time = f(1); continue; }
     if (c == "layer" && game) {
       // layer dx dy dz model texture: adds a layer inside the block there (as the Inside mode does)

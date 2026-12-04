@@ -231,7 +231,7 @@ bool World::set(int x, int y, int z, uint32_t s, int flags) {
     markMesh(*ch);
   }
   markModified(c);
-  if (reg_.state(s).flags & SF_SOLID_LIGHT) updateColumnTop(c, ly);
+  if (reg_.state(s).flags & (SF_SOLID_LIGHT | SF_TINT)) updateColumnTop(c, ly);
   noteChanged(c);
   // neighbours on borders need remeshing
   auto touch = [&](ivec3 nc) { auto n = chunk(nc); if (n) markMesh(*n); };
@@ -303,7 +303,7 @@ std::vector<ivec3> World::setBulk(const std::vector<std::pair<ivec3, uint32_t>>&
         auto& em = ch->emitters;
         if (reg_.state(old).flags & SF_EMISSIVE) em.erase(std::remove(em.begin(), em.end(), (uint16_t)ci), em.end());
         if (ns.flags & SF_EMISSIVE) em.push_back((uint16_t)ci);
-        if (ns.flags & SF_SOLID_LIGHT) top = std::max(top, ly);
+        if (ns.flags & (SF_SOLID_LIGHT | SF_TINT)) top = std::max(top, ly);
         if (lx == 0) border[1] = true;
         if (lx == CS - 1) border[0] = true;
         if (ly == 0) border[3] = true;
@@ -343,11 +343,12 @@ void World::finishChunk(Chunk& c, const uint32_t* cells) {
     c.blocks.encode(cells);
     c.occ.reset();
     c.occFull.reset();
+    c.tint.reset();
     for (int i = 0; i < CS3; i++) {
       uint32_t s = cells[i];
       if (!s) continue;
       const BlockState& st = reg_.state(s);
-      if (st.flags & SF_SOLID_LIGHT) { c.setOcc(i, st.flags); top = std::max(top, i >> (2 * CS_BITS)); }
+      if (st.flags & (SF_SOLID_LIGHT | SF_TINT)) { c.setOcc(i, st.flags); top = std::max(top, i >> (2 * CS_BITS)); }
       if (st.flags & SF_EMISSIVE) em.push_back((uint16_t)i);
     }
     c.emitters = std::move(em);
@@ -736,6 +737,65 @@ bool rayCellLight(const Registry& reg, uint32_t s, vec3 base, vec3 o, vec3 d, fl
   outT = bestT;
   outFace = bestFace;
   return true;
+}
+
+// Whether the ray o + d t, t0 <= t <= t1, crosses one of the translucent layers that tint light in a cell
+// (glass, ice: SF_TINT). A full cube is always crossed.
+bool rayCellTint(const Registry& reg, uint32_t s, vec3 base, vec3 o, vec3 d, float t0, float t1) {
+  const BlockState& st = reg.state(s);
+  for (int li = 0; li < st.n; li++) {
+    if (st.alpha[li] != AlphaMode::Translucent || reg.propTex(st, li).physics == Physics::Fire) continue;
+    const ModelDef& m = reg.model(st.l[li].model);
+    if (m.full) return true;
+    const Layer& L = st.l[li];
+    for (auto& b : m.boxes) {
+      vec3 p0 = rotatePoint16(L.rot, vec3(b.a[0], b.a[1], b.a[2])) / 16.0f, p1 = rotatePoint16(L.rot, vec3(b.b[0], b.b[1], b.b[2])) / 16.0f;
+      vec3 mn(std::min(p0.x, p1.x), std::min(p0.y, p1.y), std::min(p0.z, p1.z)), mx(std::max(p0.x, p1.x), std::max(p0.y, p1.y), std::max(p0.z, p1.z));
+      float te;
+      int fc;
+      if (rayBox(o, d, base + mn, base + mx, te, fc) && te <= t1) return true;
+    }
+    for (auto& p : m.polys) {
+      vec3 v[4];
+      for (int i = 0; i < p.n; i++) v[i] = base + rotatePoint16(L.rot, p.v[i]) / 16.0f;
+      float tt;
+      if ((rayTri(o, d, v[0], v[1], v[2], tt) || (p.n == 4 && rayTri(o, d, v[0], v[2], v[3], tt))) && tt >= t0 - 1e-3f && tt <= t1) return true;
+    }
+  }
+  return false;
+}
+
+// Whether point p lies inside the light-blocking shape of a cell (the layers rayCellLight tests): inside one of
+// its boxes, or inside the closed polygon solid of a layer (an odd number of its polygons along a ray from p).
+bool pointInCellLight(const Registry& reg, uint32_t s, vec3 base, vec3 p) {
+  const BlockState& st = reg.state(s);
+  const vec3 dir(0.5377f, 0.8221f, 0.1873f);  // (no polygon edge or face lies along it)
+  for (int li = 0; li < st.n; li++) {
+    const Layer& L = st.l[li];
+    const ModelDef& m = reg.model(L.model);
+    const TextureDef& t = reg.propTex(st, li);
+    if (st.alpha[li] == AlphaMode::Translucent) continue;
+    if (st.alpha[li] == AlphaMode::Cutout && !(m.collide && m.volume > 0.02f)) continue;
+    if (t.physics == Physics::Liquid || t.physics == Physics::Gas || t.physics == Physics::Fire) continue;
+    for (auto& b : m.boxes) {
+      vec3 p0 = rotatePoint16(L.rot, vec3(b.a[0], b.a[1], b.a[2])) / 16.0f, p1 = rotatePoint16(L.rot, vec3(b.b[0], b.b[1], b.b[2])) / 16.0f;
+      vec3 q = p - base;
+      if (q.x > std::min(p0.x, p1.x) && q.x < std::max(p0.x, p1.x) && q.y > std::min(p0.y, p1.y) && q.y < std::max(p0.y, p1.y) &&
+          q.z > std::min(p0.z, p1.z) && q.z < std::max(p0.z, p1.z))
+        return true;
+    }
+    if (m.polys.empty() || m.volume < 0.02f) continue;  // (a lone sheet has no inside)
+    int crossings = 0;
+    for (auto& pl : m.polys) {
+      vec3 v[4];
+      for (int i = 0; i < pl.n; i++) v[i] = base + rotatePoint16(L.rot, pl.v[i]) / 16.0f;
+      float tt;
+      if (rayTri(p, dir, v[0], v[1], v[2], tt)) crossings++;
+      if (pl.n == 4 && rayTri(p, dir, v[0], v[2], v[3], tt)) crossings++;
+    }
+    if (crossings & 1) return true;
+  }
+  return false;
 }
 
 void cellCollision(const Registry& reg, uint32_t s, vec3 base, std::vector<AABB>& out) {

@@ -70,8 +70,9 @@ struct Chunk {
   std::atomic<bool> needsMesh{false};
   uint32_t meshedVersion = 0;
   // light occlusion bitsets, read lock-free by lighting threads: occ = the cell has light-blocking geometry,
-  // occFull = that geometry is a full opaque cube (no exact shape test needed)
-  std::unique_ptr<std::atomic<uint64_t>[]> occ, occFull;
+  // occFull = that geometry is a full opaque cube (no exact shape test needed), tint = light passing through takes
+  // a colour (glass, water; SF_TINT)
+  std::unique_ptr<std::atomic<uint64_t>[]> occ, occFull, tint;
   std::atomic<int> occCount{0};
   std::vector<uint16_t> emitters;     // local indices of emissive cells (guarded by mu)
   double lastTouched = 0;
@@ -85,6 +86,10 @@ struct Chunk {
     const auto* o = occFull.get();
     return o && ((o[i >> 6].load(std::memory_order_relaxed) >> (i & 63)) & 1);
   }
+  bool tinted(int i) const {
+    const auto* o = tint.get();
+    return o && ((o[i >> 6].load(std::memory_order_relaxed) >> (i & 63)) & 1);
+  }
   static void setBit(std::unique_ptr<std::atomic<uint64_t>[]>& bits, int i, bool v) {
     if (!bits) {
       if (!v) return;
@@ -96,9 +101,10 @@ struct Chunk {
     if (v) bits[i >> 6].fetch_or(bit, std::memory_order_relaxed);
     else bits[i >> 6].fetch_and(~bit, std::memory_order_relaxed);
   }
-  // flags: BlockState flags of the new state (SF_SOLID_LIGHT / SF_FULL_OPAQUE)
+  // flags: BlockState flags of the new state (SF_SOLID_LIGHT 1 / SF_FULL_OPAQUE 2 / SF_TINT 256)
   void setOcc(int i, uint32_t flags) {
     setBit(occ, i, (flags & 1u) != 0);
     setBit(occFull, i, (flags & 3u) == 3u);
+    setBit(tint, i, (flags & 256u) != 0);
   }
 };

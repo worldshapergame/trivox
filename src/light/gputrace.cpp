@@ -14,9 +14,9 @@
 static const char* kTraceSrc = R"GLSL(
 layout(local_size_x = 64) in;
 layout(std430, binding = 0) readonly buffer Fixed { uint fx[]; };     // chunk grid (entry, tag), column tops (top, tag)
-layout(std430, binding = 1) readonly buffer Occ { uint occw[]; };     // per chunk: occ bits, full bits, list offset, length
+layout(std430, binding = 1) readonly buffer Occ { uint occw[]; };     // per chunk: see kOccWords
 layout(std430, binding = 2) readonly buffer Lists { uint lists[]; };  // sorted cell << 16 | shape
-layout(std430, binding = 3) readonly buffer Shapes { uvec4 shp[]; };  // headers, then boxes and triangles
+layout(std430, binding = 3) readonly buffer Shapes { uvec4 shp[]; };  // headers (w: tint word), then boxes and triangles
 layout(std430, binding = 4) readonly buffer Bodies { uint bod[]; };   // 8 per body, then cell shapes
 layout(std430, binding = 5) readonly buffer In { uvec4 inp[]; };      // 2 per sample, then 4 per emitter
 layout(std430, binding = 6) writeonly buffer Out { uvec4 outp[]; };
@@ -27,6 +27,7 @@ uniform int uSunUp;
 uniform vec3 uSkyDirs[13];
 
 const uint kColBase = 2u * 64u * 64u * 64u;
+const uint kRec = 3076u;  // words per chunk record (GpuTracer::kOccWords)
 const int kIntMin = int(0x80000000u);
 
 uint pcg(inout uint s) {
@@ -129,29 +130,75 @@ int colTop(int cx, int cz) {
   uint tag = (uint(cx) & 1023u) | ((uint(cz) & 1023u) << 10) | (1u << 30);
   return fx[ci + 1u] == tag ? int(fx[ci]) : kIntMin;
 }
-// 0: nothing blocks light, 1: a full cube, 2: a shape (gBase, gCell: where to find it)
-uint gBase = 0u, gCell = 0u;
+// 0: nothing blocks light, 1: a full cube, 2: a shape (gBase, gCell: where to find it). gTW: light through the
+// cell takes a colour (0 none, 1 look it up, else a tint word: see tintCell)
+uint gBase = 0u, gCell = 0u, gTW = 0u;
 uint cellKind(ivec3 c) {
   uint e = chunkEntry(c >> 5);
+  gTW = 0u;
+  if (e >= 0x80000000u) { gTW = e; return 0u; }  // a chunk all of water (one tint, nothing else)
   if (e < 2u) return e;
-  uint base = (e - 2u) * 2050u;
+  uint base = (e - 2u) * kRec;
   uint ci = uint(((c.y & 31) << 10) | ((c.z & 31) << 5) | (c.x & 31));
-  if (((occw[base + (ci >> 5u)] >> (ci & 31u)) & 1u) == 0u) return 0u;
-  if (((occw[base + 1024u + (ci >> 5u)] >> (ci & 31u)) & 1u) != 0u) return 1u;
   gBase = base;
   gCell = ci;
+  if (((occw[base + 2048u + (ci >> 5u)] >> (ci & 31u)) & 1u) != 0u) gTW = 1u;
+  if (((occw[base + (ci >> 5u)] >> (ci & 31u)) & 1u) == 0u) return 0u;
+  if (((occw[base + 1024u + (ci >> 5u)] >> (ci & 31u)) & 1u) != 0u) return 1u;
   return 2u;
 }
-uint shapeAt() {
-  uint off = occw[gBase + 2048u], len = occw[gBase + 2049u], key = gCell << 16;
-  uint lo = 0u, hi = len;
+// the cell's entries in its chunk's list: lists[gOff + i] for i from the result while their cell is gCell
+uint gOff = 0u, gLen = 0u;
+uint listFind() {
+  gOff = occw[gBase + 3072u];
+  gLen = occw[gBase + 3073u];
+  uint key = gCell << 16, lo = 0u, hi = gLen;
   while (lo < hi) {
     uint mid = (lo + hi) >> 1;
-    if (lists[off + mid] < key) lo = mid + 1u;
+    if (lists[gOff + mid] < key) lo = mid + 1u;
     else hi = mid;
   }
-  if (lo < len && (lists[off + lo] >> 16) == gCell) return lists[off + lo] & 0xffffu;
+  return lo;
+}
+// what blocks light in the cell (its tint shape, if it has one, is another entry)
+uint shapeAt() {
+  for (uint i = listFind(); i < gLen; i++) {
+    uint e = lists[gOff + i];
+    if ((e >> 16) != gCell) break;
+    if (shp[e & 0xffffu].w == 0u) return e & 0xffffu;
+  }
   return 0u;
+}
+// Light crossing a cell that tints it between t0 and t1 along the ray: gT, what passes of each colour so far, takes
+// the cell's tint (a word: 1 << 31 | volume << 30 | r | g << 10 | b << 20, 0..1023 each), once where the ray
+// crosses glass, for every voxel travelled through water (glass several blocks thick tints like one pane: a cell
+// right after one of the same glass adds nothing). False: next to nothing passes any more.
+vec3 gT = vec3(1.0);
+uint gPrevW = 0u;
+bool tintCell(ivec3 c, vec3 o, vec3 d, float t0, float t1) {
+  uint w = gTW, s = 0u;
+  if (w == 1u) {
+    w = occw[gBase + 3074u];  // the chunk's usual water
+    for (uint i = listFind(); i < gLen; i++) {
+      uint e = lists[gOff + i];
+      if ((e >> 16) != gCell) break;
+      uint id = e & 0xffffu;
+      if (shp[id].w != 0u) { s = id; w = shp[id].w; break; }
+    }
+    if (w == 0u) return true;
+  }
+  bool again = w == gPrevW;
+  gPrevW = w;
+  if (again && (w & (1u << 30)) == 0u) return true;
+  vec3 T = max(vec3(float(w & 1023u), float((w >> 10) & 1023u), float((w >> 20) & 1023u)) * (1.0 / 1023.0), vec3(1e-4));
+  if ((w & (1u << 30)) != 0u) {
+    gT *= pow(T, vec3(clamp(t1 - t0, 0.0, 1.8)));
+  } else {
+    float t;
+    int f;
+    if (s == 0u || (rayShape(s, vec3(c), o, d, max(0.0, t0 - 1e-3), t, f) && t <= t1)) gT *= T;
+  }
+  return gT.x + gT.y + gT.z > 0.01;
 }
 bool cellHit(ivec3 c, vec3 o, vec3 d, float tMin, float maxT, inout int face) {
   uint s = shapeAt();
@@ -211,6 +258,8 @@ bool traceWorld(vec3 o, vec3 d, float maxT, bool escape, out ivec3 hitCell, out 
   ivec3 cell = ivec3(floor(o));
   hitCell = cell;
   hitFace = 2;
+  gT = vec3(1.0);
+  gPrevW = 0u;
   uint k = cellKind(cell);
   if (k != 0u) {
     int hf = 2;
@@ -223,10 +272,15 @@ bool traceWorld(vec3 o, vec3 d, float maxT, bool escape, out ivec3 hitCell, out 
     float fr = o[a] - floor(o[a]);
     tMax[a] = (stp[a] > 0 ? (1.0 - fr) : fr) * tDelta[a];
   }
+  if (gTW != 0u && !tintCell(cell, o, d, 0.0, min(min(tMax.x, tMax.y), min(tMax.z, maxT)))) {
+    gT = vec3(0.0);  // (absorbed: nothing arrives, nothing to hit)
+    return false;
+  }
   int colX = kIntMin, colZ = kIntMin, top = kIntMin;
   for (int i = 0; i < 512; i++) {
     int a = tMax.x < tMax.y ? (tMax.x < tMax.z ? 0 : 2) : (tMax.y < tMax.z ? 1 : 2);
-    if (tMax[a] > maxT) return false;
+    float t = tMax[a];
+    if (t > maxT) return false;
     cell[a] += stp[a];
     tMax[a] += tDelta[a];
     if (escape && d.y > 0.0) {
@@ -235,6 +289,11 @@ bool traceWorld(vec3 o, vec3 d, float maxT, bool escape, out ivec3 hitCell, out 
       if (cell.y > top && (d.y > 0.2 || cell.y > top + 8)) return false;
     }
     k = cellKind(cell);
+    if (gTW == 0u) gPrevW = 0u;
+    if (gTW != 0u && !tintCell(cell, o, d, t, min(min(tMax.x, tMax.y), min(tMax.z, maxT)))) {
+      gT = vec3(0.0);
+      return false;
+    }
     if (k == 0u) continue;
     int hf = a * 2 + (stp[a] > 0 ? 1 : 0);
     if (k == 1u || cellHit(cell, o, d, 0.0, maxT, hf)) {
@@ -287,29 +346,31 @@ void main() {
   bool fresh = (A.w & (1u << 24)) != 0u;
   uint seed = B.z;
   pcg(seed);
-  // --- sun / moon (soft: a slightly jittered direction)
-  float sunF = 0.0;
+  // --- sun / moon (soft: a slightly jittered direction), coloured by the glass and water on the way
+  vec3 sunT = vec3(0.0);
   float cs = dot(nrm, uSunDir);
   if (uSunUp != 0 && cs > 0.0) {
     vec3 d = normalize(uSunDir + vec3(rnd(seed) - 0.5, rnd(seed) - 0.5, rnd(seed) - 0.5) * 0.06);
     cs = max(0.0, dot(nrm, d));
-    if (!blocked(p, d, 220.0, true)) sunF = cs;
+    if (!blocked(p, d, 220.0, true)) sunT = gT * cs;
   }
-  // --- sky (fresh) or one bounce
+  // --- sky (fresh: how much of it is seen, per colour) or one bounce (T: what of each colour comes back)
   uint code = 0u, w3 = 0u;
+  vec3 T = vec3(1.0);
   if (fresh) {
-    float vis = 0.0, wsum = 0.0;
+    vec3 vis = vec3(0.0);
+    float wsum = 0.0;
     for (int k = 0; k < 13; k++) {
       vec3 sd = uSkyDirs[k];
       float c = dot(sd, nrm);
       if (c <= 0.05) continue;
       float wgt = c * (0.6 + 0.4 * sd.y);
       wsum += wgt;
-      if (!blocked(p, sd, 28.0, true)) vis += wgt;
+      if (!blocked(p, sd, 28.0, true)) vis += gT * wgt;
     }
-    vis = wsum > 0.0 ? vis / wsum : 0.0;
+    vis = wsum > 0.0 ? vis / wsum : vec3(0.0);
     if (nrm.y < -0.5) vis *= 0.5;
-    w3 = floatBitsToUint(vis);
+    T = vis;
   } else {
     vec3 d = cosineSample(nrm, seed);
     ivec3 hc;
@@ -318,11 +379,13 @@ void main() {
     if (!trace(p, d, 56.0, true, hc, hf, onBody)) {
       code = 1u;
       w3 = octPack(d);
+      T = gT;
     } else if (onBody) {
       code = 2u;
     } else {
       ivec3 dc = hc - ivec3(floor(p));
       code = 3u | (uint(hf) << 2) | ((uint(dc.x) & 255u) << 8) | ((uint(dc.y) & 255u) << 16) | ((uint(dc.z) & 255u) << 24);
+      T = gT;
     }
   }
   // --- lamps (direct, shadowed)
@@ -351,14 +414,18 @@ void main() {
       int fc;
       bool enters = rayBox(p, l, ecell, ecell + vec3(1.0), tEnter, fc);
       float maxT = enters ? tEnter - 1e-3 : dist;
-      if (maxT > 1e-3 && blocked(p, l, maxT, false)) continue;
+      if (maxT > 1e-3) {
+        if (blocked(p, l, maxT, false)) continue;
+        contrib *= gT;  // a lamp behind coloured glass
+      }
       float th;
       int hf;
       if (enters && E0.w != 0u && rayShape(E0.w, ecell, p, l, max(0.0, tEnter), th, hf) && th < dist) continue;
     }
     lamps += contrib;
   }
-  outp[id] = uvec4(packHalf2x16(lamps.xy), packHalf2x16(vec2(lamps.z, sunF)), code, w3);
+  outp[id * 2u] = uvec4(packHalf2x16(lamps.xy), packHalf2x16(vec2(lamps.z, sunT.r)), packHalf2x16(sunT.gb), code);
+  outp[id * 2u + 1u] = uvec4(w3, packHalf2x16(T.rg), packHalf2x16(vec2(T.b, 0.0)), 0u);
 }
 )GLSL";
 
@@ -494,6 +561,44 @@ bool GpuTracer::init(const Registry& reg) {
 // What blocks light in a cell: the layers rayCellLight tests (not translucent ones, not thin cutouts such as
 // plants, not liquids, gases or fire), as boxes and triangles in 0..1. Shapes are shared by every state with the
 // same geometry; one that is exactly a full cube is shape 1.
+// a layer's boxes (min, max) and triangles (a, b, c, normal) as vec4s in 0..1
+static void layerGeo(const Registry& reg, const Layer& L, std::vector<float>& boxes, std::vector<float>& tris) {
+  const ModelDef& m = reg.model(L.model);
+  for (auto& b : m.boxes) {
+    vec3 p0 = rotatePoint16(L.rot, vec3(b.a[0], b.a[1], b.a[2])) / 16.0f, p1 = rotatePoint16(L.rot, vec3(b.b[0], b.b[1], b.b[2])) / 16.0f;
+    float v[8] = {std::min(p0.x, p1.x), std::min(p0.y, p1.y), std::min(p0.z, p1.z), 0,
+                  std::max(p0.x, p1.x), std::max(p0.y, p1.y), std::max(p0.z, p1.z), 0};
+    boxes.insert(boxes.end(), v, v + 8);
+  }
+  for (auto& p : m.polys) {
+    vec3 v[4];
+    for (int i = 0; i < p.n; i++) v[i] = rotatePoint16(L.rot, p.v[i]) / 16.0f;
+    vec3 n = normalize(cross(v[1] - v[0], v[2] - v[0]));
+    auto tri = [&](vec3 a, vec3 b, vec3 c) {
+      float f[16] = {a.x, a.y, a.z, 0, b.x, b.y, b.z, 0, c.x, c.y, c.z, 0, n.x, n.y, n.z, 0};
+      tris.insert(tris.end(), f, f + 16);
+    };
+    tri(v[0], v[1], v[2]);
+    if (p.n == 4) tri(v[0], v[2], v[3]);
+  }
+}
+
+// the shape id of this geometry (and tint word), made if new; 1 (the whole cell) when out of ids
+uint32_t GpuTracer::internShape(const std::vector<float>& boxes, const std::vector<float>& tris, uint32_t tint) {
+  uint64_t h = geoHash(boxes, tris) ^ ((uint64_t)tint * 0x9E3779B97F4A7C15ull);
+  auto it = byGeo_.find(h);
+  if (it != byGeo_.end()) return it->second;
+  if (hdr_.size() / 4 >= 65535) return tint ? 0 : 1;
+  uint32_t id = (uint32_t)(hdr_.size() / 4);
+  uint32_t off = (uint32_t)(geo_.size() / 4);
+  hdr_.insert(hdr_.end(), {off, (uint32_t)(boxes.size() / 8), (uint32_t)(tris.size() / 16), tint});
+  geo_.insert(geo_.end(), boxes.begin(), boxes.end());
+  geo_.insert(geo_.end(), tris.begin(), tris.end());
+  byGeo_[h] = id;
+  shapesDirty_ = true;
+  return id;
+}
+
 uint32_t GpuTracer::shapeFor(uint32_t state, unsigned skip) {
   if (!skip && state < stateShape_.size() && stateShape_[state]) return stateShape_[state] - 1;
   uint64_t skey = ((uint64_t)state << 4) | skip;
@@ -513,46 +618,57 @@ uint32_t GpuTracer::shapeFor(uint32_t state, unsigned skip) {
       if (st.alpha[li] == AlphaMode::Translucent) continue;
       if (st.alpha[li] == AlphaMode::Cutout && !(m.collide && m.volume > 0.02f)) continue;
       if (t.physics == Physics::Liquid || t.physics == Physics::Gas || t.physics == Physics::Fire) continue;
-      for (auto& b : m.boxes) {
-        vec3 p0 = rotatePoint16(L.rot, vec3(b.a[0], b.a[1], b.a[2])) / 16.0f, p1 = rotatePoint16(L.rot, vec3(b.b[0], b.b[1], b.b[2])) / 16.0f;
-        float v[8] = {std::min(p0.x, p1.x), std::min(p0.y, p1.y), std::min(p0.z, p1.z), 0,
-                      std::max(p0.x, p1.x), std::max(p0.y, p1.y), std::max(p0.z, p1.z), 0};
-        boxes.insert(boxes.end(), v, v + 8);
-      }
-      for (auto& p : m.polys) {
-        vec3 v[4];
-        for (int i = 0; i < p.n; i++) v[i] = rotatePoint16(L.rot, p.v[i]) / 16.0f;
-        vec3 n = normalize(cross(v[1] - v[0], v[2] - v[0]));
-        auto tri = [&](vec3 a, vec3 b, vec3 c) {
-          float f[16] = {a.x, a.y, a.z, 0, b.x, b.y, b.z, 0, c.x, c.y, c.z, 0, n.x, n.y, n.z, 0};
-          tris.insert(tris.end(), f, f + 16);
-        };
-        tri(v[0], v[1], v[2]);
-        if (p.n == 4) tri(v[0], v[2], v[3]);
-      }
+      layerGeo(*reg_, L, boxes, tris);
     }
-    if (!boxes.empty() || !tris.empty()) {
-      uint64_t h = geoHash(boxes, tris);
-      auto it = byGeo_.find(h);
-      if (it != byGeo_.end()) id = it->second;
-      else if (hdr_.size() / 4 < 65535) {
-        id = (uint32_t)(hdr_.size() / 4);
-        uint32_t off = (uint32_t)(geo_.size() / 4);
-        hdr_.insert(hdr_.end(), {off, (uint32_t)(boxes.size() / 8), (uint32_t)(tris.size() / 16), 0u});
-        geo_.insert(geo_.end(), boxes.begin(), boxes.end());
-        geo_.insert(geo_.end(), tris.begin(), tris.end());
-        byGeo_[h] = id;
-        shapesDirty_ = true;
-      } else {
-        id = 1;  // (out of shape ids: blocks the whole cell)
-      }
-    }
+    if (!boxes.empty() || !tris.empty()) id = internShape(boxes, tris, 0);
   }
   if (skip) skipShape_[skey] = id;
   else {
     if (state >= stateShape_.size()) stateShape_.resize((size_t)state + 1024, 0);
     stateShape_[state] = id + 1;
   }
+  return id;
+}
+
+// How light through a state is tinted, as the shader reads it: 1 << 31 | volume << 30 | r | g << 10 | b << 20 (the
+// share of each colour that passes, 0..1023); 0 when it isn't
+uint32_t GpuTracer::tintWord(uint32_t state) {
+  if (!state) return 0;
+  if (state < stateTint_.size() && stateTint_[state]) return stateTint_[state] - 1;
+  const BlockState& st = reg_->state(state);
+  uint32_t w = 0;
+  if (st.flags & SF_TINT) {
+    auto q = [](float v) { return (uint32_t)std::lround(std::clamp(v, 0.0f, 1.0f) * 1023.0f); };
+    uint32_t r = q(st.tint.x), g = q(st.tint.y), b = q(st.tint.z);
+    if (r < 1023 || g < 1023 || b < 1023) w = (1u << 31) | (st.tintVolume ? 1u << 30 : 0u) | r | (g << 10) | (b << 20);
+  }
+  if (state >= stateTint_.size()) stateTint_.resize((size_t)state + 1024, 0);
+  stateTint_[state] = w + 1;
+  return w;
+}
+// the shape a cell's tint is read from: its glass (water and smoke need none: they tint every voxel crossed)
+uint32_t GpuTracer::tintShapeFor(uint32_t state) {
+  auto it = tintShape_.find(state);
+  if (it != tintShape_.end()) return it->second;
+  const uint32_t w = tintWord(state);
+  uint32_t id = 0;
+  if (w) {
+    std::vector<float> boxes, tris;
+    if (!(w & (1u << 30))) {
+      const BlockState& st = reg_->state(state);
+      for (int li = 0; li < st.n; li++) {
+        if (st.alpha[li] != AlphaMode::Translucent || reg_->propTex(st, li).physics == Physics::Fire) continue;
+        if (reg_->model(st.l[li].model).full) {
+          boxes = {0, 0, 0, 0, 1, 1, 1, 0};
+          tris.clear();
+          break;
+        }
+        layerGeo(*reg_, st.l[li], boxes, tris);
+      }
+    }
+    id = internShape(boxes, tris, w);
+  }
+  tintShape_[state] = id;
   return id;
 }
 
@@ -635,17 +751,23 @@ bool GpuTracer::rebuild(World& w, ivec3 cp) {
     return true;
   }
   static thread_local std::vector<uint32_t> bits, entries;
-  bits.assign(2048, 0);
+  static thread_local std::vector<std::pair<uint32_t, uint32_t>> tinted;  // cell, state
+  bits.assign(3072, 0);
   entries.clear();
+  tinted.clear();
   bool any = false;
+  uint32_t water = 0;  // the tint word of the chunk's usual water (its other tinted cells get a tint shape each)
+  bool allWater = false;
   {
     std::lock_guard<std::mutex> l(ch->mu);
     const auto* o = ch->occ.get();
     const auto* f = ch->occFull.get();
-    if (o) {
+    const auto* tn = ch->tint.get();
+    if (o || tn) {
       std::lock_guard<std::mutex> sl(shapeMu_);
       for (int wd = 0; wd < CS3 / 64; wd++) {
-        uint64_t ob = o[wd].load(std::memory_order_relaxed), fb = f ? f[wd].load(std::memory_order_relaxed) : 0;
+        uint64_t ob = o ? o[wd].load(std::memory_order_relaxed) : 0, fb = f ? f[wd].load(std::memory_order_relaxed) : 0;
+        uint64_t tb = tn ? tn[wd].load(std::memory_order_relaxed) : 0;
         uint64_t shaped = ob & ~fb;
         while (shaped) {
           int b = __builtin_ctzll(shaped);
@@ -656,20 +778,47 @@ bool GpuTracer::rebuild(World& w, ivec3 cp) {
           else if (id == 0) ob &= ~(1ull << b);         // nothing there blocks light
           else entries.push_back(((uint32_t)ci << 16) | id);
         }
+        tb &= ~fb;  // (light never gets into a full cube)
+        for (uint64_t t = tb; t;) {
+          int b = __builtin_ctzll(t);
+          t &= t - 1;
+          tinted.push_back({(uint32_t)(wd * 64 + b), ch->blocks.get(wd * 64 + b)});
+        }
         bits[(size_t)wd * 2] = (uint32_t)ob;
         bits[(size_t)wd * 2 + 1] = (uint32_t)(ob >> 32);
         bits[1024 + (size_t)wd * 2] = (uint32_t)fb;
         bits[1024 + (size_t)wd * 2 + 1] = (uint32_t)(fb >> 32);
         any = any || ob;
       }
+      if (!tinted.empty()) {
+        // the most common water: a run of equal states is common, so count by state first
+        std::unordered_map<uint32_t, uint32_t> counts;
+        for (auto& [ci, s] : tinted) {
+          uint32_t w = tintWord(s);
+          if (w & (1u << 30)) counts[w]++;
+        }
+        uint32_t best = 0;
+        for (auto& [w, n] : counts)
+          if (n > best || (n == best && w < water)) { best = n; water = w; }
+        allWater = !any && tinted.size() == (size_t)CS3 && best == (uint32_t)CS3;
+        for (auto& [ci, s] : tinted) {
+          uint32_t w = tintWord(s);
+          if (!w) continue;  // (it no longer tints)
+          bits[2048 + (ci >> 5)] |= 1u << (ci & 31);
+          any = true;
+          if (w == water) continue;
+          uint32_t id = tintShapeFor(s);
+          if (id) entries.push_back((ci << 16) | id);
+        }
+      }
     }
   }
   uint32_t tag = tagOf(cp);
-  if (!any) {
+  if (!any || allWater) {
     release(c);
     c.tag = tag;
     c.pos = cp;
-    setEntry(0, tag);
+    setEntry(allWater ? water : 0, tag);  // (a tint word: >= 1 << 31, never a record)
     return true;
   }
   bool allFull = entries.empty();
@@ -712,8 +861,10 @@ bool GpuTracer::rebuild(World& w, ivec3 cp) {
   }
   uint32_t* rec = occ_.data() + (size_t)c.slot * kOccWords;
   std::copy(bits.begin(), bits.end(), rec);
-  rec[2048] = c.listOff;
-  rec[2049] = n;
+  rec[3072] = c.listOff;
+  rec[3073] = n;
+  rec[3074] = water;
+  rec[3075] = 0;
   occDirty_.push_back(c.slot);
   c.tag = tag;
   c.pos = cp;
@@ -908,7 +1059,7 @@ bool GpuTracer::upload() {
         d[s * 4] = hdr_[s * 4] + (uint32_t)ns;
         d[s * 4 + 1] = hdr_[s * 4 + 1];
         d[s * 4 + 2] = hdr_[s * 4 + 2];
-        d[s * 4 + 3] = 0;
+        d[s * 4 + 3] = hdr_[s * 4 + 3];  // the tint word (0: what blocks light)
       }
       std::memcpy(d.data() + hdr_.size(), geo_.data(), geo_.size() * 4);
       if (!ensure(shapeBuf_, shapeCap_, d.size() * 4, true, d.data())) {
@@ -948,7 +1099,7 @@ void GpuTracer::finish(Flight& f, bool ok) {
   bs.swap(f.batches);
   if (ok) {
     // the results, and how long the GPU took (the per-frame sample cap follows it)
-    std::vector<uint32_t> out((size_t)f.count * 4);
+    std::vector<uint32_t> out((size_t)f.count * 8);
     glBindBuffer(GL_SHADER_STORAGE_BUFFER, f.out);
     g_glx.getBufferSubData(GL_SHADER_STORAGE_BUFFER, 0, (GLsizeiptr)(out.size() * 4), out.data());
     glBindBuffer(GL_SHADER_STORAGE_BUFFER, 0);
@@ -967,18 +1118,23 @@ void GpuTracer::finish(Flight& f, bool ok) {
     for (auto& b : bs) {
       b->results.resize(b->samples.size());
       for (size_t i = 0; i < b->samples.size(); i++, at++) {
-        const uint32_t* r = out.data() + at * 4;
+        const uint32_t* r = out.data() + at * 8;
         GpuResult& R = b->results[i];
-        R.lamps = vec3(halfToFloat((uint16_t)(r[0] & 0xffff)), halfToFloat((uint16_t)(r[0] >> 16)), halfToFloat((uint16_t)(r[1] & 0xffff)));
-        R.sun = halfToFloat((uint16_t)(r[1] >> 16));
-        uint32_t code = r[2];
+        auto lo = [](uint32_t v) { return halfToFloat((uint16_t)(v & 0xffff)); };
+        auto hi = [](uint32_t v) { return halfToFloat((uint16_t)(v >> 16)); };
+        R.lamps = vec3(lo(r[0]), hi(r[0]), lo(r[1]));
+        R.sun = vec3(hi(r[1]), lo(r[2]), hi(r[2]));
+        uint32_t code = r[3];
         R.kind = (int)(code & 3);
-        R.sky = 0;
+        const vec3 T(lo(r[5]), hi(r[5]), lo(r[6]));
+        R.sky = vec3(0, 0, 0);
+        R.tint = T;
         if (b->samples[i].n & kGpuFresh) {
-          std::memcpy(&R.sky, &r[3], 4);
+          R.sky = T;
+          R.tint = vec3(1, 1, 1);
           R.kind = 0;
         } else if (R.kind == 1) {
-          R.dir = octUnpack(r[3]);
+          R.dir = octUnpack(r[4]);
         } else if (R.kind == 3) {
           R.face = (int)((code >> 2) & 7);
           R.cell = ivec3((int8_t)(code >> 8), (int8_t)(code >> 16), (int8_t)(code >> 24));
@@ -1056,7 +1212,7 @@ void GpuTracer::dispatch() {
   glBindBuffer(GL_SHADER_STORAGE_BUFFER, fl->in);
   glBufferData(GL_SHADER_STORAGE_BUFFER, (GLsizeiptr)(d.size() * 4), d.data(), GL_STREAM_DRAW);
   fl->inCap = d.size() * 4;
-  size_t outBytes = std::max<size_t>(count * 16, 64);
+  size_t outBytes = std::max<size_t>(count * 32, 64);
   if (outBytes > fl->outCap) {
     glBindBuffer(GL_SHADER_STORAGE_BUFFER, fl->out);
     glBufferData(GL_SHADER_STORAGE_BUFFER, (GLsizeiptr)outBytes, nullptr, GL_STREAM_READ);

@@ -32,12 +32,13 @@ struct GpuSample { float p[3]; uint32_t n; };
 constexpr uint32_t kGpuFresh = 1u << 24;  // the first sample of a texel: fixed sky rays instead of a bounce
 // a glowing cell near the samples (see Emitter in lighting.cpp); shape: the cell without its glowing layers
 struct GpuEmitter { vec3 pos; uint32_t shape; vec3 half; vec3 em; vec3 cell; };
-// What arrived: lamps (rgb), the sun (0..1: cos x visibility) and, for a fresh sample, how much of the sky it sees
-// (0..1); otherwise where its bounce ray went: kind 1 escaped (dir), 2 hit a rigid body, 3 hit face `face` of the
-// cell `cell` offset from the sample's own cell.
+// What arrived: lamps (rgb), the sun (0..1 per colour: cos x what got through glass and water) and, for a fresh
+// sample, how much of the sky it sees (0..1 per colour); otherwise where its bounce ray went: kind 1 escaped (dir),
+// 2 hit a rigid body, 3 hit face `face` of the cell `cell` offset from the sample's own cell, and what of each colour
+// came back through glass and water on the way (tint).
 struct GpuResult {
   vec3 lamps{0, 0, 0};
-  float sun = 0, sky = 0;
+  vec3 sun{0, 0, 0}, sky{0, 0, 0}, tint{1, 1, 1};
   int kind = 0, face = 0;
   ivec3 cell{0, 0, 0};
   vec3 dir{0, 1, 0};
@@ -86,7 +87,9 @@ class GpuTracer {
   static constexpr int GN = 64;  // the copy: 64^3 chunks around the camera, wrapping around
   static constexpr int kWin = 31;     // chunks copied out from the centre
   static constexpr int kReach = 8;    // chunks a ray can travel (220 voxels) plus a margin for camera movement
-  static constexpr uint32_t kOccWords = 2050;  // per chunk: occ bits, full bits, shape list offset and length
+  // per chunk: occ bits, full bits, tint bits (1024 words each), shape list offset and length, the tint word of its
+  // usual water (cells tinted otherwise have a tint shape in the list), 1 unused
+  static constexpr uint32_t kOccWords = 3076;
   static constexpr uint32_t kColBase = 2u * GN * GN * GN;
   struct Cell { uint32_t tag = 0; int slot = -1; uint32_t listOff = 0, listLen = 0; ivec3 pos{0, 0, 0}; };
   struct Flight { GLuint in = 0, out = 0; size_t inCap = 0, outCap = 0; GLsync fence = nullptr; GLuint query = 0;
@@ -96,6 +99,9 @@ class GpuTracer {
   static size_t gridIndex(ivec3 cp);
   bool inWindow(ivec3 cp) const;
   uint32_t shapeFor(uint32_t state, unsigned skip);  // shapeMu_ held
+  uint32_t internShape(const std::vector<float>& boxes, const std::vector<float>& tris, uint32_t tint);  // shapeMu_ held
+  uint32_t tintWord(uint32_t state);                 // shapeMu_ held: 0, or how light through it is tinted
+  uint32_t tintShapeFor(uint32_t state);             // shapeMu_ held: a shape whose header carries the tint word
   bool rebuild(World& w, ivec3 cp);                 // false: no room (the GPU's buffer limit)
   void release(Cell& c);
   void setColumn(World& w, int cx, int cz);
@@ -138,7 +144,9 @@ class GpuTracer {
   std::mutex shapeMu_;
   std::vector<uint32_t> stateShape_;                  // state -> shape id + 1 (0: not made yet)
   std::unordered_map<uint64_t, uint32_t> skipShape_;  // state << 4 | layers left out -> shape id
-  std::unordered_map<uint64_t, uint32_t> byGeo_;      // geometry hash -> shape id
+  std::unordered_map<uint64_t, uint32_t> byGeo_;      // geometry hash (and tint word) -> shape id
+  std::unordered_map<uint32_t, uint32_t> tintShape_;  // state -> tint shape id
+  std::vector<uint32_t> stateTint_;                   // state -> tint word + 1 (0: not worked out yet)
   std::vector<uint32_t> hdr_;                         // 4 per shape: geometry offset (vec4s), boxes, triangles, 0
   std::vector<float> geo_;                            // vec4s: boxes (min, max), triangles (a, b, c, normal)
   bool shapesDirty_ = true;

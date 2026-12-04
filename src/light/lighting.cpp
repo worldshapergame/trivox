@@ -92,6 +92,40 @@ struct Tracer {
     Chunk* ch = chunkAt(ivec3(c.x >> CS_BITS, c.y >> CS_BITS, c.z >> CS_BITS));
     return ch && ch->occludedFull(cidx(c.x & (CS - 1), c.y & (CS - 1), c.z & (CS - 1)));
   }
+  // what a cell holds for light: 1 something that blocks it, 2 a full cube, 4 something that tints it
+  int cellBits(ivec3 c) {
+    Chunk* ch = chunkAt(ivec3(c.x >> CS_BITS, c.y >> CS_BITS, c.z >> CS_BITS));
+    if (!ch) return 0;
+    const int i = cidx(c.x & (CS - 1), c.y & (CS - 1), c.z & (CS - 1));
+    return (ch->occluded(i) ? 1 : 0) | (ch->occludedFull(i) ? 2 : 0) | (ch->tinted(i) ? 4 : 0);
+  }
+  // The colour light takes crossing cell c between t0 and t1 along the ray (glass, ice once, water and smoke per
+  // voxel of the way). Glass several blocks thick tints like one pane: a cell right after one of the same glass
+  // adds nothing. False: nearly all of it is gone.
+  uint32_t prevTint = 0;
+  bool tintCell(ivec3 c, vec3 o, vec3 d, float t0, float t1) {
+    uint32_t s = stateAt(c);
+    if (!s) return true;
+    const BlockState& st = reg.state(s);
+    const bool again = s == prevTint;
+    prevTint = s;
+    if (again && !st.tintVolume) return true;
+    if (st.tintVolume) {
+      float len = std::clamp(t1 - t0, 0.0f, 1.8f);
+      tint = tint * vec3(std::pow(st.tint.x, len), std::pow(st.tint.y, len), std::pow(st.tint.z, len));
+    } else if (rayCellTint(reg, s, c.f(), o, d, t0, t1)) {
+      tint = tint * st.tint;
+    }
+    return tint.x + tint.y + tint.z > 0.01f;
+  }
+  // whether a point lies inside something that blocks light (a sample point there would see nothing)
+  bool solidAt(vec3 p) {
+    ivec3 c(ifloor(p.x), ifloor(p.y), ifloor(p.z));
+    if (!occ(c)) return false;
+    if (isFull(c)) return true;
+    uint32_t s = stateAt(c);
+    return s && pointInCellLight(reg, s, c.f(), p);
+  }
 
   // rigid bodies near the job (their cells are not in the world): exact cell shapes in body space
   const std::vector<LightBody>* bodies = nullptr;
@@ -140,6 +174,8 @@ struct Tracer {
   // boxes and polygons, the start cell included) and against nearby rigid bodies. Returns true if light is
   // blocked before maxT. With escape=true, a ray going upward stops (no hit) once above the column's highest
   // occluder. hitBody is set when the blocker is a rigid body (hitCell/hitFace are then not filled).
+  // `tint` is what passes of each colour on the way (through glass, water: see tintCell), up to the hit.
+  vec3 tint{1, 1, 1};
   bool trace(vec3 o, vec3 d, float maxT, ivec3* hitCell = nullptr, int* hitFace = nullptr, bool escape = true, bool* hitBody = nullptr) {
     float tb = maxT;
     bool bodyHit = false;
@@ -154,11 +190,14 @@ struct Tracer {
   }
 
   bool traceWorld(vec3 o, vec3 d, float maxT, ivec3* hitCell, int* hitFace, bool escape) {
+    tint = vec3(1, 1, 1);
+    prevTint = 0;
     ivec3 cell(ifloor(o.x), ifloor(o.y), ifloor(o.z));
     // the start cell's own shape (concave models, other layers sharing the cell)
-    if (occ(cell)) {
+    int bits = cellBits(cell);
+    if (bits & 1) {
       int hf = 2;
-      if (isFull(cell) || cellHit(cell, o, d, 1e-3f, maxT, hf)) {
+      if ((bits & 2) || cellHit(cell, o, d, 1e-3f, maxT, hf)) {
         if (hitCell) *hitCell = cell;
         if (hitFace) *hitFace = hf;
         return true;
@@ -170,6 +209,11 @@ struct Tracer {
     for (int a = 0; a < 3; a++) {
       float fr = o[a] - std::floor(o[a]);
       tMax[a] = (step[a] > 0 ? (1 - fr) : fr) * tDelta[a];
+    }
+    auto exitT = [&]() { return std::min(std::min(std::min(tMax.x, tMax.y), tMax.z), maxT); };
+    if ((bits & 4) && !tintCell(cell, o, d, 0.0f, exitT())) {
+      tint = vec3(0, 0, 0);  // (absorbed: nothing arrives, nothing to hit)
+      return false;
     }
     int colX = INT_MIN, colZ = INT_MIN, colTop = INT_MIN;
     for (int i = 0; i < 512; i++) {
@@ -187,9 +231,16 @@ struct Tracer {
           if (d.y > 0.2f || cell.y > colTop + 8) return false;
         }
       }
-      if (!occ(cell)) continue;
+      bits = cellBits(cell);
+      if (!(bits & 4)) prevTint = 0;
+      if (!bits) continue;
+      if ((bits & 4) && !tintCell(cell, o, d, t, exitT())) {
+        tint = vec3(0, 0, 0);
+        return false;
+      }
+      if (!(bits & 1)) continue;
       int hf = a * 2 + (step[a] > 0 ? 1 : 0);
-      if (isFull(cell) || cellHit(cell, o, d, 0.0f, maxT, hf)) {
+      if ((bits & 2) || cellHit(cell, o, d, 0.0f, maxT, hf)) {
         if (hitCell) *hitCell = cell;
         if (hitFace) *hitFace = hf;
         return true;
@@ -342,6 +393,19 @@ int texelPoints(const LightFace& f, const FaceFrame& g, vec3 origin, int sub, in
   }
   pts[0] = origin + qp + g.offs;
   return 1;
+}
+// texelPoints without the points that lie inside something solid: part of a face can be covered by the shape
+// next to it (the side of a slope against the next slope, the side of a block behind a slab), and a sample from
+// there would count as darkness. Path tracing tries other random points. 0: the whole texel is covered.
+int openTexelPoints(Tracer& tr, const LightFace& f, const FaceFrame& g, vec3 origin, int sub, int k, bool pt, Rng& rng, vec3* pts) {
+  for (int attempt = 0; attempt < (pt ? 4 : 1); attempt++) {
+    const int np = texelPoints(f, g, origin, sub, k, pt, rng, pts);
+    int m = 0;
+    for (int i = 0; i < np; i++)
+      if (!tr.solidAt(pts[i])) pts[m++] = pts[i];
+    if (m > 0) return m;
+  }
+  return 0;
 }
 // fixed sky directions over the upper hemisphere and the horizon (zenith + 3 rings), for the first sample's sky
 // estimate (and shadows mode's ambient); each face uses those in front of it, cosine weighted
@@ -1402,7 +1466,12 @@ bool Lighting::runSlice(LightChunk& lc, Tracer& tr, const std::vector<Emitter>& 
     const size_t si = b0 + (size_t)k;
     const uint16_t s0 = lc.samples[si];
     vec3 pts[4];
-    const int np = texelPoints(f, g, origin, sub, k, pt, rng, pts);
+    const int np = openTexelPoints(tr, f, g, origin, sub, k, pt, rng, pts);
+    if (np == 0) {
+      // covered all over (not seen either): it keeps the light it has
+      addSample(lc, si, k, s0, s0 == 0, lc.acc[si], pt, nullptr, seen, tgt);
+      continue;
+    }
     vec3 p = pts[0];
     vec3 Lsum(0, 0, 0);
     bool skip = false;  // the bounce hit a face not lit yet: no sample this time (it would only add a guess)
@@ -1414,9 +1483,10 @@ bool Lighting::runSlice(LightChunk& lc, Tracer& tr, const std::vector<Emitter>& 
         d = normalize(sunDir + vec3(rng.nextf() - 0.5f, rng.nextf() - 0.5f, rng.nextf() - 0.5f) * 0.06f);
         cs = std::max(0.0f, dot(nrm, d));
       }
-      int lit = 0;
-      for (int k2 = 0; k2 < np; k2++) lit += !tr.trace(pts[k2], d, 220.0f);
-      Lsum += sky.sunColor * (cs * lit / (float)np);
+      vec3 lit(0, 0, 0);  // what of each colour gets through (coloured glass casts coloured shadows)
+      for (int k2 = 0; k2 < np; k2++)
+        if (!tr.trace(pts[k2], d, 220.0f)) lit += tr.tint;
+      Lsum += sky.sunColor * lit * (cs / (float)np);
     }
     // --- sky + bounce
     // the first sample, and the first after a change (no bounce: it would wait on faces that changed too)
@@ -1425,27 +1495,33 @@ bool Lighting::runSlice(LightChunk& lc, Tracer& tr, const std::vector<Emitter>& 
       // shadows mode / first PT sample: fixed sky rays in front of the face (ambient occlusion + sky light).
       // Shadows mode lets occluded directions return a little light so overhangs are dim, never pitch black;
       // path tracing adds nothing that is not there (its bounces bring the light in).
-      float vis = 0, wsum = 0;
+      vec3 vis(0, 0, 0);
+      float wsum = 0;
       int si2 = 0;
       for (const vec3& sd : kSkyDirs) {
         float c = dot(sd, nrm);
         if (c <= 0.05f) continue;
         float wgt = c * (0.6f + 0.4f * sd.y);
         wsum += wgt;
-        if (!tr.trace(pts[(si2++) % np], sd, 28.0f)) vis += wgt;
+        if (!tr.trace(pts[(si2++) % np], sd, 28.0f)) vis += tr.tint * wgt;
       }
-      if (wsum > 0) vis /= wsum;
-      else vis = 0;
-      if (nrm.y < -0.5f) vis *= 0.5f;  // undersides only see light bounced off the ground
-      Lsum += sky.ambient * ((pt ? 0.0f : 0.08f) + (pt ? 1.0f : 0.92f) * vis) * exposureAmbient;
+      vis = wsum > 0 ? vis / wsum : vec3(0, 0, 0);
+      if (nrm.y < -0.5f) vis = vis * 0.5f;  // undersides only see light bounced off the ground
+      const float floor0 = pt ? 0.0f : 0.08f, part = pt ? 1.0f : 0.92f;
+      Lsum += sky.ambient * vec3(floor0 + part * vis.x, floor0 + part * vis.y, floor0 + part * vis.z) * exposureAmbient;
     } else {
       vec3 d = cosineSample(nrm, rng);
       ivec3 hc;
       int hf = 0;
       bool onBody = false;
-      if (!tr.trace(p, d, 56.0f, &hc, &hf, true, &onBody)) Lsum += skyLight(d, sky);
+      if (!tr.trace(p, d, 56.0f, &hc, &hf, true, &onBody)) Lsum += skyLight(d, sky) * tr.tint;
       else if (onBody) Lsum += lc.acc[si] * 0.4f;  // bounce off a rigid body: about as lit as this face is
-      else skip = !bounceLight(lc, hc, hf, tr.stateAt(hc), sky, Lsum);
+      else {
+        const vec3 T = tr.tint;  // (through water, glass: the bounced light comes back tinted)
+        vec3 B(0, 0, 0);
+        skip = !bounceLight(lc, hc, hf, tr.stateAt(hc), sky, B);
+        Lsum += B * T;
+      }
     }
     // --- emitters (direct, shadowed)
     int ei = 0;
@@ -1475,7 +1551,10 @@ bool Lighting::runSlice(LightChunk& lc, Tracer& tr, const std::vector<Emitter>& 
         int fc;
         bool enters = rayBox(pe, l, e.cell, e.cell + vec3(1, 1, 1), tEnter, fc);
         float maxT = enters ? tEnter - 1e-3f : d;
-        if (maxT > 1e-3f && tr.trace(pe, l, maxT, nullptr, nullptr, false)) continue;
+        if (maxT > 1e-3f) {
+          if (tr.trace(pe, l, maxT, nullptr, nullptr, false)) continue;
+          contrib = contrib * tr.tint;  // a lamp behind coloured glass
+        }
         float th;
         int hf;
         if (enters && rayCellLight(reg, e.state, e.cell, pe, l, std::max(0.0f, tEnter), th, hf, e.glow) && th < d) continue;
@@ -1512,7 +1591,7 @@ struct GpuSlice {
   uint32_t start = 0;  // the cursor it began at (a cancelled slice starts there again)
   size_t end = 0;      // where it stopped
   struct Face { uint32_t i, first, count; bool seen; };
-  struct Tex { uint16_t k, s0; bool fresh; ivec3 cell; };
+  struct Tex { uint16_t k, s0; bool fresh, covered; ivec3 cell; };  // covered: see openTexelPoints
   std::vector<Face> faces;
   std::vector<Tex> texels;
 };
@@ -1563,10 +1642,10 @@ void Lighting::gpuGen(std::shared_ptr<GpuSlice> sl) {
     sl->faces.push_back({(uint32_t)i, (uint32_t)sl->texels.size(), (uint32_t)ks.size(), seen});
     for (int k : ks) {
       const uint16_t s0 = lc.samples[i * (size_t)ss + (size_t)k];
-      texelPoints(f, g, origin, sub, k, true, rng, pts);
+      const bool covered = openTexelPoints(tr, f, g, origin, sub, k, true, rng, pts) == 0;
       const bool fresh = s0 == 0 || (pr && s0 <= pr->k[(size_t)k]);
       b->samples.push_back({{pts[0].x, pts[0].y, pts[0].z}, nb | (fresh ? kGpuFresh : 0u)});
-      sl->texels.push_back({(uint16_t)k, s0, fresh, ivec3(ifloor(pts[0].x), ifloor(pts[0].y), ifloor(pts[0].z))});
+      sl->texels.push_back({(uint16_t)k, s0, fresh, covered, ivec3(ifloor(pts[0].x), ifloor(pts[0].y), ifloor(pts[0].z))});
     }
     done += (long)ks.size();
   }
@@ -1614,14 +1693,20 @@ void Lighting::gpuFinish(std::shared_ptr<GpuSlice> sl, std::shared_ptr<GpuBatch>
         const GpuSlice::Tex& T = sl->texels[t];
         const GpuResult& R = b->results[t];
         const size_t si = b0 + T.k;
+        if (T.covered) {
+          addSample(lc, si, T.k, T.s0, T.s0 == 0, lc.acc[si], true, nullptr, F.seen, tgt);
+          continue;
+        }
         vec3 Lsum = sky.sunColor * R.sun + R.lamps;
         bool skip = false;
         if (T.fresh) Lsum += sky.ambient * R.sky * exposureAmbient;
-        else if (R.kind == 1) Lsum += skyLight(R.dir, sky);
+        else if (R.kind == 1) Lsum += skyLight(R.dir, sky) * R.tint;
         else if (R.kind == 2) Lsum += lc.acc[si] * 0.4f;
         else if (R.kind == 3) {
           ivec3 hc = T.cell + R.cell;
-          skip = !bounceLight(lc, hc, R.face, tr.stateAt(hc), sky, Lsum);
+          vec3 B(0, 0, 0);
+          skip = !bounceLight(lc, hc, R.face, tr.stateAt(hc), sky, B);
+          Lsum += B * R.tint;
         }
         if (skip) {
           lc.sweepNeed = true;
@@ -1772,14 +1857,117 @@ void Lighting::computePlane(LightChunk& lc, const LightChunk::Plane& P, int tgt,
   }
 }
 
-void Lighting::updateDisplay(LightChunk& lc, uint32_t lo, uint32_t hi, int tgt, bool notify) {
-  if (lo >= hi || !lc.disp) return;
+// The model faces in the same plane around each model face, for displayModelFace: same dominant axis and side,
+// normals within ~14 degrees, planes within 0.1 voxel, cells next to each other across that axis.
+static void buildModelNeighbours(LightChunk& lc) {
+  lc.mnBuilt = true;
+  const size_t g0 = lc.greedy, m = lc.faces.size() - g0;
+  lc.mnStart.assign(m + 1, 0);
+  lc.mnList.clear();
+  if (m == 0) return;
+  struct K { uint64_t key; uint32_t t; };
+  auto keyOf = [](int axs, int cu, int cv) {
+    return ((uint64_t)axs << 32) | ((uint64_t)(uint16_t)(cu + 1024) << 16) | (uint64_t)(uint16_t)(cv + 1024);
+  };
+  std::vector<K> keys(m);
+  std::vector<vec3> nrm(m);
+  std::vector<float> plane(m);
+  std::vector<int> axs(m), cu(m), cv(m);
+  for (size_t t = 0; t < m; t++) {
+    const FaceFrame g = faceFrame(lc.faces[g0 + t], vec3(0, 0, 0));
+    nrm[t] = g.nrm;
+    plane[t] = dot(g.nrm, g.lc0);
+    axs[t] = g.ax * 2 + (g.nrm[g.ax] < 0 ? 1 : 0);
+    cu[t] = (int)g.cellU;
+    cv[t] = (int)g.cellV;
+    keys[t] = {keyOf(axs[t], cu[t], cv[t]), (uint32_t)t};
+  }
+  std::sort(keys.begin(), keys.end(), [](const K& a, const K& b) { return a.key < b.key || (a.key == b.key && a.t < b.t); });
+  lc.mnList.reserve(m * 2);
+  for (size_t t = 0; t < m; t++) {
+    lc.mnStart[t] = (uint32_t)lc.mnList.size();
+    for (int dv = -1; dv <= 1; dv++)
+      for (int du = -1; du <= 1; du++) {
+        if (!du && !dv) continue;
+        const uint64_t k = keyOf(axs[t], cu[t] + du, cv[t] + dv);
+        auto it = std::lower_bound(keys.begin(), keys.end(), k, [](const K& a, uint64_t v) { return a.key < v; });
+        for (; it != keys.end() && it->key == k; ++it) {
+          const size_t o = it->t;
+          if (dot(nrm[o], nrm[t]) < 0.97f || std::fabs(plane[o] - plane[t]) > 0.1f) continue;
+          lc.mnList.push_back((uint32_t)(g0 + o) | ((uint32_t)(du + 1) << 28) | ((uint32_t)(dv + 1) << 30));
+          break;
+        }
+      }
+  }
+  lc.mnStart[m] = (uint32_t)lc.mnList.size();
+}
+
+// What a model face shows: each of its N x N texels is the tent-weighted average of the 3 x 3 texels around it on
+// the voxel face grid, on this face and on the model faces next to it in the same plane, each weighted by how sure
+// it is (as the corners of block faces are, see computePlane). A diagonal texel counts only when one of the two
+// texels between is there (no light around a corner through a wall).
+void Lighting::displayModelFace(LightChunk& lc, size_t i, int tgt) {
   const int N = lc.sub;
   const size_t ss = (size_t)(N * N);
-  for (size_t i = std::max<size_t>(lo, lc.greedy); i < hi; i++) {
-    size_t o = lc.blockOffset(i, N);
-    for (size_t k = 0; k < ss; k++) lc.disp[o + k].store(encodeLight(lc.acc[i * ss + k]), std::memory_order_relaxed);
-    markDirty(lc, i);
+  const bool pt = mode_ == 1;
+  const float tgtHalf = pt ? std::max(1.0f, tgt * 0.5f) : 1.0f;
+  int32_t tab[9];
+  for (int32_t& x : tab) x = -1;
+  tab[4] = (int32_t)i;
+  const size_t t = i - lc.greedy;
+  for (uint32_t e = lc.mnStart[t]; e < lc.mnStart[t + 1]; e++) {
+    const uint32_t v = lc.mnList[e];
+    const int slot = (int)(v >> 30) * 3 + (int)((v >> 28) & 3u);
+    if (tab[slot] < 0) tab[slot] = (int32_t)(v & 0x0fffffffu);
+  }
+  auto at = [&](int U, int V, vec3& val, float& conf) -> bool {
+    const int cu = floorDiv(U, N), cv = floorDiv(V, N);
+    const int32_t f = tab[(cv + 1) * 3 + cu + 1];
+    if (f < 0) return false;
+    const size_t k = (size_t)f * ss + (size_t)((V - cv * N) * N + (U - cu * N));
+    val = lc.acc[k];
+    const int s = lc.samples[k];
+    conf = s == 0 ? 0.08f : std::min(1.0f, 0.25f + s / tgtHalf);
+    return true;
+  };
+  const size_t o = lc.blockOffset(i, N);
+  for (int sy = 0; sy < N; sy++)
+    for (int sx = 0; sx < N; sx++) {
+      vec3 sum(0, 0, 0);
+      float ws = 0;
+      for (int dv = -1; dv <= 1; dv++)
+        for (int du = -1; du <= 1; du++) {
+          vec3 v, v2;
+          float c, c2;
+          if (!at(sx + du, sy + dv, v, c)) continue;
+          if (du && dv && !at(sx + du, sy, v2, c2) && !at(sx, sy + dv, v2, c2)) continue;
+          const float w = (du ? 1.0f : 2.0f) * (dv ? 1.0f : 2.0f) * c;
+          sum += v * w;
+          ws += w;
+        }
+      const vec3 val = ws > 0 ? sum / ws : lc.acc[i * ss + (size_t)(sy * N + sx)];
+      lc.disp[o + (size_t)(sy * N + sx)].store(encodeLight(val), std::memory_order_relaxed);
+    }
+}
+
+void Lighting::updateDisplay(LightChunk& lc, uint32_t lo, uint32_t hi, int tgt, bool notify) {
+  if (lo >= hi || !lc.disp) return;
+  if (hi > lc.greedy) {
+    // model faces: those that changed and the ones around them (they average each other)
+    if (!lc.mnBuilt) buildModelNeighbours(lc);
+    static thread_local std::vector<uint32_t> todo;
+    todo.clear();
+    for (size_t i = std::max<size_t>(lo, lc.greedy); i < hi; i++) {
+      todo.push_back((uint32_t)i);
+      const size_t t = i - lc.greedy;
+      for (uint32_t e = lc.mnStart[t]; e < lc.mnStart[t + 1]; e++) todo.push_back(lc.mnList[e] & 0x0fffffffu);
+    }
+    std::sort(todo.begin(), todo.end());
+    todo.erase(std::unique(todo.begin(), todo.end()), todo.end());
+    for (uint32_t i : todo) {
+      displayModelFace(lc, i, tgt);
+      markDirty(lc, i);
+    }
   }
   if (lo < lc.greedy) {
     uint8_t sides = 0;

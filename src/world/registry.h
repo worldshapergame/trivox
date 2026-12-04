@@ -42,6 +42,7 @@ struct TextureDef {
   vec3 emitLegacy{0, 0, 0};      // `emission = {r, g, b}` from a mod (converted to glow)
   vec3 emission{0, 0, 0};        // light given (linear, = albedo * glow, computed)
   vec3 albedo{0.5f, 0.5f, 0.5f}; // average linear colour of the face as drawn (measured by the renderer)
+  float opacity = 1;             // average opacity as drawn (translucent textures; measured by the renderer)
   float flammability = 0;        // 0..1 chance per fire tick to ignite
   float density = 1;             // powders/liquids sink through lighter ones
   float decay = 0;               // gases: chance per tick to vanish
@@ -96,6 +97,7 @@ enum StateFlags : uint16_t {
   SF_LIQUID = 32,
   SF_CUTOUT = 64,
   SF_EMIT_VARIES = 128, // a mix of textures that glow differently: each block's light depends on where it is
+  SF_TINT = 256,        // light passing through takes its colour (glass, ice, water: see BlockState::tint)
 };
 
 struct BlockState {
@@ -109,6 +111,11 @@ struct BlockState {
   vec3 emission{0, 0, 0};
   uint8_t glowLayers = 0;  // bit i: layer i glows
   vec3 albedo{0, 0, 0};
+  // Light through its translucent layers (SF_TINT): the share of each colour that passes, from their average colour
+  // and opacity. Glass and ice tint light once where a ray crosses them; liquids and gases (tintVolume) for every
+  // voxel of water a ray travels through.
+  vec3 tint{1, 1, 1};
+  bool tintVolume = false;
   uint32_t mat[MAX_LAYERS] = {0, 0, 0, 0};
   // per layer: the texture whose behaviour it has (the majority of its mix, see world/mixshare.h) and how it
   // is drawn (luma shows B's alpha, a mix the less opaque of both)
@@ -137,6 +144,7 @@ struct Material {
   uint16_t prop = 0;
   float shareB = 0;
   vec3 albedo{0, 0, 0}, emission{0, 0, 0};
+  float opacity = 1;
   bool operator==(const Material& o) const { return texA == o.texA && texB == o.texB && mix == o.mix && !memcmp(p, o.p, 4); }
 };
 
@@ -188,7 +196,7 @@ class Registry {
   uint32_t withoutLayer(uint32_t state, int layerIndex);
   void resetStates();
   // the renderer measured a texture's average colour as drawn: its light and every mix using it follow
-  void setAlbedo(int tex, vec3 albedo);
+  void setAlbedo(int tex, vec3 albedo, float opacity);
   // recompute what materials and states derive from textures (after setAlbedo; no world may be running)
   void refreshDerived();
   // The light a block gives: the average colour of its glowing faces. For a mix this depends on the block's

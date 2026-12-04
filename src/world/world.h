@@ -38,6 +38,8 @@ bool rayTri(vec3 o, vec3 d, vec3 a, vec3 b, vec3 c, float& t);
 bool rayCell(const Registry& reg, uint32_t s, vec3 base, vec3 o, vec3 d, bool hitLiquids, float& t, int& face, int& layer, bool& boundary);
 // skipLayers: bit i leaves layer i out (a lamp's own glowing part when testing the light it gives)
 bool rayCellLight(const Registry& reg, uint32_t s, vec3 base, vec3 o, vec3 d, float tMin, float& t, int& face, unsigned skipLayers = 0);
+bool pointInCellLight(const Registry& reg, uint32_t s, vec3 base, vec3 p);  // p inside what rayCellLight tests
+bool rayCellTint(const Registry& reg, uint32_t s, vec3 base, vec3 o, vec3 d, float t0, float t1);
 void cellCollision(const Registry& reg, uint32_t s, vec3 base, std::vector<AABB>& out);
 
 // Region-file storage of modified chunks (8x8x8 chunks per file). Untouched chunks are regenerated.
