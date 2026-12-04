@@ -454,7 +454,7 @@ void Lighting::clear() {
   dropGpu();
   // light jobs trace through the world and write into these chunks: wait for those still queued or running (the
   // world is destroyed next)
-  while (running_.load() > 0) {
+  while (running_.load() > 0 || scaling_.load() > 0) {
     g_jobs.runInline(0.005);
     std::this_thread::sleep_for(std::chrono::milliseconds(1));
   }
@@ -481,6 +481,24 @@ void Lighting::pushDetail(const LightChunk& lc) {
 
 void Lighting::markDirty(LightChunk& lc, size_t i) {
   lc.dirty[i >> 6].fetch_or(1ull << (i & 63), std::memory_order_relaxed);
+}
+
+// The sky's light changed (the sun went down, the time was set): everything the chunk holds and draws is scaled
+// to the new level at once, a guess the next samples refine. Chunks far away, whose turn to be traced comes late,
+// show about the right light meanwhile; texels no ray reaches (covered by the blocks next to them) follow too
+// instead of keeping daylight into the night. True when there was something to scale.
+bool Lighting::applyScale(LightChunk& lc) {
+  const float sc = lc.resetScale.exchange(1.0f);
+  if (sc == 1.0f || !lc.disp) return false;
+  for (vec3& a : lc.acc) a = a * sc;
+  const size_t n = lc.faces.size(), bs = lc.blockSize(lc.sub);
+  for (size_t k = 0; k < bs; k++) {
+    const uint32_t e = lc.disp[k].load(std::memory_order_relaxed);
+    lc.disp[k].store((encodeLight(decodeLight(e) * sc) & 0x00ffffffu) | (e & 0xff000000u), std::memory_order_relaxed);
+  }
+  for (size_t w = 0; w < (n + 63) / 64; w++) lc.dirty[w].store(~0ull, std::memory_order_relaxed);
+  lc.uploadPending.store(true, std::memory_order_release);
+  return true;
 }
 
 // Change a chunk's light detail (main thread, chunk not busy). Coarser: the old texels are merged (their samples
@@ -1237,13 +1255,7 @@ uint8_t Lighting::slicePrelude(LightChunk& lc, int tgt) {
   }
   if (keepN == 0)
     for (size_t i = 0; i < lc.faces.size(); i++) lc.enc[i].store(lc.enc[i].load(std::memory_order_relaxed) & 0x00ffffffu, std::memory_order_relaxed);
-  // the light jumped (noon to midnight): what every texel held is scaled to the new level, a guess that new samples
-  // replace. Texels no ray reaches (covered by the blocks next to them) keep it, and what is drawn is redone at once.
-  const float sc = lc.resetScale.exchange(1.0f);
-  if (keepN == 0 && sc != 1.0f && !lc.acc.empty()) {
-    for (vec3& a : lc.acc) a = a * sc;
-    updateDisplay(lc, 0, (uint32_t)n, tgt, true);
-  }
+  applyScale(lc);
   if (lc.cursor == 0) {
     lc.sweepMask = 0x3f;
     lc.sweepNeed = false;
@@ -1426,7 +1438,12 @@ bool Lighting::bounceLight(const LightChunk& lc, ivec3 hc, int hf, uint32_t hs, 
     uint32_t e = other->enc[(size_t)li].load(std::memory_order_relaxed);
     // nothing known there yet, or only light from before a change (it may be gone: a sealed room goes
     // black): wait for it
-    if ((e >> 24) <= 1 || (other != &lc && other->pendingEv.load(std::memory_order_relaxed))) return false;
+    if ((e >> 24) <= 1) return false;
+    // a neighbour with changes it has not applied yet: wait for them, for a second at most (something moving all the
+    // time, a body carried around, must not hold the light around it back for good)
+    if (other != &lc && other->pendingEv.load(std::memory_order_relaxed) &&
+        (int64_t)(nowSeconds() * 1000.0) - other->pendingSince.load(std::memory_order_relaxed) < 1000)
+      return false;
     L += alb * decodeLight(e);
   }
   return true;
@@ -2027,22 +2044,37 @@ void Lighting::update(const Camera& cam, const SkyState& sky, float frameDt) {
     for (auto& kv : chunks_) list.push_back(kv.second);
     for (auto& kv : parts_) list.push_back(kv.second);
   }
-  // the light jumped (the time set from noon to midnight): every chunk starts over at once, from what it had scaled
-  // to the new level, so bounce rays never pick up daylight from chunks whose turn has not come yet
+  // The sky's light level changed (the sun going down, the time set from noon to midnight): every chunk's light is
+  // scaled to the new level at once, near or far, so nothing keeps daylight while it waits for its turn to be traced
+  // again, and bounce rays never pick it up from there. Faces' light (what bounce rays read) is scaled here, the
+  // texels and what is drawn by a short job (or the chunk's own job, if one is running). A big jump also starts the
+  // samples over.
   if (lightMoved)
     for (auto& lc : list) {
       const float lv = lc->litLevel;
-      if (!(lv > 0) || (lightNow <= lv * 2.5f && lightNow * 2.5f >= lv)) continue;
+      if (!(lv > 0) || lc->faces.empty()) continue;
       const float sc = lightNow / lv;
-      lc->sceneStamp = stamp_;
+      if (sc > 0.9f && sc < 1.1f) continue;
       lc->litLevel = lightNow;
-      lc->resetScale = sc;
-      lc->requestReset(0);
+      lc->addScale(sc);
       if (lc->enc)
         for (size_t i = 0; i < lc->faces.size(); i++) {
           const uint32_t e = lc->enc[i].load(std::memory_order_relaxed);
           lc->enc[i].store((encodeLight(decodeLight(e) * sc) & 0x00ffffffu) | (e & 0xff000000u), std::memory_order_relaxed);
         }
+      if (sc > 2.5f || sc < 0.4f) {
+        lc->sceneStamp = stamp_;
+        lc->requestReset(0);
+      }
+      bool idle = false;
+      if (lc->busy.compare_exchange_strong(idle, true)) {
+        scaling_++;
+        g_jobs.submit([this, lc]() {
+          applyScale(*lc);
+          lc->busy.store(false, std::memory_order_release);
+          scaling_--;
+        }, 20);
+      }
     }
   double now = nowSeconds();
   // what the camera can see of each chunk: frustum, and which face directions can face it
@@ -2195,6 +2227,7 @@ void Lighting::update(const Camera& cam, const SkyState& sky, float frameDt) {
       if (lc->passes.load() > 0) d += 2000;  // lit once already: after the chunks that have no light at all
       if (stale && lc->converged) d += 40;   // re-lighting for sun movement is less urgent than new chunks
       if (lc->converged && !stale) d -= 1000;  // only its corners again (cheap)
+      if (lc->pendingEv.load(std::memory_order_relaxed)) d -= 500;  // changes to apply: the chunks around wait on them
       cands.push_back({d, lc});
     }
     // Unlimited: with nothing else to do, the nearest settled chunks in view double their samples
@@ -2216,7 +2249,7 @@ void Lighting::update(const Camera& cam, const SkyState& sky, float frameDt) {
         // environment changed: restart accumulation but keep the current estimate as a starting point (big jumps
         // in the light were handled above)
         lc->sceneStamp = stamp_;
-        lc->litLevel = lastLight_;
+        if (lc->litLevel < 0) lc->litLevel = lastLight_;  // (a new chunk; later the level follows the sky above)
         lc->requestReset(keep(2));
       }
       lc->busy = true;

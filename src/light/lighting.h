@@ -22,6 +22,7 @@
 // All tracing happens on worker threads; rays test the exact shapes of the cells they cross (boxes and
 // polygons of every model) and of nearby rigid bodies.
 #include <memory>
+#include "core/util.h"
 #include <unordered_map>
 #include <shared_mutex>
 #include <mutex>
@@ -112,7 +113,14 @@ struct LightChunk {
   std::atomic<bool> pendingEv{false};            // events not applied yet: its light may be out of date (bounce rays wait)
   std::atomic<int> resetKeep{-1};                // pending: keep at most this many samples per texel
   float litLevel = -1;                           // the sky's light when its light was last restarted
-  std::atomic<float> resetScale{1.0f};           // with a reset to 0 samples: what the light held is scaled by
+  // the sky's light changed since this light was worked out: what it holds is to be scaled by this (see
+  // Lighting::applyScale), several changes multiplied together
+  std::atomic<float> resetScale{1.0f};
+  void addScale(float f) {
+    float cur = resetScale.load();
+    while (!resetScale.compare_exchange_weak(cur, cur * f)) {}
+  }
+  std::atomic<int64_t> pendingSince{0};          // when its oldest change not applied yet came (ms)
   std::atomic<bool> busy{false};
   std::atomic<bool> uploadPending{false};
   std::atomic<bool> converged{false};
@@ -136,7 +144,7 @@ struct LightChunk {
         events.push_back(e);
       }
     }
-    pendingEv = true;
+    if (!pendingEv.exchange(true)) pendingSince = (int64_t)(nowSeconds() * 1000.0);
     converged = false;
   }
   size_t blockSize(int n) const { return lightBlockSize(faces.size(), greedy, n); }
@@ -239,6 +247,7 @@ class Lighting {
   void displayModelFace(LightChunk& lc, size_t i, int tgt);
   void refreshBorder(LightChunk& lc, uint8_t sides, int tgt);
   void markDirty(LightChunk& lc, size_t i);
+  bool applyScale(LightChunk& lc);  // (the chunk's job, or a short job of its own)
   int keep(int k) const { return mode_ == 1 ? k : 0; }  // shadows mode recomputes, path tracing keeps a little
   int baseTarget() const { return mode_ == 1 ? (quality_ == 0 ? 6 : quality_ == 1 ? 14 : 32) : 1; }
   int target(const LightChunk& lc) const { return mode_ == 1 ? std::min(4000, baseTarget() << lc.refine) : 1; }
@@ -283,6 +292,7 @@ class Lighting {
   uint64_t stamp_ = 1;       // bumps when sun/mode changes significantly
   vec3 lastSun_{0, 0, 0};
   float lastLight_ = 0;
+  std::atomic<int> scaling_{0};  // jobs scaling chunks' light to a new sky level, still running
   float lastDaylight_ = -1;
   friend struct Tracer;
  public:

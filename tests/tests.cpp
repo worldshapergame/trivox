@@ -323,7 +323,11 @@ static void testNoFloating(Content& c) {
         std::printf("  plan kind %d x0 %d z0 %d w %d d %d floor %d style %d\n", sp.kind, sp.x0, sp.z0, sp.w, sp.d, sp.floorY, sp.style);
       structs++;
     }
-  CHECK(spots.size() >= 8);
+  if (const char* one = std::getenv("TRIVOX_SPOT")) {  // "x,z": only the area around that spot (debugging)
+    int x = 0, z = 0;
+    if (std::sscanf(one, "%d,%d", &x, &z) == 2) spots.assign(1, Spot{"spot", x, z});
+  }
+  CHECK(spots.size() >= 1);
   if (std::getenv("TRIVOX_FLOAT_DEBUG"))
     for (const Spot& sp : spots) std::printf("  spot %s at %d %d (surface %d)\n", sp.what.c_str(), sp.x, sp.z, g.surfaceY(sp.x, sp.z));
   int floating = 0, total = 0;
@@ -440,6 +444,73 @@ static int groundY(World& w, int x, int z) {
 }
 
 // a save written before the corner models were retired loads them as two layers of the models that build them
+// What trees cost a phone: the leaf and wood faces a forest shows (each is drawn and gets its own light). Generates
+// a block of chunks around one spot of each wooded biome and counts the faces of leaves and bark that are not hidden
+// by what is next to them; the crowns must stay within a budget per area.
+static void testTreeCost(Content& c) {
+  GenParams p;
+  p.seed = 777;
+  WorldGen g;
+  g.init(p, c.reg);
+  const Registry& reg = c.reg;
+  auto texIs = [&](int t, const char* pre) { return t >= 0 && reg.tex(t).name.rfind(pre, 0) == 0; };
+  const Biome want[] = {B_FOREST, B_JUNGLE, B_TAIGA, B_BIRCH, B_BLOSSOM, B_SAVANNA, B_SWAMP};
+  long totalFaces = 0;
+  int areas = 0;
+  for (Biome b : want) {
+    int sx = 0, sz = 0;
+    bool got = false;
+    for (int r = 0; r < 120 && !got; r++)
+      for (int k = 0; k < 8 * r + 1 && !got; k++) {
+        int x = (int)((r * 160) * std::cos(k * 6.2831853 / (8 * r + 1))), z = (int)((r * 160) * std::sin(k * 6.2831853 / (8 * r + 1)));
+        ColumnInfo ci = g.column(x, z);
+        if (ci.biome == b && ci.height > g.seaLevelVox() + 3) { sx = x; sz = z; got = true; }
+      }
+    if (!got) continue;
+    int sy = g.surfaceY(sx, sz);
+    ivec3 c0(floordiv(sx, CS) - 1, floordiv(sy - 16, CS), floordiv(sz, CS) - 1);
+    ivec3 nc(3, 4, 3), dims = nc * CS;
+    std::vector<uint32_t> cells((size_t)dims.x * dims.y * dims.z), ch(CS3);
+    for (int cy = 0; cy < nc.y; cy++)
+      for (int cz = 0; cz < nc.z; cz++)
+        for (int cx = 0; cx < nc.x; cx++) {
+          g.generate(c0 + ivec3(cx, cy, cz), ch.data());
+          for (int y = 0; y < CS; y++)
+            for (int z = 0; z < CS; z++)
+              for (int x = 0; x < CS; x++) cells[((size_t)(cy * CS + y) * dims.z + (cz * CS + z)) * dims.x + (cx * CS + x)] = ch[cidx(x, y, z)];
+        }
+    long leafCells = 0, leafFaces = 0, woodFaces = 0;
+    for (int y = 0; y < dims.y; y++)
+      for (int z = 0; z < dims.z; z++)
+        for (int x = 0; x < dims.x; x++) {
+          uint32_t s = cells[((size_t)y * dims.z + z) * dims.x + x];
+          if (!s) continue;
+          const BlockState& bs = reg.state(s);
+          bool leaf = false, wood = false;
+          for (int i = 0; i < bs.n; i++) {
+            leaf |= texIs(bs.l[i].texA, "leaves") || texIs(bs.l[i].texA, "blossom") || texIs(bs.l[i].texA, "palm_leaf");
+            wood |= texIs(bs.l[i].texA, "bark");
+          }
+          if (!leaf && !wood) continue;
+          leafCells += leaf;
+          for (int f = 0; f < 6; f++) {
+            ivec3 q = ivec3(x, y, z) + DIRS[f];
+            uint32_t nb = (q.x < 0 || q.y < 0 || q.z < 0 || q.x >= dims.x || q.y >= dims.y || q.z >= dims.z) ? 0 : cells[((size_t)q.y * dims.z + q.z) * dims.x + q.x];
+            if (nb == s) continue;
+            if (hiddenBy(reg, nb, f, bs.l[0].texA, 1)) continue;
+            (leaf ? leafFaces : woodFaces)++;
+          }
+        }
+    std::printf("trees in %s: %ld leaf blocks, %ld leaf faces, %ld wood faces (%d x %d blocks)\n", kBiomeNames[b], leafCells, leafFaces, woodFaces, dims.x, dims.z);
+    totalFaces += leafFaces + woodFaces;
+    areas++;
+  }
+  CHECK(areas >= 5);
+  std::printf("tree faces: %ld in %d areas\n", totalFaces, areas);
+  // the solid leaf blobs the leafy branches replaced showed 354k faces here: no more than that
+  CHECK(totalFaces < 354000);
+}
+
 static void testRetiredModels(Content& c) {
   Registry& reg = c.reg;
   World w(reg);
@@ -974,6 +1045,7 @@ int main() {
   if (c.ok) {
     testWorldgen(c);
     testNoFloating(c);
+    testTreeCost(c);
     testRetiredModels(c);
     testMaterials(c);
     testSim(c, tmp);

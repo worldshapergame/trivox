@@ -769,22 +769,6 @@ void WorldGen::featuresT(WR& W) const {
   int cz0 = floordiv(W.bz - REACH, CELL), cz1 = floordiv(W.bz + W.sz + REACH, CELL);
   int full = S.mFull;
   auto st = [&](int model, int tex, int rot = 0) { return reg.simple(model < 0 ? full : model, tex, rot); };
-  // Leaf blobs: an ellipsoid whose outer shell is thinned by holes. A shell leaf is kept only when the leaf next
-  // to it toward the middle is there too, so no leaf hangs on its own.
-  auto blobHas = [&](int cx, int cy, int cz, float rx, float ry, float rz, float holes, int dx, int dy, int dz) {
-    for (int guard = 0; guard < 16; guard++) {
-      float ux = dx / rx, uy = dy / ry, uz = dz / rz;
-      float d = ux * ux + uy * uy + uz * uz;
-      if (d > 1.0f) return false;
-      if (d <= 0.72f) return true;
-      if (hashf(cx + dx, cy + dy, cz + dz, seed32 + 101) < holes) return false;
-      float ax = std::fabs(ux), ay = std::fabs(uy), az = std::fabs(uz);
-      if (ax >= ay && ax >= az) dx -= dx > 0 ? 1 : -1;
-      else if (ay >= az) dy -= dy > 0 ? 1 : -1;
-      else dz -= dz > 0 ? 1 : -1;
-    }
-    return true;
-  };
   const int pillarM[3] = {S.mPillar4, S.mPillar8, S.mPillar12};
   const int stubM[3] = {S.mStub4 >= 0 ? S.mStub4 : S.mPillar4, S.mStub8 >= 0 ? S.mStub8 : S.mPillar8, S.mStub12 >= 0 ? S.mStub12 : S.mPillar12};
   // a block of such wood already (another root or branch crossing, or a log): the two join in it
@@ -803,26 +787,16 @@ void WorldGen::featuresT(WR& W) const {
     }
     return true;
   };
-  auto leafBlob = [&](Rng& r, int cx, int cy, int cz, float rx, float ry, float rz, int tex, float holes) {
-    uint32_t leaf = st(full, tex), cluster = S.mLeafCluster >= 0 ? st(S.mLeafCluster, tex) : leaf;
-    int ix = (int)std::ceil(rx), iy = (int)std::ceil(ry), iz = (int)std::ceil(rz);
-    for (int dy = -iy; dy <= iy; dy++)
-      for (int dz = -iz; dz <= iz; dz++)
-        for (int dx = -ix; dx <= ix; dx++) {
-          if (!W.in(cx + dx, cy + dy, cz + dz)) continue;
-          if (!blobHas(cx, cy, cz, rx, ry, rz, holes, dx, dy, dz)) continue;
-          float d = (dx * dx) / (rx * rx) + (dy * dy) / (ry * ry) + (dz * dz) / (rz * rz);
-          float h = hashf(cx + dx, cy + dy, cz + dz, seed32 + 101);
-          uint32_t ls = d > 0.72f && h < 0.6f ? cluster : leaf;
-          uint32_t cur = W.get(cx + dx, cy + dy, cz + dz);
-          if (cur && isWood(cur)) {
-            // a branch inside the crown: the leaves grow around it in the same block, so the leaves next to
-            // it hold on (the thin wood alone touches only the blocks along the branch)
-            uint32_t m = reg.withLayer(cur, reg.state(ls).l[0]);
-            if (m) W.set(cx + dx, cy + dy, cz + dz, m, true);
-          } else W.soft(cx + dx, cy + dy, cz + dz, ls);
-        }
-    (void)r;
+  // a leaf in a cell: around thin wood already there (a branch inside the crown) the leaf grows in the same block,
+  // so the leaves next to it hold on to it (the thin wood alone touches only the blocks along the branch)
+  auto leafAt = [&](int x, int y, int z, uint32_t ls) {
+    if (!W.in(x, y, z)) return;
+    uint32_t cur = W.get(x, y, z);
+    if (cur && isWood(cur)) {
+      if (reg.state(cur).l[0].model == full) return;  // a log: the leaves beside it hold on to it as they are
+      uint32_t m = reg.withLayer(cur, reg.state(ls).l[0]);
+      if (m) W.set(x, y, z, m, true);
+    } else W.soft(x, y, z, ls);
   };
   auto trunkCol = [&](int x, int y0, int z, int h, uint32_t s) {
     for (int y = y0; y < y0 + h; y++) W.set(x, y, z, s, false);
@@ -949,27 +923,108 @@ void WorldGen::featuresT(WR& W) const {
       } else W.set(c.x, c.y, c.z, s);  // not through another tree's leaves: they hold the branch on both sides
     }
   };
-  // a branch growing out sideways and slowly up (ends running sideways, so the leaves around its tip touch it)
-  auto branchPath = [&](std::vector<ivec3>& cells, int x, int y, int z, int dx, int dz, int len) {
-    for (int i = 1; i <= len; i++) {
-      x += dx;
-      z += dz;
-      cells.push_back(ivec3(x, y, z));
-      if (i % 2 == 0 && i < len) { y++; cells.push_back(ivec3(x, y, z)); }
+  // Compass directions in 16 steps of 22.5 degrees (a table: generation uses no sin/cos, so every device makes
+  // the same trees)
+  static const float kCos16[16] = {1.0f, 0.92388f, 0.70711f, 0.38268f, 0.0f, -0.38268f, -0.70711f, -0.92388f,
+                                   -1.0f, -0.92388f, -0.70711f, -0.38268f, 0.0f, 0.38268f, 0.70711f, 0.92388f};
+  auto cosK = [](int k) { return kCos16[((k % 16) + 16) % 16]; };
+  auto sinK = [](int k) { return kCos16[(((k - 4) % 16) + 16) % 16]; };
+  auto dirOf = [&](int k, float rise) { return normalize(vec3(cosK(k), rise, sinK(k))); };
+  // n cells of a line from a (not included) along dir, bending down by droop * t^2; each block touches the one
+  // before through a face (a step moves along one axis, toward where the line should be; the first one sideways,
+  // out of a trunk rather than along it)
+  auto lineCells = [&](std::vector<ivec3>& out, ivec3 a, vec3 dir, int n, float droop) {
+    ivec3 c = a;
+    int added = 0;
+    for (int t = 1; added < n && t <= n * 2; t++) {
+      const float fx = a.x + dir.x * t, fy = a.y + dir.y * t - droop * t * t, fz = a.z + dir.z * t;
+      const ivec3 g((int)std::floor(fx + 0.5f), (int)std::floor(fy + 0.5f), (int)std::floor(fz + 0.5f));
+      while (c != g && added < n) {
+        const ivec3 dd = g - c;
+        int ax = std::abs(dd.x), ay = std::abs(dd.y), az = std::abs(dd.z);
+        if (added == 0 && (ax || az)) ay = -1;
+        if (ax >= ay && ax >= az) c.x += dd.x > 0 ? 1 : -1;
+        else if (az >= ay) c.z += dd.z > 0 ? 1 : -1;
+        else c.y += dd.y > 0 ? 1 : -1;
+        out.push_back(c);
+        added++;
+      }
     }
   };
-  // a branch from the trunk at (x, y, z): straight out (d < 4) or out and then sideways; returns its tip
-  auto branch = [&](int x, int y, int z, int d, int len, int th, int tex) {
-    const int dirs[8][2] = {{1, 0}, {-1, 0}, {0, 1}, {0, -1}, {1, 1}, {-1, 1}, {1, -1}, {-1, -1}};
-    std::vector<ivec3> bc;
-    if (d < 4) branchPath(bc, x, y, z, dirs[d][0], dirs[d][1], len);
-    else {
-      branchPath(bc, x, y, z, dirs[d][0], 0, std::max(1, len / 2));
-      ivec3 e = bc.back();
-      branchPath(bc, e.x, e.y, e.z, 0, dirs[d][1], std::max(1, len / 2));
+  // A limb or twig of wood growing from the wood block 'from' (whose face 'fromFace' joins what it grows on),
+  // along compass direction k, rising 'rise' per block out: thick (th0) for its first half, then thinner. The
+  // block it grows from gets a stub out to it where it has none. Returns its tip and the tip's face back along it.
+  struct Limb { ivec3 tip; int back; };
+  std::vector<ivec3> limbCells;
+  auto limb = [&](ivec3 from, int fromFace, int k, float rise, int len, int th0, int tex) -> Limb {
+    limbCells.assign(1, from);
+    lineCells(limbCells, from, dirOf(k, rise), len, 0.0f);
+    const size_t n = limbCells.size();
+    path(limbCells, fromFace, tex, [&](size_t i) { return i * 2 <= n ? th0 : std::max(0, th0 - 1); }, false);
+    if (n < 2) return {from, fromFace};
+    return {limbCells.back(), faceOfDir(limbCells[n - 2] - limbCells.back())};
+  };
+  // A leafy branch (a spray): from the wood tip o, a twig of leaves carries on along direction k, drooping, with
+  // side shoots turning off it to alternate sides. Leaves grow along every twig: most to both sides of it, some on
+  // top, a few under it, thinning toward the tip. Each leaf touches the twig block it grows from and each twig
+  // block the one before, so the whole spray holds on to its branch (and the gaps between sprays stay open).
+  struct Spray {
+    float rise, droop;
+    int len, shoots, turn;  // twig length, side shoots, how far they turn (compass steps)
+    float shootLen;         // a shoot's length, of the twig's
+    float side, up, down;   // how likely a leaf grows beside, above and under a twig block
+  };
+  // the leaves of a twig must hold on to the block it grows from: thin wood that had no room for a leaf in it
+  // (where branches cross) gets a stub out to the twig instead, or becomes whole wood
+  auto holdFrom = [&](ivec3 c, ivec3 next) {
+    if (!W.in(c.x, c.y, c.z)) return;
+    const uint32_t cur = W.get(c.x, c.y, c.z);
+    if (!cur || !isWood(cur)) return;
+    const int f = faceOfDir(next - c);
+    const BlockState& bs = reg.state(cur);
+    if (bs.contact[f]) return;
+    W.set(c.x, c.y, c.z, joinInto(cur, 0, bs.l[0].texA, f, -1), true);
+  };
+  std::vector<ivec3> twig, shoot;
+  auto spray = [&](ivec3 o, int k, const Spray& sh, uint32_t leaf, uint32_t cluster, uint32_t snow, std::vector<ivec3>* skel) {
+    leafAt(o.x, o.y, o.z, leaf);
+    auto leaves = [&](const std::vector<ivec3>& tw, ivec3 from, int kk) {
+      const float ax = -sinK(kk), az = cosK(kk);  // across the twig
+      for (size_t i = 0; i < tw.size(); i++) {
+        const ivec3 c = tw[i];
+        holdFrom(i ? tw[i - 1] : from, c);
+        leafAt(c.x, c.y, c.z, leaf);
+        if (skel) skel->push_back(c);
+        const bool tip = i + 1 == tw.size();
+        const float thin = 1.0f - 0.35f * (float)i / (float)tw.size();
+        for (int f = 0; f < 6; f++) {
+          float pr = f == 2 ? sh.up : f == 3 ? sh.down : sh.side * (0.3f + 0.7f * std::fabs(DIRS[f].x * ax + DIRS[f].z * az));
+          pr *= thin;
+          if (tip && f != 3) pr = std::max(pr, 0.5f);
+          const ivec3 q = c + DIRS[f];
+          const float h = hashf(q.x, q.y, q.z, seed32 + 303);
+          if (h < pr) {
+            holdFrom(c, q);
+            leafAt(q.x, q.y, q.z, h < pr * 0.5f ? leaf : cluster);
+          }
+        }
+        // snow on the twig (a carpet: a leaf grown there later takes its place)
+        if (snow && W.in(c.x, c.y + 1, c.z) && W.get(c.x, c.y + 1, c.z) == 0 && hashf(c.x, c.y, c.z, seed32 + 55) < 0.7f)
+          W.soft(c.x, c.y + 1, c.z, snow);
+      }
+    };
+    twig.clear();
+    lineCells(twig, o, dirOf(k, sh.rise), sh.len, sh.droop);
+    leaves(twig, o, k);
+    const std::vector<ivec3> main = twig;
+    for (int sI = 0; sI < sh.shoots; sI++) {
+      const size_t at = main.size() * (size_t)(sI + 1) / (size_t)(sh.shoots + 1);
+      if (at >= main.size()) break;
+      const int kk = k + ((sI & 1) ? sh.turn : -sh.turn);
+      shoot.clear();
+      lineCells(shoot, main[at], dirOf(kk, sh.rise), std::max(1, (int)(sh.len * sh.shootLen) - sI / 2), sh.droop);
+      leaves(shoot, main[at], kk);
     }
-    path(bc, faceOfDir(ivec3(x, y, z) - bc[0]), tex, [th](size_t) { return th; }, false);
-    return bc.back();
   };
 
   // roots: branching paths that spread outward and downward through the soil, thinning with length
@@ -1061,7 +1116,6 @@ void WorldGen::featuresT(WR& W) const {
           uint32_t log = st(full, tex);
           if (big) { for (int dx = 0; dx < 2; dx++) for (int dz = 0; dz < 2; dz++) trunkCol(x + dx, y, z + dz, th / 2, log); trunkCol(x, y + th / 2, z, th - th / 2, log); }
           else trunkCol(x, y, z, th, log);
-          W.set(x, y + th, z, st(S.mPillar12, tex));
           // root flare: slopes leaning on the trunk
           if (S.mWedge >= 0) {
             const int rd[4][2] = {{1, 0}, {-1, 0}, {0, 1}, {0, -1}};
@@ -1072,40 +1126,60 @@ void WorldGen::featuresT(WR& W) const {
             }
           }
           roots(r, x, y, z, tex, big ? 8 : 5, big ? 16 : 11, big);
-          int nb = 3 + r.range(0, 3) + (big ? 2 : 0);
+          // the crown: limbs from the upper trunk, each forking into twigs that end in leafy branches; a few more
+          // twigs reach up from the trunk's top
+          const uint32_t leaf = st(full, leafTex), cluster = S.mLeafCluster >= 0 ? st(S.mLeafCluster, leafTex) : leaf;
+          std::vector<ivec3> skel;
+          Spray sp{0.12f, 0.05f, 4, 2, 3, 0.6f, 0.8f, 0.55f, 0.1f};
+          const int nb = 4 + r.range(0, 3) + (big ? 2 : 0), k0 = r.range(0, 16);
           for (int i = 0; i < nb; i++) {
-            int by2 = y + th / 2 + r.range(0, th / 2 + 1);
-            int d = r.range(0, 8);
-            int len = 3 + r.range(0, 4) + (big ? 2 : 0);
-            ivec3 e = branch(x, by2, z, d, len, 1, tex);
-            float rad = 3.0f + r.nextf() * 2.5f + (big ? 1.5f : 0);
-            leafBlob(r, e.x, e.y + 1, e.z, rad, rad * 0.7f, rad, leafTex, 0.35f);
+            // low limbs reach far and nearly level, high ones are short and steep: a rounded crown
+            const int k = k0 + i * 16 / nb + r.range(-1, 2);
+            const int hy = y + th / 2 + (th / 2) * i / nb + r.range(0, 2);
+            const float up = (float)i / (float)nb;
+            const int len = 3 + r.range(0, 3) + (int)((1.0f - up) * 3.0f) + (big ? 3 : 0);
+            const Limb L = limb(ivec3(x, std::min(hy, y + th - 2), z), 3, k, 0.3f + 0.8f * up + 0.3f * r.nextf(), len, 1, tex);
+            // a leafy branch off the side of the limb, halfway out
+            if (limbCells.size() > 3) {
+              const int ks = k + ((i & 1) ? 4 : -4);
+              Spray side = sp;
+              side.len = 2 + r.range(0, 2);
+              side.shoots = 1;
+              spray(limbCells[limbCells.size() / 2], ks, side, leaf, cluster, 0, &skel);
+            }
+            const int nf = 2 + r.range(0, 2);
+            for (int j = 0; j < nf; j++) {
+              const int kf = k + (j == 0 ? -2 : j == 1 ? 2 : 0);
+              const Limb F = limb(L.tip, L.back, kf, 0.3f + 0.4f * r.nextf(), 2 + r.range(0, 3), 0, tex);
+              sp.len = 3 + r.range(0, 3) + (big ? 1 : 0);
+              spray(F.tip, kf, sp, leaf, cluster, 0, &skel);
+            }
           }
-          float top = 4.0f + r.nextf() * 2 + (big ? 2 : 0);
-          leafBlob(r, x, y + th + 1, z, top, top * 0.75f, top, leafTex, 0.35f);
-          if (b == B_SWAMP && S.mCurtain >= 0) {
-            // hanging vines: straight down from the underside of the crown
-            int reach = std::max(1, (int)(top * 0.6f));
-            int iy = (int)std::ceil(top * 0.75f);
+          const int nt = 2 + r.range(0, 2);
+          for (int j = 0; j < nt; j++) {
+            const int kt = k0 + 3 + j * 16 / nt;
+            const Limb T = limb(ivec3(x, y + th - 1, z), 3, kt, 1.6f, 3 + r.range(0, 2), 0, tex);
+            Spray up = sp;
+            up.rise = 0.5f;
+            up.len = 3 + r.range(0, 2);
+            spray(T.tip, kt, up, leaf, cluster, 0, &skel);
+          }
+          if (b == B_SWAMP && S.mCurtain >= 0 && !skel.empty()) {
+            // hanging vines: straight down from under the leafy twigs; leaves in the way hold the rest of it, and a
+            // branch in the way carries it on through the same block (each block decides on its own, so a vine
+            // across two chunks comes out the same in both)
             for (int i = 0; i < 10; i++) {
-              int ox = r.range(-reach, reach + 1), oz = r.range(-reach, reach + 1);
-              int len = 3 + r.range(0, 8);
-              if (std::abs(ox) <= 1 && std::abs(oz) <= 1) continue;  // the trunk's top
-              int low = INT_MIN;
-              for (int dy = -iy; dy <= iy && low == INT_MIN; dy++)
-                if (blobHas(x, y + th + 1, z, top, top * 0.75f, top, 0.35f, ox, dy, oz)) low = dy;
-              if (low == INT_MIN) continue;
-              uint32_t vine = st(S.mCurtain, S.tVine, (hash3i(x + ox, 0, z + oz, seed32 + 77) & 1) ? orientationFrom(2, 4) : orientationFrom(2, 0));
-              // a branch in the way: the vine hangs on through it (in the same block); leaves in the way hold the
-              // rest of it (each block decides on its own, so a vine across two chunks comes out the same in both)
+              const ivec3 tv = skel[(size_t)r.range(0, (int)skel.size())];
+              const int len = 3 + r.range(0, 8);
+              uint32_t vine = st(S.mCurtain, S.tVine, (hash3i(tv.x, 0, tv.z, seed32 + 77) & 1) ? orientationFrom(2, 4) : orientationFrom(2, 0));
               for (int k = 1; k <= len; k++) {
-                int vy = y + th + 1 + low - k;
-                if (!W.in(x + ox, vy, z + oz)) continue;
-                uint32_t cur = W.get(x + ox, vy, z + oz);
+                const int vy = tv.y - k;
+                if (!W.in(tv.x, vy, tv.z)) continue;
+                uint32_t cur = W.get(tv.x, vy, tv.z);
                 if (cur && isWood(cur) && reg.state(cur).l[0].model != full) {
                   uint32_t m = reg.withLayer(cur, reg.state(vine).l[0]);
-                  if (m) W.set(x + ox, vy, z + oz, m, true);
-                } else W.soft(x + ox, vy, z + oz, vine);
+                  if (m) W.set(tv.x, vy, tv.z, m, true);
+                } else W.soft(tv.x, vy, tv.z, vine);
               }
             }
           }
@@ -1116,7 +1190,20 @@ void WorldGen::featuresT(WR& W) const {
           uint32_t log = st(S.mPillar12, S.tBarkBirch);
           trunkCol(x, y, z, th, log);
           roots(r, x, y, z, S.tBarkBirch, 4, 9, false);
-          leafBlob(r, x, y + th - 3, z, 3.2f, 6.0f, 3.2f, S.tLeavesBirch, 0.3f);
+          // a narrow crown: short twigs rise steeply from the upper trunk all around, and their leafy branches hang
+          const uint32_t leaf = st(full, S.tLeavesBirch), cluster = S.mLeafCluster >= 0 ? st(S.mLeafCluster, S.tLeavesBirch) : leaf;
+          const Spray sp{-0.1f, 0.12f, 3, 1, 4, 0.7f, 0.8f, 0.45f, 0.15f};
+          int k = r.range(0, 16);
+          for (int hy = y + th * 2 / 5; hy < y + th - 1; hy += 2 + r.range(0, 2)) {
+            k += 5 + r.range(0, 3);
+            const Limb T = limb(ivec3(x, hy, z), 3, k, 1.2f, 1 + r.range(0, 3), 0, S.tBarkBirch);
+            Spray s2 = sp;
+            s2.len = 2 + r.range(0, 2);
+            spray(T.tip, k, s2, leaf, cluster, 0, nullptr);
+          }
+          Spray topS = sp;
+          topS.rise = 2.5f;
+          spray(ivec3(x, y + th - 1, z), k + 8, topS, leaf, cluster, 0, nullptr);
           break;
         }
         case 3: {  // pine / spruce
@@ -1127,26 +1214,28 @@ void WorldGen::featuresT(WR& W) const {
           trunkCol(x, y, z, startY, st(thick ? full : S.mPillar12, S.tBarkPine));
           trunkCol(x, y + startY, z, th - startY, st(full, S.tBarkPine));
           roots(r, x, y, z, S.tBarkPine, thick ? 6 : 4, thick ? 13 : 9, thick);
-          uint32_t leaf = st(full, S.tLeavesPine);
-          uint32_t cl = S.mLeafCluster >= 0 ? st(S.mLeafCluster, S.tLeavesPine) : leaf;
-          bool snowy = b == B_SNOWY || c.temp < -0.45f;
-          uint32_t snowCap = S.mCarpet >= 0 ? st(S.mCarpet, S.tSnow) : 0;
-          for (int dy = startY; dy <= th + 2; dy++) {
-            float t = (float)(dy - startY) / (float)(th + 2 - startY);
-            float rad = (1.0f - t) * (thick ? 6.5f : 5.0f) + 0.8f;
-            if ((dy % 3) == 0) rad *= 0.6f;
-            int ir = (int)std::ceil(rad);
-            for (int dz = -ir; dz <= ir; dz++)
-              for (int dx = -ir; dx <= ir; dx++) {
-                float d = std::sqrt((float)(dx * dx + dz * dz));
-                if (d > rad) continue;
-                if (dx == 0 && dz == 0 && dy < th) continue;
-                float hh = hashf(x + dx, y + dy, z + dz, seed32 + 55);
-                W.soft(x + dx, y + dy, z + dz, d > rad - 1 ? (hh < 0.5f ? cl : leaf) : leaf);
-                if (snowy && snowCap && W.in(x + dx, y + dy + 1, z + dz) && W.get(x + dx, y + dy + 1, z + dz) == 0 && hh < 0.6f)
-                  W.soft(x + dx, y + dy + 1, z + dz, snowCap);
-              }
+          const uint32_t leaf = st(full, S.tLeavesPine), cl = S.mLeafCluster >= 0 ? st(S.mLeafCluster, S.tLeavesPine) : leaf;
+          const bool snowy = b == B_SNOWY || c.temp < -0.45f;
+          const uint32_t snowCap = snowy && S.mCarpet >= 0 ? st(S.mCarpet, S.tSnow) : 0;
+          // whorls of needle-covered branches straight out from the trunk, longest at the bottom, each with short
+          // shoots to both sides (a fishbone); the trunk shows between the whorls
+          Spray sp{-0.05f, 0.03f, 4, 2, 4, 0.45f, 0.75f, 0.3f, 0.15f};
+          int k = r.range(0, 16);
+          const float R = thick ? 6.5f : 5.0f;
+          for (int wy = startY; wy < th; wy += (wy - startY) * 2 < th - startY ? 3 : 2) {
+            const float t = (float)(wy - startY) / (float)(th - startY);
+            const int len = (int)((1.0f - t) * R + 1.2f + r.nextf());
+            const int nw = len > 3 ? 5 : 4;
+            k += 5;
+            for (int j = 0; j < nw; j++) {
+              sp.len = len;
+              sp.shoots = len / 3;
+              spray(ivec3(x, y + wy, z), k + j * 16 / nw + r.range(0, 2), sp, leaf, cl, snowCap, nullptr);
+            }
           }
+          // the leader: needles up the top of the trunk and past it
+          for (int dy = th; dy < th + 2; dy++) leafAt(x, y + dy, z, leaf);
+          if (snowCap) W.soft(x, y + th + 2, z, snowCap);
           break;
         }
         case 4: {  // jungle giant
@@ -1164,14 +1253,32 @@ void WorldGen::featuresT(WR& W) const {
               }
           }
           roots(r, x, y, z, S.tBarkJungle, 10, 18, true);
-          int nb = 4 + r.range(0, 3);
-          for (int i = 0; i < nb; i++) {
-            int d = r.range(0, 4);
-            int by2 = y + th * 2 / 3 + r.range(0, th / 3);
-            ivec3 e = branch(x, by2, z, d, 5 + r.range(0, 5), 1, S.tBarkJungle);
-            leafBlob(r, e.x, e.y + 1, e.z, 4.5f, 2.5f, 4.5f, S.tLeavesJungle, 0.3f);
+          // a wide, flat crown high up: long limbs fork into twigs with broad leafy branches
+          {
+            const uint32_t leaf = st(full, S.tLeavesJungle), cluster = S.mLeafCluster >= 0 ? st(S.mLeafCluster, S.tLeavesJungle) : leaf;
+            Spray sp{0.05f, 0.04f, 5, 2, 3, 0.6f, 0.85f, 0.55f, 0.1f};
+            const int nb = 5 + r.range(0, 3), k0 = r.range(0, 16);
+            for (int i = 0; i < nb; i++) {
+              const int k = k0 + i * 16 / nb + r.range(-1, 2);
+              // from the side of the 2 x 2 trunk it faces
+              const ivec3 from(x + (cosK(k) > 0.3f ? 1 : 0), y + th * 3 / 4 + (th / 4) * i / nb, z + (sinK(k) > 0.3f ? 1 : 0));
+              const Limb L = limb(ivec3(from.x, std::min(from.y, y + th - 2), from.z), 3, k, 0.35f + 0.3f * r.nextf(), 5 + r.range(0, 5), 1, S.tBarkJungle);
+              for (int j = 0; j < 3; j++) {
+                const int kf = k + (j == 0 ? -3 : j == 1 ? 3 : 0);
+                const Limb F = limb(L.tip, L.back, kf, 0.3f, 2 + r.range(0, 3), 0, S.tBarkJungle);
+                sp.len = 4 + r.range(0, 3);
+                spray(F.tip, kf, sp, leaf, cluster, 0, nullptr);
+              }
+            }
+            for (int j = 0; j < 4; j++) {
+              const int kt = k0 + 2 + j * 4;
+              const Limb T = limb(ivec3(x + (cosK(kt) > 0.3f ? 1 : 0), y + th - 1, z + (sinK(kt) > 0.3f ? 1 : 0)), 3, kt, 1.0f, 3 + r.range(0, 2), 0, S.tBarkJungle);
+              Spray up = sp;
+              up.rise = 0.3f;
+              up.len = 4 + r.range(0, 2);
+              spray(T.tip, kt, up, leaf, cluster, 0, nullptr);
+            }
           }
-          leafBlob(r, x, y + th + 1, z, 7.5f, 4.0f, 7.5f, S.tLeavesJungle, 0.3f);
           if (S.mPlate >= 0)
             for (int i = 0; i < 14; i++) {
               int side = r.range(0, 4);
@@ -1202,7 +1309,18 @@ void WorldGen::featuresT(WR& W) const {
           }
           if (W.in(x, y + th - 1, z)) W.set(x, y + th - 1, z, 0, true);  // the bend replaces the trunk's top block
           path(cells, 3, S.tBarkAcacia, [](size_t) { return 2; }, false);
-          leafBlob(r, lx, ly + 1, lz, 6.5f, 1.6f, 6.5f, S.tLeavesAcacia, 0.2f);
+          // a flat umbrella: twigs spread out level from the top of the bend, their leafy branches flat and wide
+          {
+            const uint32_t leaf = st(full, S.tLeavesAcacia), cluster = S.mLeafCluster >= 0 ? st(S.mLeafCluster, S.tLeavesAcacia) : leaf;
+            Spray sp{0.0f, 0.0f, 4, 2, 3, 0.7f, 0.9f, 0.25f, 0.05f};
+            const int nb = 5 + r.range(0, 2), k0 = r.range(0, 16);
+            for (int i = 0; i < nb; i++) {
+              const int k = k0 + i * 16 / nb;
+              const Limb T = limb(ivec3(lx, ly, lz), 3, k, 0.25f, 2 + r.range(0, 3), 1, S.tBarkAcacia);
+              sp.len = 3 + r.range(0, 3);
+              spray(T.tip, k, sp, leaf, cluster, 0, nullptr);
+            }
+          }
           break;
         }
         case 7: {  // palm
