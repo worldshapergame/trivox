@@ -190,6 +190,11 @@ class Renderer {
   RenderStats stats;
   const Registry* reg = nullptr;
   std::unordered_map<ivec3, ChunkGPU, IVec3Hash>& chunks() { return chunks_; }
+  std::vector<uint64_t> partKeys() const {
+    std::vector<uint64_t> k;
+    for (auto& kv : parts_) k.push_back(kv.first);
+    return k;
+  }
   GLuint lineProg = 0;
   void drawLines(const Camera& cam, const std::vector<vec3>& pts, Color c);  // world-space line list
   // simple shaded triangles (other players): position, normal, colour; lit by the sun and the sky

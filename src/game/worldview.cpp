@@ -77,6 +77,12 @@ void WorldView::shutdown() {
     ren_->removeChunk(c);
     light_->onChunkRemoved(c);
   }
+  // and the loose bodies' meshes: they would stay drawn, unlit, in the next world opened
+  for (uint64_t k : ren_->partKeys()) {
+    ren_->removePart(k);
+    light_->onPartRemoved(k);
+  }
+  relit_.clear();
   occ_->clear();
   pending_.clear();
   meshed_.clear();

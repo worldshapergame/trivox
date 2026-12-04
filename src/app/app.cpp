@@ -1415,6 +1415,14 @@ void App::testStep() {
               g_settings.lightQuality, (int)g_settings.lod, (int)game->lod.active(), game->lod.stats().tiles);
       continue;
     }
+    if (c == "checkparts") {  // checkparts N: the renderer draws exactly N body parts (none left from another world)
+      int n = (int)ren.partKeys().size();
+      if (n != (int)f(1)) {
+        logError("[test] FAILED: %s (%d parts)", line.c_str(), n);
+        testFailed_ = true;
+      }
+      continue;
+    }
     if (c == "framebench" && game) {  // framebench label seconds: frame times over a fixed time
       bench_ = Bench();
       bench_.on = true;

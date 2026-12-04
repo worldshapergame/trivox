@@ -11,4 +11,14 @@ creative on
 wait 10
 creative off
 wait 5
+# a block left floating comes loose as a body; none of it may show in the next world opened
+fly on
+fill 3 3 -3 4 4 -3 full stone_bricks
+wait 40
+leave
+wait 5
+create 7 4
+waitready 180
+wait 10
+checkparts 0
 quit
