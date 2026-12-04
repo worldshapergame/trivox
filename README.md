@@ -46,6 +46,7 @@ Every push to `main` is built for all three platforms. The files are on the [Lat
   - Physics runs on worker threads, so the frame rate does not depend on how many pieces are moving or how big they are.
 - **Exact collision.** Players and falling pieces collide with each model's real shape. Slopes use a 1/16-block staircase that follows the visible surface.
 - **Falling sand.** Sand, gravel and snow pile up. Water and lava flow, fire spreads, and smoke and steam rise. It runs cheaply on a background thread.
+  - The simulation moves whole cells, so sand, water and the like turned or resized to more than a cell are placed as whole cells: every cell whose centre the block covers gets a whole block of it. Sand twice the size is 2x2x2 cells of sand, and water three times the size is 27 cells of water, which then fall and flow like any other. A turned block that sticks out of its cell becomes the one cell it mostly fills. One small enough to stay inside its cell keeps its turned shape and falls as it is. The see-through preview shows these cells before you place them. Pieces of such blocks from older worlds become whole cells the first time they move.
 - **Per-face lighting.**
   - *Shadows* mode: sun shadows, sky occlusion and lamps.
   - *Path traced* mode: progressive multi-bounce lighting that converges, then stops working.
@@ -56,6 +57,7 @@ Every push to `main` is built for all three platforms. The files are on the [Lat
     - Lamps cast shadows from what they sit on or in. A lantern on a table leaves the floor under the table dark.
   - Light rays hit the exact shape of every block, including slopes, slabs, stairs and loose pieces.
   - The smoothing covers model faces too: a row of slopes, slabs or stairs is smoothed like a flat floor.
+  - **See-through blocks are drawn back to front**, face by face, as you move, so a wall of coloured glass behind another never shows in front of it. Where water meets ice or glass, only the ice's or glass's face is drawn (two see-through faces in one plane made a dark wall along a frozen sea's edge). Water under ice fills its cell up to the ice.
   - **Tinted light.** Glass, water, ice and other see-through blocks colour the light that passes through them by the average colour of their texture: red glass casts red sun shadows and red skylight, a lamp behind blue glass lights the room blue (in both lighting modes, CPU or GPU), and deep water turns light blue-green. Stained glass passes only its own colour; clear glass passes nearly all light. Light too bright for the screen keeps its colour instead of turning white.
   - When the sky's light changes (the sun going down, or the time set in Pause > World), every chunk's light is scaled to the new level at once, near or far, and then refined, so nothing keeps daylight into the night.
   - **Real nights.** A night is as dark as a real one. The moon goes through its phases (a 29.5-day month) and lights the night by its phase: a full moon gives a dim, blue-grey light with soft shadows, a crescent much less, and a new moon leaves only starlight. Auto exposure adapts your eyes, but a moonless night stays almost black, so bring a lamp.

@@ -153,7 +153,8 @@ void WorldGen::generateCoarse(int level, int tx, int tz, CoarseGrid& G) const {
   G.waterY.assign((size_t)nx * nz, -1);
   G.waterFrac.assign((size_t)nx * nz, 0);
 
-  // ---- solid where most of the cell is ground (density at its centre), sea where any of it is below sea level
+  // ---- solid where most of the cell is ground (density at its centre), sea where any of it is below sea level and
+  // the ground there is under the sea (land a little above the sea stays land in cells much taller than that)
   constexpr uint32_t SOLID = 0xffffffffu, WATER = 0xfffffffeu;
   for (int l = 0; l < nz; l++)
     for (int i = 0; i < nx; i++) {
@@ -167,7 +168,7 @@ void WorldGen::generateCoarse(int level, int tx, int tz, CoarseGrid& G) const {
         if (useOver && d > -ohAmp - s && d < ohAmp + s) d += (float)(nOver.n3(x / (VPM * 26.0), yc / (VPM * 16.0), z / (VPM * 26.0)) * amp);
         uint32_t v = 0;
         if (d > 0) v = SOLID;
-        else if (yb <= seaY_) v = WATER;
+        else if (yb <= seaY_ && C.h < seaY_ + 1) v = WATER;
         G.cells[G.idx(i, j, l)] = v;
       }
     }

@@ -106,6 +106,7 @@ class Game {
   // then turned, mirrored, sized and moved as the rotation pad says; one that reaches other cells comes in pieces.
   struct Piece { ivec3 cell; Layer l[MAX_LAYERS]; int n = 0; };
   std::vector<Piece> placement(uint32_t item, const RayHit& h, ivec3 target, bool usePad = true) const;
+  std::vector<Piece> fallingCells(const Layer& base, const Xform& x, const Layer& probe, ivec3 target, ivec3 lo, ivec3 hi) const;
   uint32_t orientedState(uint32_t item, const RayHit& h, vec3 lookDir, ivec3 target) const;  // the tapped cell's piece
   bool previewPlacement(vec3 origin, vec3 dir, uint32_t item, ToolMode m, std::vector<Piece>& out, ivec3& at);
   PlacePad pad;                 // the rotation pad (Place and Inside modes)

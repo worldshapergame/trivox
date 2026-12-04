@@ -148,6 +148,19 @@ void Sim::update(float dt, std::vector<BodyRef> bodies) {
           if (st.n != 1) continue;
           Physics ph = st.physics;
           if (ph == Physics::None) continue;
+          if (st.flags & SF_PIECE) {
+            // a piece of a turned or resized block of sand, water... bigger than a cell (from an older world, or a
+            // mod): the simulation moves whole cells, so it becomes one if the block covers the cell's centre (as
+            // placing such a block does) and goes otherwise
+            Layer whole = st.l[0];
+            whole.model = (uint16_t)reg->modelFull;
+            whole.rot = 0;
+            whole.xf = 0;
+            bool centre = st.shp[0] && st.shp[0]->transformed && st.shp[0]->solidAt(8, 8, 8);
+            tw.write(p, centre ? const_cast<Registry*>(reg)->internLayers(&whole, 1) : airState);
+            res->keep.push_back(p);
+            continue;
+          }
           int tA = st.ptex[0];
           const TextureDef& td = reg->tex(tA);
           // reactions with neighbours (lava + water -> basalt + steam, fire + water -> steam ...)

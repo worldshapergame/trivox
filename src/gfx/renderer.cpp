@@ -678,6 +678,15 @@ bool Renderer::buildGPU(ChunkGPU& g, const MeshData& md) {
       off += lists[i]->size();
     }
   }
+  // kept to be sorted unless all lie in one plane facing one way (a stretch of open water): no order to keep there
+  bool onePlane = true;
+  auto planeOf = [](const QuadInst& q) {
+    uint32_t face = (q.b >> 20) & 7u;
+    uint32_t axis = face >> 1;
+    return (face << 16) | ((q.a >> (10 * axis)) & 1023u) | (((q.b >> 29) & 1u) << 12);
+  };
+  for (size_t i = 1; i < md.translucent.size() && onePlane; i++) onePlane = planeOf(md.translucent[i]) == planeOf(md.translucent[0]);
+  if (!onePlane) g.trans = md.translucent;
   if (!md.tris.empty()) {
     glGenBuffers(1, &g.triVbo);
     glBindBuffer(GL_ARRAY_BUFFER, g.triVbo);
@@ -908,6 +917,43 @@ void Renderer::render(const Camera& cam, const SkyState& sky, float fogStart, fl
   stats.chunksDrawn = (int)vis.size();
 }
 
+// Translucent faces are drawn without writing depth, so they must come back to front: a chunk's own in order of the
+// distance of their centres from the camera (`rel`: the camera relative to the chunk's origin), farthest first.
+// Their light comes with each quad, so only the order in the buffer changes.
+void Renderer::sortTranslucent(ChunkGPU& g, vec3 rel) {
+  g.sortedAt = rel;
+  static thread_local std::vector<std::pair<float, uint32_t>> key;
+  static thread_local std::vector<QuadInst> sorted;
+  const size_t n = g.trans.size();
+  key.resize(n);
+  for (size_t i = 0; i < n; i++) {
+    const QuadInst& q = g.trans[i];
+    vec3 p((float)(q.a & 1023u), (float)((q.a >> 10) & 1023u), (float)((q.a >> 20) & 1023u));
+    float w = (float)(q.b & 1023u), h = (float)((q.b >> 10) & 1023u);
+    int face = (int)((q.b >> 20) & 7u);
+    vec3 U = face < 2 ? vec3(0, 0, 1) : vec3(1, 0, 0);
+    vec3 V = face < 2 ? vec3(0, 1, 0) : (face < 4 ? vec3(0, 0, 1) : vec3(0, 1, 0));
+    vec3 c = (p + U * (w * 0.5f) + V * (h * 0.5f)) * (1.0f / 16.0f);
+    if ((q.b >> 29) & 1u) c.y -= 0.125f;  // a liquid's lowered top
+    vec3 d = c - rel;
+    key[i] = {dot(d, d), (uint32_t)i};
+  }
+  std::sort(key.begin(), key.end(), [](const std::pair<float, uint32_t>& a, const std::pair<float, uint32_t>& b) {
+    return a.first > b.first || (a.first == b.first && a.second < b.second);
+  });
+  sorted.resize(n);
+  bool same = true;
+  for (size_t i = 0; i < n; i++) {
+    sorted[i] = g.trans[key[i].second];
+    same = same && key[i].second == i;
+  }
+  if (same) return;
+  g.trans.swap(sorted);
+  glBindBuffer(GL_ARRAY_BUFFER, g.vbo);
+  glBufferSubData(GL_ARRAY_BUFFER, (GLintptr)((size_t)(g.count[0] + g.count[1]) * sizeof(QuadInst)),
+                  (GLsizeiptr)(n * sizeof(QuadInst)), g.trans.data());
+}
+
 void Renderer::renderTranslucent(const Camera& cam, const SkyState& sky, float fogStart, float fogEnd) {
   bindWorldCommon(0, cam, sky, fogStart, fogEnd);
   std::vector<Vis> vis;
@@ -923,6 +969,16 @@ void Renderer::renderTranslucent(const Camera& cam, const SkyState& sky, float f
   for (auto& kv : chunks_) consider(kv.second, true);
   for (auto& kv : parts_) consider(kv.second, false);
   std::sort(vis.begin(), vis.end(), [](const Vis& a, const Vis& b) { return a.d > b.d; });
+  // each chunk's own quads back to front too (nearest chunks first, a bounded amount of work each frame)
+  int budget = 40000;
+  for (size_t i = vis.size(); i-- > 0 && budget > 0;) {
+    ChunkGPU& g = *vis[i].g;
+    if (g.trans.size() < 2) continue;
+    vec3 rel = cam.pos - g.origin;
+    if (length(rel - g.sortedAt) < std::max(0.25f, vis[i].d * 0.02f)) continue;
+    budget -= (int)g.trans.size();
+    sortTranslucent(g, rel);
+  }
   vec3 fogc = sky.skyHorizon;
   fogc = toneMapCpu(fogc * exposure);
   glEnable(GL_DEPTH_TEST);

@@ -158,6 +158,7 @@ enum StateFlags : uint16_t {
   SF_CUTOUT = 64,
   SF_EMIT_VARIES = 128, // a mix of textures that glow differently: each block's light depends on where it is
   SF_TINT = 256,        // light passing through takes its colour (glass, ice, water: see BlockState::tint)
+  SF_PIECE = 512,       // one cell's piece of a turned or resized block that reaches more than one cell
 };
 
 struct BlockState {

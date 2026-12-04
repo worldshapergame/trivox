@@ -1025,6 +1025,11 @@ void Registry::derive(BlockState& s) {
   if (s.n == 1) {
     const Layer& L = s.l[0];
     if (L.model < models_.size() && s.shp[0] && s.shp[0]->cube && s.cover == 63) s.flags |= SF_FULL_OPAQUE;
+    if (L.xf) {
+      ivec3 lo, hi;
+      blockCells(L, lo, hi);
+      if (lo != hi) s.flags |= SF_PIECE;
+    }
     if (L.texA < textures_.size()) {
       s.physics = textures_[s.ptex[0]].physics;
       if (s.physics == Physics::Liquid) s.flags |= SF_LIQUID;

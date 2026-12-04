@@ -493,6 +493,53 @@ static void testTransforms(Content& c, const std::string& tmp) {
     cells[pidx(at.x, at.y, at.z)] = 0;  // one piece broken off
     CHECK(capTris() > 0);
   }
+  // where water meets ice or glass only their face is drawn (two see-through faces in one plane make a dark wall);
+  // water under ice fills its cell (no lowered top); between two liquids one face is left
+  {
+    int iceT = reg.textureId("ice"), waterT = reg.textureId("water");
+    CHECK(iceT >= 0 && waterT >= 0);
+    uint32_t ice = reg.simple(full, iceT), water = reg.simple(full, waterT);
+    CHECK(reg.state(water).flags & SF_LIQUID);
+    CHECK((reg.state(ice).flags & SF_TRANSLUCENT) && !(reg.state(ice).flags & SF_LIQUID));
+    auto faces = [&](uint32_t a, uint32_t b, ivec3 d, int& fa, int& fb, int& topLowered) {
+      std::vector<uint32_t> cells((size_t)PAD * PAD * PAD, 0);
+      const ivec3 at(8, 8, 8);
+      cells[pidx(at.x, at.y, at.z)] = a;
+      cells[pidx(at.x + d.x, at.y + d.y, at.z + d.z)] = b;
+      MeshData md;
+      meshChunk(reg, cells.data(), md);
+      int f = d.x > 0 ? 0 : d.x < 0 ? 1 : d.y > 0 ? 2 : d.y < 0 ? 3 : d.z > 0 ? 4 : 5;
+      int plane = (at[f >> 1] + ((f & 1) ? 0 : 1)) * 16;
+      fa = fb = topLowered = 0;
+      for (const QuadInst& q : md.translucent) {
+        int face = (int)((q.b >> 20) & 7u);
+        int pos[3] = {(int)(q.a & 1023u), (int)((q.a >> 10) & 1023u), (int)((q.a >> 20) & 1023u)};
+        topLowered += (q.b >> 29) & 1u;
+        if ((face >> 1) != (f >> 1) || pos[f >> 1] != plane) continue;
+        if (face == f) fa++;
+        else fb++;
+      }
+    };
+    int fa, fb, low;
+    faces(water, ice, ivec3(1, 0, 0), fa, fb, low);
+    CHECK(fa == 0 && fb == 1);  // the ice's face alone
+    faces(water, ice, ivec3(0, 1, 0), fa, fb, low);
+    CHECK(fa == 0 && fb == 1 && low == 0);  // under ice: no water surface
+    faces(water, 0, ivec3(0, 1, 0), fa, fb, low);
+    CHECK(fa == 1 && low == 1);  // open water: its lowered surface
+    int glassT = reg.textureId("glass");
+    if (glassT >= 0) {
+      faces(water, reg.simple(full, glassT), ivec3(0, 0, -1), fa, fb, low);
+      CHECK(fa == 0 && fb == 1);
+    }
+    int lavaT = reg.textureId("lava");
+    for (int t = 0; t < (int)reg.textureCount(); t++) {  // any other see-through liquid against water: one face
+      if (t == waterT || reg.tex(t).physics != Physics::Liquid || reg.tex(t).alpha != AlphaMode::Translucent || t == lavaT) continue;
+      faces(water, reg.simple(full, t), ivec3(0, 0, 1), fa, fb, low);
+      CHECK(fa + fb == 1);
+      break;
+    }
+  }
   // thicker family members: two slabs make a full block, a slab on a 4/16 layer makes a 12/16 one
   {
     CHECK(reg.thickerModel(slab, slab) == full);
@@ -1102,6 +1149,32 @@ static void testSim(Content& c, const std::string& tmp) {
   w.set(-4, gy + 8, 3, sandStairs);
   w.set(-4, gy + 8, -3, mostlySand);
   w.set(-4, gy + 8, 0, mostlyStone);
+  // the pieces of a sand block twice the size of a cell (as an older world or a mod may hold them) do not fall
+  // apart: they become the whole cells whose centre the block covers, 2x2x2 of them, and fall as sand
+  const ivec3 bigAt(-20, gy + 10, 12);
+  int bigPieces = 0;
+  {
+    Xform x;
+    x.size = 32;
+    Layer L;
+    L.model = (uint16_t)reg.modelFull;
+    L.texA = L.texB = (uint16_t)reg.textureId("sand");
+    for (int z = -1; z <= 1; z++)
+      for (int y = 0; y <= 1; y++)
+        for (int xx = -1; xx <= 1; xx++) {
+          Xform px = x;
+          px.piece[0] = (int8_t)xx; px.piece[1] = (int8_t)y; px.piece[2] = (int8_t)z;
+          Layer P = L;
+          P.xf = reg.internXform(px);
+          if (reg.shapeOf(P).empty) continue;
+          uint32_t ps = reg.internLayers(&P, 1);
+          CHECK(reg.state(ps).flags & SF_PIECE);
+          CHECK(reg.state(ps).physics == Physics::Powder);
+          w.set(bigAt + ivec3(xx, y, z), ps);
+          bigPieces++;
+        }
+  }
+  CHECK(bigPieces == 18);
   for (int i = 0; i < 300; i++) {
     sim.update(0.05f);
     g_jobs.runMainQueue(0.05);
@@ -1122,6 +1195,19 @@ static void testSim(Content& c, const std::string& tmp) {
   CHECK(sandHigh == 0);  // collapsed into a low pile
   CHECK(waterCount == 8);
   CHECK(waterAbove == 0);  // 9 floor cells in the pit: everything ends up in the bottom layer
+  {
+    int whole = 0, pieces = 0;
+    for (int x = bigAt.x - 6; x <= bigAt.x + 6; x++)
+      for (int z = bigAt.z - 6; z <= bigAt.z + 6; z++)
+        for (int y = gy - 2; y <= bigAt.y + 3; y++) {
+          uint32_t s = w.get(x, y, z);
+          if (s == sand) whole++;
+          else if (s && (reg.state(s).flags & SF_PIECE)) pieces++;
+        }
+    CHECK(whole == 8);
+    CHECK(pieces == 0);
+    CHECK(w.get(bigAt.x, bigAt.y, bigAt.z) == 0);  // fell
+  }
   sim.shutdown();
   w.onChange = nullptr;
 

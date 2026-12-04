@@ -447,6 +447,7 @@ std::vector<Game::Piece> Game::placement(uint32_t item, const RayHit& h, ivec3 t
   // the cells the block reaches, one piece each (the tapped cell's first, even if the block left it)
   ivec3 lo, hi;
   reg.blockCells(probe, lo, hi);
+  if (st.n == 1 && st.physics != Physics::None && lo != hi) return fallingCells(ls[0], x, probe, target, lo, hi);
   for (int i = 0; i < 3; i++) { lo[i] = std::min(lo[i], 0); hi[i] = std::max(hi[i], 0); }
   for (int pz = lo.z; pz <= hi.z; pz++)
     for (int py = lo.y; py <= hi.y; py++)
@@ -467,6 +468,46 @@ std::vector<Game::Piece> Game::placement(uint32_t item, const RayHit& h, ivec3 t
           else out.push_back(pc);
         }
       }
+  return out;
+}
+
+// Sand, water and everything else the simulation moves go in whole cells (it moves cells, not shapes: the pieces of
+// a bigger block would fall and flow apart). A turned or resized block of them bigger than a cell fills the cells
+// whose centre it covers, each with a whole block of the material; one too thin to cover any is one cell of it, its
+// model turned the nearest of the 24 ways. (Within one cell a turned block keeps its shape: it moves as it is.)
+std::vector<Game::Piece> Game::fallingCells(const Layer& base, const Xform& x, const Layer& probe, ivec3 target, ivec3 lo, ivec3 hi) const {
+  std::vector<Piece> out;
+  Layer whole = base;
+  whole.model = (uint16_t)reg.modelFull;
+  whole.rot = 0;
+  whole.xf = 0;
+  Piece first;
+  first.cell = target;
+  std::vector<Piece> rest;
+  for (int pz = lo.z; pz <= hi.z; pz++)
+    for (int py = lo.y; py <= hi.y; py++)
+      for (int px = lo.x; px <= hi.x; px++) {
+        Xform xp = x;
+        xp.piece[0] = (int8_t)px; xp.piece[1] = (int8_t)py; xp.piece[2] = (int8_t)pz;
+        Layer l = base;
+        l.xf = reg.internXform(xp);
+        const LayerShape& S = reg.shapeOf(l);
+        if (S.empty || !S.transformed || !S.solidAt(8, 8, 8)) continue;
+        Piece pc;
+        pc.cell = target + ivec3(px, py, pz);
+        pc.n = 1;
+        pc.l[0] = whole;
+        if (px == 0 && py == 0 && pz == 0) first = pc;
+        else rest.push_back(pc);
+      }
+  if (!first.n && rest.empty()) {
+    first.n = 1;
+    first.l[0] = base;
+    first.l[0].rot = (uint8_t)reg.shapeOf(probe).texRot;
+    first.l[0].xf = 0;
+  }
+  out.push_back(first);
+  out.insert(out.end(), rest.begin(), rest.end());
   return out;
 }
 

@@ -85,6 +85,10 @@ struct ChunkGPU {
   int detailBase = -1, lightSub = 1;  // N x N light texels per face (block owned by Lighting)
   int greedy = 0;  // its first `greedy` faces are block faces: (N+1)^2 light corners each (see lighting.h)
   uint32_t version = 0;
+  // its translucent quads, kept to be drawn back to front: put in order again as the camera moves (sortedAt: the
+  // camera relative to the origin at the last sort)
+  std::vector<QuadInst> trans;
+  vec3 sortedAt{1e9f, 1e9f, 1e9f};
 };
 
 struct RenderStats { int chunksDrawn = 0, quads = 0, tris = 0, drawCalls = 0, occluded = 0, lodTiles = 0, lodQuads = 0; };
@@ -155,6 +159,7 @@ class Renderer {
   float lodClipR = -1, lodClipY0 = 0, lodClipY1 = 0;
   const Occlusion* occlusion = nullptr;  // cave culling for world chunks (null: frustum only)
   void renderTranslucent(const Camera& cam, const SkyState& sky, float fogStart, float fogEnd);
+  void sortTranslucent(ChunkGPU& g, vec3 camRel);
   void renderSky(const Camera& cam, const SkyState& sky);  // after the opaque world: fills what nothing covers
   // UI icons: draws a block state (rotating) into a pixel rect of the current framebuffer
   void drawStateIcon(Draw2D& d2, Rect r, uint32_t state, float angle, float pitch = 0.5f, bool flat = false);

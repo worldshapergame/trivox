@@ -13,6 +13,7 @@ int32_t MeshData::lookupFace(int cell, int face) const {
 
 namespace {
 const int kU[6] = {2, 2, 0, 0, 0, 0};
+constexpr int kTransMerge = 4;
 const int kV[6] = {1, 1, 2, 2, 1, 1};
 
 // twoSided: a liquid's face, drawn from both sides (the water's surface from under water); other translucent faces
@@ -56,15 +57,21 @@ static bool continuesInto(const Registry& reg, uint32_t nb, const Layer& L, int 
   return false;
 }
 
-// is face `f` of a cell (seen from inside the cell) hidden by neighbour state nb?
-bool hiddenBy(const Registry& reg, uint32_t nb, int f, int texA, int alpha) {
+// is face `f` of a cell (seen from inside the cell) hidden by neighbour state nb? By opaque geometry that covers the
+// whole side; a see-through face also by its own texture covering it (no faces inside glass or water); and a liquid's
+// by any see-through solid covering it: where water meets ice or glass only their face is drawn, as two faces in one
+// plane both drawn without depth stack up into a dark wall (between two liquids, the one with the lower texture's).
+bool hiddenBy(const Registry& reg, uint32_t nb, int f, int texA, int alpha, bool liquid) {
   if (nb == 0) return false;
   const BlockState& b = reg.state(nb);
   int opp = f ^ 1;
   if (b.cover & (1 << opp)) return true;
   if (alpha != 0 && (b.coverAny & (1 << opp))) {
-    for (int i = 0; i < b.n; i++)
+    for (int i = 0; i < b.n; i++) {
       if (b.l[i].texA == texA) return true;
+      if (!liquid || alpha != 2 || b.alpha[i] != AlphaMode::Translucent || !b.shp[i] || !((b.shp[i]->cover >> opp) & 1)) continue;
+      if (reg.propTex(b, i).physics != Physics::Liquid || b.l[i].texA < texA) return true;
+    }
   }
   return false;
 }
@@ -151,7 +158,7 @@ void meshChunk(const Registry& reg, const uint32_t* cells, MeshData& out) {
             const BlockState& bs = reg.state(st);
             uint32_t nb = cells[pidx(c[0] + d.x, c[1] + d.y, c[2] + d.z)];
             int alpha = materialAlpha(reg, bs.mat[0]);
-            bool hidden = (nb == st && alpha != 0) || hiddenBy(reg, nb, f, bs.l[0].texA, alpha);
+            bool hidden = (nb == st && alpha != 0) || hiddenBy(reg, nb, f, bs.l[0].texA, alpha, (bs.flags & SF_LIQUID) != 0);
             if (!hidden) { val = st; any = true; }
           }
           mask[(size_t)v * CS + u] = val;
@@ -161,11 +168,14 @@ void meshChunk(const Registry& reg, const uint32_t* cells, MeshData& out) {
         for (int u = 0; u < CS;) {
           uint32_t val = mask[(size_t)v * CS + u];
           if (!val) { u++; continue; }
+          // see-through faces merge into pieces of at most kTransMerge cells a side: they are drawn back to front
+          // by their centres, which a face as long as the chunk would not tell (see Renderer::sortTranslucent)
+          const int lim = (reg.state(val).flags & SF_TRANSLUCENT) ? kTransMerge : CS;
           int w = 1;
-          while (u + w < CS && mask[(size_t)v * CS + u + w] == val) w++;
+          while (u + w < CS && w < lim && mask[(size_t)v * CS + u + w] == val) w++;
           int h = 1;
           bool ok = true;
-          while (v + h < CS && ok) {
+          while (v + h < CS && h < lim && ok) {
             for (int k = 0; k < w; k++)
               if (mask[(size_t)(v + h) * CS + u + k] != val) { ok = false; break; }
             if (ok) h++;
@@ -219,6 +229,7 @@ void meshChunk(const Registry& reg, const uint32_t* cells, MeshData& out) {
             const LayerShape& S = *st.shp[li];
             uint32_t mat = st.mat[li];
             int alpha = materialAlpha(reg, mat);
+            const bool liquid = reg.propTex(st, li).physics == Physics::Liquid;
             for (const ShapeBox& b : S.boxes) {
               const float* mn = b.a;
               const float* mx = b.b;
@@ -232,16 +243,16 @@ void meshChunk(const Registry& reg, const uint32_t* cells, MeshData& out) {
                 if (boundary) {
                   uint32_t nb = nbs[f];
                   if (nb == s && alpha != 0) continue;
-                  if (hiddenBy(reg, nb, f, L.texA, alpha)) continue;
+                  if (hiddenBy(reg, nb, f, L.texA, alpha, liquid)) continue;
                 }
                 int o[3];
                 o[n] = (int)std::lround(plane); o[U] = (int)std::lround(mn[U]); o[V] = (int)std::lround(mn[V]);
                 int w = (int)std::lround(mx[U]) - o[U], h = (int)std::lround(mx[V]) - o[V];
                 if (w <= 0 || h <= 0) continue;
                 int base16[3] = {x * 16, y * 16, z * 16};
-                bool liquidTop = f == 2 && boundary && reg.propTex(st, li).physics == Physics::Liquid && !(nbs[2] && reg.state(nbs[2]).flags & SF_LIQUID);
+                bool liquidTop = f == 2 && boundary && liquid && !(nbs[2] && reg.state(nbs[2]).flags & SF_LIQUID);
                 QuadInst q = packQuad(base16[0] + o[0], base16[1] + o[1], base16[2] + o[2], w, h, f, S.texRot, false, liquidTop,
-                                      reg.propTex(st, li).physics == Physics::Liquid, mat, alpha, lightCount);
+                                      liquid, mat, alpha, lightCount);
                 (alpha == 0 ? out.opaque : alpha == 1 ? out.cutout : out.translucent).push_back(q);
                 LightFace lf;
                 int fc[3];
@@ -312,7 +323,7 @@ void meshChunk(const Registry& reg, const uint32_t* cells, MeshData& out) {
               }
               bool culled = false;
               for (int f = 0; f < 6; f++)
-                if (onPlane[f] && hiddenBy(reg, nbs[f], f, L.texA, alpha)) culled = true;
+                if (onPlane[f] && hiddenBy(reg, nbs[f], f, L.texA, alpha, liquid)) culled = true;
               if (culled) continue;
               emitTris(p, lightFor(p));
             }
@@ -320,7 +331,7 @@ void meshChunk(const Registry& reg, const uint32_t* cells, MeshData& out) {
             // texel (the cuts of overlapping parts of one model lie on each other and must look the same).
             for (int f = 0; f < 6; f++) {
               const std::vector<ModelPoly>& cp = S.caps[f];
-              if (cp.empty() || continuesInto(reg, nbs[f], L, f) || hiddenBy(reg, nbs[f], f, L.texA, alpha)) continue;
+              if (cp.empty() || continuesInto(reg, nbs[f], L, f) || hiddenBy(reg, nbs[f], f, L.texA, alpha, liquid)) continue;
               size_t big = 0;
               float bigA = -1;
               for (size_t i = 0; i < cp.size(); i++) {

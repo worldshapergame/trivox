@@ -54,8 +54,8 @@ struct MeshData {
 class Registry;
 // how a material is drawn: 0 opaque, 1 cutout, 2 translucent
 int materialAlpha(const Registry& reg, uint32_t matId);
-// is face f of a cell (seen from inside the cell) hidden by the neighbouring state nb?
-bool hiddenBy(const Registry& reg, uint32_t nb, int f, int texA, int alpha);
+// is face f of a cell (seen from inside the cell) hidden by the neighbouring state nb? (liquid: a liquid's face)
+bool hiddenBy(const Registry& reg, uint32_t nb, int f, int texA, int alpha, bool liquid = false);
 // cells: PAD^3 padded snapshot of block state ids
 void meshChunk(const Registry& reg, const uint32_t* cells, MeshData& out);
 // face-to-face connectivity of the chunk's own cells (see connBit)
