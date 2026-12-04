@@ -865,7 +865,7 @@ std::shared_ptr<LightChunk> Lighting::makeLC(const MeshData& md, int lightBase, 
       auto nb = get(md.cpos + DIRS[f]);
       if (nb && !nb->faces.empty() && nb->passes.load() > 0) gather(*nb);
     }
-  vec3 fallback = dcnt[6] ? dsum[6] / (float)dcnt[6] : vec3(0.35f, 0.38f, 0.45f) * exposureAmbient;
+  vec3 fallback = dcnt[6] ? dsum[6] / (float)dcnt[6] : ambientNow_ * (0.8f * exposureAmbient);  // (dark at night)
   uint32_t guess[7];
   for (int k = 0; k < 7; k++) guess[k] = encodeLight(dcnt[k] ? dsum[k] / (float)dcnt[k] : fallback);
   auto guessOf = [&](size_t i) { return guess[lc->faces[i].kind >= 2 ? 6 : faceDir(lc->faces[i])]; };
@@ -920,6 +920,7 @@ std::shared_ptr<LightChunk> Lighting::makeLC(const MeshData& md, int lightBase, 
     lc->passes = old->passes.load();
     lc->refine = old->refine;
     lc->sceneStamp = old->sceneStamp;
+    lc->litLevel = old->litLevel;
     std::lock_guard<std::mutex> l(old->evMu);
     // changes the old mesh had not applied yet, and those it applied lately (its job may still be applying them
     // to the texels copied above)
@@ -1236,6 +1237,13 @@ uint8_t Lighting::slicePrelude(LightChunk& lc, int tgt) {
   }
   if (keepN == 0)
     for (size_t i = 0; i < lc.faces.size(); i++) lc.enc[i].store(lc.enc[i].load(std::memory_order_relaxed) & 0x00ffffffu, std::memory_order_relaxed);
+  // the light jumped (noon to midnight): what every texel held is scaled to the new level, a guess that new samples
+  // replace. Texels no ray reaches (covered by the blocks next to them) keep it, and what is drawn is redone at once.
+  const float sc = lc.resetScale.exchange(1.0f);
+  if (keepN == 0 && sc != 1.0f && !lc.acc.empty()) {
+    for (vec3& a : lc.acc) a = a * sc;
+    updateDisplay(lc, 0, (uint32_t)n, tgt, true);
+  }
   if (lc.cursor == 0) {
     lc.sweepMask = 0x3f;
     lc.sweepNeed = false;
@@ -1429,7 +1437,7 @@ vec3 Lighting::skyLight(vec3 d, const SkyState& sky) const {
   vec3 sc = sky.skyColor(d);
   vec3 lin(sc.x * sc.x, sc.y * sc.y, sc.z * sc.z);
   float horizon = d.y < 0 ? 0.25f : 1.0f;
-  return lin * (1.6f * horizon) * exposureAmbient * (0.15f + 0.85f * sky.daylight) + vec3(0.004f, 0.005f, 0.008f);
+  return lin * (1.6f * horizon) * exposureAmbient * (0.15f + 0.85f * sky.daylight) + sky.glow;
 }
 
 bool Lighting::runSlice(LightChunk& lc, Tracer& tr, const std::vector<Emitter>& ems, const SkyState& sky, int mode, int tgt) {
@@ -1999,11 +2007,18 @@ void Lighting::refreshBorder(LightChunk& lc, uint8_t sides, int tgt) {
 void Lighting::update(const Camera& cam, const SkyState& sky, float frameDt) {
   if (!world_) return;
   sunNow_ = sky.sunDir;
+  ambientNow_ = sky.ambient;
   // environment change (sun moved / day-night) -> everything needs another look
-  if (lastDaylight_ < 0 || length(sky.sunDir - lastSun_) > 0.05f || std::fabs(sky.daylight - lastDaylight_) > 0.05f) {
+  // (the moon: its light changes with its phase and as it rises and sets, by small amounts that matter at night)
+  const float lightNow = sky.sunColor.x + sky.sunColor.y + sky.sunColor.z + sky.ambient.x + sky.ambient.y + sky.ambient.z;
+  bool lightMoved = false;
+  if (lastDaylight_ < 0 || length(sky.sunDir - lastSun_) > 0.05f || std::fabs(sky.daylight - lastDaylight_) > 0.05f ||
+      std::fabs(lightNow - lastLight_) > 0.15f * std::max(lightNow, lastLight_) + 1e-4f) {
     lastSun_ = sky.sunDir;
     lastDaylight_ = sky.daylight;
+    lastLight_ = lightNow;
     stamp_++;
+    lightMoved = true;
   }
   std::vector<std::shared_ptr<LightChunk>> list;
   {
@@ -2012,6 +2027,23 @@ void Lighting::update(const Camera& cam, const SkyState& sky, float frameDt) {
     for (auto& kv : chunks_) list.push_back(kv.second);
     for (auto& kv : parts_) list.push_back(kv.second);
   }
+  // the light jumped (the time set from noon to midnight): every chunk starts over at once, from what it had scaled
+  // to the new level, so bounce rays never pick up daylight from chunks whose turn has not come yet
+  if (lightMoved)
+    for (auto& lc : list) {
+      const float lv = lc->litLevel;
+      if (!(lv > 0) || (lightNow <= lv * 2.5f && lightNow * 2.5f >= lv)) continue;
+      const float sc = lightNow / lv;
+      lc->sceneStamp = stamp_;
+      lc->litLevel = lightNow;
+      lc->resetScale = sc;
+      lc->requestReset(0);
+      if (lc->enc)
+        for (size_t i = 0; i < lc->faces.size(); i++) {
+          const uint32_t e = lc->enc[i].load(std::memory_order_relaxed);
+          lc->enc[i].store((encodeLight(decodeLight(e) * sc) & 0x00ffffffu) | (e & 0xff000000u), std::memory_order_relaxed);
+        }
+    }
   double now = nowSeconds();
   // what the camera can see of each chunk: frustum, and which face directions can face it
   int inView = 0, unlit = 0;
@@ -2181,8 +2213,10 @@ void Lighting::update(const Camera& cam, const SkyState& sky, float frameDt) {
     auto byD = [](const Cand& a, const Cand& b) { return a.d < b.d; };
     auto prepare = [&](const std::shared_ptr<LightChunk>& lc) {
       if (lc->sceneStamp != stamp_) {
-        // environment changed: restart accumulation but keep the current estimate as a starting point
+        // environment changed: restart accumulation but keep the current estimate as a starting point (big jumps
+        // in the light were handled above)
         lc->sceneStamp = stamp_;
+        lc->litLevel = lastLight_;
         lc->requestReset(keep(2));
       }
       lc->busy = true;

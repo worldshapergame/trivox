@@ -89,6 +89,8 @@ bool Game::start(const std::string& d, const std::string& n, const GenParams& pa
       for (auto& m : j["models"].a) models.push_back(m.str());
       if (!tex.empty()) world->setNameTables(tex, models);
       world->time = j["time"].num(0.3);
+      world->day = std::max<int64_t>(0, (int64_t)j["day"].num(0));
+      world->timeCycle = j["cycle"].boolean(true);
     }
   } else {
     world->time = 0.3;
@@ -162,8 +164,13 @@ bool Game::start(const std::string& d, const std::string& n, const GenParams& pa
   g_modHooks.setFlying = [this](bool f) { player.flying = f; };
   g_modHooks.toast = [this](const std::string& s) { toast(s); };
   g_modHooks.chat = [this](const std::string& s) { sendChat(s); };
-  g_modHooks.getTime = [this]() { return world->time; };
-  g_modHooks.setTime = [this](double t) { world->time = t - std::floor(t); };
+  g_modHooks.getTime = [this]() { return world->days(); };
+  g_modHooks.setTime = [this](double t) {
+    const double f = std::floor(t);
+    world->time = t - f;
+    if (t >= 0) world->day = (int64_t)f;  // (a time of day alone keeps the day)
+    if (onClockChanged) onClockChanged();
+  };
   g_modHooks.heldSlot = [this]() { return selected; };
   g_modHooks.hotbarGet = [this](int i) { return (i >= 0 && i < 9) ? hotbar[i] : 0u; };
   g_modHooks.hotbarSet = [this](int i, uint32_t s) { if (i >= 0 && i < 9) hotbar[i] = s; };
@@ -235,6 +242,8 @@ void Game::save() {
   j["name"] = name;
   j["params"] = world->gen().params().toJson();
   j["time"] = world->time;
+  j["day"] = (double)world->day;
+  j["cycle"] = world->timeCycle;
   j["version"] = TRIVOX_VERSION;
   j["lastPlayed"] = (double)std::time(nullptr);
   Json tex = Json::array(), models = Json::array();
@@ -597,7 +606,7 @@ void Game::frame(float dt, UI& ui) {
   dt = std::min(dt, 0.1f);
   sessionTime += dt;
   fps_ = fps_ * 0.95f + (dt > 0 ? 1.0f / dt : 0) * 0.05f;
-  if (g_settings.dayCycle) world->time = std::fmod(world->time + dt / 1200.0, 1.0);
+  if (world->timeCycle && (!paused || shared)) world->addTime(dt / 1200.0);  // (a paused game stops the clock)
 
   // world pointer (lowest priority: everything drawn later sits on top)
   WidgetId worldId = ui.id("world");
@@ -690,7 +699,7 @@ void Game::frame(float dt, UI& ui) {
       lighting.setBodies(std::move(lb));
     }
   }
-  sky.compute((float)world->time);
+  sky.compute((float)world->time, moonPhaseAt(world->days()));
   lighting.setMode(g_settings.lightMode);
   lighting.setQuality(g_settings.lightQuality);
   lighting.setDetail(g_settings.lightDetail, g_settings.lightDetailAuto);

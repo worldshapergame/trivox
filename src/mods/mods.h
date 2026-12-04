@@ -38,8 +38,8 @@ struct ModHooks {
   std::function<void(float, float, float, float, uint32_t)> drawRect;
   std::function<std::string(const std::string&)> getSetting;
   std::function<void(const std::string&, const std::string&)> setSetting;
-  std::function<double()> getTime;
-  std::function<void(double)> setTime;
+  std::function<double()> getTime;   // the world's clock: days since it began (the fraction is the time of day)
+  std::function<void(double)> setTime;  // (shared with everyone in the world)
   std::function<int()> heldSlot;
   std::function<uint32_t(int)> hotbarGet;
   std::function<void(int, uint32_t)> hotbarSet;

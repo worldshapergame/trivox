@@ -810,13 +810,6 @@ void App::drawSettings() {
     }
     ui.slider(ui.id("s_fov"), {list.x, y, w, rowH}, "Field of view", s.fov, 50, 110, "%.0f");
     y += rowH + gap;
-    ui.toggle(ui.id("s_day"), {list.x, y, w, rowH}, "Day/night cycle", s.dayCycle);
-    y += rowH + gap;
-    if (game) {
-      float t = (float)game->world->time;
-      if (ui.slider(ui.id("s_time"), {list.x, y, w, rowH}, "Time of day", t, 0, 1)) game->world->time = t;
-      y += rowH + gap;
-    }
     ui.toggle(ui.id("s_stats"), {list.x, y, w, rowH}, "Show statistics", s.showStats);
     y += rowH + gap;
   } else if (settingsTab_ == 1) {
@@ -927,8 +920,21 @@ void App::drawPause() {
   float W = (float)ui.sw, H = (float)ui.sh;  // the safe area
   ui.d.rect(ui.full(), Color(0, 0, 0, 120));
   ui.blocker(ui.full());
-  float bw = ui.u(180), bh = ui.u(26), x = W * 0.5f - bw * 0.5f, y = H * 0.25f;
-  ui.labelCentered({0, y - ui.u(24), W, ui.u(16)}, "Paused", ui.theme.text, 1.5f);
+  float bw = ui.u(180), bh = ui.u(26), x = W * 0.5f - bw * 0.5f;
+  // tabs: the game (resume, play together, settings, quit) and the world (its clock)
+  float ty = ui.u(10);
+  ui.labelCentered({0, ty, W, ui.u(16)}, "Paused", ui.theme.text, 1.5f);
+  ty += ui.u(24);
+  const float tabW = ui.u(88);
+  const char* tabs[2] = {"Game", "World"};
+  for (int i = 0; i < 2; i++)
+    if (ui.button(ui.id("p_tab", i), {W * 0.5f - tabW - ui.u(3) + i * (tabW + ui.u(6)), ty, tabW, ui.u(22)}, tabs[i], true, pauseTab_ == i)) pauseTab_ = i;
+  ty += ui.u(22) + ui.u(10);
+  if (pauseTab_ == 1) {
+    drawWorldTab({0, ty, W, H - ty});
+    return;
+  }
+  float y = std::max(ty + ui.u(6), H * 0.3f);
   if (ui.button(ui.id("p_resume"), {x, y, bw, bh}, "Resume", true, true)) game->paused = false;
   y += bh + ui.u(6);
   std::string mpLabel = "Play together";
@@ -940,6 +946,43 @@ void App::drawPause() {
   y += bh + ui.u(6);
   bool visiting = netGame && netGame->role == NetGame::Role::Client;
   if (ui.button(ui.id("p_quit"), {x, y, bw, bh}, visiting ? "Leave the game" : "Save & quit")) leaveWorld();
+}
+
+// The world's clock: the time of day on a dial (drag the knob around: the scene inside shows that hour), the day
+// (the moon's phase follows the days) and whether time passes. It belongs to the world: saved with it, and in a
+// shared game everyone's (a visitor's change goes to the host, who passes it on).
+void App::drawWorldTab(Rect area) {
+  World& w = *game->world;
+  bool changed = false;
+  const bool wide = area.w > area.h * 1.25f;
+  const float pad = ui.u(8);
+  // the dial: as big as fits, on the left when the screen is wide, on top otherwise
+  float dial = wide ? std::min(area.h - pad * 2, area.w * 0.5f - pad * 2) : std::min(area.w - pad * 2, area.h - ui.u(150));
+  dial = std::clamp(dial, ui.u(90), ui.u(260));
+  Rect dr = wide ? Rect{area.cx() - dial - pad, area.y + (area.h - dial) * 0.5f - pad, dial, dial}
+                 : Rect{area.cx() - dial * 0.5f, area.y, dial, dial};
+  changed |= timeDial_.draw(ui, ui.id("w_dial"), dr, w.time, w.day);
+  // the controls: beside the dial or under it
+  float cw = ui.u(200), ch = ui.u(26);
+  float cx = wide ? area.cx() + pad : area.cx() - cw * 0.5f;
+  float cy = wide ? area.y + area.h * 0.5f - ui.u(84) : dr.b() + pad;
+  int mins = (int)std::floor(w.time * 24 * 60 + 0.5) % (24 * 60);
+  ui.labelCentered({cx, cy, cw, ui.u(16)}, strFormat("%02d:%02d", mins / 60, mins % 60), ui.theme.text, 1.5f);
+  cy += ui.u(20);
+  const float phase = moonPhaseAt(w.days());
+  ui.labelCentered({cx, cy, cw, ui.u(12)}, moonPhaseName(phase), ui.theme.textDim);
+  cy += ui.u(16);
+  // the day: earlier or later (the moon changes with it)
+  const float sb = ui.u(40);
+  if (ui.button(ui.id("w_dayless"), {cx, cy, sb, ch}, "<", w.day > 0)) { w.day = std::max<int64_t>(0, w.day - 1); changed = true; }
+  ui.labelCentered({cx + sb, cy, cw - 2 * sb, ch}, strFormat("Day %lld", (long long)w.day + 1), ui.theme.text);
+  if (ui.button(ui.id("w_daymore"), {cx + cw - sb, cy, sb, ch}, ">")) { w.day++; changed = true; }
+  cy += ch + ui.u(6);
+  bool cyc = w.timeCycle;
+  if (ui.toggle(ui.id("w_cycle"), {cx, cy, cw, ch}, "Time passes", cyc)) { w.timeCycle = cyc; changed = true; }
+  cy += ch + ui.u(10);
+  if (ui.button(ui.id("w_resume"), {cx, cy, cw, ch}, "Resume", true, true)) game->paused = false;
+  if (changed && game->onClockChanged) game->onClockChanged();
 }
 
 void App::drawMultiplayer() {
@@ -1174,6 +1217,7 @@ void App::testStep() {
       std::string dir = pathJoin(worldsDir, "test_" + (a.size() > 1 ? a[1] : std::string("1")));
       removeTree(dir);
       startWorld(dir, "Test", p, true);
+      if (game && testCycle_ >= 0) game->world->timeCycle = testCycle_ != 0;
       continue;
     }
     if (c == "open") {  // reopen an existing test world
@@ -1182,6 +1226,7 @@ void App::testStep() {
       GenParams p;
       if (readTextFile(pathJoin(dir, "world.json"), text)) p.fromJson(Json::parse(text)["params"]);
       startWorld(dir, "Test", p, false);
+      if (game && testCycle_ >= 0) game->world->timeCycle = testCycle_ != 0;
       continue;
     }
     if (c == "leave") { leaveWorld(); continue; }
@@ -1267,7 +1312,12 @@ void App::testStep() {
       logInfo("[test] darkscan: %d of %d polygon faces dark", dark, total);
       continue;
     }
-    if (c == "time" && game) { game->world->time = f(1); continue; }
+    if (c == "time" && game) {  // time t [day]
+      game->world->time = f(1);
+      if (a.size() > 2) game->world->day = (int64_t)f(2);
+      if (game->onClockChanged) game->onClockChanged();  // (as the World tab's dial does: shared)
+      continue;
+    }
     if (c == "layer" && game) {
       // layer dx dy dz model texture: adds a layer inside the block there (as the Inside mode does)
       ivec3 o(ifloor(game->player.pos.x), ifloor(game->player.pos.y), ifloor(game->player.pos.z));
@@ -1355,7 +1405,10 @@ void App::testStep() {
       if (k == "cavecull") g_settings.caveCull = f(2) != 0;
       if (k == "lightguard") g_settings.lightGuard = f(2) != 0;
       if (k == "gpulight") g_settings.gpuLight = f(2) != 0;
-      if (k == "daycycle") g_settings.dayCycle = f(2) != 0;
+      if (k == "daycycle") {  // (the world's own: applies to the next world created or opened, and the one open)
+        testCycle_ = f(2) != 0 ? 1 : 0;
+        if (game) game->world->timeCycle = testCycle_ != 0;
+      }
       if (k == "res") g_settings.resScale = std::clamp((float)f(2), 0.4f, 1.0f), g_settings.resAuto = false;
       if (k == "resauto") g_settings.resAuto = f(2) != 0;
       if (k == "settingstab") settingsTab_ = (int)f(2);
@@ -1369,6 +1422,12 @@ void App::testStep() {
       std::string how = a.size() > 2 ? a[2] : "press";
       if (how == "down" || how == "press") game->keyDown((int)k, false);
       if (how == "up" || how == "press") game->keyUp((int)k);
+      continue;
+    }
+    if (c == "pause" && game) {  // pause [game|world]: the pause menu on that tab; "pause off" resumes
+      std::string t = a.size() > 1 ? a[1] : "game";
+      game->paused = t != "off";
+      pauseTab_ = t == "world" ? 1 : 0;
       continue;
     }
     if (c == "controls") { pcControls_ = a.size() > 1 && a[1] == "pc"; if (game) game->pcControls = pcControls_; continue; }

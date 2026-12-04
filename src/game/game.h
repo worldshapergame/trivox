@@ -75,6 +75,7 @@ class Game {
   std::function<void(const std::vector<std::pair<ivec3, uint32_t>>&)> onBulkEdits;  // bodies coming loose / landing
   std::function<void(const std::string&)> onChatSend;
   std::function<void(int holder, const std::string&)> onRemoteToast;  // a message for another player
+  std::function<void()> onClockChanged;  // the world's time was set here (the pause menu's World tab)
   bool simulate = true;              // false on clients: the host runs falling sand and bodies
   bool shared = false;               // others play in this world: pausing (menus) does not stop it
   std::vector<vec3> extraCenters;    // host: chunks stay loaded around the other players too

@@ -26,21 +26,43 @@ vec3 Camera::rayDir(float sx, float sy) const {
 }
 
 // ------------------------------------------------------------------ sky
-void SkyState::compute(float t) {
+// The sky at time of day t with the moon at `phase`. The moon trails the sun around the sky by its phase: a full
+// moon rises as the sun sets and is highest at midnight, a new moon stays next to the sun (and can't be seen). Its
+// light follows the phase as the real moon's does: a half moon gives about a tenth of a full moon's light, a thin
+// crescent next to nothing. With no moon up the night has only the stars and the faint glow of the sky: as dark as
+// a moonless night away from towns. (Eyes adapt: auto exposure brings some of it back, as far as eyes do.)
+void SkyState::compute(float t, float phase) {
   time = t;
+  moonPhase = phase;
   float a = (t - 0.25f) * 2 * PI;
-  sunDir = normalize(vec3(std::cos(a), std::sin(a), 0.35f));
-  float e = sunDir.y;
+  sunPos = normalize(vec3(std::cos(a), std::sin(a), 0.35f));
+  float ma = a - phase * 2 * PI;
+  moonDir = normalize(vec3(std::cos(ma), std::sin(ma), 0.35f));
+  float e = sunPos.y;
   daylight = smoothstepf(-0.12f, 0.25f, e);
   float sunset = smoothstepf(0.35f, 0.0f, std::fabs(e)) * smoothstepf(-0.2f, 0.0f, e);
+  // the moon's brightness from the angle between full and now (the astronomical magnitude law), fading out as it
+  // sets
+  float th = std::fabs(phase - 0.5f) * 360.0f;
+  float dm = 0.026f * th + 4e-9f * th * th * th * th;
+  moonBright = std::pow(10.0f, -0.4f * dm) * smoothstepf(-0.03f, 0.15f, moonDir.y);
+  const vec3 moonLight = vec3(0.045f, 0.052f, 0.07f) * moonBright;  // a full moon high up
   vec3 dayZ(0.28f, 0.50f, 0.92f), dayH(0.68f, 0.80f, 0.97f);
-  vec3 nightZ(0.01f, 0.012f, 0.035f), nightH(0.03f, 0.04f, 0.08f);
+  // the night sky: starlight and airglow, deep blue under a bright moon
+  vec3 nightZ = vec3(0.0025f, 0.003f, 0.007f) + vec3(0.010f, 0.014f, 0.034f) * moonBright;
+  vec3 nightH = vec3(0.004f, 0.0045f, 0.008f) + vec3(0.014f, 0.018f, 0.036f) * moonBright;
   skyZenith = lerp(nightZ, dayZ, daylight);
   skyHorizon = lerp(lerp(nightH, dayH, daylight), vec3(0.95f, 0.55f, 0.3f), sunset * 0.7f);
-  sunColor = lerp(vec3(1.0f, 0.55f, 0.3f), vec3(1.0f, 0.97f, 0.9f), smoothstepf(0.0f, 0.4f, e)) * (2.6f * daylight);
-  // moonlight when the sun is down
-  if (e < 0) { sunDir = normalize(vec3(-sunDir.x, -sunDir.y, sunDir.z)); sunColor = vec3(0.12f, 0.15f, 0.25f) * smoothstepf(0.0f, 0.2f, -e); }
-  ambient = lerp(vec3(0.03f, 0.035f, 0.06f), vec3(0.42f, 0.5f, 0.65f), daylight);
+  glow = vec3(0.003f, 0.0035f, 0.005f) + moonLight * 0.15f;
+  ambient = lerp(vec3(0.0035f, 0.004f, 0.006f) + moonLight * 0.25f, vec3(0.42f, 0.5f, 0.65f), daylight);
+  // the light that casts shadows: the sun until its disc is gone, then the moon if it is up
+  if (e > 0) {
+    sunDir = sunPos;
+    sunColor = lerp(vec3(1.0f, 0.55f, 0.3f), vec3(1.0f, 0.97f, 0.9f), smoothstepf(0.0f, 0.4f, e)) * (2.6f * daylight * smoothstepf(0.0f, 0.05f, e));
+  } else {
+    sunDir = moonDir.y > 0 ? moonDir : sunPos;
+    sunColor = moonDir.y > 0 ? moonLight : vec3(0, 0, 0);
+  }
 }
 vec3 SkyState::skyColor(vec3 dir) const {
   float h = clampf(dir.y, 0, 1);
@@ -206,7 +228,8 @@ void main(){
 static const char* kSkyFS = R"(
 in vec2 vNdc;
 uniform mat4 uInvViewProj;
-uniform vec3 uZenith; uniform vec3 uHorizon; uniform vec3 uSunDir; uniform float uDaylight; uniform float uTime; uniform float uExposure;
+uniform vec3 uZenith; uniform vec3 uHorizon; uniform vec3 uSunDir; uniform vec3 uMoonDir; uniform float uMoonBright; uniform float uDaylight;
+uniform float uTime; uniform float uExposure;
 out vec4 oColor;
 uint hsh(uint x){ x ^= x >> 16; x *= 0x7feb352du; x ^= x >> 15; x *= 0x846ca68bu; x ^= x >> 16; return x; }
 void main(){
@@ -217,13 +240,32 @@ void main(){
   if (d.y < 0.0) col = mix(uHorizon, uHorizon * 0.6, clamp(-d.y * 3.0, 0.0, 1.0));
   vec3 sd = normalize(uSunDir);
   float sunAmt = dot(d, sd);
-  // pixelated sun / moon disc
-  if (sunAmt > 0.9985) col = uDaylight > 0.05 ? vec3(1.0, 0.95, 0.8) * 1.6 : vec3(0.85, 0.88, 0.95);
+  // the sun's disc and glow
+  if (sunAmt > 0.9985 && sd.y > -0.05) col = vec3(1.0, 0.95, 0.8) * 1.6;
   col += vec3(1.0, 0.7, 0.4) * pow(max(0.0, sunAmt), 64.0) * 0.4 * uDaylight;
-  if (uDaylight < 0.6 && d.y > 0.0) {
+  // the moon: a pixelated sphere lit from the sun's side, which makes its phase (a pale disc by day)
+  vec3 mf = normalize(uMoonDir);
+  bool onMoon = false;
+  if (dot(d, mf) > 0.995) {
+    vec3 mr = normalize(cross(mf, abs(mf.y) < 0.99 ? vec3(0.0, 1.0, 0.0) : vec3(1.0, 0.0, 0.0)));
+    vec3 mu = cross(mr, mf);
+    vec2 g = floor(vec2(dot(d, mr), dot(d, mu)) / 0.046 * 7.0);
+    vec2 q = (g + 0.5) / 7.0;
+    float r2 = dot(q, q);
+    if (r2 < 1.0) {
+      onMoon = true;
+      vec3 n = mr * q.x + mu * q.y - mf * sqrt(1.0 - r2);
+      uint mh = hsh(uint(g.x + 16.0) * 31u + uint(g.y + 16.0) * 977u);
+      vec3 mc = vec3(0.86, 0.87, 0.9) * (0.72 + 0.28 * float(mh & 3u) / 3.0);
+      if (dot(n, sd) > 0.0) col = mix(mc * 0.32, mix(col, vec3(1.0), 0.45 * mc.x), uDaylight);
+      else col = mix(col, col * 0.85, uDaylight);  // (the dark side hides the stars behind it)
+    }
+  }
+  // stars, fewer where a bright moon lights the air
+  if (uDaylight < 0.6 && d.y > 0.0 && !onMoon) {
     vec3 q = floor(d * 300.0);
     uint hh = hsh(uint(q.x + 512.0) * 73856093u ^ uint(q.y + 512.0) * 19349663u ^ uint(q.z + 512.0) * 83492791u);
-    if ((hh & 1023u) < 2u) col += vec3(0.8) * (1.0 - uDaylight / 0.6);
+    if ((hh & 1023u) < 2u) col += vec3(0.8) * (1.0 - uDaylight / 0.6) * (1.0 - 0.6 * uMoonBright) * (0.3 + 0.7 * float((hh >> 10) & 7u) / 7.0);
   }
   col *= uExposure;
   col = col / (1.0 + 0.25 * max(vec3(0.0), col - 1.0));
@@ -759,8 +801,9 @@ void Renderer::renderSky(const Camera& cam, const SkyState& sky) {
   glUniform3f(glGetUniformLocation(skyProg_, "uZenith"), sky.skyZenith.x, sky.skyZenith.y, sky.skyZenith.z);
   glUniform3f(glGetUniformLocation(skyProg_, "uHorizon"), sky.skyHorizon.x, sky.skyHorizon.y, sky.skyHorizon.z);
   glUniform1f(glGetUniformLocation(skyProg_, "uExposure"), exposure);
-  vec3 sd = sky.daylight > 0.05f ? sky.sunDir : sky.sunDir;
-  glUniform3f(glGetUniformLocation(skyProg_, "uSunDir"), sd.x, sd.y, sd.z);
+  glUniform3f(glGetUniformLocation(skyProg_, "uSunDir"), sky.sunPos.x, sky.sunPos.y, sky.sunPos.z);
+  glUniform3f(glGetUniformLocation(skyProg_, "uMoonDir"), sky.moonDir.x, sky.moonDir.y, sky.moonDir.z);
+  glUniform1f(glGetUniformLocation(skyProg_, "uMoonBright"), sky.moonBright);
   glUniform1f(glGetUniformLocation(skyProg_, "uDaylight"), sky.daylight);
   glBindVertexArray(skyVao_);
   glDrawArrays(GL_TRIANGLES, 0, 3);

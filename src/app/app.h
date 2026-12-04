@@ -7,6 +7,7 @@
 #include <SDL3/SDL.h>
 #include "gfx/renderer.h"
 #include "ui/ui.h"
+#include "ui/timedial.h"
 #include "world/registry.h"
 #include "gen/worldgen.h"
 #include "mods/mods.h"
@@ -69,6 +70,9 @@ class App {
   void drawMods();
   void drawMultiplayer();
   void drawPause();
+  void drawWorldTab(Rect area);  // the pause menu's World tab: the world's clock
+  int pauseTab_ = 0;
+  TimeDial timeDial_;
   void drawBackground();
   void drawScreen(float dt);  // the current screen (a running game, its pause menu, or a menu screen)
 
@@ -94,6 +98,7 @@ class App {
   bool previewDirty_ = true;
   UI::Scroll createScroll_, modsScroll_, worldsScroll_, settingsScroll_;
   int settingsTab_ = 0;
+  int testCycle_ = -1;  // tests: the day cycle of worlds they open (-1 as saved)
   double resetArmed_ = -1;
   // PC controls (mouse look, crosshair, mouse buttons): on for desktops, off once a finger touches the screen
 #if defined(__ANDROID__)

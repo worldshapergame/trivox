@@ -22,7 +22,6 @@ void Settings::resetTab(int tab) {
     resScale = d.resScale;
     resAuto = d.resAuto;
     showStats = d.showStats;
-    dayCycle = d.dayCycle;
   } else if (tab == 1) {
     guiScale = d.guiScale;
     sensitivity = d.sensitivity;
@@ -56,7 +55,6 @@ void Settings::load(const std::string& path) {
     resScale = std::clamp((float)j["resScale"].num(resScale), 0.4f, 1.0f);
     resAuto = j["resAuto"].boolean(resAuto);
     showStats = j["showStats"].boolean(showStats);
-    dayCycle = j["dayCycle"].boolean(dayCycle);
   }
   guiScale = (float)j["guiScale"].num(guiScale);
   sensitivity = (float)j["sensitivity"].num(sensitivity);
@@ -88,7 +86,6 @@ void Settings::save(const std::string& path) const {
   j["resScale"] = resScale;
   j["resAuto"] = resAuto;
   j["showStats"] = showStats;
-  j["dayCycle"] = dayCycle;
   j["playerName"] = playerName;
   j["turnServer"] = turnServer;
   j["turnUser"] = turnUser;

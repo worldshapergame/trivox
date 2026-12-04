@@ -12,7 +12,7 @@
 
 namespace {
 // reliable messages: client -> host
-enum : uint8_t { C_HELLO = 1, C_MODREQ, C_READY, C_CHUNKREQ, C_SETS, C_CHAT, C_BODYREQ, C_MODMSG, C_BYE };
+enum : uint8_t { C_HELLO = 1, C_MODREQ, C_READY, C_CHUNKREQ, C_SETS, C_CHAT, C_BODYREQ, C_MODMSG, C_BYE, C_TIME };
 // reliable messages: host -> client
 enum : uint8_t {
   H_WELCOME = 101, H_REJECT, H_MODDATA, H_START, H_CHUNK, H_SETS, H_CHAT, H_JOIN, H_LEAVE, H_TIME,
@@ -29,6 +29,20 @@ constexpr size_t kModPart = 48 * 1024;
 
 void putF64(ByteWriter& w, double d) { uint64_t u; memcpy(&u, &d, 8); w.u64(u); }
 double getF64(ByteReader& r) { uint64_t u = r.u64(); double d; memcpy(&d, &u, 8); return d; }
+// the world's clock: time of day, day count, whether time passes
+void putClock(ByteWriter& w, const World& W) {
+  putF64(w, W.time);
+  w.u64((uint64_t)W.day);
+  w.u8(W.timeCycle ? 1 : 0);
+}
+bool getClock(ByteReader& r, double& time, int64_t& day, bool& cycle) {
+  time = getF64(r);
+  day = (int64_t)r.u64();
+  cycle = r.u8() != 0;
+  if (r.err || !std::isfinite(time) || day < 0 || day > 1000000000LL) return false;
+  time -= std::floor(time);
+  return true;
+}
 void putVec(ByteWriter& w, vec3 v) { w.f32(v.x); w.f32(v.y); w.f32(v.z); }
 vec3 getVec(ByteReader& r) { vec3 v; v.x = r.f32(); v.y = r.f32(); v.z = r.f32(); return v; }
 void putIvec(ByteWriter& w, ivec3 v) { w.i32(v.x); w.i32(v.y); w.i32(v.z); }
@@ -171,6 +185,7 @@ void NetGame::detachGame() {
   g->onSimEdits = nullptr;
   g->onBulkEdits = nullptr;
   g->onChatSend = nullptr;
+  g->onClockChanged = nullptr;
   g->onRemoteToast = nullptr;
   g->extraCenters.clear();
   g->avatars.clear();
@@ -255,6 +270,7 @@ void NetGame::attachHost() {
   };
   g->onSimEdits = bulk;
   g->onBulkEdits = bulk;
+  g->onClockChanged = [this]() { lastTime_ = 0; };  // (sent to everyone with the next update)
   g->onChatSend = [this](const std::string& msg) {
     ByteWriter w;
     w.u8(H_CHAT);
@@ -347,7 +363,7 @@ std::vector<uint8_t> NetGame::welcomeFor(const Client& c) {
   w.u32((uint32_t)c.id);
   w.str(g->name);
   w.str(W.gen().params().toJson().dump());
-  putF64(w, W.time);
+  putClock(w, W);
   putVec(w, g->player.pos);
   w.varu(W.texNameTable.size());
   for (auto& t : W.texNameTable) w.str(t);
@@ -478,6 +494,18 @@ void NetGame::hostMessage(Client& c, const std::vector<uint8_t>& m) {
           pending_.push_back({e.first, e.second, c.id, nowSeconds() + 30});
         }
       }
+      break;
+    }
+    case C_TIME: {
+      // a visitor set the world's time (the pause menu's World tab): it is everyone's
+      double t;
+      int64_t d;
+      bool cyc;
+      if (!getClock(r, t, d, cyc)) return;
+      g->world->time = t;
+      g->world->day = d;
+      g->world->timeCycle = cyc;
+      lastTime_ = 0;  // (sent to everyone with the next update)
       break;
     }
     case C_CHAT: {
@@ -721,7 +749,7 @@ void NetGame::hostUpdate(float dt) {
     lastTime_ = now;
     ByteWriter w;
     w.u8(H_TIME);
-    putF64(w, g->world->time);
+    putClock(w, *g->world);
     broadcast(w.buf);
   }
   // keep the chunks around every player loaded here (their edits, sand and bodies happen on this device)
@@ -835,6 +863,8 @@ void NetGame::startLoading() {
   j["name"] = worldName_;
   j["params"] = Json::parse(paramsJson_);
   j["time"] = hostTime_;
+  j["day"] = (double)hostDay_;
+  j["cycle"] = hostCycle_;
   Json tex = Json::array(), mdl = Json::array();
   for (auto& t : texNames_) tex.push(t);
   for (auto& m : modelNames_) mdl.push(m);
@@ -872,6 +902,14 @@ void NetGame::attachClient() {
     ByteWriter w;
     w.u8(C_CHAT);
     w.str(msg);
+    sendHost(w.buf);
+  };
+  g->onClockChanged = [this]() {
+    Game* gg = game();
+    if (!gg) return;
+    ByteWriter w;
+    w.u8(C_TIME);
+    putClock(w, *gg->world);
     sendHost(w.buf);
   };
   g->bodies.onNetRequest = [this](const Bodies::NetRequest& q) {
@@ -924,7 +962,7 @@ void NetGame::clientMessage(const std::vector<uint8_t>& m) {
       myId_ = (int)r.u32();
       worldName_ = r.str();
       paramsJson_ = r.str();
-      hostTime_ = getF64(r);
+      if (!getClock(r, hostTime_, hostDay_, hostCycle_)) hostTime_ = 0.3, hostDay_ = 0, hostCycle_ = true;
       spawn_ = getVec(r);
       texNames_.clear();
       modelNames_.clear();
@@ -1077,8 +1115,14 @@ void NetGame::clientMessage(const std::vector<uint8_t>& m) {
       break;
     }
     case H_TIME: {
-      double t = getF64(r);
-      if (std::isfinite(t)) g->world->time = t - std::floor(t);
+      double t;
+      int64_t d;
+      bool cyc;
+      if (getClock(r, t, d, cyc)) {
+        g->world->time = t;
+        g->world->day = d;
+        g->world->timeCycle = cyc;
+      }
       break;
     }
     case H_BODY: {

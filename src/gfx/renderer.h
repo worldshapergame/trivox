@@ -29,13 +29,24 @@ struct Camera {
 
 struct SkyState {
   float time = 0.3f;
-  vec3 sunDir{0, 1, 0};
-  vec3 sunColor{1, 1, 1};
+  vec3 sunDir{0, 1, 0};    // the light that casts shadows: the sun while it is up, then the moon
+  vec3 sunColor{1, 1, 1};  // its light (0 when neither is up)
   vec3 skyZenith, skyHorizon, ambient;
+  vec3 glow{0.003f, 0.0035f, 0.005f};  // the night sky's own light (stars, airglow, moonlit air): its least radiance
   float daylight = 1;
-  void compute(float t);
+  vec3 sunPos{0, 1, 0}, moonDir{0, -1, 0};  // where the sun and the moon are
+  float moonPhase = 0.5f;   // 0 new, 0.25 first quarter, 0.5 full, 0.75 last quarter
+  float moonBright = 0;     // its light now, 1 = a full moon high up
+  // t: time of day (0 midnight, 0.25 sunrise, 0.5 noon); phase: the moon's
+  void compute(float t, float phase = 0.5f);
   vec3 skyColor(vec3 dir) const;  // CPU version for path tracer
 };
+// the moon's phase on a world's day count (and time of day): a full cycle every 29.53 days, a new world starting
+// two days before a full moon
+inline float moonPhaseAt(double days) {
+  double p = (days + 12.3) / 29.530588;
+  return (float)(p - std::floor(p));
+}
 
 class LightAtlas {
  public:

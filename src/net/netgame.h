@@ -138,6 +138,8 @@ class NetGame {
   std::string worldName_;
   std::string paramsJson_;
   double hostTime_ = 0.3;
+  int64_t hostDay_ = 0;
+  bool hostCycle_ = true;
   vec3 spawn_;              // where the host stood when we joined (voxels)
   bool besideHost_ = false;  // move next to it once the world there is ready
   std::vector<std::string> texNames_, modelNames_;

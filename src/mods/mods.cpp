@@ -417,10 +417,19 @@ static int l_setting(lua_State* L) {
   lua_pushstring(L, v.c_str());
   return 1;
 }
+// game.time() -> time of day 0..1 (0 midnight, 0.5 noon), day number; game.time(t [, day]) sets the world's clock
 static int l_time(lua_State* L) {
-  if (!lua_isnoneornil(L, 1)) { if (g_modHooks.setTime) g_modHooks.setTime(luaL_checknumber(L, 1)); return 0; }
-  lua_pushnumber(L, g_modHooks.getTime ? g_modHooks.getTime() : 0.5);
-  return 1;
+  const double d = g_modHooks.getTime ? g_modHooks.getTime() : 0.5;
+  if (!lua_isnoneornil(L, 1)) {
+    double t = luaL_checknumber(L, 1);
+    t -= std::floor(t);
+    const double day = lua_isnoneornil(L, 2) ? std::floor(d) : std::max(0.0, std::floor(luaL_checknumber(L, 2)));
+    if (g_modHooks.setTime) g_modHooks.setTime(day + t);
+    return 0;
+  }
+  lua_pushnumber(L, d - std::floor(d));
+  lua_pushinteger(L, (lua_Integer)std::floor(d));
+  return 2;
 }
 static int l_log(lua_State* L) {
   LuaHost* h = host(L);

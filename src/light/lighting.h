@@ -111,6 +111,8 @@ struct LightChunk {
   std::unordered_map<uint32_t, Prior> priors;
   std::atomic<bool> pendingEv{false};            // events not applied yet: its light may be out of date (bounce rays wait)
   std::atomic<int> resetKeep{-1};                // pending: keep at most this many samples per texel
+  float litLevel = -1;                           // the sky's light when its light was last restarted
+  std::atomic<float> resetScale{1.0f};           // with a reset to 0 samples: what the light held is scaled by
   std::atomic<bool> busy{false};
   std::atomic<bool> uploadPending{false};
   std::atomic<bool> converged{false};
@@ -258,6 +260,7 @@ class Lighting {
   const class Occlusion* occ_ = nullptr;
   double detailClock_ = 0;
   vec3 sunNow_{0, 1, 0};
+  vec3 ambientNow_{0.42f, 0.5f, 0.65f};  // the sky's ambient light now (new faces' first guess follows it)
   // light of glowing mixed blocks, which depends on where each is (see Registry::emissionAt)
   vec3 emitterLight(uint32_t state, ivec3 cell);
   std::mutex emMu_;
@@ -279,6 +282,7 @@ class Lighting {
   double rayClock_ = 0;
   uint64_t stamp_ = 1;       // bumps when sun/mode changes significantly
   vec3 lastSun_{0, 0, 0};
+  float lastLight_ = 0;
   float lastDaylight_ = -1;
   friend struct Tracer;
  public:

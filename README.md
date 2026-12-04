@@ -41,6 +41,9 @@ Every push to `main` is built for all three platforms. The files are on the [Lat
     - There is no minimum brightness: a sealed room is pitch black. **Auto exposure** adapts to bright and dark places, as eyes do.
     - Lamps cast shadows from what they sit on or in. A lantern on a table leaves the floor under the table dark.
   - Light rays hit the exact shape of every block, including slopes, slabs, stairs and loose pieces.
+  - The smoothing covers model faces too: a row of slopes, slabs or stairs is smoothed like a flat floor.
+  - **Tinted light.** Glass, water, ice and other see-through blocks colour the light that passes through them by the average colour of their texture: red glass casts red sun shadows and red skylight, and deep water turns light blue-green.
+  - **Real nights.** A night is as dark as a real one. The moon goes through its phases (a 29.5-day month) and lights the night by its phase: a full moon gives a dim, blue-grey light with soft shadows, a crescent much less, and a new moon leaves only starlight. Auto exposure adapts your eyes, but a moonless night stays almost black, so bring a lamp.
   - **Light detail** (Settings > Graphics): each block face can hold N×N light values instead of one, from 1×1 up to 8×8, which gives sharper shadows and finer light. The **Auto** button picks the most detail the device can handle while keeping 60 fps.
   - Lighting work follows what you can see. Faces that are off screen or turned away from you get only basic light, and detail goes to the nearest visible faces first, never finer than a few pixels on screen. With fewer faces in view, Auto can afford more detail for each.
   - A frame-time guard limits how many lighting threads run, so lighting never drags the frame rate down.
@@ -111,11 +114,25 @@ With touch, a tap acts exactly where you tap. On a PC everything acts at the cro
 outlined. Grabbing something loose carries all of it; grabbing something attached lifts just that block, and whatever
 rested only on it falls.
 
+## World time
+
+The time of day belongs to the world, not to a device: it is saved with the world, and everyone playing in it shares
+the same sky. Change it in Pause > **World**:
+
+- Drag the knob around the **time dial**. Noon is at the top, midnight at the bottom, sunrise on the left and sunset on
+  the right, so the knob follows the sun. Inside the ring, a small scene shows that time: the sky changes, the sun and
+  the moon (in its phase) rise over the hills and set, stars come out, and the windows of a house light up at night.
+  Dragging past midnight moves to the next day (or back), so the moon's phase changes too.
+- The **<** and **>** buttons move a day back or forward. The moon's phase is shown under the time.
+- **Time passes** turns the day/night cycle on or off for the whole world.
+
+In a shared world, the host and the visitors can all set the time, and everyone sees the change.
+
 ## Settings
 
 Phones and PCs start with the same settings: render distance 5 chunks, 3D resolution Auto, path-traced lighting at
 High quality, GPU light tracing on (PCs that support it), light detail Auto, unlimited view distance on to 4 km at High distant detail, field of view 50,
-day/night cycle on, statistics off. Auto adjusts the 3D resolution and light detail to each device. Each settings
+statistics off. Auto adjusts the 3D resolution and light detail to each device. Each settings
 tab has a Reset button (tap it twice) that puts that tab back to these defaults.
 
 ## Building from source

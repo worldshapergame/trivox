@@ -140,8 +140,16 @@ class World {
   uint16_t fileModel(int id) const;
   void setNameTables(const std::vector<std::string>& tex, const std::vector<std::string>& models);
 
-  double time = 0.25;  // time of day 0..1 (0.25 = morning, 0.5 = noon)
-  bool timeCycle = false;
+  // The world's clock, the same for everyone in it: saved with the world, and the host's in a shared game.
+  double time = 0.3;      // time of day 0..1 (0 midnight, 0.25 sunrise, 0.5 noon, 0.75 sunset)
+  int64_t day = 0;        // days gone by: the moon's phase follows them (see moonPhaseAt)
+  bool timeCycle = true;  // time passes (a day lasts 20 minutes)
+  double days() const { return (double)day + time; }
+  void addTime(double d) {
+    double t = time + d, f = std::floor(t);
+    day += (int64_t)f;
+    time = t - f;
+  }
 
  private:
   void generateJob(ChunkPtr c);

@@ -21,7 +21,6 @@ struct Settings {
   float resScale = 1.0f;      // 3D render resolution scale (0.4-1 per axis)
   bool resAuto = true;        // pick the scale that keeps 60 fps
   bool showStats = false;
-  bool dayCycle = true;
   // Controls
   float guiScale = 1.0f;
   float sensitivity = 1.0f;
