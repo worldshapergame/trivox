@@ -22,13 +22,9 @@ void WorldView::init(World* w, Renderer* r, Lighting* l, Bodies* b, Occlusion* o
     light_->onRegionChanged(body.mn(), body.mx());  // its shadow is gone
     relit_.erase(body.id);
   };
+  b->onDrawn = [this](Body& body) { placeParts(body); };
   b->onMoved = [this](Body& body) {
-    ivec3 np = body.parts();
-    for (uint64_t k : body.partKeys) {
-      int idx = (int)(k & 0xffffffffu);
-      ivec3 part(idx % np.x, idx / (np.x * np.z), (idx / np.x) % np.z);
-      ren_->setPartOrigin(k, body.pos + (part * CS).f());
-    }
+    placeParts(body);
     // its light (and the shadow it casts) follows it while it falls or is carried, a few times a second
     Relit& r = relit_[body.id];
     r.pending = true;
@@ -45,12 +41,22 @@ void WorldView::init(World* w, Renderer* r, Lighting* l, Bodies* b, Occlusion* o
 
 // A body's light at its current place: its own faces are lit again (keeping a little of what they had), and so
 // is everything near where it was and where it is now (the shadow it left and the one it casts).
-void WorldView::relightBody(Body& body) {
-  ivec3 np = body.parts();
+// where its parts are drawn (gliding: a little behind where it is)
+void WorldView::placeParts(Body& body) {
   for (uint64_t k : body.partKeys) {
-    int idx = (int)(k & 0xffffffffu);
-    ivec3 part(idx % np.x, idx / (np.x * np.z), (idx / np.x) % np.z);
-    light_->onPartMoved(k, body.pos + (part * CS).f());
+    vec3 o, pv;
+    vec4 q;
+    body.partXform((int)(k & 0xffffffffu), body.pos + body.slide, o, q, pv);
+    ren_->setPartXform(k, o, q, pv);
+  }
+}
+
+void WorldView::relightBody(Body& body) {
+  for (uint64_t k : body.partKeys) {
+    vec3 o, pv;
+    vec4 q;
+    body.partXform((int)(k & 0xffffffffu), body.pos, o, q, pv);
+    light_->onPartMoved(k, o, q, pv);
   }
   Relit& r = relit_[body.id];
   if (r.t > 0) light_->onRegionChanged(r.mn, r.mx);
@@ -91,7 +97,7 @@ void WorldView::shutdown() {
 
 void WorldView::meshBody(Body& b) {
   uint32_t id = b.id, ver = b.meshVersion;
-  std::shared_ptr<const BodyShape> shape = b.shape;
+  std::shared_ptr<const BodyShape> shape = b.look;
   const Registry* reg = &w_->reg();
   std::weak_ptr<int> alive = alive_;
   inflight_++;
@@ -121,11 +127,14 @@ void WorldView::meshBody(Body& b) {
             int idx = pm.first;
             ivec3 part(idx % np.x, idx / (np.x * np.z), (idx / np.x) % np.z);
             uint64_t key = Bodies::partKey(id, idx);
-            vec3 origin = b->pos + (part * CS).f();
-            int lb = ren_->uploadPart(key, pm.second, (b->texel + part * CS) * 16, origin);
-            light_->onPartMeshed(key, pm.second, lb, origin);
+            vec3 o, pv;
+            vec4 q;
+            b->partXform(idx, b->pos, o, q, pv);
+            int lb = ren_->uploadPart(key, pm.second, (b->texel + part * CS) * 16, o);
+            light_->onPartMeshed(key, pm.second, lb, o, q, pv);
             b->partKeys.push_back(key);
           }
+          placeParts(*b);
           b->meshedVersion = ver;
         });
       },

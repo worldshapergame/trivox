@@ -2,7 +2,7 @@
 # Two players on one machine: a host on desktop OpenGL and a visitor on OpenGL ES (as on a phone), connected the
 # real way (room code, encrypted notes through a message broker, a direct connection) with a local broker.
 # Checks: joining, the host's mod downloaded for the visit (and gone afterwards, with the visitor's own mod back),
-# changed chunks, edits both ways, the world's clock set from either side, chat and leaving.
+# changed chunks, edits both ways, the world's clock set from either side, a turned body, chat and leaving.
 # usage: tests/multiplayer.sh BUILD/trivox WORKDIR      (needs python3 and xvfb-run)
 set -u
 BIN=$(realpath "$1")
@@ -28,6 +28,9 @@ time 0.3 5
 waitfor 120 game.get(2, 13, -6) ~= 0
 waitfor 120 select(2, game.time()) == 7
 lua game.set(-2, 13, 6, game.state({model="full", tex="planks_oak"}))
+lua game.set(4, 22, 6, game.state({model="full", tex="stone_bricks"})); game.set(5, 22, 6, game.state({model="full", tex="stone_bricks"}))
+wait 90
+turnbodies 45
 say hello from Alice
 screen mp
 sleep 25
@@ -44,6 +47,7 @@ waitfor 120 select(2, game.time()) == 5
 time 0.3 7
 lua game.set(2, 13, -6, game.state({model="full", tex="glass"}))
 waitfor 120 game.get(-2, 13, 6) ~= 0
+waitturned 1 120
 sleep 3
 netlog
 leave

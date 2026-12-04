@@ -532,7 +532,9 @@ void NetGame::hostMessage(Client& c, const std::vector<uint8_t>& m) {
       q.box.mn = getVec(r);
       q.box.mx = getVec(r);
       q.move = getVec(r);
-      if (r.err || q.kind >= Bodies::NetRequest::KindCount || !std::isfinite(q.dist) || !finite3(q.box.mn) || !finite3(q.box.mx) || !finite3(q.move))
+      q.q.x = r.f32(); q.q.y = r.f32(); q.q.z = r.f32(); q.q.w = r.f32();
+      if (r.err || q.kind >= Bodies::NetRequest::KindCount || !std::isfinite(q.dist) || !finite3(q.box.mn) || !finite3(q.box.mx) || !finite3(q.move) ||
+          !std::isfinite(q.q.x) || !std::isfinite(q.q.y) || !std::isfinite(q.q.z) || !std::isfinite(q.q.w))
         return;
       q.dist = std::clamp(q.dist, 2.0f, 200.0f);
       g->bodies.execute(q, c.id);
@@ -599,14 +601,24 @@ void NetGame::hostFlushBodies(bool force) {
         g->bodies.writeBody(w, b);
         broadcast(w.buf);
       }
-      bodiesSent_[b.id] = {b.meshVersion, b.pos, b.state};
-    } else if (length(it->second.pos - b.pos) > 1e-4f || it->second.state != b.state) {
+      bodiesSent_[b.id] = {b.meshVersion, b.pos, b.state, b.q, b.turned};
+    } else if (length(it->second.pos - b.pos) > 1e-4f || it->second.state != b.state || it->second.turned != b.turned ||
+               (b.turned && std::fabs(it->second.q.x - b.q.x) + std::fabs(it->second.q.y - b.q.y) + std::fabs(it->second.q.z - b.q.z) +
+                                std::fabs(it->second.q.w - b.q.w) > 1e-6f)) {
       posBody.u32(b.id);
       putVec(posBody, b.pos);
       posBody.u8(b.state);
+      // its turn, and the turn's centre (a turned body's cells are where they are about it)
+      posBody.u8(b.turned ? 1 : 0);
+      if (b.turned) {
+        posBody.f32(b.q.x); posBody.f32(b.q.y); posBody.f32(b.q.z); posBody.f32(b.q.w);
+        putVec(posBody, b.pivot());
+      }
       moved++;
       it->second.pos = b.pos;
       it->second.state = b.state;
+      it->second.q = b.q;
+      it->second.turned = b.turned;
     }
   }
   if (moved && anyone) {
@@ -927,6 +939,7 @@ void NetGame::attachClient() {
     putVec(w, q.box.mn);
     putVec(w, q.box.mx);
     putVec(w, q.move);
+    w.f32(q.q.x); w.f32(q.q.y); w.f32(q.q.z); w.f32(q.q.w);
     sendHost(w.buf);
   };
   g_modHooks.netSend = [this](const std::string& ch, const std::string& data) {
@@ -1051,9 +1064,10 @@ void NetGame::clientMessage(const std::vector<uint8_t>& m) {
         float vy;
         uint8_t st;
         ivec3 texel;
-        auto sh = g->bodies.readBody(r, pos, vy, st, texel);
+        Bodies::Turn turn;
+        auto sh = g->bodies.readBody(r, pos, vy, st, texel, turn);
         if (!sh) break;
-        g->bodies.netUpsert(id, sh, pos, texel, st);
+        g->bodies.netUpsert(id, sh, pos, texel, st, turn);
       }
       size_t np = (size_t)r.varu();
       others_.clear();
@@ -1131,8 +1145,9 @@ void NetGame::clientMessage(const std::vector<uint8_t>& m) {
       float vy;
       uint8_t st;
       ivec3 texel;
-      auto sh = g->bodies.readBody(r, pos, vy, st, texel);
-      if (sh) g->bodies.netUpsert(id, sh, pos, texel, st);
+      Bodies::Turn turn;
+      auto sh = g->bodies.readBody(r, pos, vy, st, texel, turn);
+      if (sh) g->bodies.netUpsert(id, sh, pos, texel, st, turn);
       break;
     }
     case H_BODYPOS: {
@@ -1141,7 +1156,15 @@ void NetGame::clientMessage(const std::vector<uint8_t>& m) {
         uint32_t id = r.u32();
         vec3 p = getVec(r);
         uint8_t st = r.u8();
-        if (!r.err && finite3(p)) g->bodies.netMove(id, p, st);
+        Bodies::Turn turn;
+        if (r.u8()) {
+          turn.on = true;
+          turn.q.x = r.f32(); turn.q.y = r.f32(); turn.q.z = r.f32(); turn.q.w = r.f32();
+          turn.pivot = getVec(r);
+          if (!std::isfinite(turn.q.x) || !std::isfinite(turn.q.y) || !std::isfinite(turn.q.z) || !std::isfinite(turn.q.w) || !finite3(turn.pivot)) turn = Bodies::Turn();
+          else turn.q = qnorm(turn.q);
+        }
+        if (!r.err && finite3(p)) g->bodies.netMove(id, p, st, turn);
       }
       break;
     }

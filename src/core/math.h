@@ -51,6 +51,30 @@ struct vec4 {
   vec3 xyz() const { return {x, y, z}; }
 };
 
+// unit quaternions (x, y, z, w) as vec4. qrot of the zero quaternion leaves v as it is (shaders rely on it)
+inline vec3 qrot(vec4 q, vec3 v) {
+  vec3 u(q.x, q.y, q.z);
+  vec3 t = cross(u, v) * 2.0f;
+  return v + t * q.w + cross(u, t);
+}
+inline vec4 qinv(vec4 q) { return {-q.x, -q.y, -q.z, q.w}; }
+inline vec4 qmul(vec4 a, vec4 b) {  // a after b
+  return {a.w * b.x + a.x * b.w + a.y * b.z - a.z * b.y, a.w * b.y - a.x * b.z + a.y * b.w + a.z * b.x,
+          a.w * b.z + a.x * b.y - a.y * b.x + a.z * b.w, a.w * b.w - a.x * b.x - a.y * b.y - a.z * b.z};
+}
+inline vec4 qaxis(vec3 axis, float rad) {
+  vec3 a = axis * (std::sin(rad * 0.5f) / std::max(1e-12f, std::sqrt(axis.x * axis.x + axis.y * axis.y + axis.z * axis.z)));
+  return {a.x, a.y, a.z, std::cos(rad * 0.5f)};
+}
+inline vec4 qnorm(vec4 q) {
+  float l = std::sqrt(q.x * q.x + q.y * q.y + q.z * q.z + q.w * q.w);
+  if (l < 1e-12f) return {0, 0, 0, 1};
+  q = {q.x / l, q.y / l, q.z / l, q.w / l};
+  if (q.w < 0) q = {-q.x, -q.y, -q.z, -q.w};  // one sign for each turn
+  return q;
+}
+inline bool qidentity(vec4 q, float eps = 1e-4f) { return std::fabs(q.x) < eps && std::fabs(q.y) < eps && std::fabs(q.z) < eps; }
+
 struct ivec3 {
   int x = 0, y = 0, z = 0;
   ivec3() = default;

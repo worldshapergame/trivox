@@ -41,7 +41,8 @@ Every push to `main` is built for all three platforms. The files are on the [Lat
   - **Blocks behave like their texture.** A block made with the sand texture falls like sand whatever its shape; water flows, wood burns, lamps glow. A mix behaves like the texture that covers most of the block. At exactly half each (as the sliders show it, to 1%), the simpler, more static texture wins: solid before powder, liquid, gas and fire.
 - **Rigid voxel physics.**
   - Anything no longer connected to the ground breaks off and falls as one piece. Cut a roof loose and it drops.
-  - Pieces can be pushed, stacked and picked up. They move but never rotate.
+  - Pieces can be pushed, stacked, picked up and turned. A piece you push glides along at its own pace (heavier pieces are slower) instead of jumping a block at a time, and a carried piece glides after your aim.
+  - A carried piece turns with you: when you turn, it turns too, 15 degrees at a time about its vertical axis, so the side facing you keeps facing you. While you carry something, the rotation pad (or its keys) turns it any way you like, a step at a time; its middle turns it back the way it came loose. A turned piece keeps its exact blocks: it is drawn, lit, shadowed and edited turned, stays turned when dropped, and is saved and shared in multiplayer that way. It collides with its blocks sampled onto the world's grid, so it rests on the ground and stacks like any other piece.
   - Whether two blocks are connected depends on their real shapes. For example, a block does not stick to the top of a bottom slab.
   - Physics runs on worker threads, so the frame rate does not depend on how many pieces are moving or how big they are.
 - **Exact collision.** Players and falling pieces collide with each model's real shape. Slopes use a 1/16-block staircase that follows the visible surface.
@@ -117,12 +118,13 @@ switches to the touch controls, and clicking the mouse switches back.
 |---|---|---|
 | Move | joystick, bottom left | WASD |
 | Jump / fly up | ▲ (double-tap to toggle flying: you then pass through everything) | Space (double-tap to fly) |
-| Crouch (1 m) / fly down | ▼ | Shift |
+| Crouch (1 m, the view glides down) / fly down | ▼ | Shift |
 | Look | drag anywhere | move the mouse |
 | Break | Break mode, tap the block; hold still on a bigger block to break all of it (a ring fills) | left click; hold on a bigger block to break all of it, keep holding to keep breaking |
 | Place | Place mode, tap where it goes | right click (hold to keep placing) |
 | Place inside a block (layers) | Inside mode, tap the block | hold Z and right click |
 | Carry | Grab mode, tap to pick up, tap again to drop | hold the middle button; let go to drop |
+| Turn what you carry | turn yourself (15° steps), or the rotation pad | turn yourself, or the pad's keys below |
 | Turn / mirror the next block | the rotation pad above the mode button | Up/Down tilt, Left/Right roll, Ctrl + Left/Right turn, `/` mirror sideways, `.` mirror upside down |
 | Straighten it / pad settings | tap / hold the pad's middle | Backspace / R |
 | Hotbar | tap a slot | 1-9 or the mouse wheel |

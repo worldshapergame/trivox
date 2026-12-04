@@ -136,8 +136,16 @@ struct Tracer {
       const BodyShape& S = *b.shape;
       float te;
       int fc;
-      if (!rayBox(o, d, b.pos, b.pos + S.size.f(), te, fc) || te > best) continue;
-      vec3 lo = o - b.pos;
+      if (!rayBox(o, d, b.mn, b.mx, te, fc) || te > best) continue;
+      // in body space (a turn keeps lengths: the same t)
+      vec3 lo = o - b.pos, d0 = d;
+      if (b.turned) {
+        vec4 qi = qinv(b.q);
+        lo = qrot(qi, o - b.pivot) + S.size.f() * 0.5f;
+        d0 = qrot(qi, d);
+        if (!rayBox(lo, d0, vec3(0, 0, 0), S.size.f(), te, fc) || te > best) continue;
+      }
+      const vec3 d = d0;
       float t0 = std::max(te, 0.0f);
       vec3 q = lo + d * (t0 + 1e-4f);
       ivec3 cell(std::min(S.size.x - 1, std::max(0, ifloor(q.x))), std::min(S.size.y - 1, std::max(0, ifloor(q.y))),
@@ -394,9 +402,19 @@ int texelPoints(const LightFace& f, const FaceFrame& g, vec3 origin, int sub, in
 // texelPoints without the points that lie inside something solid: part of a face can be covered by the shape
 // next to it (the side of a slope against the next slope, the side of a block behind a slab), and a sample from
 // there would count as darkness. Path tracing tries other random points. 0: the whole texel is covered.
-int openTexelPoints(Tracer& tr, const LightFace& f, const FaceFrame& g, vec3 origin, int sub, int k, bool pt, Rng& rng, vec3* pts) {
+// a turned body's part as a light job sees it (the main thread may move the part meanwhile)
+struct PartPose {
+  vec3 origin, pivot;
+  vec4 q;
+  vec3 toWorld(vec3 l) const { return origin + qrot(q, l - pivot); }
+};
+// (a turned body's part: the frame and points are worked out in mesh space and turned into the world)
+int openTexelPoints(Tracer& tr, const LightFace& f, const FaceFrame& g, vec3 origin, int sub, int k, bool pt, Rng& rng, vec3* pts,
+                    const PartPose* turned = nullptr) {
   for (int attempt = 0; attempt < (pt ? 4 : 1); attempt++) {
     const int np = texelPoints(f, g, origin, sub, k, pt, rng, pts);
+    if (turned)
+      for (int i = 0; i < np; i++) pts[i] = turned->toWorld(pts[i]);
     int m = 0;
     for (int i = 0; i < np; i++)
       if (!tr.solidAt(pts[i])) pts[m++] = pts[i];
@@ -967,7 +985,7 @@ void Lighting::onChunkMeshed(const MeshData& md, int lightBase) {
   }
 }
 
-void Lighting::onPartMeshed(uint64_t key, const MeshData& md, int lightBase, vec3 origin) {
+void Lighting::onPartMeshed(uint64_t key, const MeshData& md, int lightBase, vec3 origin, vec4 q, vec3 pivot) {
   std::shared_ptr<LightChunk> old;
   {
     std::shared_lock<std::shared_mutex> lk(mu_);
@@ -976,6 +994,9 @@ void Lighting::onPartMeshed(uint64_t key, const MeshData& md, int lightBase, vec
   }
   auto lc = makeLC(md, lightBase, old);
   lc->origin = origin;
+  lc->turned = q.x != 0 || q.y != 0 || q.z != 0 || q.w != 0;
+  lc->q = lc->turned ? q : vec4(0, 0, 0, 1);
+  lc->pivot = pivot;
   lc->body = true;
   lc->partKey = key;
   lc->cpos = ivec3(INT_MIN, INT_MIN, INT_MIN);
@@ -993,11 +1014,16 @@ void Lighting::onPartRemoved(uint64_t key) {
   releaseDetail(*it->second);
   parts_.erase(it);
 }
-void Lighting::onPartMoved(uint64_t key, vec3 origin) {
+void Lighting::onPartMoved(uint64_t key, vec3 origin, vec4 q, vec3 pivot) {
   std::shared_lock<std::shared_mutex> lk(mu_);
   auto it = parts_.find(key);
   if (it == parts_.end()) return;
-  it->second->origin = origin;  // read by the next job (a running job uses the old origin)
+  LightChunk& lc = *it->second;
+  // read by the next job (a running job uses the old pose)
+  lc.origin = origin;
+  lc.turned = q.x != 0 || q.y != 0 || q.z != 0 || q.w != 0;
+  lc.q = lc.turned ? q : vec4(0, 0, 0, 1);
+  lc.pivot = pivot;
   it->second->requestReset(keep(2));
 }
 
@@ -1175,8 +1201,7 @@ void Lighting::runJob(std::vector<std::shared_ptr<LightChunk>> batch, SkyState s
       if (allBodies) {
         vec3 c0 = lc->origin - vec3(64, 64, 64), c1 = lc->origin + vec3(CS + 64, CS + 64, CS + 64);
         for (const LightBody& b : *allBodies) {
-          vec3 bmx = b.pos + b.shape->size.f();
-          if (bmx.x < c0.x || b.pos.x > c1.x || bmx.y < c0.y || b.pos.y > c1.y || bmx.z < c0.z || b.pos.z > c1.z) continue;
+          if (b.mx.x < c0.x || b.mn.x > c1.x || b.mx.y < c0.y || b.mn.y > c1.y || b.mx.z < c0.z || b.mn.z > c1.z) continue;
           near.push_back(b);
         }
       }
@@ -1458,6 +1483,9 @@ bool Lighting::runSlice(LightChunk& lc, Tracer& tr, const std::vector<Emitter>& 
   const Registry& reg = world_->reg();
   const float R = 28.0f;  // emitter reach
   vec3 origin = lc.origin;
+  // a turned body's part: its pose as it is now (the main thread may move it meanwhile)
+  PartPose pose{origin, lc.pivot, lc.q};
+  const PartPose* xf = lc.turned ? &pose : nullptr;
   ivec3 ccen(ifloor(origin.x + CS / 2) >> CS_BITS, ifloor(origin.y + CS / 2) >> CS_BITS, ifloor(origin.z + CS / 2) >> CS_BITS);
   const bool pt = mode == 1;
   size_t n = lc.faces.size();
@@ -1482,13 +1510,13 @@ bool Lighting::runSlice(LightChunk& lc, Tracer& tr, const std::vector<Emitter>& 
     bool seen = true;
     if (!pickTexels(lc, i, view, pt, firstPass, tgt, ks, pr, seen)) continue;
     const LightFace& f = lc.faces[i];
-    const FaceFrame g = faceFrame(f, origin);
-    const vec3 nrm = g.nrm;
+    const FaceFrame g = faceFrame(f, xf ? vec3(0, 0, 0) : origin);
+    const vec3 nrm = xf ? qrot(xf->q, g.nrm) : g.nrm;
     for (int k : ks) {
     const size_t si = b0 + (size_t)k;
     const uint16_t s0 = lc.samples[si];
     vec3 pts[4];
-    const int np = openTexelPoints(tr, f, g, origin, sub, k, pt, rng, pts);
+    const int np = openTexelPoints(tr, f, g, xf ? vec3(0, 0, 0) : origin, sub, k, pt, rng, pts, xf);
     if (np == 0) {
       // covered all over (not seen either): it keeps the light it has
       addSample(lc, si, k, s0, s0 == 0, lc.acc[si], pt, nullptr, seen, tgt);
@@ -2078,6 +2106,11 @@ void Lighting::update(const Camera& cam, const SkyState& sky, float frameDt) {
   int inView = 0, unlit = 0;
   for (auto& lc : list) {
     vec3 mn = lc->origin - cam.pos, mx = mn + vec3(CS, CS, CS);
+    if (lc->turned) {  // (somewhere around its centre)
+      vec3 c = lc->toWorld(vec3(CS / 2, CS / 2, CS / 2)) - cam.pos;
+      mn = c - vec3(28, 28, 28);
+      mx = c + vec3(28, 28, 28);
+    }
     vec3 dv(std::max(std::max(mn.x, -mx.x), 0.0f), std::max(std::max(mn.y, -mx.y), 0.0f), std::max(std::max(mn.z, -mx.z), 0.0f));
     lc->dist = length(dv);
     bool fr = cam.frustum.boxVisible(mn - vec3(1, 1, 1), mx + vec3(1, 1, 1));
@@ -2097,6 +2130,7 @@ void Lighting::update(const Camera& cam, const SkyState& sky, float frameDt) {
         if (mx.z > -0.5f) v |= 32;
       }
     }
+    if (lc->turned) v = fr ? 0x3f : 0;  // (its faces point every way)
     lc->view.store(v, std::memory_order_relaxed);
     // faces that were refined only to one texel came into view: refine them in detail
     if (lc->sub > 1 && (v & ~lc->viewDone.load()) && lc->converged.load() && !lc->busy.load()) lc->converged = false;
@@ -2262,7 +2296,7 @@ void Lighting::update(const Camera& cam, const SkyState& sky, float frameDt) {
         const LightChunk& L = *c.lc;
         vec3 mid = L.origin + vec3(CS / 2, CS / 2, CS / 2);
         ivec3 cp = L.body ? ivec3(ifloor(mid.x) >> CS_BITS, ifloor(mid.y) >> CS_BITS, ifloor(mid.z) >> CS_BITS) : L.cpos;
-        if (!gpu_->covers(cp)) { rest.push_back(c); continue; }
+        if (L.turned || !gpu_->covers(cp)) { rest.push_back(c); continue; }  // (turned faces: the CPU)
         if (given >= gpuNew) continue;
         given++;
         prepare(c.lc);

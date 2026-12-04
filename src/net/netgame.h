@@ -88,7 +88,7 @@ class NetGame {
   };
   struct OutEdit { ivec3 p; uint32_t s; int from; };
   struct PendingEdit { ivec3 p; uint32_t s; int from; double until; };
-  struct BodySent { uint32_t mesh; vec3 pos; uint8_t state; };
+  struct BodySent { uint32_t mesh; vec3 pos; uint8_t state; vec4 q; bool turned; };
 
   Game* game() const;
   void reset();

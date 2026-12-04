@@ -726,7 +726,7 @@ bool Game::aimsAtBigBlock(vec3 o, vec3 d) {
   uint32_t s = 0;
   int layer = 0;
   if (bh.hit && (!wh.hit || bh.t < wh.t)) {
-    if (const Body* b = bodies.find(bh.body)) s = b->shape->at(bh.cell.x, bh.cell.y, bh.cell.z);
+    if (const Body* b = bodies.find(bh.body)) s = b->look->at(bh.cell.x, bh.cell.y, bh.cell.z);
     layer = bh.layer;
   } else if (wh.hit) {
     s = world->get(wh.cell);
@@ -851,16 +851,19 @@ void Game::mouseActions() {
     vec3 o = player.eye(), d = cam.forward();
     RayHit wh = world->raycast(o, d, REACH);
     BodyHit bh = bodies.raycast(o, d, wh.hit ? wh.t : REACH);
+    const float g = 0.004f;  // (just outside the cell)
     if (bh.hit && (!wh.hit || bh.t < wh.t)) {
       if (Body* b = bodies.find(bh.body)) {
         aimHit_ = true;
-        aimMin_ = b->pos + bh.cell.f();
+        for (int k = 0; k < 8; k++) {
+          vec3 c((k & 1) ? 1 + g : -g, (k & 2) ? 1 + g : -g, (k & 4) ? 1 + g : -g);
+          aimC_[k] = b->toWorld(bh.cell.f() + c) + b->slide;  // (turned with it, where it is drawn)
+        }
       }
     } else if (wh.hit) {
       aimHit_ = true;
-      aimMin_ = wh.cell.f();
+      for (int k = 0; k < 8; k++) aimC_[k] = wh.cell.f() + vec3((k & 1) ? 1 + g : -g, (k & 2) ? 1 + g : -g, (k & 4) ? 1 + g : -g);
     }
-    aimMax_ = aimMin_ + vec3(1, 1, 1);
   }
 }
 void Game::wheel(float dy) {
@@ -904,6 +907,37 @@ void Game::handleWorldPointers(UI& ui, WidgetId worldId) {
 void Game::padPress(int b) {
   const ivec3 F(0, 0, -1), Rt(1, 0, 0), U(0, 1, 0);
   float st = (float)pad.step;
+  if (bodies.heldId()) {
+    // carrying something: the pad turns it (in your frame, as it turns blocks); it cannot be mirrored
+    if (b == 4) {
+      holdBaseQ_ = vec4(0, 0, 0, 1);
+      holdYaw_ = 0;
+    } else {
+      ivec3 ax;
+      float deg;
+      switch (b) {
+        case 1: ax = Rt; deg = -st; break;
+        case 3: ax = F; deg = -st; break;
+        case 5: ax = F; deg = st; break;
+        case 6: ax = U; deg = -st; break;
+        case 7: ax = Rt; deg = st; break;
+        case 8: ax = U; deg = st; break;
+        default: toast("Carried things can't be mirrored"); return;
+      }
+      // your frame in the world: x to your right, y up, z toward you
+      float yw = player.yaw;
+      vec3 right(std::cos(yw), 0, std::sin(yw)), back(-std::sin(yw), 0, std::cos(yw));
+      vec3 wa = right * (float)ax.x + vec3(0, (float)ax.y, 0) + back * (float)ax.z;
+      vec4 W = qaxis(wa, deg * PI / 180.0f);
+      // the turn so far is Y * base (Y: the steps you turned); W after it is Y * (Y^-1 W Y) * base
+      float stepRad = (float)pad.step * PI / 180.0f;
+      vec4 Y = qaxis(vec3(0, 1, 0), -std::round(holdYaw_ / stepRad) * stepRad);
+      holdBaseQ_ = qnorm(qmul(qinv(Y), qmul(W, qmul(Y, holdBaseQ_))));
+    }
+    holdTryAt_ = 0;
+    updateHeldTurn();
+    return;
+  }
   switch (b) {
     case 0: pad.flip(Rt); break;
     case 1: pad.turn(Rt, -st); break;  // the top away from you
@@ -917,6 +951,45 @@ void Game::padPress(int b) {
     default: return;
   }
   pad.shownAt = sessionTime;
+}
+
+vec4 Game::heldWantQ() const {
+  float stepRad = (float)std::max(1, pad.step) * PI / 180.0f;
+  // turning right turns it clockwise seen from above (about -y), so the side that faced you keeps facing you
+  vec4 Y = qaxis(vec3(0, 1, 0), -std::round(holdYaw_ / stepRad) * stepRad);
+  return qnorm(qmul(Y, holdBaseQ_));
+}
+
+void Game::updateHeldTurn() {
+  uint32_t held = bodies.heldId();
+  if (held != holdTurnBody_) {
+    holdTurnBody_ = held;
+    const Body* hb = held ? bodies.find(held) : nullptr;
+    holdBaseQ_ = hb && hb->turned ? hb->q : vec4(0, 0, 0, 1);
+    holdSent_ = holdBaseQ_;
+    holdYaw_ = 0;
+    holdLastYaw_ = player.yaw;
+    holdTryAt_ = 0;
+  }
+  if (!held) return;
+  float dy = player.yaw - holdLastYaw_;
+  dy = std::remainder(dy, 2 * PI);
+  holdYaw_ += dy;
+  holdLastYaw_ = player.yaw;
+  vec4 want = heldWantQ();
+  const Body* hb = bodies.find(held);
+  vec4 has = hb ? (hb->turned ? hb->q : vec4(0, 0, 0, 1)) : want;
+  auto differ = [](vec4 a, vec4 b) {
+    float d = std::fabs(a.x * b.x + a.y * b.y + a.z * b.z + a.w * b.w);  // (q and -q are the same turn)
+    return d < 0.99999f;
+  };
+  // ask when the wanted turn changes; ask again now and then while it is not there yet (it did not fit)
+  bool changed = differ(want, holdSent_);
+  if (changed || (differ(want, has) && sessionTime >= holdTryAt_)) {
+    holdSent_ = want;
+    holdTryAt_ = sessionTime + 0.3;
+    bodies.turnHeld(want);
+  }
 }
 
 // the held block as placed on flat ground with the pad's turn, size and offset (cells around its own, at 0,0,0)
@@ -1290,6 +1363,7 @@ void Game::frame(float dt, UI& ui) {
 
   // simulation
   bodies.setHoldTarget(cam.pos, cam.forward());
+  updateHeldTurn();
   bodies.addLoose(world->takeLoose());
   if (!paused || shared) {  // (a world others play in keeps going while this player is in a menu)
     bodies.update(dt);
@@ -1305,14 +1379,26 @@ void Game::frame(float dt, UI& ui) {
     uint64_t sig = 1469598103934665603ull;
     for (auto& b : bodies.list()) {
       int32_t q[3] = {(int32_t)std::lround(b->pos.x * 64), (int32_t)std::lround(b->pos.y * 64), (int32_t)std::lround(b->pos.z * 64)};
-      uint64_t v[5] = {b->id, b->meshVersion, (uint32_t)q[0], (uint32_t)q[1], (uint32_t)q[2]};
+      int32_t t[3] = {(int32_t)std::lround(b->q.x * 4096), (int32_t)std::lround(b->q.y * 4096), (int32_t)std::lround(b->q.z * 4096)};
+      uint64_t v[8] = {b->id, b->meshVersion, (uint32_t)q[0], (uint32_t)q[1], (uint32_t)q[2], (uint32_t)t[0], (uint32_t)t[1], (uint32_t)t[2]};
       for (uint64_t x : v) sig = (sig ^ x) * 1099511628211ull;
     }
     if (sig != lightBodiesSig_) {
       lightBodiesSig_ = sig;
       std::vector<LightBody> lb;
       lb.reserve(bodies.list().size());
-      for (auto& b : bodies.list()) lb.push_back({b->id, b->shape, b->pos});
+      for (auto& b : bodies.list()) {
+        LightBody L;
+        L.id = b->id;
+        L.shape = b->look;
+        L.pos = b->pos;
+        L.turned = b->turned;
+        L.q = b->q;
+        L.pivot = b->pivot();
+        L.mn = b->mn();
+        L.mx = b->mx();
+        lb.push_back(L);
+      }
       lighting.setBodies(std::move(lb));
     }
   }
@@ -1395,20 +1481,20 @@ void Game::frame(float dt, UI& ui) {
   }
   // outline of the carried body
   if (Body* hb = bodies.find(bodies.heldId())) {
-    vec3 a = hb->pos, b = a + hb->shape->size.f();
+    vec3 a(0, 0, 0), b = hb->look->size.f();
     std::vector<vec3> L;
     vec3 c[8] = {{a.x, a.y, a.z}, {b.x, a.y, a.z}, {b.x, a.y, b.z}, {a.x, a.y, b.z}, {a.x, b.y, a.z}, {b.x, b.y, a.z}, {b.x, b.y, b.z}, {a.x, b.y, b.z}};
+    for (vec3& v : c) v = hb->toWorld(v) + hb->slide;  // (turned with it, where it is drawn)
     int e[24] = {0, 1, 1, 2, 2, 3, 3, 0, 4, 5, 5, 6, 6, 7, 7, 4, 0, 4, 1, 5, 2, 6, 3, 7};
     for (int i : e) L.push_back(c[i]);
     ren.drawLines(cam, L, Color(255, 230, 120));
   }
   // outline of the cell under the crosshair (PC controls)
   if (aimHit_ && !bodies.heldId()) {
-    vec3 a = aimMin_ - vec3(0.004f, 0.004f, 0.004f), b = aimMax_ + vec3(0.004f, 0.004f, 0.004f);
     std::vector<vec3> L;
-    vec3 c[8] = {{a.x, a.y, a.z}, {b.x, a.y, a.z}, {b.x, a.y, b.z}, {a.x, a.y, b.z}, {a.x, b.y, a.z}, {b.x, b.y, a.z}, {b.x, b.y, b.z}, {a.x, b.y, b.z}};
-    int e[24] = {0, 1, 1, 2, 2, 3, 3, 0, 4, 5, 5, 6, 6, 7, 7, 4, 0, 4, 1, 5, 2, 6, 3, 7};
-    for (int i : e) L.push_back(c[i]);
+    for (int i = 0; i < 8; i++)
+      for (int bit = 1; bit < 8; bit <<= 1)
+        if (!(i & bit)) { L.push_back(aimC_[i]); L.push_back(aimC_[i | bit]); }  // the 12 edges
     ren.drawLines(cam, L, Color(20, 20, 20));
   }
   drawGhost();
@@ -1572,7 +1658,7 @@ void Game::drawHUD(UI& ui) {
 
   // ---------------------------------------------------------- rotation pad (Place and Inside) and its settings
   {
-    bool placing = pcControls || mode == ToolMode::Place || mode == ToolMode::Inside;
+    bool placing = pcControls || mode == ToolMode::Place || mode == ToolMode::Inside || bodies.heldId();
     if (!placing || creative->open || !ready) padMenu = false;
     if (placing && !creative->open && ready && !(touchHud && modeMenu)) {
       if (pcControls) {

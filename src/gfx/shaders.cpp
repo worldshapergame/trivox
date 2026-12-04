@@ -442,6 +442,8 @@ vec3 toneMap(vec3 c){
 //   16-24 orientation (ROTC code)
 //   31    one-sided: a translucent face that is not a liquid's (chunk quads)
 static const char* kPackVS = R"(
+// a turned body's vertices and directions (uBodyQ: a quaternion; all zero is no turn)
+#define bodyTurn(v) ((v) + 2.0 * cross(uBodyQ.xyz, cross(uBodyQ.xyz, (v)) + uBodyQ.w * (v)))
 uint packFace(uint w, uint h, uint face, uint greedy, uint rot){
   return min(w, 63u) | (min(h, 63u) << 6u) | (face << 12u) | (greedy << 15u) | (ROTC[rot] << 16u);
 }
@@ -451,6 +453,8 @@ static const char* kQuadVS = R"(
 layout(location=0) in highp uvec4 aQuad;
 uniform mat4 uViewProj;
 uniform vec3 uChunkOffset;   // mesh origin relative to the anchor, a point near the camera (voxels, exact)
+uniform vec4 uBodyQ;         // a turned body: its turn (a quaternion; all zero: none) about uPivot (mesh space)
+uniform vec3 uPivot;
 out vec3 vLocal; out vec2 vCells;
 flat out uint vMat; flat out uint vLight; flat out uint vPack;
 const int CORN[12] = int[12](0,1,2,0,2,3, 0,2,1,0,3,2);
@@ -468,7 +472,7 @@ void main(){
   vec3 pos = p + U * (w * cu) + V * (h * cv);
   if (((b >> 29u) & 1u) == 1u) pos.y -= 0.125;
   vLocal = pos;
-  vec3 vp = pos + uChunkOffset;
+  vec3 vp = bodyTurn(pos - uPivot) + uChunkOffset;
   vCells = vec2(w * cu, h * cv);
   vMat = aQuad.z; vLight = aQuad.w;
   // face: axis = face / 2, positive when even
@@ -532,11 +536,13 @@ layout(location=3) in highp uint aMat;
 layout(location=4) in highp uint aLight;
 uniform mat4 uViewProj;
 uniform vec3 uChunkOffset;
+uniform vec4 uBodyQ;
+uniform vec3 uPivot;
 out vec3 vLocal; out vec2 vCells;
 flat out uint vMat; flat out uint vLight; flat out uint vPack;
 void main(){
   vec3 pos = aPos / 64.0;  // (TRI_UNIT)
-  vLocal = pos; vec3 vp = pos + uChunkOffset; vCells = vec2(0.0);
+  vLocal = pos; vec3 vp = bodyTurn(pos - uPivot) + uChunkOffset; vCells = vec2(0.0);
   vMat = aMat; vLight = aLight;
   // the axis the normal is closest to
   vec3 an = abs(aNorm);
@@ -571,18 +577,21 @@ uniform vec3 uSunDir; uniform vec3 uSunCol; uniform vec3 uAmb;
 uniform vec3 uCamFwd; uniform float uZMin;  // translucent: nothing nearer than uZMin along the view (depth split)
 uniform vec4 uClip;          // coarse LOD tiles: nothing inside x = radius^2 (xz) and y..z (height) around the camera
 uniform float uGhost;        // > 0: a see-through preview of a block about to be placed (this much opacity)
+uniform vec4 uBodyQ;         // a turned body (see the vertex shader)
+uniform vec3 uPivot;
+#define bodyTurn(v) ((v) + 2.0 * cross(uBodyQ.xyz, cross(uBodyQ.xyz, (v)) + uBodyQ.w * (v)))
 out vec4 oColor;
 void main(){
   // unpack the face (see packFace)
   uint vW = vPack & 63u, vH = (vPack >> 6u) & 63u, face = (vPack >> 12u) & 7u, vGreedy = (vPack >> 15u) & 1u, rc = (vPack >> 16u) & 511u;
   int ax = int(face >> 1u), sg = (face & 1u) == 0u ? 1 : -1;
   ivec3 vN = ivec3(ax == 0 ? sg : 0, ax == 1 ? sg : 0, ax == 2 ? sg : 0);
-  vec3 vView = vLocal * uScale.y + uChunkOffset - uCamRel;
+  vec3 vView = bodyTurn(vLocal * uScale.y - uPivot) + uChunkOffset - uCamRel;
 #ifndef WORLD_OPAQUE
   if (uPass == 2 && dot(vView, uCamFwd) < uZMin) discard;  // drawn by the near half of the depth split
   // the back of a translucent face (ice, glass) seen through the block: its light is that of the other side (the
   // underside of ice over water is dark), so only liquids show both sides (the surface seen from under water)
-  if (uPass == 2 && (vPack >> 31u) != 0u && dot(vView, vec3(vN)) > 0.0) discard;
+  if (uPass == 2 && (vPack >> 31u) != 0u && dot(vView, bodyTurn(vec3(vN))) > 0.0) discard;
   if (uClip.x > 0.0 && dot(vView.xz, vView.xz) < uClip.x && vView.y > uClip.y && vView.y < uClip.z) discard;  // the chunks are there
 #endif
   vec3 nf = vec3(vN);

@@ -89,6 +89,20 @@ struct ChunkGPU {
   // camera relative to the origin at the last sort)
   std::vector<QuadInst> trans;
   vec3 sortedAt{1e9f, 1e9f, 1e9f};
+  // a turned body's part: drawn turned by q about `pivot` (mesh space), which lies at `origin` in the world
+  bool turned = false;
+  vec4 q{0, 0, 0, 0};
+  vec3 pivot{0, 0, 0};
+  // the world box it may cover, from the camera's point of view (relative to cam): culling
+  void bounds(vec3 cam, vec3& mn, vec3& mx) const {
+    if (!turned) { mn = origin - cam; mx = mn + vec3(CS, CS, CS); return; }
+    vec3 c = origin + qrot(q, vec3(CS / 2, CS / 2, CS / 2) - pivot) - cam;
+    const float r = CS * 0.8661f;
+    mn = c - vec3(r, r, r);
+    mx = c + vec3(r, r, r);
+  }
+  // a world point in mesh space (sorting the translucent quads of a turned part)
+  vec3 toMesh(vec3 w) const { return turned ? qrot(qinv(q), w - origin) + pivot : w - origin; }
 };
 
 struct RenderStats { int chunksDrawn = 0, quads = 0, tris = 0, drawCalls = 0, occluded = 0, lodTiles = 0, lodQuads = 0; };
@@ -127,7 +141,7 @@ class Renderer {
   // moving meshes (rigid bodies): one entry per 32^3 part, drawn at an arbitrary origin
   int uploadPart(uint64_t key, const MeshData& md, ivec3 texelOrigin, vec3 origin);
   void removePart(uint64_t key);
-  void setPartOrigin(uint64_t key, vec3 origin);
+  void setPartXform(uint64_t key, vec3 origin, vec4 q, vec3 pivot);
   // finer per-face light: faces read sub*sub texels from a separate atlas block (Lighting allocates it)
   void setLightDetail(ivec3 cpos, int base, int sub);
   void setPartLightDetail(uint64_t key, int base, int sub);
@@ -209,7 +223,10 @@ class Renderer {
     GLuint id = 0;
     GLint uViewProj, uChunkOffset, uChunkTexel, uLightBase, uLightSub, uDetailBase, uFogColor, uFogStart, uFogEnd, uPass, uFlatLight, uFlatDir, uTime, uCamWorld;
     GLint uScale, uLodLight, uSunDir, uSunCol, uAmb, uCamFwd, uZMin, uCamRel, uSeaRel, uRuns, uGreedy, uExposure, uClip, uGhost;
+    GLint uBodyQ = -1, uPivot = -1;
+    bool turnSet = false;  // uBodyQ / uPivot hold a turn (set back to none before drawing anything else)
   };
+  void setTurn(Prog& p, const ChunkGPU& g);
   // Meshes are placed relative to an anchor, the camera position snapped to 1024 voxels, instead of the camera
   // itself: every vertex position is then exact, so meshes that share an edge put it on exactly the same pixels
   // (no hairline cracks between chunks or LOD tiles). The camera's offset from the anchor goes into the matrix.

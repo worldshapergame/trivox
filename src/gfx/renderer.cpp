@@ -316,6 +316,9 @@ void Renderer::loadProg(Prog& p, GLuint id) {
   p.uViewProj = glGetUniformLocation(id, "uViewProj");
   p.uChunkOffset = glGetUniformLocation(id, "uChunkOffset");
   p.uChunkTexel = glGetUniformLocation(id, "uChunkTexel");
+  p.uBodyQ = glGetUniformLocation(id, "uBodyQ");
+  p.uPivot = glGetUniformLocation(id, "uPivot");
+  p.turnSet = false;
   p.uLightBase = glGetUniformLocation(id, "uLightBase");
   p.uLightSub = glGetUniformLocation(id, "uLightSub");
   p.uDetailBase = glGetUniformLocation(id, "uDetailBase");
@@ -762,9 +765,21 @@ void Renderer::removePart(uint64_t key) {
   freeGPU(it->second);
   parts_.erase(it);
 }
-void Renderer::setPartOrigin(uint64_t key, vec3 origin) {
+void Renderer::setPartXform(uint64_t key, vec3 origin, vec4 q, vec3 pivot) {
   auto it = parts_.find(key);
-  if (it != parts_.end()) it->second.origin = origin;
+  if (it == parts_.end()) return;
+  ChunkGPU& g = it->second;
+  g.origin = origin;
+  g.turned = q.x != 0 || q.y != 0 || q.z != 0 || q.w != 0;
+  g.q = q;
+  g.pivot = pivot;
+}
+// a turned body's part is drawn turned; everything else with no turn (the uniforms stay as they are until then)
+void Renderer::setTurn(Prog& p, const ChunkGPU& g) {
+  if (!g.turned && !p.turnSet) return;
+  glUniform4f(p.uBodyQ, g.q.x, g.q.y, g.q.z, g.q.w);
+  glUniform3f(p.uPivot, g.pivot.x, g.pivot.y, g.pivot.z);
+  p.turnSet = g.turned;
 }
 
 Renderer::Anchored Renderer::anchored(const Camera& cam) {
@@ -836,10 +851,10 @@ void Renderer::render(const Camera& cam, const SkyState& sky, float fogStart, fl
   std::vector<Vis> vis;
   vis.reserve(chunks_.size() + parts_.size());
   auto consider = [&](ChunkGPU& g, bool world) {
-    vec3 mn = g.origin - cam.pos;
-    vec3 mx = mn + vec3(CS, CS, CS);
+    vec3 mn, mx;
+    g.bounds(cam.pos, mn, mx);
     if (!cam.frustum.boxVisible(mn, mx)) return;
-    vec3 c = mn + vec3(CS / 2, CS / 2, CS / 2);
+    vec3 c = (mn + mx) * 0.5f;
     float d = length(c);
     if (d > fogEnd + CS) return;
     if (world && occlusion && !occlusion->visible(g.pos)) {  // behind solid ground
@@ -866,6 +881,7 @@ void Renderer::render(const Camera& cam, const SkyState& sky, float fogStart, fl
     glUniform1f(p.uTime, t);
   };
   auto setChunk2 = [&](Prog& p, ChunkGPU* g) {
+    setTurn(p, *g);
     vec3 off = g->origin - an.anchor;
     glUniform3f(p.uChunkOffset, off.x, off.y, off.z);
     ivec3 ct = g->texel;
@@ -914,6 +930,11 @@ void Renderer::render(const Camera& cam, const SkyState& sky, float fogStart, fl
   }
   glEnable(GL_CULL_FACE);
   glBindVertexArray(0);
+  const ChunkGPU none;
+  for (Prog* p : {&opaqueProg_, &quadProg_, &triProg_}) {
+    glUseProgram(p->id);
+    setTurn(*p, none);
+  }
   stats.chunksDrawn = (int)vis.size();
 }
 
@@ -959,12 +980,12 @@ void Renderer::renderTranslucent(const Camera& cam, const SkyState& sky, float f
   std::vector<Vis> vis;
   auto consider = [&](ChunkGPU& g, bool world) {
     if (!g.count[2]) return;
-    vec3 mn = g.origin - cam.pos;
-    vec3 mx = mn + vec3(CS, CS, CS);
+    vec3 mn, mx;
+    g.bounds(cam.pos, mn, mx);
     if (!cam.frustum.boxVisible(mn, mx)) return;
     if (world && occlusion && !occlusion->visible(g.pos)) return;
     if (world && chunkVisible && !chunkVisible(g.pos)) return;
-    vis.push_back({&g, length(mn + vec3(CS / 2, CS / 2, CS / 2))});
+    vis.push_back({&g, length((mn + mx) * 0.5f)});
   };
   for (auto& kv : chunks_) consider(kv.second, true);
   for (auto& kv : parts_) consider(kv.second, false);
@@ -974,7 +995,7 @@ void Renderer::renderTranslucent(const Camera& cam, const SkyState& sky, float f
   for (size_t i = vis.size(); i-- > 0 && budget > 0;) {
     ChunkGPU& g = *vis[i].g;
     if (g.trans.size() < 2) continue;
-    vec3 rel = cam.pos - g.origin;
+    vec3 rel = g.toMesh(cam.pos);
     if (length(rel - g.sortedAt) < std::max(0.25f, vis[i].d * 0.02f)) continue;
     budget -= (int)g.trans.size();
     sortTranslucent(g, rel);
@@ -998,6 +1019,7 @@ void Renderer::renderTranslucent(const Camera& cam, const SkyState& sky, float f
   glUniform1f(p.uTime, (float)std::fmod(nowSeconds(), 3600.0));
   glUniform1i(p.uPass, 2);
   for (auto& v : vis) {
+    setTurn(p, *v.g);
     vec3 off = v.g->origin - an.anchor;
     glUniform3f(p.uChunkOffset, off.x, off.y, off.z);
     ivec3 ct = v.g->texel;
@@ -1012,6 +1034,7 @@ void Renderer::renderTranslucent(const Camera& cam, const SkyState& sky, float f
     glDrawArraysInstanced(GL_TRIANGLES, 0, 6, v.g->count[2]);
     stats.drawCalls++;
   }
+  setTurn(p, ChunkGPU());
   glBindVertexArray(0);
   glDepthMask(GL_TRUE);
   glEnable(GL_CULL_FACE);

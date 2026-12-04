@@ -17,7 +17,7 @@ layout(std430, binding = 0) readonly buffer Fixed { uint fx[]; };     // chunk g
 layout(std430, binding = 1) readonly buffer Occ { uint occw[]; };     // per chunk: see kOccWords
 layout(std430, binding = 2) readonly buffer Lists { uint lists[]; };  // sorted cell << 16 | shape
 layout(std430, binding = 3) readonly buffer Shapes { uvec4 shp[]; };  // headers (w: tint word), then boxes and triangles
-layout(std430, binding = 4) readonly buffer Bodies { uint bod[]; };   // 8 per body, then cell shapes
+layout(std430, binding = 4) readonly buffer Bodies { uint bod[]; };   // 12 per body, then cell shapes
 layout(std430, binding = 5) readonly buffer In { uvec4 inp[]; };      // 2 per sample, then 4 per emitter
 layout(std430, binding = 6) writeonly buffer Out { uvec4 outp[]; };
 uniform uint uCount;
@@ -210,18 +210,33 @@ bool cellHit(ivec3 c, vec3 o, vec3 d, float tMin, float maxT, inout int face) {
   return true;
 }
 
-bool traceBodies(vec3 o, vec3 d, float maxT, out float tOut) {
+bool traceBodies(vec3 oIn, vec3 dIn, float maxT, out float tOut) {
   float best = maxT;
   bool hit = false;
   tOut = maxT;
+  vec3 o0 = oIn, d0 = dIn;
   for (uint b = 0u; b < uBodies; b++) {
-    uint hb = b * 8u;
+    // pos, size, cells, turned; then the turn (a quaternion) about the centre, which lies at pos when turned, and
+    // the world box it takes
+    uint hb = b * 16u;
     vec3 pos = uintBitsToFloat(uvec3(bod[hb], bod[hb + 1u], bod[hb + 2u]));
     ivec3 size = ivec3(int(bod[hb + 3u]), int(bod[hb + 4u]), int(bod[hb + 5u]));
     uint off = bod[hb + 6u];
     float te;
     int fc;
-    if (!rayBox(o, d, pos, pos + vec3(size), te, fc) || te > best) continue;
+    vec3 bmn = uintBitsToFloat(uvec3(bod[hb + 12u], bod[hb + 13u], bod[hb + 14u]));
+    vec3 bmx = bmn + vec3(float(bod[hb + 15u] & 1023u), float((bod[hb + 15u] >> 10u) & 1023u), float(bod[hb + 15u] >> 20u));
+    if (!rayBox(o0, d0, bmn, bmx, te, fc) || te > best) continue;
+    vec3 o = o0, d = d0;
+    if (bod[hb + 7u] != 0u) {
+      vec4 q = uintBitsToFloat(uvec4(bod[hb + 8u], bod[hb + 9u], bod[hb + 10u], bod[hb + 11u]));
+      vec3 u = -q.xyz;  // the inverse turn
+      vec3 v = o - pos;
+      o = v + 2.0 * cross(u, cross(u, v) + q.w * v) + vec3(size) * 0.5;
+      d = d + 2.0 * cross(u, cross(u, d) + q.w * d);
+      pos = vec3(0.0);
+      if (!rayBox(o, d, pos, vec3(size), te, fc) || te > best) continue;
+    }
     vec3 lo = o - pos;
     float t0 = max(te, 0.0);
     vec3 q = lo + d * (t0 + 1e-4);
@@ -966,7 +981,7 @@ void GpuTracer::syncBodies(const std::shared_ptr<const std::vector<LightBody>>& 
   bodiesDirty_ = true;
   bodyData_.clear();
   if (!bodies || bodies->empty()) return;
-  std::vector<uint32_t> d((size_t)bodies->size() * 8, 0);
+  std::vector<uint32_t> d((size_t)bodies->size() * 16, 0);
   std::unordered_map<const BodyShape*, uint32_t> cellsOf;
   std::lock_guard<std::mutex> sl(shapeMu_);
   for (const LightBody& b : *bodies) {
@@ -980,14 +995,27 @@ void GpuTracer::syncBodies(const std::shared_ptr<const std::vector<LightBody>>& 
       for (uint32_t s : S.cells) d.push_back(s ? shapeFor(s, 0) : 0u);
       cellsOf[&S] = off;
     }
-    uint32_t* h = d.data() + (size_t)bodyCount_ * 8;
-    h[0] = fbits(b.pos.x);
-    h[1] = fbits(b.pos.y);
-    h[2] = fbits(b.pos.z);
+    uint32_t* h = d.data() + (size_t)bodyCount_ * 16;
+    vec3 p = b.turned ? b.pivot : b.pos;
+    h[0] = fbits(p.x);
+    h[1] = fbits(p.y);
+    h[2] = fbits(p.z);
     h[3] = (uint32_t)S.size.x;
     h[4] = (uint32_t)S.size.y;
     h[5] = (uint32_t)S.size.z;
     h[6] = off;
+    h[7] = b.turned ? 1u : 0u;
+    h[8] = fbits(b.q.x);
+    h[9] = fbits(b.q.y);
+    h[10] = fbits(b.q.z);
+    h[11] = fbits(b.q.w);
+    // the world box: its corner and size (whole voxels, rounded up; at most 1023 each)
+    vec3 ext = b.mx - b.mn;
+    h[12] = fbits(b.mn.x);
+    h[13] = fbits(b.mn.y);
+    h[14] = fbits(b.mn.z);
+    h[15] = (uint32_t)std::min(1023, (int)std::ceil(ext.x)) | ((uint32_t)std::min(1023, (int)std::ceil(ext.y)) << 10) |
+            ((uint32_t)std::min(1023, (int)std::ceil(ext.z)) << 20);
     bodyCount_++;
   }
   bodyData_.swap(d);

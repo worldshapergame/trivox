@@ -39,7 +39,17 @@ struct GpuBatch;
 struct BodyShape;
 
 // a rigid body as seen by light rays (a snapshot; shapes are immutable)
-struct LightBody { uint32_t id; std::shared_ptr<const BodyShape> shape; vec3 pos; };
+// (shape: its own cells; a turned body has them turned by q about their centre, which lies at `pivot`; mn, mx: the
+// world box it takes)
+struct LightBody {
+  uint32_t id;
+  std::shared_ptr<const BodyShape> shape;
+  vec3 pos;
+  bool turned = false;
+  vec4 q{0, 0, 0, 1};
+  vec3 pivot{0, 0, 0};
+  vec3 mn{0, 0, 0}, mx{0, 0, 0};
+};
 
 // Something changed in the world: the light of the faces near it (and in the shadow it may cast) is worked out
 // again, the rest keeps what it has. A light job applies these to the faces it owns.
@@ -59,6 +69,11 @@ struct LightChunk {
   ivec3 cpos;
   vec3 origin;          // world position of the mesh origin
   bool body = false;    // part of a moving rigid body (not used for bounce lookups)
+  // a turned body's part: its faces lie turned by q about `pivot` (mesh space), which is at `origin` in the world
+  bool turned = false;
+  vec4 q{0, 0, 0, 1};
+  vec3 pivot{0, 0, 0};
+  vec3 toWorld(vec3 l) const { return turned ? origin + qrot(q, l - pivot) : origin + l; }
   uint64_t partKey = 0;
   std::vector<LightFace> faces;
   size_t greedy = 0;    // faces[0, greedy) are block faces (drawn with corners), the rest model faces
@@ -198,9 +213,9 @@ class Lighting {
   void onChunkMeshed(const MeshData& md, int lightBase);
   void onChunkRemoved(ivec3 cpos);
   // rigid-body parts: lit like chunks at their current position, lit again as they move
-  void onPartMeshed(uint64_t key, const MeshData& md, int lightBase, vec3 origin);
+  void onPartMeshed(uint64_t key, const MeshData& md, int lightBase, vec3 origin, vec4 q, vec3 pivot);
   void onPartRemoved(uint64_t key);
-  void onPartMoved(uint64_t key, vec3 origin);
+  void onPartMoved(uint64_t key, vec3 origin, vec4 q, vec3 pivot);
   // the world changed: blocks at p (glowing ones change light much further), or a box (something big moved)
   void onBlockChanged(ivec3 p, bool glow = false);
   void onBlocksChanged(const std::vector<ivec3>& cells, float reach = 0);

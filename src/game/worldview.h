@@ -42,4 +42,5 @@ class WorldView {
   struct Relit { double t = 0; vec3 mn, mx; bool pending = false; };
   std::unordered_map<uint32_t, Relit> relit_;
   void relightBody(struct Body& b);
+  void placeParts(struct Body& b);
 };

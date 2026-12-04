@@ -14,7 +14,7 @@ constexpr float FLY_V = 30.0f;
 void Player::gather(World& w, Bodies* bodies, const AABB& area) {
   boxes_.clear();
   w.collisionBoxes(area, boxes_);
-  if (bodies) bodies->collisionBoxes(area, boxes_);
+  if (bodies) bodies->collisionBoxes(area, boxes_, true);
 }
 
 float Player::sweep(int axis, float amount, const AABB& b) const {
@@ -33,7 +33,7 @@ bool Player::fits(World& w, Bodies* bodies, vec3 p, float h) const {
   AABB b = box(p, h);
   std::vector<AABB> tmp;
   w.collisionBoxes(b, tmp);
-  if (bodies) bodies->collisionBoxes(b, tmp);
+  if (bodies) bodies->collisionBoxes(b, tmp, true);
   AABB in{b.mn + vec3(1e-3f, 1e-3f, 1e-3f), b.mx - vec3(1e-3f, 1e-3f, 1e-3f)};
   for (auto& o : tmp)
     if (o.overlaps(in)) return false;
@@ -70,6 +70,13 @@ void Player::update(float dt, const PlayerInput& in, World& w, Bodies* bodies) {
   }
   if (wantCrouch) crouching = true;
   else if (crouching && fits(w, bodies, pos, STAND_H)) crouching = false;
+  // the eye glides down and up (about a sixth of a second)
+  {
+    float target = crouching ? CROUCH_EYE : STAND_EYE;
+    float k = 1.0f - std::exp(-dt * 16.0f);
+    float step = std::max(std::fabs(target - eyeH) * k, 6.0f * dt);
+    eyeH = eyeH < target ? std::min(target, eyeH + step) : std::max(target, eyeH - step);
+  }
 
   inLiquid = w.isLiquidAt(pos + vec3(0, 1.5f, 0));
   vec3 fwd(std::sin(yaw), 0, -std::cos(yaw)), right(std::cos(yaw), 0, std::sin(yaw));

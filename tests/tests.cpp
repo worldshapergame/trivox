@@ -1346,6 +1346,76 @@ static void testBodies(Content& c, const std::string& tmp) {
     CHECK(w.get(30, gy + 3, 0) == 0 && w.get(31, gy + 4, 0) == 0);
     CHECK(bodies.list().size() == before + 2);
   }
+  // carried bodies turn: a 3x1x1 bar turned a quarter about the vertical lies along z and collides that way, a
+  // 15 degree turn keeps it standing on its own layer, the turn survives saving, and a ray finds it where it is drawn
+  {
+    for (int x = 50; x <= 52; x++) w.set(x, gy + 9, 0, brick);
+    settle(5);
+    Body* bar = nullptr;
+    for (auto& b : bodies.list())
+      if (b->look->count == 3 && b->look->size.x == 3) bar = b.get();
+    CHECK(bar != nullptr);
+    if (bar) {
+      uint32_t id = bar->id;
+      bodies.grabBody(id, 6.0f);
+      bodies.setHoldTarget(vec3(51.5f, gy + 3.5f, 7.5f), vec3(0, 0, -1));
+      settle(1);
+      bar = bodies.find(id);
+      CHECK(bar && bar->state == Body::Held);
+      vec3 P0 = bar->pivot();
+      bodies.turnHeld(qaxis(vec3(0, 1, 0), PI / 2));
+      bar = bodies.find(id);
+      CHECK(bar->turned && bar->shape->size == ivec3(1, 1, 3) && bar->look->size == ivec3(3, 1, 1));
+      CHECK(length(bar->pivot() - P0) < 1e-3f);  // turned about its centre
+      vec3 lp(0.3f, 0.6f, 0.2f);
+      CHECK(length(bar->toLocal(bar->toWorld(lp)) - lp) < 1e-4f);
+      // the ray down onto the drawn bar's end (now along z) hits its cell 0 or 2
+      vec3 endW = bar->toWorld(vec3(0.5f, 1.0f, 0.5f));
+      BodyHit h = bodies.raycast(endW + vec3(0, 3, 0), vec3(0, -1, 0), 10);
+      CHECK(h.hit && h.body == id && h.cell == ivec3(0, 0, 0) && h.face == 2);
+      bodies.turnHeld(qaxis(vec3(0, 1, 0), PI / 12));
+      bar = bodies.find(id);
+      CHECK(bar->turned && bar->shape->size.y == 1 && bar->shape->count >= 3);
+      bodies.turnHeld(vec4(0, 0, 0, 1));
+      bar = bodies.find(id);
+      CHECK(!bar->turned && bar->shape == bar->look);
+      bodies.turnHeld(qaxis(vec3(0, 1, 0), PI / 2));
+      bodies.release();
+      settle(5);
+      bar = bodies.find(id);
+      CHECK(bar && bar->turned && bar->state == Body::Resting);
+      if (bar) {
+        vec3 P1 = bar->pivot();
+        std::vector<uint8_t> data = bodies.save();
+        Bodies again;
+        again.init(&w);
+        again.load(data);
+        Body* b2 = nullptr;
+        for (auto& b : again.list())
+          if (b->look->size == ivec3(3, 1, 1) && b->turned) b2 = b.get();
+        CHECK(b2 && b2->shape->size == ivec3(1, 1, 3) && length(b2->pivot() - P1) < 1e-3f);
+        again.clear();
+      }
+    }
+  }
+  // a pushed body glides to the cell it was pushed into instead of jumping there
+  {
+    Body* any = nullptr;
+    for (auto& b : bodies.list())
+      if (b->state == Body::Resting && !b->turned && b->look->count == 1) any = b.get();
+    CHECK(any != nullptr);
+    if (any) {
+      uint32_t id = any->id;
+      vec3 p0 = any->pos;
+      AABB player{p0 + vec3(-1.8f, 0.0f, 0.05f), p0 + vec3(0.0f, 2.0f, 0.95f)};  // standing against its -x side
+      bodies.pushFrom(player, vec3(0.2f, 0, 0));
+      any = bodies.find(id);
+      CHECK(any && std::fabs(any->pos.x - (p0.x + 1)) < 1e-4f && std::fabs(any->slide.x + 1) < 1e-4f);
+      settle(1);
+      any = bodies.find(id);
+      CHECK(any && std::fabs(any->slide.x) < 1e-4f);
+    }
+  }
   w.onChange = nullptr;
   bodies.clear();
 }

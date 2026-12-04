@@ -26,10 +26,11 @@ class Player {
   bool flying = false, crouching = false, onGround = false, inLiquid = false;
   bool crouchToggle = false;  // setting: down arrow toggles crouch instead of hold
   float eyeSmooth = 0;  // visual offset smoothing step-ups
+  float eyeH = STAND_EYE;  // eye height, easing between standing and crouching
   double time = 0;
 
   float height() const { return crouching ? CROUCH_H : STAND_H; }
-  vec3 eye() const { return pos + vec3(0, (crouching ? CROUCH_EYE : STAND_EYE) - eyeSmooth, 0); }
+  vec3 eye() const { return pos + vec3(0, eyeH - eyeSmooth, 0); }
   AABB box() const { return box(pos, height()); }
   static AABB box(vec3 p, float h) { return {p - vec3(HALF_W, 0, HALF_W), p + vec3(HALF_W, h, HALF_W)}; }
   vec3 forward() const { return {std::cos(pitch) * std::sin(yaw), std::sin(pitch), -std::cos(pitch) * std::cos(yaw)}; }

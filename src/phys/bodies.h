@@ -1,6 +1,8 @@
 #pragma once
-// Rigid voxel bodies: clusters of voxels that are no longer attached to anything. They translate only
-// (never rotate): fall, land, stack, get pushed by players and can be grabbed and carried.
+// Rigid voxel bodies: clusters of voxels that are no longer attached to anything. They fall, land, stack, get
+// pushed by players and can be grabbed, carried and turned (a carried body turns with you, 15 degrees at a time, and
+// the rotation pad turns it any way). A turned body keeps its cells as they are and is drawn and lit turned; it
+// collides with those cells sampled onto the world's grid.
 //
 // Attachment is geometry aware: two neighbouring cells are bonded only when their models actually touch
 // across the shared face (BlockState::contact masks). Cells resting on loose ground (sand, gravel) count
@@ -42,10 +44,16 @@ struct BodyShape {
 
 struct Body {
   uint32_t id = 0;
+  // What collides: cells on the world's grid. A body that is not turned collides with its own cells (shape == look);
+  // a turned one with its cells sampled onto the world's grid around it (see Bodies::turn).
   std::shared_ptr<const BodyShape> shape;
+  std::shared_ptr<const BodyShape> look;  // its own cells in its own space: drawn, lit, edited, saved
   ivec3 texel{0, 0, 0};    // texel origin: textures stay glued to the body as it moves
-  vec3 pos{0, 0, 0};       // world position of local cell (0,0,0); x and z are always whole numbers
+  vec3 pos{0, 0, 0};       // world position of `shape` cell (0,0,0); x and z are always whole numbers
   vec3 vel{0, 0, 0};
+  vec4 q{0, 0, 0, 1};      // turned: the turn about the centre of `look`
+  vec3 pcen{0, 0, 0};      // turned: that centre in the world, from pos
+  bool turned = false;
   enum State : uint8_t { Falling = 0, Resting = 1, Held = 2 };
   uint8_t state = Falling;
   uint32_t simVersion = 1;     // bumped by main-thread moves; stale physics results are dropped
@@ -53,12 +61,28 @@ struct Body {
   uint32_t meshedVersion = 0;  // renderer bookkeeping
   std::vector<uint64_t> partKeys;  // renderer bookkeeping
   float pushAcc[3] = {0, 0, 0};
+  vec3 slide{0, 0, 0};     // drawn this far from pos (pushes and carried moves glide instead of jumping a cell)
   float holdDist = 8;
   double created = 0;
   bool movedSinceRest = true;
   vec3 mn() const { return pos; }
   vec3 mx() const { return pos + shape->size.f(); }
-  ivec3 parts() const { return ivec3((shape->size.x + CS - 1) / CS, (shape->size.y + CS - 1) / CS, (shape->size.z + CS - 1) / CS); }
+  vec3 centre() const { return look->size.f() * 0.5f; }  // the turn's centre in body space
+  vec3 pivot() const { return pos + (turned ? pcen : centre()); }  // the same in the world
+  vec3 toWorld(vec3 l) const { return turned ? pos + pcen + qrot(q, l - centre()) : pos + l; }
+  vec3 toLocal(vec3 w) const { return turned ? qrot(qinv(q), w - pos - pcen) + centre() : w - pos; }
+  vec3 dirToLocal(vec3 d) const { return turned ? qrot(qinv(q), d) : d; }
+  ivec3 parts() const { return ivec3((look->size.x + CS - 1) / CS, (look->size.y + CS - 1) / CS, (look->size.z + CS - 1) / CS); }
+  // how part `idx` (see Bodies::partKey) is drawn: its mesh origin in the world, the turn and the turn's centre in
+  // the part's mesh space (no turn: q = 0). `at` is the body's position to use (pos, or where it is drawn).
+  void partXform(int idx, vec3 at, vec3& origin, vec4& rq, vec3& pivotLocal) const {
+    ivec3 np = parts();
+    ivec3 part(idx % np.x, idx / (np.x * np.z), (idx / np.x) % np.z);
+    if (!turned) { origin = at + (part * CS).f(); rq = vec4(0, 0, 0, 0); pivotLocal = vec3(0, 0, 0); return; }
+    origin = at + pcen;
+    rq = q;
+    pivotLocal = centre() - (part * CS).f();
+  }
 };
 
 struct BodyHit {
@@ -86,7 +110,8 @@ class Bodies {
   void addLoose(std::vector<LooseCheck>&& v);
   size_t looseWaiting() const { return loose_.size(); }
   BodyHit raycast(vec3 o, vec3 d, float maxDist) const;
-  void collisionBoxes(const AABB& area, std::vector<AABB>& out) const;
+  // drawn: where bodies are drawn (a pushed body glides to its cell: the player is held back by what it sees)
+  void collisionBoxes(const AABB& area, std::vector<AABB>& out, bool drawn = false) const;
   // edits on bodies (hit from raycast)
   bool place(const BodyHit& h, uint32_t state);
   bool addLayer(const BodyHit& h, const Layer& l);
@@ -101,6 +126,11 @@ class Bodies {
   uint32_t heldId(int holder = 0) const;
   bool grabPending(int holder = 0) const;  // a grab may still be looked up
   void setHoldTarget(vec3 eye, vec3 dir, int holder = 0);
+  // turn what a holder carries to q (a unit quaternion, from the body as it came loose) about its centre, which
+  // stays where it is. Nothing happens when the turned body would not fit, even lifted a little.
+  void turnHeld(vec4 q, int holder = 0);
+  // turn a body (host): false when it would not fit (force: turn it anyway)
+  bool turnBody(Body& b, vec4 q, bool force = false);
   void dropHolder(int holder);  // a player left: what they carried falls
   // the player walked into a body with this intended move
   void pushFrom(const AABB& player, vec3 move);
@@ -110,7 +140,7 @@ class Bodies {
   // requests (onNetRequest) that the host carries out with execute().
   bool remote = false;
   struct NetRequest {
-    enum Kind : uint8_t { GrabBody = 0, GrabWorld, Release, Place, AddLayer, Break, Push, BreakBlock, KindCount };
+    enum Kind : uint8_t { GrabBody = 0, GrabWorld, Release, Place, AddLayer, Break, Push, BreakBlock, Turn, KindCount };
     uint8_t kind = GrabBody;
     uint32_t body = 0;
     ivec3 cell{0, 0, 0};
@@ -119,16 +149,21 @@ class Bodies {
     float dist = 8;
     AABB box{{0, 0, 0}, {0, 0, 0}};
     vec3 move{0, 0, 0};
+    vec4 q{0, 0, 0, 1};  // Turn
   };
   std::function<void(const NetRequest&)> onNetRequest;
   void execute(const NetRequest& r, int holder);
-  void netUpsert(uint32_t id, std::shared_ptr<BodyShape> shape, vec3 pos, ivec3 texel, uint8_t state);
-  void netMove(uint32_t id, vec3 pos, uint8_t state);
+  // how a body is turned, as files and the network carry it: the turn and its centre in the world
+  struct Turn { bool on = false; vec4 q{0, 0, 0, 1}; vec3 pivot{0, 0, 0}; };
+  static Turn turnOf(const Body& b) { return {b.turned, b.q, b.pivot()}; }
+  void netUpsert(uint32_t id, std::shared_ptr<BodyShape> look, vec3 pos, ivec3 texel, uint8_t state, const Turn& t);
+  void netMove(uint32_t id, vec3 pos, uint8_t state, const Turn& t);
   void netRemove(uint32_t id);
   void netSetHeld(uint32_t id) { netHeld_ = id; netGrabPending_ = false; }
   // one body (shape, position, state) as bytes: save files and the network
   void writeBody(ByteWriter& w, const Body& b) const;
-  std::shared_ptr<BodyShape> readBody(ByteReader& r, vec3& pos, float& vy, uint8_t& state, ivec3& texel) const;
+  std::shared_ptr<BodyShape> readBody(ByteReader& r, vec3& pos, float& vy, uint8_t& state, ivec3& texel, Turn& turn,
+                                      bool withTurn = true) const;
 
   std::vector<std::unique_ptr<Body>>& list() { return bodies_; }
   Body* find(uint32_t id);
@@ -142,6 +177,7 @@ class Bodies {
   std::function<void(Body&)> onShapeChanged;   // re-mesh
   std::function<void(Body&)> onRemoved;        // drop meshes
   std::function<void(Body&)> onMoved;          // move meshes (pos changed)
+  std::function<void(Body&)> onDrawn;          // only where it is drawn changed (b.pos + b.slide, the turn)
   std::function<void(Body&)> onRest;           // came to rest (re-light)
   std::function<void(int holder, const std::string&)> toast;
   // bulk world edits made by bodies (detach / merge): lighting, simulation wake-ups, network
@@ -169,12 +205,21 @@ class Bodies {
   void finishSearch(std::vector<Found>& found, bool grab, int grabHolder, float grabDist, bool grabAnchored);
   void startStep(float dt);
   uint32_t addBody(std::shared_ptr<BodyShape> shape, vec3 pos, ivec3 texel);
-  void collisionBoxesOf(const Body& b, const AABB& area, std::vector<AABB>& out) const;
+  void collisionBoxesOf(const Body& b, const AABB& area, std::vector<AABB>& out, vec3 at) const;
   void removeBody(uint32_t id);
   void wake(Body& b);
   void wakeNear(vec3 mn, vec3 mx, uint32_t except);
   bool fits(const Body& b, ivec3 delta) const;
-  bool tryMove(Body& b, ivec3 delta);
+  // the cells `cells` of S placed at `pos` overlap neither the world nor other bodies (moving one way: the cells on
+  // that side are enough)
+  bool fitsCells(const Body& self, const BodyShape& S, vec3 pos, const std::vector<BodyCell>& cells) const;
+  bool fitsAll(const Body& self, const BodyShape& S, vec3 pos) const;
+  bool tryMove(Body& b, ivec3 delta, bool glide = true);
+  // the collision cells of `look` turned by q about its centre at P: false when that would be too big
+  bool turnedShape(const BodyShape& look, vec4 q, vec3 P, std::shared_ptr<BodyShape>& out, vec3& pos, vec3& pcen);
+  void setTurn(Body& b, vec4 q, std::shared_ptr<const BodyShape> shape, vec3 pos, vec3 pcen);
+  uint32_t solidState();
+  uint32_t solid_ = 0;
   void replaceShape(Body& b, std::shared_ptr<BodyShape> s, ivec3 shift);
   void splitAndWake(Body& b);
   bool mergeIntoWorld(Body& b);

@@ -131,6 +131,14 @@ class Game {
   void drawPadMenu(UI& ui, Rect avoid);
   void updatePadCells();
   void padPress(int button);
+  // A carried body turns with you, a step (the pad's, 15 degrees) at a time about the vertical, and the pad turns it
+  // any way while it is carried: the turn is holdBaseQ_ after holdYaw_ (radians you turned since it was picked up)
+  void updateHeldTurn();
+  vec4 heldWantQ() const;
+  uint32_t holdTurnBody_ = 0;
+  float holdYaw_ = 0, holdLastYaw_ = 0;
+  vec4 holdBaseQ_{0, 0, 0, 1}, holdSent_{0, 0, 0, 1};
+  double holdTryAt_ = 0;
   int facingFace() const;
   void drawPadPreview(UI& ui, Rect r, bool frame);
   void drawGhost();
@@ -154,7 +162,7 @@ class Game {
   double lmbNext_ = 0, rmbNext_ = 0;   // held buttons repeat
   bool mouseGrab_ = false;             // carrying with the middle button: dropped when it is let go
   bool aimHit_ = false;                // the cell under the crosshair (outlined)
-  vec3 aimMin_, aimMax_;
+  vec3 aimC_[8];  // the corners of the cell under the crosshair (a turned body's cells are turned)
   // keyboard state mirrored onto the on-screen controls
   bool keyW_ = false, keyA_ = false, keyS_ = false, keyD_ = false, keyUp_ = false, keyDown_ = false;
   uint64_t lightBodiesSig_ = 0;

@@ -1407,12 +1407,29 @@ void App::testStep() {
     }
     if (c == "bodies" && game) {
       for (auto& b : game->bodies.list())
-        logInfo("[test] body %u pos %.2f %.2f %.2f size %d %d %d cells %d state %d parts %d", b->id, b->pos.x, b->pos.y, b->pos.z, b->shape->size.x,
-                b->shape->size.y, b->shape->size.z, b->shape->count, (int)b->state, (int)b->partKeys.size());
+        logInfo("[test] body %u pos %.2f %.2f %.2f size %d %d %d cells %d state %d parts %d turned %d q %.3f %.3f %.3f %.3f collide %d %d %d", b->id,
+                b->pos.x, b->pos.y, b->pos.z, b->look->size.x, b->look->size.y, b->look->size.z, b->look->count, (int)b->state,
+                (int)b->partKeys.size(), (int)b->turned, b->q.x, b->q.y, b->q.z, b->q.w, b->shape->size.x, b->shape->size.y, b->shape->size.z);
       logInfo("[test] player %.2f %.2f %.2f  time %.4f  exposure %.2f (target %.2f, scene %.3f)", game->player.pos.x, game->player.pos.y,
               game->player.pos.z, game->world->time, game->exposure, game->exposureTarget, game->exposureAvg);
       logInfo("[test] view %dx%d  light %d  quality %d  lod %d active %d tiles %d", game->viewWidth(), game->viewHeight(), g_settings.lightMode,
               g_settings.lightQuality, (int)g_settings.lod, (int)game->lod.active(), game->lod.stats().tiles);
+      continue;
+    }
+    if (c == "turnbodies" && game) {  // turnbodies DEG: every body turned DEG about the vertical (host; tests)
+      for (auto& b : game->bodies.list()) game->bodies.turnBody(*b, qmul(qaxis(vec3(0, 1, 0), f(1) * PI / 180), b->q), true);
+      continue;
+    }
+    if (c == "waitturned" && game) {  // waitturned N SECS: until at least N bodies are turned (fails after SECS)
+      int n = 0;
+      for (auto& b : game->bodies.list()) n += b->turned ? 1 : 0;
+      if (n < (int)f(1)) {
+        if (realWaitUntil_ == 0) realWaitUntil_ = SDL_GetTicks() / 1000.0 + f(2, 60);
+        if (SDL_GetTicks() / 1000.0 < realWaitUntil_) { scriptPos_--; return; }
+        logError("[test] FAILED: %s (%d turned)", line.c_str(), n);
+        testFailed_ = true;
+      }
+      realWaitUntil_ = 0;
       continue;
     }
     if (c == "checkparts") {  // checkparts N: the renderer draws exactly N body parts (none left from another world)
