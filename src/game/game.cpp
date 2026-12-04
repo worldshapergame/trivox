@@ -411,6 +411,7 @@ void Game::keyDown(int key, bool repeat) {
     case SDLK_E: if (!repeat) creative->toggle(); break;
     case SDLK_Q: if (!repeat) mode = (ToolMode)(((int)mode + 1) % 4); break;
     case SDLK_T: if (!repeat) { chatOpen = true; chatInput.clear(); } break;
+    case SDLK_Z: keyZ_ = true; break;
     case SDLK_F3: if (!repeat) g_settings.showStats = !g_settings.showStats; break;
     default:
       if (key >= (int)SDLK_1 && key <= (int)SDLK_9) selected = key - (int)SDLK_1;
@@ -424,6 +425,66 @@ void Game::keyUp(int key) {
     case SDLK_D: keyD_ = false; break;
     case SDLK_SPACE: keyUp_ = false; break;
     case SDLK_LSHIFT: case SDLK_RSHIFT: keyDown_ = false; break;
+    case SDLK_Z: keyZ_ = false; break;
+  }
+}
+bool Game::wantsMouseCapture() const {
+  return pcControls && world && ready && !paused && !wantsPause && !chatOpen && !creative->open;
+}
+void Game::mouseMotion(float dx, float dy) {
+  if (!wantsMouseCapture()) return;
+  float sens = 0.0025f * g_settings.sensitivity;  // radians per pixel of mouse movement
+  player.yaw += dx * sens;
+  player.pitch -= dy * sens * (g_settings.invertY ? -1.0f : 1.0f);
+  player.pitch = clampf(player.pitch, -1.55f, 1.55f);
+}
+void Game::mouseButton(int button, bool down) {
+  if (button == SDL_BUTTON_LEFT) { lmb_ = down; lmbClick_ |= down; }
+  if (button == SDL_BUTTON_RIGHT) { rmb_ = down; rmbClick_ |= down; }
+  if (button == SDL_BUTTON_MIDDLE) { mmb_ = down; mmbClick_ |= down; }
+}
+void Game::mouseActions() {
+  bool active = ready && wantsMouseCapture();
+  if (active) {
+    // a click acts at once; a held button repeats, as in creative block games
+    const double kFirst = 0.3, kRepeat = 0.2;
+    vec3 o = player.eye(), d = cam.forward();
+    if (lmbClick_ || (lmb_ && sessionTime >= lmbNext_)) {
+      lmbNext_ = sessionTime + (lmbClick_ ? kFirst : kRepeat);
+      placeAt(o, d, 0, ToolMode::Break);
+    }
+    if (rmbClick_ || (rmb_ && sessionTime >= rmbNext_)) {
+      rmbNext_ = sessionTime + (rmbClick_ ? kFirst : kRepeat);
+      placeAt(o, d, hotbar[selected], keyZ_ ? ToolMode::Inside : ToolMode::Place);
+    }
+    if (mmbClick_) {
+      if (bodies.heldId()) bodies.release();
+      placeAt(o, d, 0, ToolMode::Grab);
+      mouseGrab_ = true;
+    }
+  }
+  // what the middle button carries drops when it is let go (also when the grab is still being looked up)
+  if (mouseGrab_ && (!mmb_ || !active)) {
+    if (bodies.heldId()) { bodies.release(); mouseGrab_ = false; }
+    else if (!bodies.grabPending()) mouseGrab_ = false;
+  }
+  lmbClick_ = rmbClick_ = mmbClick_ = false;
+  // the outline of what the crosshair points at
+  aimHit_ = false;
+  if (active) {
+    vec3 o = player.eye(), d = cam.forward();
+    RayHit wh = world->raycast(o, d, REACH);
+    BodyHit bh = bodies.raycast(o, d, wh.hit ? wh.t : REACH);
+    if (bh.hit && (!wh.hit || bh.t < wh.t)) {
+      if (Body* b = bodies.find(bh.body)) {
+        aimHit_ = true;
+        aimMin_ = b->pos + bh.cell.f();
+      }
+    } else if (wh.hit) {
+      aimHit_ = true;
+      aimMin_ = wh.cell.f();
+    }
+    aimMax_ = aimMin_ + vec3(1, 1, 1);
   }
 }
 void Game::wheel(float dy) {
@@ -464,7 +525,7 @@ void Game::frame(float dt, UI& ui) {
 
   // world pointer (lowest priority: everything drawn later sits on top)
   WidgetId worldId = ui.id("world");
-  if (!creative->open && !chatOpen && !paused) {
+  if (!creative->open && !chatOpen && !paused && !pcControls) {
     ui.hit(worldId, ui.full());  // the 3D view fills the whole screen, safe area or not
     handleWorldPointers(ui, worldId);
   }
@@ -523,6 +584,7 @@ void Game::frame(float dt, UI& ui) {
   cam.h = ui.fh;
   cam.zfar = std::max(600.0f, (float)(R + 2) * CS * 1.8f);
   cam.update();
+  mouseActions();
 
   // simulation
   bodies.setHoldTarget(cam.pos, cam.forward());
@@ -566,6 +628,14 @@ void Game::frame(float dt, UI& ui) {
              (float)(R + 1) * CS);
   if (g_settings.lightDetailAuto) g_settings.lightDetail = lighting.stats.autoDetail;  // the slider shows Auto's pick
 
+  // where the chunks are (loaded around the player's chunk: R across, max(3, R / 2) up and down), coarse distant
+  // terrain is not drawn (see Renderer::lodClipR); a chunk and a half less, so the edge never opens a gap
+  {
+    int vR = std::max(3, R / 2), pcy = ifloor(player.pos.y) >> CS_BITS;
+    ren.lodClipR = std::max(0.0f, ((float)R - 1.5f) * CS);
+    ren.lodClipY0 = (float)((pcy - vR + 1) * CS);
+    ren.lodClipY1 = (float)((pcy + vR) * CS);
+  }
   // render 3D, at the chosen resolution (scene_ stretches it over the screen)
   gpuTimer_.begin();
   scene_.begin(ui.fw, ui.fh, resAuto_.scale);
@@ -622,6 +692,15 @@ void Game::frame(float dt, UI& ui) {
     for (int i : e) L.push_back(c[i]);
     ren.drawLines(cam, L, Color(255, 230, 120));
   }
+  // outline of the cell under the crosshair (PC controls)
+  if (aimHit_ && !bodies.heldId()) {
+    vec3 a = aimMin_ - vec3(0.004f, 0.004f, 0.004f), b = aimMax_ + vec3(0.004f, 0.004f, 0.004f);
+    std::vector<vec3> L;
+    vec3 c[8] = {{a.x, a.y, a.z}, {b.x, a.y, a.z}, {b.x, a.y, b.z}, {a.x, a.y, b.z}, {a.x, b.y, a.z}, {b.x, b.y, a.z}, {b.x, b.y, b.z}, {a.x, b.y, b.z}};
+    int e[24] = {0, 1, 1, 2, 2, 3, 3, 0, 4, 5, 5, 6, 6, 7, 7, 4, 0, 4, 1, 5, 2, 6, 3, 7};
+    for (int i : e) L.push_back(c[i]);
+    ren.drawLines(cam, L, Color(20, 20, 20));
+  }
   if (nearRange) ren.setDepthRange(0.0f, 1.0f);
   scene_.end();
   gpuTimer_.end();
@@ -649,13 +728,26 @@ void Game::drawHUD(UI& ui) {
     creative->draw(ui, *this, ren);
   }
 
-  // the on-screen controls hide while the creative menu covers the screen (they'd sit on its buttons)
-  if (creative->open) {
+  // the on-screen controls hide while the creative menu covers the screen (they'd sit on its buttons), and with
+  // PC controls (keys and mouse do their work: WASD, space, shift, E, Esc, T, the mouse buttons)
+  bool touchHud = !creative->open && !pcControls;
+  if (!touchHud) {
     stick_ = vec2(0, 0);
     arrowUp_ = arrowDown_ = false;
+    modeMenu = false;
+  }
+  // crosshair: PC controls act where it points
+  if (pcControls && !creative->open && ready) {
+    float k = ui.u(6), t = std::max(1.0f, std::round(s * 0.7f));
+    float cx = std::round(W * 0.5f), cy = std::round(H * 0.5f);
+    Color sh(0, 0, 0, 120), c(255, 255, 255, 220);
+    d.rect({cx - k - 1, cy - t / 2 - 1, 2 * k + 2, t + 2}, sh);
+    d.rect({cx - t / 2 - 1, cy - k - 1, t + 2, 2 * k + 2}, sh);
+    d.rect({cx - k, cy - t / 2, 2 * k, t}, c);
+    d.rect({cx - t / 2, cy - k, t, 2 * k}, c);
   }
   // ---------------------------------------------------------- joystick (bottom-left)
-  if (!creative->open) {
+  if (touchHud) {
     float R = ui.u(38);
     float cx = ui.u(62), cy = H - ui.u(62);
     Rect zone{0, H - ui.u(140), ui.u(150), ui.u(140)};
@@ -675,7 +767,7 @@ void Game::drawHUD(UI& ui) {
   }
 
   // ---------------------------------------------------------- up / down arrows (bottom-right)
-  if (!creative->open) {
+  if (touchHud) {
     float bw = ui.u(46);
     Rect up{W - ui.u(58), H - ui.u(112), bw, bw};
     Rect dn{W - ui.u(58), H - ui.u(60), bw, bw};
@@ -699,7 +791,7 @@ void Game::drawHUD(UI& ui) {
   }
 
   // ---------------------------------------------------------- mode button + dropdown (right, above arrows)
-  if (!creative->open) {
+  if (touchHud) {
     Rect mb{W - ui.u(70), H - ui.u(146), ui.u(58), ui.u(26)};
     auto drawGlyph = [&](Rect r, int m, Color c) {
       float cx = r.cx(), cy = r.cy(), k = r.h * 0.28f, t = std::max(1.0f, s * 0.8f);
@@ -767,7 +859,7 @@ void Game::drawHUD(UI& ui) {
   // ---------------------------------------------------------- hotbar + creative button (bottom centre)
   {
     float slot = ui.u(24);
-    float total = slot * 10 + ui.u(4);
+    float total = pcControls ? slot * 9 : slot * 10 + ui.u(4);  // (no creative button with PC controls: E)
     float x0 = W * 0.5f - total * 0.5f, y0 = H - slot - ui.u(4);
     d.rect({x0 - ui.u(2), y0 - ui.u(2), total + ui.u(4), slot + ui.u(4)}, Color(0, 0, 0, 110));
     for (int i = 0; i < 9; i++) {
@@ -786,18 +878,20 @@ void Game::drawHUD(UI& ui) {
       if (i == selected) d.rectOutline(r, std::max(1.0f, s), Color(255, 255, 255, 230));
     }
     Rect cb{x0 + 9 * slot + ui.u(4), y0, slot, slot};
-    WidgetId cid = ui.id("creative_btn");
-    ui.hit(cid, cb);
-    Pointer* p = ui.owned(cid);
-    if (p && p->released && cb.contains(p->x, p->y)) creative->toggle();
-    d.rect(cb, creative->open ? Color(98, 168, 84, 220) : Color(60, 60, 70, 220));
-    float k = slot * 0.25f, t = std::max(1.0f, s);
-    d.rect({cb.cx() - k, cb.cy() - t / 2, 2 * k, t}, Color(255, 255, 255));
-    d.rect({cb.cx() - t / 2, cb.cy() - k, t, 2 * k}, Color(255, 255, 255));
+    if (!pcControls) {
+      WidgetId cid = ui.id("creative_btn");
+      ui.hit(cid, cb);
+      Pointer* p = ui.owned(cid);
+      if (p && p->released && cb.contains(p->x, p->y)) creative->toggle();
+      d.rect(cb, creative->open ? Color(98, 168, 84, 220) : Color(60, 60, 70, 220));
+      float k = slot * 0.25f, t = std::max(1.0f, s);
+      d.rect({cb.cx() - k, cb.cy() - t / 2, 2 * k, t}, Color(255, 255, 255));
+      d.rect({cb.cx() - t / 2, cb.cy() - k, t, 2 * k}, Color(255, 255, 255));
+    }
   }
 
   // ---------------------------------------------------------- top bar: pause, chat
-  if (!creative->open) {
+  if (touchHud) {
     Rect pb{ui.u(6), ui.u(6), ui.u(24), ui.u(24)};
     if (ui.iconButton(ui.id("pause_btn"), pb, [&](Rect r) {
           d.rect({r.cx() - ui.u(5), r.y + ui.u(6), ui.u(3), r.h - ui.u(12)}, Color(255, 255, 255));

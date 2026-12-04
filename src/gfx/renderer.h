@@ -133,6 +133,10 @@ class Renderer {
   LightAtlas lodLight;
   float exposure = 1.0f;  // auto exposure: light is multiplied by it before tone mapping (world, sky, fog)
   float seaTop = 0;  // height of the sea's surface (voxels): LOD tiles draw it there at every level
+  // Where the chunks are, coarse distant terrain (levels 2 and up) is not drawn: a cylinder around the camera
+  // (radius in voxels, < 0 none) and the heights it spans (world voxels). While finer levels are still on their way
+  // a coarse cell's ground or sea surface can stand above the real ground, even above the camera.
+  float lodClipR = -1, lodClipY0 = 0, lodClipY1 = 0;
   const Occlusion* occlusion = nullptr;  // cave culling for world chunks (null: frustum only)
   void renderTranslucent(const Camera& cam, const SkyState& sky, float fogStart, float fogEnd);
   void renderSky(const Camera& cam, const SkyState& sky);  // after the opaque world: fills what nothing covers
@@ -154,7 +158,7 @@ class Renderer {
   struct Prog {
     GLuint id = 0;
     GLint uViewProj, uChunkOffset, uChunkTexel, uLightBase, uLightSub, uDetailBase, uFogColor, uFogStart, uFogEnd, uPass, uFlatLight, uFlatDir, uTime, uCamWorld;
-    GLint uScale, uLodLight, uSunDir, uSunCol, uAmb, uCamFwd, uZMin, uCamRel, uSeaRel, uRuns, uGreedy, uExposure;
+    GLint uScale, uLodLight, uSunDir, uSunCol, uAmb, uCamFwd, uZMin, uCamRel, uSeaRel, uRuns, uGreedy, uExposure, uClip;
   };
   // Meshes are placed relative to an anchor, the camera position snapped to 1024 voxels, instead of the camera
   // itself: every vertex position is then exact, so meshes that share an edge put it on exactly the same pixels
@@ -177,6 +181,8 @@ class Renderer {
   std::vector<std::unique_ptr<LightAtlas>> lodQuadPages_;
   Prog lodProg_, lodOpaqueProg_;                    // LOD tiles: quads read from the quad texture
   void lodPass(Prog& p, const Camera& cam, const SkyState& sky, float fogStart, float fogEnd, int pass);
+  bool lodClipped(const Camera& cam, const LodDraw& d) const;  // a coarse tile reaching into the chunks' cylinder
+  void setLodClip(Prog& p, const Camera& cam, bool on);
   void drawLodTile(Prog& p, GLint runsLoc, const LodDraw& d, int pass, const vec3& anchor);
   bool buildGPU(ChunkGPU& g, const MeshData& md);
   void freeGPU(ChunkGPU& g);

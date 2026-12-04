@@ -93,6 +93,16 @@ class App {
   bool previewDirty_ = true;
   UI::Scroll createScroll_, modsScroll_, worldsScroll_, settingsScroll_;
   int settingsTab_ = 0;
+  double resetArmed_ = -1;
+  // PC controls (mouse look, crosshair, mouse buttons): on for desktops, off once a finger touches the screen
+#if defined(__ANDROID__)
+  static constexpr bool kDesktop = false;
+#else
+  static constexpr bool kDesktop = true;
+#endif
+  bool pcControls_ = kDesktop;
+  bool mouseCaptured_ = false;
+  bool mouseToGame() const;  // the mouse looks around and acts in the world (not a pointer)  // when Reset was tapped once (a second tap resets the tab)
   std::string msg_;
   double msgUntil_ = 0;
   bool contentDirty_ = false;

@@ -559,6 +559,7 @@ uniform vec2 uScale;         // y: local units to voxels (LOD tiles: the coarse 
 uniform int uLodLight;       // LOD tiles: light texels hold sun and sky visibility, lit with the sky below
 uniform vec3 uSunDir; uniform vec3 uSunCol; uniform vec3 uAmb;
 uniform vec3 uCamFwd; uniform float uZMin;  // translucent: nothing nearer than uZMin along the view (depth split)
+uniform vec4 uClip;          // coarse LOD tiles: nothing inside x = radius^2 (xz) and y..z (height) around the camera
 out vec4 oColor;
 void main(){
   // unpack the face (see packFace)
@@ -568,6 +569,7 @@ void main(){
   vec3 vView = vLocal * uScale.y + uChunkOffset - uCamRel;
 #ifndef WORLD_OPAQUE
   if (uPass == 2 && dot(vView, uCamFwd) < uZMin) discard;  // drawn by the near half of the depth split
+  if (uClip.x > 0.0 && dot(vView.xz, vView.xz) < uClip.x && vView.y > uClip.y && vView.y < uClip.z) discard;  // the chunks are there
 #endif
   vec3 nf = vec3(vN);
   ivec3 lt = ivec3(floor(vLocal * 16.0 - nf * 0.5));

@@ -94,6 +94,7 @@ class Bodies {
   void grabWorld(ivec3 cell, float dist);
   void release();
   uint32_t heldId() const { return held_; }
+  bool grabPending() const { return grabRequest_ || searchPending_; }  // a grab may still be looked up
   void setHoldTarget(vec3 eye, vec3 dir) { holdEye_ = eye; holdDir_ = dir; }
   // the player walked into a body with this intended move
   void pushFrom(const AABB& player, vec3 move);

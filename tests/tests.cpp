@@ -658,6 +658,26 @@ static void testBodies(Content& c, const std::string& tmp) {
     // a thin post body and a thin post in the world at different spots of the same cell slide past each other
     (void)stoneS;
   }
+  // grabbing a block of something attached lifts that block alone; what it held up falls if nothing else holds it
+  {
+    // a column on the ground with a ledge out to the side at the top: pull the column's middle out
+    for (int y = 1; y <= 4; y++) w.set(30, gy + y, 0, brick);
+    w.set(31, gy + 4, 0, brick);
+    settle(2);
+    size_t before = bodies.list().size();
+    bodies.grabWorld(ivec3(30, gy + 2, 0), 6.0f);
+    bodies.setHoldTarget(vec3(30.5f, gy + 2.5f, 6.5f), vec3(0, 0, -1));
+    settle(2);
+    Body* held = bodies.find(bodies.heldId());
+    CHECK(held && held->shape->count == 1);
+    CHECK(w.get(30, gy + 2, 0) == 0);
+    CHECK(w.get(30, gy + 1, 0) == brick);  // the rest of the column stays where it was...
+    bodies.release();
+    settle(5);
+    // ...and the part above, now on nothing, came down as one body (plus the dropped block)
+    CHECK(w.get(30, gy + 3, 0) == 0 && w.get(31, gy + 4, 0) == 0);
+    CHECK(bodies.list().size() == before + 2);
+  }
   w.onChange = nullptr;
   bodies.clear();
 }

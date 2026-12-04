@@ -34,6 +34,12 @@ class Game {
   void keyDown(int key, bool repeat);
   void keyUp(int key);
   void wheel(float dy);
+  // PC controls: the mouse looks around and acts at the crosshair (left breaks, right places, Z held with right
+  // places inside, middle held carries). The app turns them on for a mouse and off when a finger touches the screen.
+  bool pcControls = false;
+  bool wantsMouseCapture() const;  // playing with no menu, chat or pause in the way
+  void mouseMotion(float dx, float dy);
+  void mouseButton(int button, bool down);  // SDL_BUTTON_LEFT / MIDDLE / RIGHT
   void toast(const std::string& s, double secs = 2.5);
   void addChat(const std::string& s);
 
@@ -84,6 +90,13 @@ class Game {
   void handleWorldPointers(UI& ui, WidgetId worldId);
   void tapAt(float sx, float sy);
   void updateInput(UI& ui, float dt);
+  void mouseActions();  // PC controls: clicks and held buttons, at the crosshair
+  bool lmb_ = false, rmb_ = false, mmb_ = false, keyZ_ = false;
+  bool lmbClick_ = false, rmbClick_ = false, mmbClick_ = false;  // pressed since the last frame
+  double lmbNext_ = 0, rmbNext_ = 0;   // held buttons repeat
+  bool mouseGrab_ = false;             // carrying with the middle button: dropped when it is let go
+  bool aimHit_ = false;                // the cell under the crosshair (outlined)
+  vec3 aimMin_, aimMax_;
   // keyboard state mirrored onto the on-screen controls
   bool keyW_ = false, keyA_ = false, keyS_ = false, keyD_ = false, keyUp_ = false, keyDown_ = false;
   uint64_t lightBodiesSig_ = 0;

@@ -59,19 +59,35 @@ Every push to `main` is built for all three platforms. The files are on the [Lat
   - How the shaders were made cheaper for phone GPUs, and the measurements: [docs/phone-performance.md](docs/phone-performance.md).
 - **Lua 5.4 mods.** The base game is itself a mod. Import a single `.lua` file, a mod `.zip`, or a zip containing many mods, and manage them in the Mods screen.
 
-## Controls (identical on every platform)
+## Controls
 
-| Action | Touch | Keyboard / mouse |
+Phones use touch controls. On a PC the mouse and keyboard work like in other block games; touching a touchscreen
+switches to the touch controls, and clicking the mouse switches back.
+
+| Action | Touch | PC |
 |---|---|---|
 | Move | joystick, bottom left | WASD |
-| Jump / fly up | ▲ (double-tap to toggle flying: you then pass through everything) | Space |
+| Jump / fly up | ▲ (double-tap to toggle flying: you then pass through everything) | Space (double-tap to fly) |
 | Crouch (1 m) / fly down | ▼ | Shift |
-| Look | drag anywhere | drag with the mouse |
-| Use the current tool at a spot | tap it | click it |
-| Choose a tool (Place, Break, Inside, Grab) | mode button | Q cycles through them |
+| Look | drag anywhere | move the mouse |
+| Break | Break mode, tap the block | left click (hold to keep breaking) |
+| Place | Place mode, tap where it goes | right click (hold to keep placing) |
+| Place inside a block (layers) | Inside mode, tap the block | hold Z and right click |
+| Carry | Grab mode, tap to pick up, tap again to drop | hold the middle button; let go to drop |
+| Hotbar | tap a slot | 1-9 or the mouse wheel |
 | Creative menu | + at the end of the hotbar | E |
+| Pause / chat | buttons at the top left | Esc / T |
 
-There is no cursor: a tap acts exactly where you tap. Grab picks up a loose piece; tap again to drop it.
+With touch, a tap acts exactly where you tap. On a PC everything acts at the crosshair, and the block it points at is
+outlined. Grabbing something loose carries all of it; grabbing something attached lifts just that block, and whatever
+rested only on it falls.
+
+## Settings
+
+Phones and PCs start with the same settings: render distance 5 chunks, 3D resolution Auto, path-traced lighting at
+High quality, light detail Auto, unlimited view distance on to 4 km at High distant detail, field of view 50,
+day/night cycle on, statistics off. Auto adjusts the 3D resolution and light detail to each device. Each settings
+tab has a Reset button (tap it twice) that puts that tab back to these defaults.
 
 ## Building from source
 

@@ -234,6 +234,7 @@ bool App::init(int argc, char** argv) {
     if (!readTextFile(testScript, text)) { logError("cannot read test script %s", testScript.c_str()); return false; }
     script_ = strSplit(text, '\n');
     testMode_ = true;
+    pcControls_ = false;  // scripts tap like fingers unless they ask for PC controls ("controls pc")
     makeDirs(shotDir_);
   }
   return true;
@@ -328,6 +329,8 @@ void App::importMods(const std::vector<std::string>& paths) {
 }
 
 // ------------------------------------------------------------------ events
+bool App::mouseToGame() const { return pcControls_ && game && screen == Screen::Playing && game->wantsMouseCapture(); }
+
 bool App::event(const SDL_Event& e) {
   float sx = 1, sy = 1;
   {
@@ -343,18 +346,33 @@ bool App::event(const SDL_Event& e) {
       if (game) game->save();
       g_settings.save(pathJoin(dataDir, "settings.json"));
       break;
-    case SDL_EVENT_FINGER_DOWN: ui.pointerDown((int64_t)e.tfinger.fingerID + 16, e.tfinger.x * pw, e.tfinger.y * ph); break;
+    case SDL_EVENT_FINGER_DOWN:
+      pcControls_ = false;  // a finger on the screen: the touch controls (until the mouse is clicked again)
+      ui.pointerDown((int64_t)e.tfinger.fingerID + 16, e.tfinger.x * pw, e.tfinger.y * ph);
+      break;
     case SDL_EVENT_FINGER_MOTION: ui.pointerMove((int64_t)e.tfinger.fingerID + 16, e.tfinger.x * pw, e.tfinger.y * ph); break;
     case SDL_EVENT_FINGER_UP:
     case SDL_EVENT_FINGER_CANCELED: ui.pointerUp((int64_t)e.tfinger.fingerID + 16, e.tfinger.x * pw, e.tfinger.y * ph); break;
+    // PC controls: while playing with no menu open the mouse looks around and its buttons act at the crosshair;
+    // otherwise (menus, pause, chat, other screens) the left button is a pointer like a finger
     case SDL_EVENT_MOUSE_BUTTON_DOWN:
-      if (e.button.which != SDL_TOUCH_MOUSEID && e.button.button == SDL_BUTTON_LEFT) ui.pointerDown(1, e.button.x * sx, e.button.y * sy);
+      if (e.button.which == SDL_TOUCH_MOUSEID) break;
+      if (kDesktop && !pcControls_) {
+        pcControls_ = true;
+        if (game && screen == Screen::Playing) { game->pcControls = true; if (game->wantsMouseCapture()) break; }  // (only switches)
+      }
+      if (mouseToGame()) game->mouseButton(e.button.button, true);
+      else if (e.button.button == SDL_BUTTON_LEFT) ui.pointerDown(1, e.button.x * sx, e.button.y * sy);
       break;
     case SDL_EVENT_MOUSE_MOTION:
-      if (e.motion.which != SDL_TOUCH_MOUSEID) ui.pointerMove(1, e.motion.x * sx, e.motion.y * sy);
+      if (e.motion.which == SDL_TOUCH_MOUSEID) break;
+      if (mouseToGame()) game->mouseMotion(e.motion.xrel, e.motion.yrel);
+      else ui.pointerMove(1, e.motion.x * sx, e.motion.y * sy);
       break;
     case SDL_EVENT_MOUSE_BUTTON_UP:
-      if (e.button.which != SDL_TOUCH_MOUSEID && e.button.button == SDL_BUTTON_LEFT) ui.pointerUp(1, e.button.x * sx, e.button.y * sy);
+      if (e.button.which == SDL_TOUCH_MOUSEID) break;
+      if (game) game->mouseButton(e.button.button, false);  // (a button let go after a menu opened still ends)
+      if (e.button.button == SDL_BUTTON_LEFT) ui.pointerUp(1, e.button.x * sx, e.button.y * sy);
       break;
     case SDL_EVENT_MOUSE_WHEEL: {
       float mx, my;
@@ -428,6 +446,15 @@ bool App::iterate() {
   glViewport(0, 0, pw, ph);
   ren.syncMaterials(reg);  // new block states (icons, mixing) need their material rows on the GPU
 
+  if (game) game->pcControls = pcControls_;
+  {
+    // the mouse is captured (hidden, moves the view) while it looks around; test runs never capture it
+    bool capture = !testMode_ && mouseToGame();
+    if (capture != mouseCaptured_) {
+      SDL_SetWindowRelativeMouseMode(window, capture);
+      mouseCaptured_ = capture;
+    }
+  }
   if (screen == Screen::Playing && game) {
     if (game->wantsPause) { game->wantsPause = false; game->paused = true; }
     game->frame(dt, ui);
@@ -674,6 +701,7 @@ void App::drawSettings() {
     if (ui.button(ui.id(kTabs[t]), tr, kTabs[t], true, settingsTab_ == t) && settingsTab_ != t) {
       settingsTab_ = t;
       settingsScroll_ = {};
+      resetArmed_ = -1;
     }
   }
   Rect list{panel.x + ui.u(6), panel.y + ui.u(46), panel.w - ui.u(12), panel.h - ui.u(82)};
@@ -767,6 +795,24 @@ void App::drawSettings() {
   if (ui.button(ui.id("s_back"), {panel.x + ui.u(6), panel.b() - ui.u(32), ui.u(120), ui.u(26)}, "Done")) {
     g_settings.save(pathJoin(dataDir, "settings.json"));
     screen = settingsBack;
+    resetArmed_ = -1;
+  }
+  {
+    // this tab back to its defaults; the first tap asks, the second (within 4 s) resets
+    double now = SDL_GetTicks() / 1000.0;
+    bool armed = resetArmed_ >= 0 && now - resetArmed_ < 4.0;
+    float rw = ui.u(150);
+    std::string label = armed ? "Tap again to reset" : std::string("Reset ") + kTabs[settingsTab_];
+    if (ui.button(ui.id("s_reset"), {panel.r() - ui.u(6) - rw, panel.b() - ui.u(32), rw, ui.u(26)}, label, true, armed)) {
+      if (armed) {
+        g_settings.resetTab(settingsTab_);
+        if (settingsTab_ == 1) ui.guiScale = g_settings.guiScale;
+        g_settings.save(pathJoin(dataDir, "settings.json"));
+        resetArmed_ = -1;
+      } else {
+        resetArmed_ = now;
+      }
+    }
   }
 }
 
@@ -1064,7 +1110,10 @@ void App::testStep() {
       for (auto& b : game->bodies.list())
         logInfo("[test] body %u pos %.2f %.2f %.2f size %d %d %d cells %d state %d parts %d", b->id, b->pos.x, b->pos.y, b->pos.z, b->shape->size.x,
                 b->shape->size.y, b->shape->size.z, b->shape->count, (int)b->state, (int)b->partKeys.size());
-      logInfo("[test] player %.2f %.2f %.2f", game->player.pos.x, game->player.pos.y, game->player.pos.z);
+      logInfo("[test] player %.2f %.2f %.2f  time %.4f  exposure %.2f (target %.2f, scene %.3f)", game->player.pos.x, game->player.pos.y,
+              game->player.pos.z, game->world->time, game->exposure, game->exposureTarget, game->exposureAvg);
+      logInfo("[test] view %dx%d  light %d  quality %d  lod %d active %d tiles %d", game->viewWidth(), game->viewHeight(), g_settings.lightMode,
+              g_settings.lightQuality, (int)g_settings.lod, (int)game->lod.active(), game->lod.stats().tiles);
       continue;
     }
     if (c == "framebench" && game) {  // framebench label seconds: frame times over a fixed time
@@ -1118,6 +1167,15 @@ void App::testStep() {
       if (how == "down" || how == "press") game->keyDown((int)k, false);
       if (how == "up" || how == "press") game->keyUp((int)k);
       continue;
+    }
+    if (c == "controls") { pcControls_ = a.size() > 1 && a[1] == "pc"; if (game) game->pcControls = pcControls_; continue; }
+    if (c == "click" && game) {  // click left|right|middle [down|up|press]: PC mouse buttons
+      std::string b = a.size() > 1 ? a[1] : "left", how = a.size() > 2 ? a[2] : "press";
+      int btn = b == "right" ? SDL_BUTTON_RIGHT : b == "middle" ? SDL_BUTTON_MIDDLE : SDL_BUTTON_LEFT;
+      if (how == "down" || how == "press") game->mouseButton(btn, true);
+      if (how == "up" || how == "press") game->mouseButton(btn, false);
+      waitFrames_ = 2;
+      return;
     }
     if (c == "creative" && game) { game->creative->open = a.size() > 1 && a[1] == "on"; continue; }
     if (c == "search" && game) { game->creative->setSearch(line.size() > 7 ? line.substr(7) : ""); continue; }

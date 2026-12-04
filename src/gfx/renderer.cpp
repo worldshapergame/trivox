@@ -224,6 +224,7 @@ void Renderer::loadProg(Prog& p, GLuint id) {
   p.uCamRel = glGetUniformLocation(id, "uCamRel");
   p.uSeaRel = glGetUniformLocation(id, "uSeaRel");
   p.uRuns = glGetUniformLocation(id, "uRuns");
+  p.uClip = glGetUniformLocation(id, "uClip");
   p.uGreedy = glGetUniformLocation(id, "uGreedy");
   p.uExposure = glGetUniformLocation(id, "uExposure");
   glUseProgram(id);
@@ -947,6 +948,18 @@ void Renderer::drawLodTile(Prog& p, GLint runsLoc, const LodDraw& d, int pass, c
   flush();
 }
 
+bool Renderer::lodClipped(const Camera& cam, const LodDraw& d) const {
+  if (lodClipR <= 0 || d.g->scale < 4.0f) return false;  // (level 1 is hidden where the chunks are by its own masks)
+  const vec3 mn = d.g->bmin, mx = d.g->bmax;
+  if (mx.y <= lodClipY0 || mn.y >= lodClipY1) return false;
+  float dx = std::max({0.0f, mn.x - cam.pos.x, cam.pos.x - mx.x}), dz = std::max({0.0f, mn.z - cam.pos.z, cam.pos.z - mx.z});
+  return dx * dx + dz * dz < lodClipR * lodClipR;
+}
+void Renderer::setLodClip(Prog& p, const Camera& cam, bool on) {
+  if (on) glUniform4f(p.uClip, lodClipR * lodClipR, lodClipY0 - cam.pos.y, lodClipY1 - cam.pos.y, 0.0f);
+  else glUniform4f(p.uClip, -1.0f, 0.0f, 0.0f, 0.0f);
+}
+
 void Renderer::renderLod(const Camera& cam, const SkyState& sky, float fogStart, float fogEnd, const std::vector<LodDraw>& draws) {
   if (draws.empty()) return;
   bindWorldCommon(0, cam, sky, fogStart, fogEnd);
@@ -957,18 +970,26 @@ void Renderer::renderLod(const Camera& cam, const SkyState& sky, float fogStart,
   glEnable(GL_CULL_FACE);
   glBindVertexArray(skyVao_);  // no attributes: the quads come from the quad texture
   const vec3 anchor = anchored(cam).anchor;
-  for (int list = 0; list < 2; list++) {
-    Prog& p = list == 0 ? lodOpaqueProg_ : lodProg_;
-    lodPass(p, cam, sky, fogStart, fogEnd, list);
+  // opaque quads without discard (early depth tests), except the few coarse tiles that reach in among the chunks;
+  // then the cutout quads
+  for (int run = 0; run < 3; run++) {
+    const int list = run == 2 ? 1 : 0;
+    Prog& p = run == 0 ? lodOpaqueProg_ : lodProg_;
+    bool begun = false;
     int page = -1;
     for (const LodDraw& d : draws) {
       if (!d.g->count[list]) continue;
+      bool clip = lodClipped(cam, d);
+      if (run < 2 && clip != (run == 1)) continue;
+      if (!begun) { lodPass(p, cam, sky, fogStart, fogEnd, list); begun = true; }
+      if (run > 0) setLodClip(p, cam, clip);
       if (d.g->page != page) {
         page = d.g->page;
         glActiveTexture(GL_TEXTURE5); glBindTexture(GL_TEXTURE_2D, lodQuadPages_[(size_t)page]->tex);
       }
       drawLodTile(p, p.uRuns, d, list, anchor);
     }
+    if (begun && run > 0) setLodClip(p, cam, false);
   }
   stats.lodTiles += (int)draws.size();
   glBindVertexArray(0);
@@ -1002,8 +1023,10 @@ void Renderer::renderLodTranslucent(const Camera& cam, const SkyState& sky, floa
     // water and glass are seen from both sides: every face direction may show
     LodDraw d = *it;
     for (int o = 0; o < 8; o++) d.faces[o] = 63;
+    setLodClip(p, cam, lodClipped(cam, d));
     drawLodTile(p, p.uRuns, d, 2, anchor);
   }
+  setLodClip(p, cam, false);
   glUniform1f(p.uZMin, -1e30f);
   glBindVertexArray(0);
   glDepthMask(GL_TRUE);

@@ -4,28 +4,62 @@
 #include "core/util.h"
 
 Settings g_settings;
+static constexpr int kDefaultsVersion = 2;  // raise when the graphics defaults change
+
+void Settings::resetTab(int tab) {
+  Settings d;
+  if (tab == 0) {
+    renderDistance = d.renderDistance;
+    lightMode = d.lightMode;
+    lightQuality = d.lightQuality;
+    lightDetail = d.lightDetail;
+    lightDetailAuto = d.lightDetailAuto;
+    lod = d.lod;
+    lodDetail = d.lodDetail;
+    lodKm = d.lodKm;
+    fov = d.fov;
+    resScale = d.resScale;
+    resAuto = d.resAuto;
+    showStats = d.showStats;
+    dayCycle = d.dayCycle;
+  } else if (tab == 1) {
+    guiScale = d.guiScale;
+    sensitivity = d.sensitivity;
+    invertY = d.invertY;
+    crouchToggle = d.crouchToggle;
+  } else {
+    playerName = d.playerName;
+    turnServer = d.turnServer;
+    turnUser = d.turnUser;
+    turnPass = d.turnPass;
+  }
+}
 
 void Settings::load(const std::string& path) {
   std::string text;
   if (!readTextFile(path, text)) return;
   Json j = Json::parse(text);
-  renderDistance = std::max(2, std::min(32, j["renderDistance"].i(renderDistance)));
-  lightMode = j["lightMode"].i(lightMode);
-  lightQuality = std::clamp(j["lightQuality"].i(lightQuality), 0, 3);
-  lightDetail = std::clamp(j["lightDetail"].i(lightDetail), 1, 32);
-  lightDetailAuto = j["lightDetailAuto"].boolean(lightDetailAuto);
-  lod = j["lod2"].boolean(lod);  // (lod2: on by default since distant terrain exists, whatever older settings said)
-  lodDetail = std::clamp(j["lodDetail"].i(lodDetail), 0, 3);
-  lodKm = std::clamp(j["lodKm"].i(lodKm), 1, 64);
+  // settings saved before the current defaults keep only what is not graphics (the graphics defaults changed)
+  bool graphics = j["defaults"].i(0) >= kDefaultsVersion;
+  if (graphics) {
+    renderDistance = std::max(2, std::min(32, j["renderDistance"].i(renderDistance)));
+    lightMode = j["lightMode"].i(lightMode);
+    lightQuality = std::clamp(j["lightQuality"].i(lightQuality), 0, 3);
+    lightDetail = std::clamp(j["lightDetail"].i(lightDetail), 1, 32);
+    lightDetailAuto = j["lightDetailAuto"].boolean(lightDetailAuto);
+    lod = j["lod2"].boolean(lod);
+    lodDetail = std::clamp(j["lodDetail"].i(lodDetail), 0, 3);
+    lodKm = std::clamp(j["lodKm"].i(lodKm), 1, 64);
+    fov = (float)j["fov2"].num(fov);
+    resScale = std::clamp((float)j["resScale"].num(resScale), 0.4f, 1.0f);
+    resAuto = j["resAuto"].boolean(resAuto);
+    showStats = j["showStats"].boolean(showStats);
+    dayCycle = j["dayCycle"].boolean(dayCycle);
+  }
   guiScale = (float)j["guiScale"].num(guiScale);
-  fov = (float)j["fov2"].num(fov);  // (fov2: phones start at 50, whatever older settings said)
   sensitivity = (float)j["sensitivity"].num(sensitivity);
   invertY = j["invertY"].boolean(invertY);
   crouchToggle = j["crouchToggle"].boolean(crouchToggle);
-  resScale = std::clamp((float)j["resScale"].num(resScale), 0.4f, 1.0f);
-  resAuto = j["resAuto"].boolean(resAuto);
-  showStats = j["showStats"].boolean(showStats);
-  dayCycle = j["dayCycle"].boolean(dayCycle);
   playerName = j["playerName"].str(playerName);
   turnServer = j["turnServer"].str(turnServer);
   turnUser = j["turnUser"].str(turnUser);
@@ -34,6 +68,7 @@ void Settings::load(const std::string& path) {
 
 void Settings::save(const std::string& path) const {
   Json j = Json::object();
+  j["defaults"] = kDefaultsVersion;
   j["renderDistance"] = renderDistance;
   j["lightMode"] = lightMode;
   j["lightQuality"] = lightQuality;

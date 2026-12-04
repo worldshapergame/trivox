@@ -245,7 +245,7 @@ void Bodies::startSearch() {
   int limit = searchLimit, depth = searchDepth, glimit = grabLimit;
   std::weak_ptr<int> alive = alive_;
   g_jobs.submit(
-      [this, w, reg, seeds = std::move(seeds), grab, gcell, gdist, limit, depth, glimit, alive]() {
+      [this, w, reg, seeds = std::move(seeds), grab, gcell, gdist, limit, depth, glimit, alive]() mutable {
         CellReader rd(w);
         std::unordered_map<uint64_t, int> seen;
         std::vector<char> compAnchored;
@@ -339,7 +339,24 @@ void Bodies::startSearch() {
           bool exists;
           bool anchored = search(gcell, glimit, false, cells, states, exists);
           if (exists && !anchored) detach(cells, states, true);
-          else grabAnchored = true;
+          else {
+            // attached (or too big to lift): only the block itself comes away, as when it is broken; what it held
+            // up is looked at again below and falls if nothing else holds it
+            uint32_t s0 = 0;
+            const BlockState* st = rd.get(gcell, s0) && s0 ? &reg->state(s0) : nullptr;
+            bool movable = st && !(st->flags & SF_LIQUID) && st->physics != Physics::Gas && st->physics != Physics::Fire;
+            if (movable) {
+              std::vector<ivec3> one{gcell};
+              std::vector<uint32_t> oneS{s0};
+              size_t before = found.size();
+              detach(one, oneS, true);
+              if (found.size() > before)
+                for (int f = 0; f < 6; f++) seeds.push_back(gcell + DIRS[f]);
+              else grabAnchored = true;
+            } else {
+              grabAnchored = true;
+            }
+          }
           // the grab search ignores loose-ground support, so do not let it mark components as anchored
           seen.clear();
           compAnchored.clear();
@@ -374,7 +391,7 @@ void Bodies::finishSearch(std::vector<Found>& found, bool grab, float grabDist, 
     }
     if (onBulkEdit) onBulkEdit(fd.removed, fd.chunks);
   }
-  if (grab && grabAnchored && toast) toast("Attached");
+  if (grab && grabAnchored && toast) toast("Can't pick that up");
 }
 
 // ------------------------------------------------------------------ physics step (worker)
