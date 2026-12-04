@@ -1175,6 +1175,16 @@ static void testSim(Content& c, const std::string& tmp) {
         }
   }
   CHECK(bigPieces == 18);
+  // communicating vessels: two shafts joined at the bottom, one filled with water: the levels come out even
+  const int ux0 = 3, ux1 = 9, uz = 12;
+  for (int x = ux0 - 1; x <= ux1 + 1; x++)
+    for (int z = uz - 1; z <= uz + 1; z++)
+      for (int y = gy + 1; y <= gy + 16; y++) {
+        bool hole = z == uz && y >= gy + 2 && (x == ux0 || x == ux1 || (y == gy + 2 && x > ux0 && x < ux1));
+        w.set(x, y, z, hole ? 0 : stoneS);
+      }
+  const int uWater = 14;
+  for (int i = 0; i < uWater; i++) w.set(ux0, gy + 2 + i, uz, water);
   for (int i = 0; i < 300; i++) {
     sim.update(0.05f);
     g_jobs.runMainQueue(0.05);
@@ -1195,6 +1205,21 @@ static void testSim(Content& c, const std::string& tmp) {
   CHECK(sandHigh == 0);  // collapsed into a low pile
   CHECK(waterCount == 8);
   CHECK(waterAbove == 0);  // 9 floor cells in the pit: everything ends up in the bottom layer
+  {
+    int left = 0, right = 0, tunnel = 0;
+    for (int y = gy + 2; y <= gy + 16; y++) {
+      if (w.get(ux0, y, uz) == water) left = y - gy - 1;
+      if (w.get(ux1, y, uz) == water) right = y - gy - 1;
+    }
+    for (int x = ux0 + 1; x < ux1; x++) tunnel += w.get(x, gy + 2, uz) == water;
+    int total = tunnel;
+    for (int y = gy + 2; y <= gy + 16; y++) total += (w.get(ux0, y, uz) == water) + (w.get(ux1, y, uz) == water);
+    CHECK(total == uWater);
+    CHECK(tunnel == ux1 - ux0 - 1);
+    CHECK(std::abs(left - right) <= 1);
+    CHECK(left + right == uWater - tunnel);  // the columns hold no gaps
+    if (std::abs(left - right) > 1) printf("u-tube: left %d right %d tunnel %d\n", left, right, tunnel);
+  }
   {
     int whole = 0, pieces = 0;
     for (int x = bigAt.x - 6; x <= bigAt.x + 6; x++)

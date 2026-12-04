@@ -133,6 +133,11 @@ void Sim::update(float dt, std::vector<BodyRef> bodies) {
         Rng rng(tick * 0x9E3779B9ull);
         const ivec3 sides[4] = {{1, 0, 0}, {-1, 0, 0}, {0, 0, 1}, {0, 0, -1}};
         uint32_t airState = 0;
+        // communicating vessels (see the liquid case): what this tick's searches found closed, and their budget
+        std::unordered_map<ivec3, int, IVec3Hash> settled;  // water from which no way down was found, at this level
+        std::vector<ivec3> bfs;
+        std::unordered_set<ivec3, IVec3Hash> seen;
+        int searchLeft = 8192;
         auto stateOf = [&](int texId, uint32_t like) -> uint32_t {
           if (texId < 0) return airState;
           const BlockState& L = reg->state(like);
@@ -231,6 +236,58 @@ void Sim::update(float dt, std::vector<BodyRef> bodies) {
                   if (tw.read(q + ivec3(0, -1, 0), qb) && (!qb || tw.phys(qb) == Physics::Gas) && !tw.bodyAt(q + ivec3(0, -1, 0))) go = true;
                 }
                 if (go) { tw.swap(p, s, p + sd, a); done = true; }
+              }
+              if (done) break;
+              // Communicating vessels: water open to the air above passes itself, through the water it touches, to
+              // a free cell below its own level, so a U-tube levels out and a pit dug beside a pond fills up to the
+              // pond's level (and the pond goes down by as much). The search keeps to the level and below, stops at
+              // the first free cell, and is bounded; what it finds closed is remembered for the rest of the tick,
+              // so a still lake costs a few searches, once, when something near it changes.
+              {
+                ivec3 u = p + ivec3(0, 1, 0);
+                uint32_t us = 0;
+                if (!tw.read(u, us) || (us && tw.phys(us) != Physics::Gas) || tw.bodyAt(u)) break;
+                auto sf = settled.find(p);
+                if (sf != settled.end() && sf->second >= p.y) break;
+                if (searchLeft <= 0) { res->keep.push_back(p); break; }
+                bfs.clear();
+                seen.clear();
+                bfs.push_back(p);
+                seen.insert(p);
+                const size_t kReach = 1024;
+                bool found = false, cut = false;
+                ivec3 to;
+                uint32_t toS = 0;
+                for (size_t qi = 0; qi < bfs.size() && !found; qi++) {
+                  if (qi >= kReach || searchLeft <= 0) { cut = true; break; }
+                  searchLeft--;
+                  ivec3 c = bfs[qi];
+                  for (int k = 0; k < 6; k++) {
+                    ivec3 n = c + DIRS[(k + (int)(tick & 3)) % 6];
+                    if (n.y > p.y || seen.count(n)) continue;
+                    seen.insert(n);
+                    uint32_t ns;
+                    if (!tw.read(n, ns)) continue;
+                    if (!ns || tw.phys(ns) == Physics::Gas) {
+                      if (n.y < p.y && !tw.moved.count(n) && !tw.bodyAt(n)) { found = true; to = n; toS = ns; break; }
+                      continue;
+                    }
+                    const BlockState& nb = reg->state(ns);
+                    if (nb.n == 1 && nb.physics == Physics::Liquid && nb.ptex[0] == tA && !(nb.flags & SF_PIECE)) bfs.push_back(n);
+                  }
+                }
+                if (found) {
+                  tw.swap(p, s, to, toS);
+                  break;
+                }
+                if (cut && searchLeft <= 0) {
+                  res->keep.push_back(p);  // out of budget this tick: again next tick
+                  break;
+                }
+                for (const ivec3& c : bfs) {
+                  auto ins = settled.emplace(c, p.y);
+                  if (!ins.second) ins.first->second = std::max(ins.first->second, p.y);
+                }
               }
               break;
             }
