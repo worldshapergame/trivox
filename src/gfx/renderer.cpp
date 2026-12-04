@@ -170,6 +170,11 @@ void LightAtlas::free(int base, int texels) {
     if (pv->first + pv->second == it->first) { pv->second += it->second; free_.erase(it); }
   }
 }
+// where icons and previews show a block in the world's texture space. Patterns laid out in a checkerboard of
+// voxels (the nuclear texture's staggered logos) show the same on every face of a block whose x + y, z + y and
+// x + z are all even, so every face of an icon gets one.
+static const ivec3 kIconAt(7, 301, 11);
+
 namespace {
 template <class T>
 void uploadRows(GLuint tex, int W, int base, const T* data, int count, GLenum fmt) {
@@ -1515,7 +1520,7 @@ void Renderer::drawCellsIcon(Draw2D& d2, Rect r, const CellList& list, const Ico
     glUniformMatrix4fv(p.uViewProj, 1, GL_FALSE, vp.m);
     glUniform3f(p.uChunkOffset, -16, -16, -16);
     glUniform3f(p.uCamRel, 0, 0, 0);
-    glUniform3i(p.uChunkTexel, OFS + 16 * 7, OFS + 16 * 300, OFS + 16 * 11);
+    glUniform3i(p.uChunkTexel, OFS + 16 * kIconAt.x, OFS + 16 * kIconAt.y, OFS + 16 * kIconAt.z);
     glUniform1ui(p.uLightBase, 0);
     glUniform1ui(p.uLightSub, 1u);
     glUniform1f(p.uFlatLight, 1.05f);
@@ -1633,7 +1638,7 @@ void Renderer::drawStateIcon(Draw2D& d2, Rect r, uint32_t state, float angle, fl
     glUniformMatrix4fv(p.uViewProj, 1, GL_FALSE, vp.m);
     glUniform3f(p.uChunkOffset, 0, 0, 0);
     glUniform3f(p.uCamRel, 0, 0, 0);
-    glUniform3i(p.uChunkTexel, OFS + 16 * 7, OFS + 16 * 300, OFS + 16 * 11);
+    glUniform3i(p.uChunkTexel, OFS + 16 * kIconAt.x, OFS + 16 * kIconAt.y, OFS + 16 * kIconAt.z);
     glUniform1ui(p.uLightBase, 0);
     glUniform1ui(p.uLightSub, 1u);
     glUniform1f(p.uFlatLight, 1.15f);

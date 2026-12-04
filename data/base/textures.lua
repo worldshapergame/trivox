@@ -202,25 +202,26 @@ game.pattern{name = "dynamite", glsl = [[
     }
     c.a = 1.0;
 ]]}
-game.pattern{name = "fuel_rods", glsl = [[
-    // a fuel assembly: rods along model Y in a steel lattice, glowing faintly
-    float gl = 0.7 + 0.3 * vn(uvec3(p.x, p.y + uint(uTime * 3.0), p.z), 6u, s);
-    if (n.y == 0) {
-      uint x = fu % 4u, ly = p.y % 16u;
-      bool grid = ly <= 1u || ly == 15u;
-      if ((x == 1u || x == 2u) && !grid) c = mix(tdef(t, 4), tdef(t, 5), gl * (x == 1u ? 0.9 : 0.55));
-      else c = mix(tdef(t, 2), tdef(t, 3), vn(p, 3u, s) * 0.5 + r * 0.2 + (grid ? 0.3 : 0.0));
-    } else {
-      uint cx = fu % 4u, cz = fv % 4u;
-      vec2 d = vec2(float(cx) - 1.5, float(cz) - 1.5);
-      if (dot(d, d) < 1.0) c = mix(tdef(t, 4), tdef(t, 5), gl);
-      else c = mix(tdef(t, 2), tdef(t, 3), r * 0.4 + ((cx == 0u || cz == 0u) ? 0.0 : 0.3));
+game.pattern{name = "trefoil", glsl = [[
+    // warning paint: the radiation trefoil stamped once per voxel face in a staggered grid. Along each row a logo,
+    // then a gap; the rows above and below are shifted by one, so their logos sit over this row's gaps. Black on
+    // yellow (upright on the sides), the paint a little uneven.
+    c = mix(tdef(t, 2), tdef(t, 3), vn(p, 4u, s) * 0.55 + r * 0.25);
+    if ((((fu >> 4) + (fv >> 4)) & 1u) == 0u) {
+      // from the logo's centre, in texels (half a texel above the face's: the two upper blades reach less far up
+      // than the lower one reaches down)
+      vec2 q = vec2(float(fu & 15u), float(fv & 15u)) + vec2(0.5 - 8.0, 0.5 - 8.5);
+      float d = length(q);
+      // a dot in the middle and, past a ring of yellow, three blades 60 degrees wide: one pointing down and two up
+      // at either side (the angle from |x|, so both sides come out the same texel for texel)
+      bool blade = d > 3.0 && d < 7.5 && mod(atan(q.y, abs(q.x)), 2.0943951) < 1.0471976;
+      if (d < 1.8 || blade) c = mix(tdef(t, 4), tdef(t, 5), r * 0.6);
     }
     c.a = 1.0;
 ]]}
 local EX = {category = 9}
 T("tnt", "dynamite", "6e120c b8241a e8503c d6b886", C(EX, {explosive = 1, resist = 0.5}))
-T("nuclear", "fuel_rods", "1c2224 2c3436 3a7a1a 8ad040", C(EX, {explosive = 216, blast_fire = true, resist = 2.0, emission = 0.9}))
+T("nuclear", "trefoil", "e8b000 f6c81a 141414 2a2722", C(EX, {explosive = 216, blast_fire = true, resist = 2.0}))
 -- what a blast leaves on the surfaces it scorches (mixed into them): charcoal, split into small blocks by deep cracks
 game.pattern{name = "charcoal", glsl = [[
     vec2 fp = vec2(float(fu & 65535u), float(fv & 65535u)) / 3.5;  // (fu, fv carry a large offset: kept small for a float)
