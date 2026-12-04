@@ -54,6 +54,7 @@ struct CoarseVotes {
     return (unsigned)(x - bx) < (unsigned)sx && (unsigned)(y - by) < (unsigned)sy && (unsigned)(z - bz) < (unsigned)sz;
   }
   uint32_t get(int, int, int) const { return 0; }  // the terrain is not known per voxel: roots are not counted
+  bool replaceable(uint32_t) const { return false; }
   void set(int x, int y, int z, uint32_t st, bool force = false);
   void soft(int x, int y, int z, uint32_t st) { set(x, y, z, st); }
   size_t cell(int cx, int cy, int cz) const { return ((size_t)cy * nz + cz) * nx + cx; }

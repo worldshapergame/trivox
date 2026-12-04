@@ -127,11 +127,31 @@ void World::setNameTables(const std::vector<std::string>& tex, const std::vector
     texRemap[i] = id < 0 ? fallbackTex : id;
     if (id >= 0) texToFile[(size_t)id] = (int)i;
   }
+  modelExpand.assign(modelNameTable.size(), {});
   for (size_t i = 0; i < modelNameTable.size(); i++) {
     int id = reg_.modelId(modelNameTable[i]);
     modelRemap[i] = id < 0 ? reg_.modelFull : id;
     if (id >= 0) modelToFile[(size_t)id] = (int)i;
+    std::pair<int, int> parts[4];
+    int n = id < 0 ? retiredModelParts(reg_, modelNameTable[i], parts) : 0;
+    for (int k = 0; k < n; k++) modelExpand[i].push_back(parts[k]);
   }
+}
+int World::fileLayers(uint16_t m, const Layer& in, Layer* out, int room) const {
+  if (room <= 0) return 0;
+  if (m < modelExpand.size() && !modelExpand[m].empty()) {
+    int k = 0;
+    for (auto& pr : modelExpand[m]) {
+      if (k >= room) break;
+      out[k] = in;
+      out[k].model = (uint16_t)pr.first;
+      out[k].rot = (uint8_t)composeRot(in.rot, pr.second);
+      k++;
+    }
+    return k;
+  }
+  out[0] = in;
+  return 1;
 }
 uint16_t World::fileTex(int id) const { return (uint16_t)(id >= 0 && (size_t)id < texToFile.size() ? texToFile[(size_t)id] : id); }
 uint16_t World::fileModel(int id) const { return (uint16_t)(id >= 0 && (size_t)id < modelToFile.size() ? modelToFile[(size_t)id] : id); }
@@ -237,16 +257,18 @@ void World::writeState(ByteWriter& w, uint32_t s) const {
 uint32_t World::readState(ByteReader& r) const {
   int n = std::min<int>(r.u8(), MAX_LAYERS);
   Layer ls[MAX_LAYERS];
+  int k = 0;
   for (int i = 0; i < n; i++) {
-    Layer& L = ls[i];
+    Layer L;
     uint16_t m = r.u16(), ta = r.u16(), tb = r.u16();
     L.model = (uint16_t)(m < modelRemap.size() ? modelRemap[m] : (m < (uint16_t)reg_.modelCount() && modelRemap.empty() ? m : reg_.modelFull));
     L.texA = (uint16_t)(ta < texRemap.size() ? texRemap[ta] : (texRemap.empty() && ta < (uint16_t)reg_.textureCount() ? ta : 0));
     L.texB = (uint16_t)(tb < texRemap.size() ? texRemap[tb] : (texRemap.empty() && tb < (uint16_t)reg_.textureCount() ? tb : 0));
     L.rot = r.u8(); L.mix = r.u8();
     r.bytes(L.p, 4);
+    k += fileLayers(m, L, ls + k, MAX_LAYERS - k);
   }
-  return n == 0 ? 0 : const_cast<Registry&>(reg_).internLayers(ls, n);
+  return k == 0 ? 0 : const_cast<Registry&>(reg_).internLayers(ls, k);
 }
 
 std::vector<ivec3> World::setBulk(const std::vector<std::pair<ivec3, uint32_t>>& edits, const std::vector<uint32_t>* expect,
@@ -341,7 +363,12 @@ void World::generateJob(ChunkPtr c) {
   bool fromSave = false;
   if (chunkOverride && chunkOverride(c->pos, saved) && deserializeChunk(saved, cells.data())) fromSave = true;
   else if (store_.load(c->pos, saved) && deserializeChunk(saved, cells.data())) fromSave = true;
-  if (!fromSave) gen_.generate(c->pos, cells.data());
+  std::vector<LooseCheck> loose;
+  if (!fromSave) gen_.generate(c->pos, cells.data(), &loose);
+  if (!loose.empty()) {
+    std::lock_guard<std::mutex> l(looseMu_);
+    for (auto& lc : loose) loose_.push_back(std::move(lc));
+  }
   finishChunk(*c, cells.data());
   c->modified = fromSave;
   c->stage.store(ChunkStage::Ready, std::memory_order_release);
@@ -351,6 +378,13 @@ void World::generateJob(ChunkPtr c) {
     if (n) markMesh(*n);
   }
   genPending_--;
+}
+
+std::vector<LooseCheck> World::takeLoose() {
+  std::lock_guard<std::mutex> l(looseMu_);
+  std::vector<LooseCheck> out;
+  out.swap(loose_);
+  return out;
 }
 
 void World::replaceChunkData(ivec3 cpos, const std::vector<uint8_t>& data) {
@@ -601,11 +635,12 @@ bool rayCell(const Registry& reg, uint32_t s, vec3 base, vec3 o, vec3 d, bool hi
 // Light ray against the exact shape of a cell: boxes and polygons of every layer that blocks light
 // (opaque, or cutout with volume such as leaves; thin plants and translucent layers are skipped).
 // Hits closer than tMin are ignored, except that starting inside a box counts as blocked.
-bool rayCellLight(const Registry& reg, uint32_t s, vec3 base, vec3 o, vec3 d, float tMin, float& outT, int& outFace) {
+bool rayCellLight(const Registry& reg, uint32_t s, vec3 base, vec3 o, vec3 d, float tMin, float& outT, int& outFace, unsigned skipLayers) {
   const BlockState& st = reg.state(s);
   float bestT = 1e30f;
   int bestFace = 2;
   for (int li = 0; li < st.n; li++) {
+    if ((skipLayers >> li) & 1u) continue;
     const Layer& L = st.l[li];
     const ModelDef& m = reg.model(L.model);
     const TextureDef& t = reg.propTex(st, li);
@@ -758,16 +793,18 @@ bool World::deserializeChunk(const std::vector<uint8_t>& data, uint32_t* cells) 
     int n = r.u8();
     Layer ls[MAX_LAYERS];
     n = std::min(n, MAX_LAYERS);
+    int got = 0;
     for (int i = 0; i < n; i++) {
-      Layer& L = ls[i];
+      Layer L;
       uint16_t m = r.u16(), ta = r.u16(), tb = r.u16();
       L.model = (uint16_t)(m < modelRemap.size() ? modelRemap[m] : reg_.modelFull);
       L.texA = (uint16_t)(ta < texRemap.size() ? texRemap[ta] : 0);
       L.texB = (uint16_t)(tb < texRemap.size() ? texRemap[tb] : 0);
       L.rot = r.u8(); L.mix = r.u8();
       r.bytes(L.p, 4);
+      got += fileLayers(m, L, ls + got, MAX_LAYERS - got);
     }
-    pal[k] = n == 0 ? 0 : const_cast<Registry&>(reg_).internLayers(ls, n);
+    pal[k] = got == 0 ? 0 : const_cast<Registry&>(reg_).internLayers(ls, got);
   }
   if (np == 1) { std::fill(cells, cells + CS3, pal[0]); return !r.err; }
   for (int i = 0; i < CS3; i++) {

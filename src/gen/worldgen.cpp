@@ -1,4 +1,5 @@
 #include "gen/worldgen.h"
+#include "phys/support.h"
 #include "gen/coarse.h"
 #include "world/chunk.h"
 #include "core/util.h"
@@ -134,11 +135,12 @@ void WorldGen::buildStates(Registry& reg) {
   for (int i = 0; i < 6; i++) S.ores[i] = mix(i >= 3 ? "deepstone" : "stone", ores[i], MIX_SPOTS, 120, 110 + i * 5, 70, (uint8_t)(20 + i));
   S.gravelBed = mix("gravel", "sand", MIX_NOISE, 100, 110, 100, 30);
   S.sandBed = mix("sand", "clay", MIX_NOISE, 80, 90, 100, 31);
-  S.mWedge = M("wedge"); S.mInner = M("wedge_inner"); S.mOuter = M("wedge_outer"); S.mTuft = M("tuft");
+  S.mWedge = M("wedge"); S.mOuter = M("wedge_outer"); S.mTuft = M("tuft");
   S.mFlower = M("flower"); S.mPebbles = M("pebbles"); S.mCarpet = M("carpet"); S.mPillar4 = M("pillar_4");
   S.mPillar8 = M("pillar_8"); S.mPillar12 = M("pillar_12"); S.mLeafCluster = M("leaf_cluster"); S.mCone = M("cone");
   S.mCrystal = M("crystal"); S.mMushroom = M("mushroom"); S.mReed = M("reed"); S.mPlate = M("plate");
   S.mSphere = M("sphere"); S.mBush = M("bush"); S.mSlab = M("slab"); S.mFrond = M("frond");
+  S.mStub4 = M("stub_4"); S.mStub8 = M("stub_8"); S.mStub12 = M("stub_12"); S.mCylinder = M("cylinder"); S.mCurtain = M("curtain");
   S.tLeaves = T("leaves"); S.tLeavesBirch = T("leaves_birch", "leaves"); S.tLeavesPine = T("leaves_pine", "leaves");
   S.tLeavesJungle = T("leaves_jungle", "leaves"); S.tLeavesAcacia = T("leaves_acacia", "leaves"); S.tBlossom = T("blossom", "leaves");
   S.tBarkOak = T("bark_oak"); S.tBarkBirch = T("bark_birch", "bark_oak"); S.tBarkPine = T("bark_pine", "bark_oak");
@@ -353,7 +355,79 @@ uint32_t WorldGen::deepMaterial(const ColumnInfo& c, int x, int y, int z, int de
 }
 
 
-void WorldGen::generate(ivec3 cpos, uint32_t* out) const {
+void WorldGen::generate(ivec3 cpos, uint32_t* out, std::vector<LooseCheck>* loose) const {
+  generateCells(cpos, out);
+  settle(cpos, out, loose);
+}
+
+// What the generator wrote that hangs on nothing (no bonded path to the chunk's sides, not resting on sand or on
+// water). Whole blocks of rock in a sand bank (over a cave) become that sand, specks of a few blocks go; anything
+// bigger is left for the world to drop when it loads. Pieces reaching the chunk's sides may hang on the next
+// chunk: the world checks them once that is there.
+// (Floating islands, if they come, will need a mark that tells this pass to leave them be.)
+void WorldGen::settle(ivec3 cpos, uint32_t* out, std::vector<LooseCheck>* loose) const {
+  bool uniform = true;
+  for (int i = 1; i < CS3 && uniform; i++) uniform = out[i] == out[0];
+  if (uniform) return;
+  const Registry& reg = *reg_;
+  std::vector<LoosePiece> pieces;
+  std::vector<uint32_t> members;
+  findLoosePieces(reg, out, ivec3(CS, CS, CS), CS3, pieces, &members);
+  const ivec3 base = cpos * CS;
+  auto cube = [](const BlockState& b) {
+    for (int f = 0; f < 6; f++)
+      if (b.contact[f] != 0xFFFF) return false;
+    return true;
+  };
+  for (const LoosePiece& lp : pieces) {
+    if (lp.boundary) {
+      if (loose && !lp.manyEdges && lp.size <= 4096) {
+        LooseCheck lc;
+        lc.cell = base + lp.cell;
+        for (auto& e : lp.edges) lc.edges.push_back({base + e.first, e.second});
+        loose->push_back(std::move(lc));
+      }
+      continue;
+    }
+    uint32_t sand = 0;
+    bool rock = true;
+    for (uint32_t k = lp.first; k < lp.first + (uint32_t)lp.size && rock; k++) {
+      uint32_t i = members[k];
+      rock = cube(reg.state(out[i]));
+      int x = (int)(i % CS), z = (int)((i / CS) % CS), y = (int)(i / (CS * CS));
+      for (int f = 0; f < 6 && !sand; f++) {
+        int qx = x + DIRS[f].x, qy = y + DIRS[f].y, qz = z + DIRS[f].z;
+        if ((unsigned)qx >= (unsigned)CS || (unsigned)qy >= (unsigned)CS || (unsigned)qz >= (unsigned)CS) continue;
+        uint32_t q = out[cidx(qx, qy, qz)];
+        if (!q) continue;
+        const BlockState& b = reg.state(q);
+        if (!b.bonds && (b.flags & SF_COLLIDE) && !(b.flags & SF_LIQUID) && cube(b)) sand = q;
+      }
+    }
+    if (rock && sand) {
+      for (uint32_t k = lp.first; k < lp.first + (uint32_t)lp.size; k++) out[members[k]] = sand;
+      continue;
+    }
+    if (lp.size <= 8) {
+      // a speck left in the air (rock in a cave, a crumb of an overhang): gone (or what is around: water, lava)
+      for (uint32_t k = lp.first; k < lp.first + (uint32_t)lp.size; k++) {
+        uint32_t i = members[k], fill = 0;
+        int x = (int)(i % CS), z = (int)((i / CS) % CS), y = (int)(i / (CS * CS));
+        for (int f = 0; f < 6 && !fill; f++) {
+          int qx = x + DIRS[f].x, qy = y + DIRS[f].y, qz = z + DIRS[f].z;
+          if ((unsigned)qx >= (unsigned)CS || (unsigned)qy >= (unsigned)CS || (unsigned)qz >= (unsigned)CS) continue;
+          uint32_t q = out[cidx(qx, qy, qz)];
+          if (q && (reg.state(q).flags & SF_LIQUID)) fill = q;
+        }
+        out[i] = fill;
+      }
+      continue;
+    }
+    if (loose) loose->push_back({base + lp.cell, {}});
+  }
+}
+
+void WorldGen::generateCells(ivec3 cpos, uint32_t* out) const {
   const int bx = cpos.x * CS, by = cpos.y * CS, bz = cpos.z * CS;
   Registry& reg = *reg_;
   if (p_.preset == 4) {
@@ -489,6 +563,8 @@ void WorldGen::generate(ivec3 cpos, uint32_t* out) const {
         if (cur == C_SOLID) {
           if (depth == 0) s = topMaterial(c, x, y, z, steep);
           else if (depth <= subDepth && depth < 1000) s = subMaterial(c, y);
+          else if (depth <= 8 && CL(lx, ly - 1, lz) != C_SOLID && !reg.state(subMaterial(c, y)).bonds)
+            s = subMaterial(c, y);  // a cave just under a sand bank: sand down to its roof (no rock hangs in it)
           else s = deepMaterial(c, x, y, z, depth);
         } else if (cur == C_SKY) {
           s = y <= seaY_ ? ((y == seaY_ && c.temp < -0.5f) ? S.ice : S.water) : 0;
@@ -524,23 +600,15 @@ void WorldGen::generate(ivec3 cpos, uint32_t* out) const {
               cnt += up[k];
             }
             const Layer& L = bs.l[0];
-            int model = -1, rot = 0;
+            int model = -1, rot = 0, rot2 = -1;
             if (cnt == 1) {
               for (int k = 0; k < 4; k++)
                 if (up[k]) { model = S.mWedge; rot = orientationFrom(2, faces[k ^ 1]); }
-            } else if (cnt == 2 && S.mInner >= 0) {
-              // adjacent pair -> inner corner (model high toward -X and -Z)
+            } else if (cnt == 2) {
+              // two higher neighbours side by side: an inner corner, two slopes layered in one block
               for (int a = 0; a < 2 && model < 0; a++)
                 for (int b = 2; b < 4 && model < 0; b++)
-                  if (up[a] && up[b]) {
-                    for (int r = 0; r < 4; r++) {
-                      int rr = orientationFrom(2, 4) + 0;
-                      rr = r;  // yaw variants of up=+Y are rot 0..3
-                      ivec3 d1 = rotateDir(rr, ivec3(-1, 0, 0)), d2 = rotateDir(rr, ivec3(0, 0, -1));
-                      ivec3 A = DIRS[faces[a]], B = DIRS[faces[b]];
-                      if ((d1 == A && d2 == B) || (d1 == B && d2 == A)) { model = S.mInner; rot = rr; break; }
-                    }
-                  }
+                  if (up[a] && up[b]) { model = S.mWedge; rot = orientationFrom(2, faces[a ^ 1]); rot2 = orientationFrom(2, faces[b ^ 1]); }
             } else if (cnt == 0 && S.mOuter >= 0) {
               const int dg[4][2] = {{1, 1}, {1, -1}, {-1, 1}, {-1, -1}};
               for (int k = 0; k < 4 && model < 0; k++) {
@@ -556,7 +624,13 @@ void WorldGen::generate(ivec3 cpos, uint32_t* out) const {
             }
             if (model >= 0) {
               uint8_t p[4] = {L.p[0], L.p[1], L.p[2], L.p[3]};
-              out[cidx(lx, ly, lz)] = reg.mixed(model, L.texA, L.texB, L.mix, p, rot);
+              uint32_t sl = reg.mixed(model, L.texA, L.texB, L.mix, p, rot);
+              if (rot2 >= 0) {
+                Layer two[2] = {reg.state(sl).l[0], reg.state(sl).l[0]};
+                two[1].rot = (uint8_t)rot2;
+                sl = reg.internLayers(two, 2);
+              }
+              out[cidx(lx, ly, lz)] = sl;
               placed = true;
             }
           }
@@ -622,10 +696,12 @@ void WorldGen::generate(ivec3 cpos, uint32_t* out) const {
         // cave decorations
         if (cur == C_CAVE && y >= lavaY) {
           float h = hashf(x, y, z, seed32 + 31);
+          // (only on rock in this chunk that holds them: a cone hanging from gravel would fall)
+          auto holds = [&](int ny) { return ny >= 0 && ny < CS && out[cidx(lx, ny, lz)] && reg.state(out[cidx(lx, ny, lz)]).bonds; };
           if (above == C_SOLID && h < 0.03f && S.mCone >= 0) {
-            out[cidx(lx, ly, lz)] = reg.simple(S.mCone, h < 0.012f ? S.tCalcite : S.tStone, orientationFrom(3, 4));
+            if (holds(ly + 1)) out[cidx(lx, ly, lz)] = reg.simple(S.mCone, h < 0.012f ? S.tCalcite : S.tStone, orientationFrom(3, 4));
           } else if (below == C_SOLID) {
-            if (h < 0.02f && S.mCone >= 0) out[cidx(lx, ly, lz)] = reg.simple(S.mCone, S.tStone, (int)(hash3i(x, y, z, 8) & 3));
+            if (h < 0.02f && S.mCone >= 0) { if (holds(ly - 1)) out[cidx(lx, ly, lz)] = reg.simple(S.mCone, S.tStone, (int)(hash3i(x, y, z, 8) & 3)); }
             else if (h > 0.996f - (y < deepY ? 0.006f : 0.0f) && S.mCrystal >= 0) out[cidx(lx, ly, lz)] = reg.simple(S.mCrystal, S.tCrystal, (int)(hash3i(x, y, z, 9) & 3));
             else if (h > 0.97f && S.mCarpet >= 0) out[cidx(lx, ly, lz)] = reg.simple(S.mCarpet, S.tMoss, 0);
           }
@@ -649,7 +725,12 @@ struct Writer {
     if (s == 0) return true;
     const BlockState& b = reg->state(s);
     if (b.flags & SF_LIQUID) return false;
-    return !(b.flags & SF_COLLIDE) || (b.n == 1 && reg->model(b.l[0].model).volume < 0.3f);
+    if (!(b.flags & SF_COLLIDE)) return true;
+    if (b.n != 1 || reg->model(b.l[0].model).volume >= 0.3f) return false;
+    // small things (pebbles, carpets) give way; thin wood (another tree's root or branch) does not
+    int m = b.l[0].model;
+    const auto& S = g->S;
+    return m != S.mPillar4 && m != S.mPillar8 && m != S.mPillar12 && m != S.mStub4 && m != S.mStub8 && m != S.mStub12;
   }
   void set(int x, int y, int z, uint32_t s, bool force = false) {
     if (!in(x, y, z)) return;
@@ -688,6 +769,40 @@ void WorldGen::featuresT(WR& W) const {
   int cz0 = floordiv(W.bz - REACH, CELL), cz1 = floordiv(W.bz + W.sz + REACH, CELL);
   int full = S.mFull;
   auto st = [&](int model, int tex, int rot = 0) { return reg.simple(model < 0 ? full : model, tex, rot); };
+  // Leaf blobs: an ellipsoid whose outer shell is thinned by holes. A shell leaf is kept only when the leaf next
+  // to it toward the middle is there too, so no leaf hangs on its own.
+  auto blobHas = [&](int cx, int cy, int cz, float rx, float ry, float rz, float holes, int dx, int dy, int dz) {
+    for (int guard = 0; guard < 16; guard++) {
+      float ux = dx / rx, uy = dy / ry, uz = dz / rz;
+      float d = ux * ux + uy * uy + uz * uz;
+      if (d > 1.0f) return false;
+      if (d <= 0.72f) return true;
+      if (hashf(cx + dx, cy + dy, cz + dz, seed32 + 101) < holes) return false;
+      float ax = std::fabs(ux), ay = std::fabs(uy), az = std::fabs(uz);
+      if (ax >= ay && ax >= az) dx -= dx > 0 ? 1 : -1;
+      else if (ay >= az) dy -= dy > 0 ? 1 : -1;
+      else dz -= dz > 0 ? 1 : -1;
+    }
+    return true;
+  };
+  const int pillarM[3] = {S.mPillar4, S.mPillar8, S.mPillar12};
+  const int stubM[3] = {S.mStub4 >= 0 ? S.mStub4 : S.mPillar4, S.mStub8 >= 0 ? S.mStub8 : S.mPillar8, S.mStub12 >= 0 ? S.mStub12 : S.mPillar12};
+  // a block of such wood already (another root or branch crossing, or a log): the two join in it
+  auto isWood = [&](uint32_t cur) {
+    const BlockState& bs = reg.state(cur);
+    if (bs.n == 0) return false;
+    if (bs.n == 1 && bs.l[0].model == full) {
+      int t = bs.l[0].texA;
+      return t == S.tBarkOak || t == S.tBarkBirch || t == S.tBarkPine || t == S.tBarkJungle || t == S.tBarkAcacia || t == S.tBarkPalm || t == S.tCactus;
+    }
+    for (int i = 0; i < bs.n; i++) {
+      int m = bs.l[i].model;
+      bool w = false;
+      for (int k = 0; k < 3; k++) w |= m == pillarM[k] || m == stubM[k];
+      if (!w) return false;
+    }
+    return true;
+  };
   auto leafBlob = [&](Rng& r, int cx, int cy, int cz, float rx, float ry, float rz, int tex, float holes) {
     uint32_t leaf = st(full, tex), cluster = S.mLeafCluster >= 0 ? st(S.mLeafCluster, tex) : leaf;
     int ix = (int)std::ceil(rx), iy = (int)std::ceil(ry), iz = (int)std::ceil(rz);
@@ -695,52 +810,200 @@ void WorldGen::featuresT(WR& W) const {
       for (int dz = -iz; dz <= iz; dz++)
         for (int dx = -ix; dx <= ix; dx++) {
           if (!W.in(cx + dx, cy + dy, cz + dz)) continue;
+          if (!blobHas(cx, cy, cz, rx, ry, rz, holes, dx, dy, dz)) continue;
           float d = (dx * dx) / (rx * rx) + (dy * dy) / (ry * ry) + (dz * dz) / (rz * rz);
-          if (d > 1.0f) continue;
           float h = hashf(cx + dx, cy + dy, cz + dz, seed32 + 101);
-          if (d > 0.72f) {
-            if (h < holes) continue;
-            W.soft(cx + dx, cy + dy, cz + dz, h < 0.6f ? cluster : leaf);
-          } else W.soft(cx + dx, cy + dy, cz + dz, leaf);
+          uint32_t ls = d > 0.72f && h < 0.6f ? cluster : leaf;
+          uint32_t cur = W.get(cx + dx, cy + dy, cz + dz);
+          if (cur && isWood(cur)) {
+            // a branch inside the crown: the leaves grow around it in the same block, so the leaves next to
+            // it hold on (the thin wood alone touches only the blocks along the branch)
+            uint32_t m = reg.withLayer(cur, reg.state(ls).l[0]);
+            if (m) W.set(cx + dx, cy + dy, cz + dz, m, true);
+          } else W.soft(cx + dx, cy + dy, cz + dz, ls);
         }
     (void)r;
   };
   auto trunkCol = [&](int x, int y0, int z, int h, uint32_t s) {
     for (int y = y0; y < y0 + h; y++) W.set(x, y, z, s, false);
   };
-  auto branch = [&](int x, int y, int z, int dx, int dz, int len, int tex, int& ex, int& ey, int& ez) {
-    int axisFace = dx > 0 ? 0 : dx < 0 ? 1 : dz > 0 ? 4 : 5;
-    uint32_t beam = st(S.mPillar8, tex, orientationFrom(axisFace, 2));
-    uint32_t post = st(S.mPillar8, tex, 0);
-    for (int i = 1; i <= len; i++) {
-      x += dx; z += dz;
-      if (i % 2 == 0) { W.set(x, y, z, post); y++; }
-      W.set(x, y, z, beam);
+
+  // Thin wood (branches, roots, bent trunks, cactus arms) as paths of blocks that each touch the next through a
+  // face: a pillar where the path runs straight, an elbow of two stubs layered in one block where it turns (no
+  // corner models needed). Thickness 0 = 4/16 of a voxel, 1 = 8/16, 2 = 12/16.
+  auto faceOfDir = [](ivec3 d) { return d.x > 0 ? 0 : d.x < 0 ? 1 : d.y > 0 ? 2 : d.y < 0 ? 3 : d.z > 0 ? 4 : 5; };
+  auto perp = [](int f) { return (f >> 1) == 1 ? 4 : 2; };
+  auto pillarAlong = [&](int th, int tex, int f) { return st(pillarM[th], tex, orientationFrom(f, perp(f))); };
+  // a stub from the middle of the block out to its face f
+  auto stubLayer = [&](int th, int tex, int f) { return reg.state(st(stubM[th], tex, orientationFrom(f ^ 1, perp(f)))).l[0]; };
+  // a block joining its neighbours through faces a and b (-1: none)
+  auto joint = [&](int th, int tex, int a, int b) -> uint32_t {
+    if (a < 0 && b < 0) return pillarAlong(th, tex, 2);
+    if (a < 0 || b < 0 || a == b || a == (b ^ 1)) return pillarAlong(th, tex, a < 0 ? b : a);
+    Layer two[2] = {stubLayer(th, tex, a), stubLayer(th, tex, b)};
+    return reg.internLayers(two, 2);
+  };
+  // adds what a path through faces a and b needs to a wood block already there (another root or branch
+  // crossing): a stub to each face it does not reach yet; a block with no room for more becomes whole wood
+  auto joinInto = [&](uint32_t cur, int th, int tex, int a, int b) {
+    uint32_t m = cur;
+    int fs[2] = {a, b};
+    for (int f : fs) {
+      if (f < 0 || reg.state(m).contact[f]) continue;
+      uint32_t n = reg.withLayer(m, stubLayer(th, tex, f));
+      if (!n) return st(full, tex);
+      m = n;
     }
-    ex = x; ey = y; ez = z;
+    return m;
+  };
+  auto isCube = [&](const BlockState& bs) {
+    for (int f = 0; f < 6; f++)
+      if (bs.contact[f] != 0xFFFF) return false;
+    return true;
+  };
+  // ground a root may grow through: a whole block that holds (not sand or gravel, not a slope)
+  auto rootGround = [&](uint32_t cur) {
+    if (!cur) return false;
+    const BlockState& bs = reg.state(cur);
+    return bs.bonds && !(bs.flags & SF_LIQUID) && isCube(bs);
+  };
+  // whether the matter at q still hangs on something with the cell 'gone' taken away: a small search over bonded
+  // neighbours (in this chunk) that gives up (holds) once it has found a dozen blocks, or sand/water under it
+  std::vector<ivec3> hwCells;
+  auto heldWithout = [&](ivec3 q, ivec3 gone) {
+    hwCells.assign(1, q);
+    for (size_t k = 0; k < hwCells.size(); k++) {
+      if (hwCells.size() > 12) return true;
+      ivec3 p = hwCells[k];
+      const BlockState& a = reg.state(W.get(p.x, p.y, p.z));
+      for (int g2 = 0; g2 < 6; g2++) {
+        ivec3 o = p + DIRS[g2];
+        if (o == gone) continue;
+        if (!W.in(o.x, o.y, o.z)) continue;  // not known here: not counted (the root rather passes this cell by)
+        uint32_t os = W.get(o.x, o.y, o.z);
+        if (!os) continue;
+        const BlockState& b2 = reg.state(os);
+        if (!bonded(a, b2, g2)) {
+          if (g2 == 3 && ((b2.flags & SF_LIQUID) || (!b2.bonds && b2.colTop >= 16 && (b2.flags & SF_COLLIDE)))) return true;
+          continue;
+        }
+        if (std::find(hwCells.begin(), hwCells.end(), o) == hwCells.end()) hwCells.push_back(o);
+      }
+    }
+    return false;
+  };
+  // writes a path; prev0 is the face of its first block that touches what it grows from (-1: nothing).
+  // intoGround (roots): only through solid ground, clearing small plants and carpets standing on it; a root
+  // stops where the ground ends (a cave, sand, water) and its last block turns to hold on to the ground
+  auto path = [&](const std::vector<ivec3>& cells, int prev0, int tex, auto thickAt, bool intoGround) {
+    int lastI = -1;  // the last block this call wrote fresh (a root tip to tie to the ground if it stops)
+    auto faceA = [&](size_t i) { return i == 0 ? prev0 : faceOfDir(cells[i - 1] - cells[i]); };
+    auto tieTip = [&]() {
+      if (lastI < 0) return;
+      const ivec3& c = cells[lastI];
+      int a = faceA(lastI);
+      const int order[6] = {3, 0, 1, 4, 5, 2};
+      for (int f : order) {
+        if (f == a) continue;
+        ivec3 q = c + DIRS[f];
+        if (W.in(q.x, q.y, q.z) && rootGround(W.get(q.x, q.y, q.z))) {
+          W.set(c.x, c.y, c.z, joint(thickAt(lastI), tex, a, f), true);
+          return;
+        }
+      }
+    };
+    for (size_t i = 0; i < cells.size(); i++) {
+      const ivec3& c = cells[i];
+      if (!W.in(c.x, c.y, c.z)) { lastI = -1; continue; }
+      int a = faceA(i);
+      int b = i + 1 < cells.size() ? faceOfDir(cells[i + 1] - c) : -1;
+      uint32_t s = joint(thickAt(i), tex, a, b);
+      uint32_t cur = W.get(c.x, c.y, c.z);
+      if (cur && isWood(cur)) {
+        W.set(c.x, c.y, c.z, joinInto(cur, thickAt(i), tex, a, b), true);
+        lastI = -1;
+        continue;
+      }
+      if (intoGround) {
+        if (!rootGround(cur)) { tieTip(); break; }
+        // what hangs on this ground cell (a plant or a stone on top, a vine on its side, a cone under it) must
+        // still hang on something: small things on top go; otherwise the root passes this cell by (the root
+        // pieces on both sides touch that ground cell, which holds them)
+        bool blocked = false;
+        const BlockState& gs = reg.state(cur);
+        const BlockState& rs = reg.state(s);
+        for (int f = 0; f < 6 && !blocked; f++) {
+          ivec3 q = c + DIRS[f];
+          if (!W.in(q.x, q.y, q.z)) continue;
+          if ((i > 0 && q == cells[i - 1]) || (i + 1 < cells.size() && q == cells[i + 1])) continue;
+          uint32_t ns = W.get(q.x, q.y, q.z);
+          if (!ns || isWood(ns)) continue;
+          const BlockState& nb = reg.state(ns);
+          if (!bonded(nb, gs, f ^ 1) || bonded(nb, rs, f ^ 1)) continue;
+          if (f == 2 && W.replaceable(ns)) W.set(q.x, q.y, q.z, 0, true);  // a plant or a pebble on top: gone
+          else if (!heldWithout(q, c)) blocked = true;
+        }
+        if (blocked) { lastI = -1; continue; }
+        W.set(c.x, c.y, c.z, s, true);
+        lastI = (int)i;
+      } else W.set(c.x, c.y, c.z, s);  // not through another tree's leaves: they hold the branch on both sides
+    }
+  };
+  // a branch growing out sideways and slowly up (ends running sideways, so the leaves around its tip touch it)
+  auto branchPath = [&](std::vector<ivec3>& cells, int x, int y, int z, int dx, int dz, int len) {
+    for (int i = 1; i <= len; i++) {
+      x += dx;
+      z += dz;
+      cells.push_back(ivec3(x, y, z));
+      if (i % 2 == 0 && i < len) { y++; cells.push_back(ivec3(x, y, z)); }
+    }
+  };
+  // a branch from the trunk at (x, y, z): straight out (d < 4) or out and then sideways; returns its tip
+  auto branch = [&](int x, int y, int z, int d, int len, int th, int tex) {
+    const int dirs[8][2] = {{1, 0}, {-1, 0}, {0, 1}, {0, -1}, {1, 1}, {-1, 1}, {1, -1}, {-1, -1}};
+    std::vector<ivec3> bc;
+    if (d < 4) branchPath(bc, x, y, z, dirs[d][0], dirs[d][1], len);
+    else {
+      branchPath(bc, x, y, z, dirs[d][0], 0, std::max(1, len / 2));
+      ivec3 e = bc.back();
+      branchPath(bc, e.x, e.y, e.z, 0, dirs[d][1], std::max(1, len / 2));
+    }
+    path(bc, faceOfDir(ivec3(x, y, z) - bc[0]), tex, [th](size_t) { return th; }, false);
+    return bc.back();
   };
 
   // roots: branching paths that spread outward and downward through the soil, thinning with length
   auto roots = [&](Rng& r, int x, int y, int z, int tex, int count, int len, bool thick) {
-    const int dirs[8][2] = {{1, 0}, {-1, 0}, {0, 1}, {0, -1}, {1, 1}, {-1, 1}, {1, -1}, {-1, -1}};
+    // around the compass, so turning by one step is turning by 45 degrees (never back)
+    const int dirs[8][2] = {{1, 0}, {1, 1}, {0, 1}, {-1, 1}, {-1, 0}, {-1, -1}, {0, -1}, {1, -1}};
+    std::vector<ivec3> cells;
     for (int k = 0; k < count; k++) {
       int d = (k * 3 + r.range(0, 2)) % 8;
       int rx = x, ry = y - 1, rz = z;
       int L = len / 2 + r.range(0, len / 2 + 1);
+      cells.clear();
+      int alt = k;
       for (int i = 0; i < L; i++) {
+        cells.push_back(ivec3(rx, ry, rz));
+        // move: first down out of the trunk's foot, then mostly outward near the trunk, mostly downward further away;
+        // a diagonal one axis at a time
         float t = (float)i / (float)std::max(1, L);
-        int model = (thick && t < 0.3f) ? S.mPillar12 : t < 0.6f ? S.mPillar8 : S.mPillar4;
-        if (model < 0) model = full;
-        if (W.in(rx, ry, rz)) {
-          uint32_t cur = W.get(rx, ry, rz);
-          // only through solid ground (never into air, caves or water)
-          if (cur != 0 && !(reg.state(cur).flags & SF_LIQUID)) W.set(rx, ry, rz, st(model, tex, 0), true);
-        }
-        // move: mostly outward near the trunk, mostly downward further away
-        float down = 0.25f + t * 0.5f;
+        float down = i == 0 ? 1.0f : 0.25f + t * 0.5f;
         if (r.nextf() < down) ry--;
-        else { rx += dirs[d][0]; rz += dirs[d][1]; if (r.nextf() < 0.25f) d = (d + (r.nextf() < 0.5f ? 1 : 7)) % 8; }
+        else {
+          int ddx = dirs[d][0], ddz = dirs[d][1];
+          if (ddx && ddz) { if ((alt++) & 1) rx += ddx; else rz += ddz; }
+          else { rx += ddx; rz += ddz; }
+          if (r.nextf() < 0.25f) d = (d + (r.nextf() < 0.5f ? 1 : 7)) % 8;
+        }
       }
+      // a root stays in the chunk of its first block: whether it can grow on depends on the ground it meets,
+      // which only that chunk knows, so no other chunk carries on a root that chunk stopped
+      ivec3 k0(floordiv(cells[0].x, CS), floordiv(cells[0].y, CS), floordiv(cells[0].z, CS));
+      for (size_t i = 1; i < cells.size(); i++)
+        if (ivec3(floordiv(cells[i].x, CS), floordiv(cells[i].y, CS), floordiv(cells[i].z, CS)) != k0) { cells.resize(i); break; }
+      int n = (int)cells.size();
+      path(cells, 2, tex, [&](size_t i) { float t = (float)i / (float)std::max(1, n); return (thick && t < 0.3f) ? 2 : t < 0.6f ? 1 : 0; }, true);
     }
   };
 
@@ -791,7 +1054,7 @@ void WorldGen::featuresT(WR& W) const {
 
       switch (kind) {
         case 1: case 6: {  // oak / blossom
-          int tex = kind == 6 ? S.tBarkOak : S.tBarkOak;
+          int tex = S.tBarkOak;
           int leafTex = kind == 6 ? S.tBlossom : (b == B_JUNGLE ? S.tLeavesJungle : S.tLeaves);
           bool big = kind == 1 && r.nextf() < 0.45f;
           int th = (kind == 6 ? 9 : 11) + r.range(0, 8) + (big ? 6 : 0);
@@ -799,7 +1062,7 @@ void WorldGen::featuresT(WR& W) const {
           if (big) { for (int dx = 0; dx < 2; dx++) for (int dz = 0; dz < 2; dz++) trunkCol(x + dx, y, z + dz, th / 2, log); trunkCol(x, y + th / 2, z, th - th / 2, log); }
           else trunkCol(x, y, z, th, log);
           W.set(x, y + th, z, st(S.mPillar12, tex));
-          // roots
+          // root flare: slopes leaning on the trunk
           if (S.mWedge >= 0) {
             const int rd[4][2] = {{1, 0}, {-1, 0}, {0, 1}, {0, -1}};
             const int f[4] = {0, 1, 4, 5};
@@ -812,27 +1075,38 @@ void WorldGen::featuresT(WR& W) const {
           int nb = 3 + r.range(0, 3) + (big ? 2 : 0);
           for (int i = 0; i < nb; i++) {
             int by2 = y + th / 2 + r.range(0, th / 2 + 1);
-            const int dirs[8][2] = {{1, 0}, {-1, 0}, {0, 1}, {0, -1}, {1, 1}, {-1, 1}, {1, -1}, {-1, -1}};
             int d = r.range(0, 8);
-            int ex, ey, ez;
             int len = 3 + r.range(0, 4) + (big ? 2 : 0);
-            if (d < 4) branch(x, by2, z, dirs[d][0], dirs[d][1], len, tex, ex, ey, ez);
-            else {
-              int ex2, ey2, ez2;
-              branch(x, by2, z, dirs[d][0], 0, len / 2, tex, ex2, ey2, ez2);
-              branch(ex2, ey2, ez2, 0, dirs[d][1], len / 2, tex, ex, ey, ez);
-            }
+            ivec3 e = branch(x, by2, z, d, len, 1, tex);
             float rad = 3.0f + r.nextf() * 2.5f + (big ? 1.5f : 0);
-            leafBlob(r, ex, ey + 1, ez, rad, rad * 0.7f, rad, leafTex, 0.35f);
+            leafBlob(r, e.x, e.y + 1, e.z, rad, rad * 0.7f, rad, leafTex, 0.35f);
           }
           float top = 4.0f + r.nextf() * 2 + (big ? 2 : 0);
           leafBlob(r, x, y + th + 1, z, top, top * 0.75f, top, leafTex, 0.35f);
-          if (b == B_SWAMP && S.mPlate >= 0) {
-            // hanging vines
+          if (b == B_SWAMP && S.mCurtain >= 0) {
+            // hanging vines: straight down from the underside of the crown
+            int reach = std::max(1, (int)(top * 0.6f));
+            int iy = (int)std::ceil(top * 0.75f);
             for (int i = 0; i < 10; i++) {
-              int vx = x + r.range(-5, 6), vz = z + r.range(-5, 6), vy = y + th;
+              int ox = r.range(-reach, reach + 1), oz = r.range(-reach, reach + 1);
               int len = 3 + r.range(0, 8);
-              for (int k = 0; k < len; k++) W.soft(vx, vy - k, vz, st(S.mPlate, S.tVine, orientationFrom(4, 2)));
+              if (std::abs(ox) <= 1 && std::abs(oz) <= 1) continue;  // the trunk's top
+              int low = INT_MIN;
+              for (int dy = -iy; dy <= iy && low == INT_MIN; dy++)
+                if (blobHas(x, y + th + 1, z, top, top * 0.75f, top, 0.35f, ox, dy, oz)) low = dy;
+              if (low == INT_MIN) continue;
+              uint32_t vine = st(S.mCurtain, S.tVine, (hash3i(x + ox, 0, z + oz, seed32 + 77) & 1) ? orientationFrom(2, 4) : orientationFrom(2, 0));
+              // a branch in the way: the vine hangs on through it (in the same block); leaves in the way hold the
+              // rest of it (each block decides on its own, so a vine across two chunks comes out the same in both)
+              for (int k = 1; k <= len; k++) {
+                int vy = y + th + 1 + low - k;
+                if (!W.in(x + ox, vy, z + oz)) continue;
+                uint32_t cur = W.get(x + ox, vy, z + oz);
+                if (cur && isWood(cur) && reg.state(cur).l[0].model != full) {
+                  uint32_t m = reg.withLayer(cur, reg.state(vine).l[0]);
+                  if (m) W.set(x + ox, vy, z + oz, m, true);
+                } else W.soft(x + ox, vy, z + oz, vine);
+              }
             }
           }
           break;
@@ -848,13 +1122,15 @@ void WorldGen::featuresT(WR& W) const {
         case 3: {  // pine / spruce
           int th = 18 + r.range(0, 14);
           bool thick = th > 26;
-          trunkCol(x, y, z, th, st(thick ? full : S.mPillar12, S.tBarkPine));
+          int startY = 5 + r.range(0, 3);
+          // a thin trunk below the branches, a full one inside them (the needles hold on to it)
+          trunkCol(x, y, z, startY, st(thick ? full : S.mPillar12, S.tBarkPine));
+          trunkCol(x, y + startY, z, th - startY, st(full, S.tBarkPine));
           roots(r, x, y, z, S.tBarkPine, thick ? 6 : 4, thick ? 13 : 9, thick);
           uint32_t leaf = st(full, S.tLeavesPine);
           uint32_t cl = S.mLeafCluster >= 0 ? st(S.mLeafCluster, S.tLeavesPine) : leaf;
           bool snowy = b == B_SNOWY || c.temp < -0.45f;
           uint32_t snowCap = S.mCarpet >= 0 ? st(S.mCarpet, S.tSnow) : 0;
-          int startY = 5 + r.range(0, 3);
           for (int dy = startY; dy <= th + 2; dy++) {
             float t = (float)(dy - startY) / (float)(th + 2 - startY);
             float rad = (1.0f - t) * (thick ? 6.5f : 5.0f) + 0.8f;
@@ -877,18 +1153,23 @@ void WorldGen::featuresT(WR& W) const {
           int th = 30 + r.range(0, 25);
           uint32_t log = st(full, S.tBarkJungle);
           for (int dx = 0; dx < 2; dx++) for (int dz = 0; dz < 2; dz++) trunkCol(x + dx, y, z + dz, th, log);
-          // buttress roots above ground + deep roots below
-          for (int k = 0; k < 4; k++) {
+          // buttress roots above ground (posts leaning on the trunk) + deep roots below
+          {
             const int bd[4][2] = {{-1, 0}, {2, 0}, {0, -1}, {0, 2}};
-            for (int h = 0; h < 3; h++) W.set(x + bd[k][0], y + h, z + bd[k][1], st(S.mPillar8, S.tBarkJungle));
+            const int toTrunk[4] = {0, 1, 4, 5};
+            for (int k = 0; k < 4; k++)
+              for (int h = 0; h < 3; h++) {
+                Layer two[2] = {reg.state(st(S.mPillar8, S.tBarkJungle)).l[0], stubLayer(1, S.tBarkJungle, toTrunk[k])};
+                W.set(x + bd[k][0], y + h, z + bd[k][1], reg.internLayers(two, 2));
+              }
           }
           roots(r, x, y, z, S.tBarkJungle, 10, 18, true);
           int nb = 4 + r.range(0, 3);
           for (int i = 0; i < nb; i++) {
-            const int dirs[4][2] = {{1, 0}, {-1, 0}, {0, 1}, {0, -1}};
-            int d = r.range(0, 4), ex, ey, ez;
-            branch(x, y + th * 2 / 3 + r.range(0, th / 3), z, dirs[d][0], dirs[d][1], 5 + r.range(0, 5), S.tBarkJungle, ex, ey, ez);
-            leafBlob(r, ex, ey + 1, ez, 4.5f, 2.5f, 4.5f, S.tLeavesJungle, 0.3f);
+            int d = r.range(0, 4);
+            int by2 = y + th * 2 / 3 + r.range(0, th / 3);
+            ivec3 e = branch(x, by2, z, d, 5 + r.range(0, 5), 1, S.tBarkJungle);
+            leafBlob(r, e.x, e.y + 1, e.z, 4.5f, 2.5f, 4.5f, S.tLeavesJungle, 0.3f);
           }
           leafBlob(r, x, y + th + 1, z, 7.5f, 4.0f, 7.5f, S.tLeavesJungle, 0.3f);
           if (S.mPlate >= 0)
@@ -898,7 +1179,8 @@ void WorldGen::featuresT(WR& W) const {
               int vy = y + r.range(4, th);
               int len = 3 + r.range(0, 10);
               int face = side == 0 ? 0 : side == 1 ? 1 : side == 2 ? 4 : 5;
-              for (int k = 0; k < len; k++) W.soft(vx, vy - k, vz, st(S.mPlate, S.tVine, orientationFrom(face, 2)));
+              // each piece lies flat against the trunk (not hanging from the one above)
+              for (int k = 0; k < len && vy - k >= y; k++) W.soft(vx, vy - k, vz, st(S.mPlate, S.tVine, orientationFrom(face, 2)));
             }
           break;
         }
@@ -909,8 +1191,17 @@ void WorldGen::featuresT(WR& W) const {
           roots(r, x, y, z, S.tBarkAcacia, 5, 12, false);
           const int dirs[4][2] = {{1, 0}, {-1, 0}, {0, 1}, {0, -1}};
           int d = r.range(0, 4);
-          int lx = x, ly = y + th, lz = z;
-          for (int i = 0; i < 5; i++) { lx += dirs[d][0]; lz += dirs[d][1]; W.set(lx, ly, lz, log); ly++; W.set(lx, ly, lz, log); }
+          // the trunk bends over: out, up, out, up... from its top block
+          std::vector<ivec3> cells{ivec3(x, y + th - 1, z)};
+          int lx = x, ly = y + th - 1, lz = z;
+          for (int i = 0; i < 5; i++) {
+            lx += dirs[d][0]; lz += dirs[d][1];
+            cells.push_back(ivec3(lx, ly, lz));
+            ly++;
+            cells.push_back(ivec3(lx, ly, lz));
+          }
+          if (W.in(x, y + th - 1, z)) W.set(x, y + th - 1, z, 0, true);  // the bend replaces the trunk's top block
+          path(cells, 3, S.tBarkAcacia, [](size_t) { return 2; }, false);
           leafBlob(r, lx, ly + 1, lz, 6.5f, 1.6f, 6.5f, S.tLeavesAcacia, 0.2f);
           break;
         }
@@ -919,22 +1210,58 @@ void WorldGen::featuresT(WR& W) const {
           const int dirs[4][2] = {{1, 0}, {-1, 0}, {0, 1}, {0, -1}};
           int d = r.range(0, 4);
           int px = x, pz = z;
-          uint32_t seg = st(S.mPillar8, S.tBarkPalm);
           roots(r, x, y, z, S.tBarkPalm, 6, 6, false);
+          // the trunk leans: every few blocks it steps sideways through an elbow
+          std::vector<ivec3> cells;
           for (int i = 0; i < th; i++) {
-            if (i > th / 3 && (i % 4) == 0) { px += dirs[d][0]; pz += dirs[d][1]; }
-            W.set(px, y + i, pz, seg);
+            if (i > th / 3 && (i % 4) == 0) {
+              px += dirs[d][0]; pz += dirs[d][1];
+              cells.push_back(ivec3(px, y + i - 1, pz));
+            }
+            cells.push_back(ivec3(px, y + i, pz));
+          }
+          {
+            // the crown sits on its top: the last block points up into it
+            std::vector<ivec3> tc = cells;
+            tc.push_back(ivec3(px, y + th, pz));
+            for (size_t i = 0; i + 1 < tc.size(); i++) {
+              const ivec3& cc = tc[i];
+              if (!W.in(cc.x, cc.y, cc.z)) continue;
+              int a = i == 0 ? 3 : faceOfDir(tc[i - 1] - cc), bb = faceOfDir(tc[i + 1] - cc);
+              W.set(cc.x, cc.y, cc.z, joint(1, S.tBarkPalm, a, bb));
+            }
           }
           int ty = y + th;
-          W.set(px, ty, pz, st(full, S.tPalmLeaf));
+          uint32_t crown = st(full, S.tPalmLeaf);
+          W.set(px, ty, pz, crown);
+          // fronds: half blocks (slabs) running out from the crown and drooping half a block at a time; where one
+          // drops a level, the block above or below gets the other half too, so each half touches the next
+          int slabM = S.mSlab >= 0 ? S.mSlab : full;
+          uint32_t lower = st(slabM, S.tPalmLeaf), upper = st(slabM, S.tPalmLeaf, orientationFrom(3, 4));
+          auto half = [&](int hx, int h, int hz) {  // h: half levels (2y = the lower half of block y)
+            int hy = floordiv(h, 2);
+            if (!W.in(hx, hy, hz)) return;
+            uint32_t cur = W.get(hx, hy, hz), want = (h & 1) ? upper : lower;
+            if (cur == want || cur == crown) return;
+            if ((cur == lower && want == upper) || (cur == upper && want == lower)) W.set(hx, hy, hz, crown, true);
+            else W.soft(hx, hy, hz, want);
+          };
           const int fd[8][2] = {{1, 0}, {-1, 0}, {0, 1}, {0, -1}, {1, 1}, {-1, 1}, {1, -1}, {-1, -1}};
           for (int k = 0; k < 8; k++) {
-            int fx = px, fy = ty, fz = pz;
+            int sx = fd[k][0], sz = fd[k][1];
+            bool diag = sx && sz;
             int len = 4 + r.range(0, 3);
-            for (int i = 1; i <= len; i++) {
-              fx += fd[k][0]; fz += fd[k][1];
-              if (i > len / 2) fy--;
-              W.soft(fx, fy, fz, st(S.mSlab >= 0 ? S.mSlab : full, S.tPalmLeaf));
+            int n = diag ? len + len / 2 : len;
+            int fx = px, fz = pz, h = 2 * ty;
+            for (int i = 1; i <= n; i++) {
+              int ox = fx, oz = fz, oh = h;
+              if (diag) { if (i & 1) fx += sx; else fz += sz; }
+              else { fx += sx; fz += sz; }
+              if (i > n / 3) h--;
+              // bridge a drop where the frond leaves: an upper half gets the lower half under it, a lower half the
+              // upper half of the block below
+              if (h != oh) half(ox, oh - 1, oz);
+              half(fx, h, fz);
             }
           }
           break;
@@ -949,9 +1276,18 @@ void WorldGen::featuresT(WR& W) const {
           for (int a = 0; a < arms; a++) {
             int d = r.range(0, 4), ay = y + 2 + r.range(0, std::max(1, th - 3));
             int face = d == 0 ? 0 : d == 1 ? 1 : d == 2 ? 4 : 5;
-            W.set(x + dirs[d][0], ay, z + dirs[d][1], st(S.mPillar8, S.tCactus, orientationFrom(face, 2)));
             int len = 2 + r.range(0, 3);
-            for (int k = 0; k < len; k++) W.set(x + dirs[d][0] * 2, ay + k, z + dirs[d][1] * 2, st(S.mPillar8, S.tCactus));
+            // the trunk block gets a stub out toward the arm
+            if (W.in(x, ay, z) && ay < y + th) {
+              uint32_t cur = W.get(x, ay, z);
+              if (cur) {
+                uint32_t with = reg.withLayer(cur, stubLayer(1, S.tCactus, face));
+                if (with) W.set(x, ay, z, with, true);
+              }
+            }
+            std::vector<ivec3> cells{ivec3(x + dirs[d][0], ay, z + dirs[d][1])};
+            for (int k = 0; k < len; k++) cells.push_back(ivec3(x + dirs[d][0] * 2, ay + k, z + dirs[d][1] * 2));
+            path(cells, face ^ 1, S.tCactus, [](size_t) { return 1; }, false);
           }
           break;
         }
@@ -969,11 +1305,12 @@ void WorldGen::featuresT(WR& W) const {
               }
           break;
         }
-        case 10: {  // fallen log
+        case 10: {  // fallen log: round, lying on the ground
           int len = 5 + r.range(0, 6);
           int d = r.range(0, 2);
           int face = d == 0 ? 0 : 4;
-          uint32_t log = st(S.mPillar12, b == B_BIRCH ? S.tBarkBirch : b == B_TAIGA ? S.tBarkPine : S.tBarkOak, orientationFrom(face, 2));
+          int tex = b == B_BIRCH ? S.tBarkBirch : b == B_TAIGA ? S.tBarkPine : S.tBarkOak;
+          uint32_t log = st(S.mCylinder >= 0 ? S.mCylinder : full, tex, orientationFrom(face, 2));
           uint32_t moss = S.mCarpet >= 0 ? st(S.mCarpet, S.tMoss) : 0;
           for (int i = 0; i < len; i++) {
             int lx = x + (d == 0 ? i : 0), lz = z + (d == 1 ? i : 0);

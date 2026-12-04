@@ -1,6 +1,7 @@
 // Unit tests: storage, rotations, content (base mod), contact/bond rules, worldgen determinism,
 // falling-sand rules and rigid voxel bodies. Runs headless (no window, no GL).
 #include <cstdio>
+#include <cstdlib>
 #include <cstring>
 #include <chrono>
 #include <thread>
@@ -17,6 +18,7 @@
 #include "sim/sim.h"
 #include "game/player.h"
 #include "phys/bodies.h"
+#include "phys/support.h"
 #include "mesh/mesher.h"
 #include "gfx/renderer.h"
 #include "gfx/occlusion.h"
@@ -288,6 +290,132 @@ static void testWorldgen(Content& c) {
   std::printf("worldgen hash (seed 4242): %016llx\n", (unsigned long long)h);
 }
 
+// Nothing the generator makes hangs in the air: every tree, root, plant, house and rock is held by the ground
+// (or floats on water). Generates a block of chunks around one spot of each biome and around a few structures,
+// then looks for pieces that touch nothing.
+static void testNoFloating(Content& c) {
+  GenParams p;
+  p.seed = 777;
+  if (const char* fs = std::getenv("TRIVOX_FLOAT_SEED")) p.seed = std::atoll(fs);  // scanning other worlds
+  WorldGen g;
+  g.init(p, c.reg);
+  const Registry& reg = c.reg;
+  struct Spot { std::string what; int x, z; };
+  std::vector<Spot> spots;
+  const Biome want[] = {B_BEACH, B_FOREST, B_JUNGLE, B_SAVANNA, B_DESERT, B_TAIGA, B_SWAMP, B_BIRCH, B_BLOSSOM, B_PLAINS, B_SNOWY};
+  for (Biome b : want) {
+    bool got = false;
+    for (int r = 0; r < 120 && !got; r++)
+      for (int k = 0; k < 8 * r + 1 && !got; k++) {
+        // spiral-ish search outward
+        int x = (int)((r * 160) * std::cos(k * 6.2831853 / (8 * r + 1))), z = (int)((r * 160) * std::sin(k * 6.2831853 / (8 * r + 1)));
+        ColumnInfo ci = g.column(x, z);
+        if (ci.biome == b && ci.height > g.seaLevelVox() + 3) { spots.push_back({kBiomeNames[b], x, z}); got = true; }
+      }
+  }
+  int structs = 0;
+  for (int rz = -6; rz <= 6 && structs < 5; rz++)
+    for (int rx = -6; rx <= 6 && structs < 5; rx++) {
+      WorldGen::StructPlan sp;
+      if (!g.structurePlan(rx, rz, sp) || sp.kind == 0) continue;
+      spots.push_back({"structure " + std::to_string(sp.kind), sp.x0 + sp.w / 2, sp.z0 + sp.d / 2});
+      if (std::getenv("TRIVOX_FLOAT_DEBUG"))
+        std::printf("  plan kind %d x0 %d z0 %d w %d d %d floor %d style %d\n", sp.kind, sp.x0, sp.z0, sp.w, sp.d, sp.floorY, sp.style);
+      structs++;
+    }
+  CHECK(spots.size() >= 8);
+  if (std::getenv("TRIVOX_FLOAT_DEBUG"))
+    for (const Spot& sp : spots) std::printf("  spot %s at %d %d (surface %d)\n", sp.what.c_str(), sp.x, sp.z, g.surfaceY(sp.x, sp.z));
+  int floating = 0, total = 0;
+  double t0 = now();
+  for (const Spot& sp : spots) {
+    int sy = g.surfaceY(sp.x, sp.z);
+    ivec3 c0(floordiv(sp.x, CS) - 1, floordiv(sy - 48, CS), floordiv(sp.z, CS) - 1);
+    ivec3 nc(3, 6, 3);
+    ivec3 dims = nc * CS;
+    std::vector<uint32_t> cells((size_t)dims.x * dims.y * dims.z), ch(CS3);
+    for (int cy = 0; cy < nc.y; cy++)
+      for (int cz = 0; cz < nc.z; cz++)
+        for (int cx = 0; cx < nc.x; cx++) {
+          g.generate(c0 + ivec3(cx, cy, cz), ch.data());
+          for (int y = 0; y < CS; y++)
+            for (int z = 0; z < CS; z++)
+              for (int x = 0; x < CS; x++)
+                cells[((size_t)(cy * CS + y) * dims.z + (cz * CS + z)) * dims.x + (cx * CS + x)] = ch[cidx(x, y, z)];
+        }
+    if (const char* ft = std::getenv("TRIVOX_FIND")) {
+      // the highest cell with this texture in the area (to aim screenshots)
+      int best = -1;
+      for (size_t i = 0; i < cells.size(); i++) {
+        if (!cells[i]) continue;
+        const BlockState& t = reg.state(cells[i]);
+        bool match = std::string(ft) == "wedge2" ? (t.n == 2 && reg.model(t.l[0].model).name == "wedge" && reg.model(t.l[1].model).name == "wedge")
+                                                 : (t.n && reg.tex(t.l[0].texA).name == ft);
+        if (match && (best < 0 || (int)(i / ((size_t)dims.x * dims.z)) > best / (dims.x * dims.z))) best = (int)i;
+      }
+      if (best >= 0) {
+        ivec3 q((int)(best % dims.x), (int)(best / (dims.x * dims.z)), (int)((best / dims.x) % dims.z));
+        ivec3 wq = c0 * CS + q;
+        std::printf("  found %s near %s at %d %d %d\n", ft, sp.what.c_str(), wq.x, wq.y, wq.z);
+      }
+    }
+    std::vector<LoosePiece> pieces;
+    findLoosePieces(reg, cells.data(), dims, 20000, pieces);
+    if (const char* dc = std::getenv("TRIVOX_CELLS")) {
+      // "x,y,z;x,y,z": print those cells (world coordinates) when they are in this area
+      std::string list = dc;
+      size_t p0 = 0;
+      while (p0 < list.size()) {
+        size_t p1 = list.find(';', p0);
+        if (p1 == std::string::npos) p1 = list.size();
+        int wx, wy, wz;
+        if (std::sscanf(list.substr(p0, p1 - p0).c_str(), "%d,%d,%d", &wx, &wy, &wz) == 3) {
+          ivec3 q = ivec3(wx, wy, wz) - c0 * CS;
+          if (q.x >= 0 && q.y >= 0 && q.z >= 0 && q.x < dims.x && q.y < dims.y && q.z < dims.z) {
+            const BlockState& t = reg.state(cells[((size_t)q.y * dims.z + q.z) * dims.x + q.x]);
+            std::printf("  cell %d %d %d:", wx, wy, wz);
+            for (int i = 0; i < t.n; i++) std::printf(" %s/%s@%d", reg.model(t.l[i].model).name.c_str(), reg.tex(t.l[i].texA).name.c_str(), t.l[i].rot);
+            std::printf("  contacts %04x %04x %04x %04x %04x %04x\n", t.contact[0], t.contact[1], t.contact[2], t.contact[3], t.contact[4], t.contact[5]);
+          }
+        }
+        p0 = p1 + 1;
+      }
+    }
+    int here = 0;
+    for (const LoosePiece& lp : pieces) {
+      if (lp.boundary) continue;
+      here++;
+      if (here <= 4) {
+        const BlockState& s = reg.state(cells[((size_t)lp.cell.y * dims.z + lp.cell.z) * dims.x + lp.cell.x]);
+        std::string desc;
+        for (int i = 0; i < s.n; i++) desc += (i ? "+" : "") + reg.model(s.l[i].model).name + "/" + reg.tex(s.l[i].texA).name;
+        ivec3 wpos = c0 * CS + lp.cell;
+        std::printf("  floating near %s: %d cells at %d %d %d (%s)\n", sp.what.c_str(), lp.size, wpos.x, wpos.y, wpos.z, desc.c_str());
+        if (std::getenv("TRIVOX_FLOAT_DEBUG"))
+          for (int i = 0; i < s.n; i++) {
+            Layer one = s.l[i];
+            const BlockState& ls = reg.state(const_cast<Registry&>(reg).internLayers(&one, 1));
+            std::printf("    layer %d rot %d contacts %04x %04x %04x %04x %04x %04x\n", i, s.l[i].rot, ls.contact[0], ls.contact[1], ls.contact[2], ls.contact[3], ls.contact[4], ls.contact[5]);
+          }
+        if (std::getenv("TRIVOX_FLOAT_DEBUG"))
+          for (int f = 0; f < 6; f++) {
+            ivec3 q = lp.cell + DIRS[f];
+            if (q.x < 0 || q.y < 0 || q.z < 0 || q.x >= dims.x || q.y >= dims.y || q.z >= dims.z) continue;
+            uint32_t qs = cells[((size_t)q.y * dims.z + q.z) * dims.x + q.x];
+            const BlockState& t = reg.state(qs);
+            std::string nd;
+            for (int i = 0; i < t.n; i++) nd += (i ? "+" : "") + reg.model(t.l[i].model).name + "/" + reg.tex(t.l[i].texA).name + "@" + std::to_string(t.l[i].rot);
+            std::printf("      f%d: %s  bonds %d  my %04x their %04x\n", f, qs ? nd.c_str() : "air", t.bonds, s.contact[f], t.contact[f ^ 1]);
+          }
+      }
+    }
+    floating += here;
+    total += (int)pieces.size();
+  }
+  std::printf("floating pieces: %d in %zu areas (%.1f s)\n", floating, spots.size(), now() - t0);
+  CHECK(floating == 0);
+}
+
 // streams a small flat world around the origin
 static bool loadAround(World& w, vec3 c) {
   double t0 = now();
@@ -309,6 +437,49 @@ static int groundY(World& w, int x, int z) {
   for (int y = 40; y > -40; y--)
     if (w.get(x, y, z) && (w.reg().state(w.get(x, y, z)).flags & SF_COLLIDE)) return y;
   return -100;
+}
+
+// a save written before the corner models were retired loads them as two layers of the models that build them
+static void testRetiredModels(Content& c) {
+  Registry& reg = c.reg;
+  World w(reg);
+  w.setNameTables({"stone"}, {"full", "wedge_inner", "stairs_inner", "stairs_outer"});
+  int wedge = reg.modelId("wedge"), stairs = reg.modelId("stairs"), slab = reg.modelId("slab"), eighth = reg.modelId("eighth");
+  CHECK(wedge >= 0 && stairs >= 0 && slab >= 0 && eighth >= 0);
+  CHECK(reg.modelId("wedge_inner") < 0 && reg.modelId("stairs_inner") < 0 && reg.modelId("stairs_outer") < 0);
+  const int turned = 7;
+  ByteWriter bw;
+  bw.u8(1);
+  bw.varu(4);
+  auto layer = [&](uint16_t m, uint8_t rot) {
+    bw.u8(1);
+    bw.u16(m); bw.u16(0); bw.u16(0); bw.u8(rot); bw.u8(0);
+    uint8_t p[4] = {0, 0, 0, 0};
+    bw.bytes(p, 4);
+  };
+  layer(1, 0);
+  layer(1, turned);
+  layer(2, 0);
+  layer(3, 0);
+  for (int i = 0; i < CS3; i++) bw.u8((uint8_t)(i & 3));
+  std::vector<uint8_t> blob = compressBytes(bw.buf.data(), bw.buf.size(), 6);
+  std::vector<uint32_t> cells(CS3);
+  CHECK(w.deserializeChunk(blob, cells.data()));
+  const BlockState& a = reg.state(cells[0]);
+  CHECK(a.n == 2 && a.l[0].model == wedge && a.l[1].model == wedge && a.l[0].rot != a.l[1].rot);
+  // the high sides along -X and -Z, the low corner at +X +Z: what the inner corner slope was
+  CHECK(a.contact[1] == 0xFFFF && a.contact[5] == 0xFFFF && a.contact[3] == 0xFFFF);
+  // the top: both high edges (an L), not the one edge a single slope has
+  uint16_t t0 = reg.state(reg.simple(wedge, 0, a.l[0].rot)).contact[2], t1 = reg.state(reg.simple(wedge, 0, a.l[1].rot)).contact[2];
+  CHECK(t0 != t1 && a.contact[2] == (uint16_t)(t0 | t1));
+  const BlockState& b = reg.state(cells[1]);
+  CHECK(b.n == 2 && b.l[0].rot == composeRot(turned, a.l[0].rot) && b.l[1].rot == composeRot(turned, a.l[1].rot));
+  const BlockState& st = reg.state(cells[2]);
+  CHECK(st.n == 2 && st.l[0].model == stairs && st.l[1].model == stairs);
+  CHECK(st.contact[1] == 0xFFFF && st.contact[5] == 0xFFFF);
+  const BlockState& o = reg.state(cells[3]);
+  CHECK(o.n == 2 && o.l[0].model == slab && o.l[1].model == eighth);
+  CHECK(o.contact[3] == 0xFFFF && o.contact[1] != 0xFFFF && o.contact[1] != (o.contact[1] & 0x00FF) && o.contact[0] == 0x00FF);
 }
 
 static void testSim(Content& c, const std::string& tmp) {
@@ -445,6 +616,26 @@ static void testBodies(Content& c, const std::string& tmp) {
   w.set(3, gy + 2, 0, brick);
   settle(2);
   CHECK(bodies.list().size() == 2);
+  // what a generator left hanging (written without telling anyone, as a new chunk is): the world's check drops
+  // it once the chunks around are there; a piece that reaches the next chunk and bonds there stays
+  {
+    w.set(-12, gy + 5, 6, brick, 0);
+    w.set(-12, gy + 6, 6, brick, 0);
+    std::vector<LooseCheck> lc(1);
+    lc[0].cell = ivec3(-12, gy + 6, 6);
+    // a column standing on the ground, cut at a chunk's side: it bonds across that edge
+    std::vector<LooseCheck> held(1);
+    held[0].cell = ivec3(3, gy + 3, 0);
+    held[0].edges.push_back({ivec3(3, gy + 2, 0), (uint8_t)3});
+    w.set(3, gy + 3, 0, brick, 0);
+    bodies.addLoose(std::move(lc));
+    bodies.addLoose(std::move(held));
+    settle(4);
+    CHECK(bodies.looseWaiting() == 0);
+    CHECK(bodies.list().size() == 3);
+    CHECK(w.get(-12, gy + 6, 6) == 0);
+    CHECK(w.get(3, gy + 3, 0) == brick);
+  }
   // blocks dropped onto shaped blocks land on their real surface: the ridge of a slope, a bottom slab,
   // and beside a thin post they fall past it to the ground
   int wedgeM = reg.modelId("wedge"), slabM = reg.modelId("slab"), postM = reg.modelId("post");
@@ -762,6 +953,8 @@ int main() {
   testContent(c, tmp);
   if (c.ok) {
     testWorldgen(c);
+    testNoFloating(c);
+    testRetiredModels(c);
     testMaterials(c);
     testSim(c, tmp);
     testBodies(c, tmp);

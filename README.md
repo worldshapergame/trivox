@@ -15,9 +15,13 @@ Every push to `main` is built for all three platforms. The files are on the [Lat
 ## What's in it
 
 - **Everything is procedural.** There are no image files: textures are generated in world space, so they never tile.
-- **Worldgen.** Terrain is smoothed with slopes. Trees have roots, and buildings have foundations that go down to solid ground.
+- **Worldgen.**
+  - Terrain is smoothed with slopes. Where a hill turns an inside corner, two slopes share one cell.
+  - Buildings have foundations that go down to solid ground.
+  - Trees have roots. Thin wood (branches, roots, bent palm and acacia trunks, cactus arms) is built block by block. Each block touches the next through a face: a pillar where the wood runs straight, two stubs in one cell where it turns. Palm fronds and vines hang on what holds them.
+  - Nothing generates floating. Every chunk is checked for matter that hangs on nothing. A stone left in a sand bank becomes sand, and tiny crumbs go. Anything bigger falls once the chunks around it have loaded. Roots never cut loose what stood on the ground they replace.
 - **Building with any shape.**
-  - Around 60 models: slabs, stairs, slopes, pillars, arches, furniture, plants and more.
+  - Around 60 models: slabs, stairs, slopes, pillars, arches, furniture, plants and more. There are no separate corner models where two models in one cell do the job: an inner stair corner is two stairs in one cell. Worlds saved with the old corner models load them as those pairs.
   - Any texture works on any model, and two textures can be mixed with patterns such as veins, spots, stripes or overlays.
   - Up to 4 models can share one cell (the "Inside" mode).
   - **Blocks behave like their texture.** A block made with the sand texture falls like sand whatever its shape; water flows, wood burns, lamps glow. A mix behaves like the texture that covers most of the block. At exactly half each (as the sliders show it, to 1%), the simpler, more static texture wins: solid before powder, liquid, gas and fire.
@@ -31,6 +35,11 @@ Every push to `main` is built for all three platforms. The files are on the [Lat
 - **Per-face lighting.**
   - *Shadows* mode: sun shadows, sky occlusion and lamps.
   - *Path traced* mode: progressive multi-bounce lighting that converges, then stops working.
+    - It is smoothed: light is blended across each face and its neighbours, so the light values never show as blocks.
+    - Light appears everywhere quickly, with a first rough pass over every chunk, and then sharpens. The *Unlimited* quality keeps sharpening while nothing changes, as far as the device allows.
+    - Edits and detail changes start from the light that was already there instead of from black.
+    - There is no minimum brightness: a sealed room is pitch black. **Auto exposure** adapts to bright and dark places, as eyes do.
+    - Lamps cast shadows from what they sit on or in. A lantern on a table leaves the floor under the table dark.
   - Light rays hit the exact shape of every block, including slopes, slabs, stairs and loose pieces.
   - **Light detail** (Settings > Graphics): each block face can hold N×N light values instead of one, from 1×1 up to 8×8, which gives sharper shadows and finer light. The **Auto** button picks the most detail the device can handle while keeping 60 fps.
   - Lighting work follows what you can see. Faces that are off screen or turned away from you get only basic light, and detail goes to the nearest visible faces first, never finer than a few pixels on screen. With fewer faces in view, Auto can afford more detail for each.

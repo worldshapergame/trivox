@@ -11,6 +11,7 @@
 #include "core/math.h"
 #include "core/util.h"
 #include "world/chunk.h"
+#include "phys/support.h"
 #include "world/registry.h"
 #include "gen/worldgen.h"
 
@@ -35,7 +36,8 @@ struct RayHit {
 bool rayBox(vec3 o, vec3 d, vec3 mn, vec3 mx, float& tEnter, int& face);
 bool rayTri(vec3 o, vec3 d, vec3 a, vec3 b, vec3 c, float& t);
 bool rayCell(const Registry& reg, uint32_t s, vec3 base, vec3 o, vec3 d, bool hitLiquids, float& t, int& face, int& layer, bool& boundary);
-bool rayCellLight(const Registry& reg, uint32_t s, vec3 base, vec3 o, vec3 d, float tMin, float& t, int& face);
+// skipLayers: bit i leaves layer i out (a lamp's own glowing part when testing the light it gives)
+bool rayCellLight(const Registry& reg, uint32_t s, vec3 base, vec3 o, vec3 d, float tMin, float& t, int& face, unsigned skipLayers = 0);
 void cellCollision(const Registry& reg, uint32_t s, vec3 base, std::vector<AABB>& out);
 
 // Region-file storage of modified chunks (8x8x8 chunks per file). Untouched chunks are regenerated.
@@ -96,6 +98,9 @@ class World {
   // for clients: a function that supplies authoritative chunk data instead of the generator
   std::function<bool(ivec3, std::vector<uint8_t>&)> chunkOverride;
   void replaceChunkData(ivec3 c, const std::vector<uint8_t>& data);  // network: authoritative data arrived
+  // what newly generated chunks left that may hang on nothing (WorldGen::settle), for the rigid bodies to check
+  // once the chunks around are there and to drop if it floats
+  std::vector<LooseCheck> takeLoose();
 
   // queries
   RayHit raycast(vec3 origin, vec3 dir, float maxDist, bool hitLiquids = false) const;
@@ -115,6 +120,9 @@ class World {
   std::vector<std::string> texNameTable, modelNameTable;  // saved id -> name tables (file ids)
   std::vector<int> texRemap, modelRemap;                  // file id -> current id
   std::vector<int> texToFile, modelToFile;                // current id -> file id
+  std::vector<std::vector<std::pair<int, int>>> modelExpand;  // file id of a retired model -> its layers
+  // one saved layer as layers of this game (more than one for a model that layers now build)
+  int fileLayers(uint16_t fileModel, const Layer& in, Layer* out, int room) const;
   uint16_t fileTex(int id) const;
   uint16_t fileModel(int id) const;
   void setNameTables(const std::vector<std::string>& tex, const std::vector<std::string>& models);
@@ -150,4 +158,6 @@ class World {
   ivec3 wantCenter_{INT32_MIN, 0, 0};
   int wantR_ = -1, wantVR_ = -1;
   std::unordered_map<uint64_t, int> surfaceChunk_;  // column -> chunk y of its terrain surface
+  std::mutex looseMu_;
+  std::vector<LooseCheck> loose_;
 };

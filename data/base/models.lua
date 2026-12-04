@@ -39,21 +39,14 @@ M("tiny_cube", {{6, 0, 6, 10, 4, 10}}, {rule = "attach", category = 0})
 M("plate", {{1, 0, 1, 15, 1, 15}}, {rule = "attach", collide = false, category = 0})
 
 -- ---------------------------------------------------------------- slopes & stairs (1)
+-- (no inner corners: two wedges or two stairs layered in one block make them; an outer stair corner is a slab
+-- with an eighth layered in. The outer slope corner stays: it is where two slopes overlap, not where either is.)
 P("wedge", {  -- high at -Z, low at +Z
   {{0, 16, 0}, {16, 16, 0}, {16, 0, 16}, {0, 0, 16}},
   {{0, 0, 0}, {0, 0, 16}, {16, 0, 16}, {16, 0, 0}},
   {{0, 0, 0}, {16, 0, 0}, {16, 16, 0}, {0, 16, 0}},
   {{0, 0, 0}, {0, 0, 16}, {0, 16, 0}},
   {{16, 0, 0}, {16, 16, 0}, {16, 0, 16}},
-}, {flip = true, category = 1})
-P("wedge_inner", {  -- high along -X and -Z, low corner at +X+Z
-  {{0, 16, 0}, {0, 16, 16}, {16, 0, 16}},
-  {{0, 16, 0}, {16, 0, 16}, {16, 16, 0}},
-  {{0, 0, 0}, {0, 0, 16}, {0, 16, 16}, {0, 16, 0}},
-  {{0, 0, 0}, {0, 16, 0}, {16, 16, 0}, {16, 0, 0}},
-  {{16, 0, 0}, {16, 16, 0}, {16, 0, 16}},
-  {{0, 0, 16}, {16, 0, 16}, {0, 16, 16}},
-  {{0, 0, 0}, {16, 0, 0}, {16, 0, 16}, {0, 0, 16}},
 }, {flip = true, category = 1})
 P("wedge_outer", {  -- high only at the -X-Z corner
   {{0, 16, 0}, {16, 0, 0}, {16, 0, 16}},
@@ -78,8 +71,6 @@ game.model{name = "wedge_half_top", category = 1, flip = true,
     {{16, 8, 0}, {16, 16, 0}, {16, 8, 16}},
   }}
 M("stairs", {{0, 0, 0, 16, 8, 16}, {0, 8, 0, 16, 16, 8}}, {flip = true, category = 1})
-M("stairs_inner", {{0, 0, 0, 16, 8, 16}, {0, 8, 0, 16, 16, 8}, {0, 8, 8, 8, 16, 16}}, {flip = true, category = 1})
-M("stairs_outer", {{0, 0, 0, 16, 8, 16}, {0, 8, 0, 8, 16, 8}}, {flip = true, category = 1})
 P("spike", {  -- square pyramid
   {{0, 0, 0}, {16, 0, 0}, {8, 16, 8}},
   {{16, 0, 0}, {16, 0, 16}, {8, 16, 8}},
@@ -93,6 +84,11 @@ M("pillar_2", {{7, 0, 7, 9, 16, 9}}, {rule = "attach", category = 2})
 M("pillar_4", {{6, 0, 6, 10, 16, 10}}, {rule = "attach", category = 2})
 M("pillar_8", {{4, 0, 4, 12, 16, 12}}, {rule = "attach", category = 2})
 M("pillar_12", {{2, 0, 2, 14, 16, 14}}, {rule = "attach", category = 2})
+-- stubs: a pillar from the face you tap to the middle of the block. Two layered in one block make an elbow (roots,
+-- branches, bent trunks), three a T
+M("stub_4", {{6, 0, 6, 10, 10, 10}}, {rule = "attach", category = 2})
+M("stub_8", {{4, 0, 4, 12, 12, 12}}, {rule = "attach", category = 2})
+M("stub_12", {{2, 0, 2, 14, 14, 14}}, {rule = "attach", category = 2})
 M("beam", {{0, 4, 4, 16, 12, 12}}, {category = 2})
 M("wall", {{0, 0, 4, 16, 16, 12}}, {category = 2})
 M("thin_wall", {{0, 0, 6, 16, 16, 10}}, {category = 2})
@@ -138,6 +134,7 @@ M("crystal", {{6, 0, 6, 10, 14, 10}, {3, 0, 8, 6, 8, 11}, {10, 0, 4, 13, 10, 7},
 game.model{name = "frond", rule = "random4", collide = false, category = 3, polys = {
   {{0, 10, 0}, {16, 10, 0}, {16, 3, 16}, {0, 3, 16}},
 }}
+M("curtain", {{0, 0, 7.5, 16, 16, 8.5}}, {collide = false, category = 3})  -- hanging vines, top to bottom
 M("lily_pad", {{1, 0, 1, 15, 0.5, 15}}, {rule = "random4", collide = false, category = 3})
 M("stump", {{3, 0, 3, 13, 6, 13}, {1, 0, 6, 15, 2, 10}}, {rule = "random4", category = 3})
 

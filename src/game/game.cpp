@@ -526,6 +526,7 @@ void Game::frame(float dt, UI& ui) {
 
   // simulation
   bodies.setHoldTarget(cam.pos, cam.forward());
+  bodies.addLoose(world->takeLoose());
   if (!paused) {
     bodies.update(dt);
     std::vector<Sim::BodyRef> refs;
@@ -648,13 +649,18 @@ void Game::drawHUD(UI& ui) {
     creative->draw(ui, *this, ren);
   }
 
+  // the on-screen controls hide while the creative menu covers the screen (they'd sit on its buttons)
+  if (creative->open) {
+    stick_ = vec2(0, 0);
+    arrowUp_ = arrowDown_ = false;
+  }
   // ---------------------------------------------------------- joystick (bottom-left)
-  {
+  if (!creative->open) {
     float R = ui.u(38);
     float cx = ui.u(62), cy = H - ui.u(62);
     Rect zone{0, H - ui.u(140), ui.u(150), ui.u(140)};
     WidgetId jid = ui.id("joystick");
-    if (!creative->open) ui.hit(jid, zone);
+    ui.hit(jid, zone);
     Pointer* p = ui.owned(jid);
     vec2 v(0, 0);
     if (p && !p->released) {
@@ -669,12 +675,13 @@ void Game::drawHUD(UI& ui) {
   }
 
   // ---------------------------------------------------------- up / down arrows (bottom-right)
-  {
+  if (!creative->open) {
     float bw = ui.u(46);
     Rect up{W - ui.u(58), H - ui.u(112), bw, bw};
     Rect dn{W - ui.u(58), H - ui.u(60), bw, bw};
     WidgetId uid = ui.id("arrow_up"), did = ui.id("arrow_down");
-    if (!creative->open) { ui.hit(uid, up); ui.hit(did, dn); }
+    ui.hit(uid, up);
+    ui.hit(did, dn);
     Pointer* pu = ui.owned(uid);
     Pointer* pd = ui.owned(did);
     arrowUp_ = pu && !pu->released;
@@ -692,7 +699,7 @@ void Game::drawHUD(UI& ui) {
   }
 
   // ---------------------------------------------------------- mode button + dropdown (right, above arrows)
-  {
+  if (!creative->open) {
     Rect mb{W - ui.u(70), H - ui.u(146), ui.u(58), ui.u(26)};
     auto drawGlyph = [&](Rect r, int m, Color c) {
       float cx = r.cx(), cy = r.cy(), k = r.h * 0.28f, t = std::max(1.0f, s * 0.8f);
@@ -719,12 +726,9 @@ void Game::drawHUD(UI& ui) {
       }
     };
     WidgetId mid = ui.id("mode_btn");
-    bool clicked = false;
-    if (!creative->open) {
-      ui.hit(mid, mb);
-      Pointer* p = ui.owned(mid);
-      clicked = p && p->released && mb.contains(p->x, p->y);
-    }
+    ui.hit(mid, mb);
+    Pointer* mp = ui.owned(mid);
+    bool clicked = mp && mp->released && mb.contains(mp->x, mp->y);
     if (clicked) modeMenu = !modeMenu;
     d.rect(mb, Color(0, 0, 0, 120));
     d.rectOutline(mb, std::max(1.0f, s * 0.6f), modeMenu ? ui.theme.accent : Color(255, 255, 255, 110));
@@ -734,7 +738,7 @@ void Game::drawHUD(UI& ui) {
     // caret
     d.triangle(vec2(mb.r() - ui.u(7), mb.cy() + ui.u(2)), vec2(mb.r() - ui.u(3), mb.cy() + ui.u(2)), vec2(mb.r() - ui.u(5), mb.cy() - ui.u(2)),
                Color(255, 255, 255, 180));
-    if (modeMenu && !creative->open) {
+    if (modeMenu) {
       float ih = ui.u(26);
       Rect menu{mb.x - ui.u(20), mb.y - 4 * ih - ui.u(4), mb.w + ui.u(20), 4 * ih + ui.u(2)};
       ui.blocker(menu);
@@ -793,7 +797,7 @@ void Game::drawHUD(UI& ui) {
   }
 
   // ---------------------------------------------------------- top bar: pause, chat
-  {
+  if (!creative->open) {
     Rect pb{ui.u(6), ui.u(6), ui.u(24), ui.u(24)};
     if (ui.iconButton(ui.id("pause_btn"), pb, [&](Rect r) {
           d.rect({r.cx() - ui.u(5), r.y + ui.u(6), ui.u(3), r.h - ui.u(12)}, Color(255, 255, 255));

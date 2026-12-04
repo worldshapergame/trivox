@@ -1024,6 +1024,17 @@ void App::testStep() {
       continue;
     }
     if (c == "time" && game) { game->world->time = f(1); continue; }
+    if (c == "layer" && game) {
+      // layer dx dy dz model texture: adds a layer inside the block there (as the Inside mode does)
+      ivec3 o(ifloor(game->player.pos.x), ifloor(game->player.pos.y), ifloor(game->player.pos.z));
+      ivec3 p = o + ivec3((int)f(1), (int)f(2), (int)f(3));
+      int m = reg.modelId(a.size() > 4 ? a[4] : "full"), t = reg.textureId(a.size() > 5 ? a[5] : "stone");
+      if (m >= 0 && t >= 0) {
+        uint32_t ns = reg.withLayer(game->world->get(p), reg.state(reg.simple(m, t)).l[0]);
+        if (ns) game->world->set(p, ns);
+      }
+      continue;
+    }
     if (c == "fill" && game) {
       // fill dx0 dy0 dz0 dx1 dy1 dz1 model texture [textureB mix p0 p1 p2 p3] (relative to the player's feet,
       // voxels; mix: a mixing mode by name, spaces as _, e.g. Gradient_V; parameters 0-255)

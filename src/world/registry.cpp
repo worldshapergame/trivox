@@ -93,6 +93,36 @@ vec3 rotatePoint16(int rot, vec3 p) {
          vec3(8, 8, 8);
 }
 int rotateFace(int rot, int face) { return faceOf(rotateDir(rot, DIRS[face])); }
+int composeRot(int outer, int inner) {
+  ivec3 x = rotateDir(outer, rotateDir(inner, ivec3(1, 0, 0))), y = rotateDir(outer, rotateDir(inner, ivec3(0, 1, 0)));
+  for (int r = 0; r < 24; r++)
+    if (rotateDir(r, ivec3(1, 0, 0)) == x && rotateDir(r, ivec3(0, 1, 0)) == y) return r;
+  return outer;
+}
+int retiredModelParts(const Registry& reg, const std::string& name, std::pair<int, int> out[4]) {
+  // the turn that brings the high (back) side from -Z to -X, staying upright
+  int quarter = 0;
+  for (int r = 0; r < 24; r++)
+    if (rotateDir(r, ivec3(0, 1, 0)) == ivec3(0, 1, 0) && rotateDir(r, ivec3(0, 0, -1)) == ivec3(-1, 0, 0)) { quarter = r; break; }
+  auto two = [&](const char* a, int ra, const char* b, int rb) {
+    int ma = reg.modelId(a), mb = reg.modelId(b);
+    if (ma < 0 || mb < 0) return 0;
+    out[0] = {ma, ra};
+    out[1] = {mb, rb};
+    return 2;
+  };
+  if (name == "wedge_inner") return two("wedge", 0, "wedge", quarter);
+  if (name == "stairs_inner") return two("stairs", 0, "stairs", quarter);
+  if (name == "stairs_outer") {
+    int up = 0;  // the eighth moved to the upper back left corner
+    for (int r = 0; r < 24; r++) {
+      vec3 c = rotatePoint16(r, vec3(4, 4, 4));
+      if (std::fabs(c.x - 4) < 0.01f && std::fabs(c.y - 12) < 0.01f && std::fabs(c.z - 4) < 0.01f) { up = r; break; }
+    }
+    return two("slab", 0, "eighth", up);
+  }
+  return 0;
+}
 
 // ------------------------------------------------------------------ registry
 static vec3 srgbToLin(uint32_t c) {
@@ -364,6 +394,7 @@ void Registry::derive(BlockState& s) {
   s.flags = 0;
   s.physics = Physics::None;
   s.emission = vec3(0, 0, 0);
+  s.glowLayers = 0;
   s.albedo = vec3(0, 0, 0);
   for (int i = 0; i < s.n; i++) {
     const Layer& L = s.l[i];
@@ -409,6 +440,7 @@ void Registry::derive(BlockState& s) {
     // light: the average colour of the glowing faces times their glow, every layer adds its own
     if (M.emission.x + M.emission.y + M.emission.z > 0) {
       s.flags |= SF_EMISSIVE;
+      s.glowLayers |= (uint8_t)(1u << i);
       s.emission += M.emission;
       if (mixing && M.texA != M.texB && length(ta.emission - tb.emission) > 1e-6f) s.flags |= SF_EMIT_VARIES;
     }

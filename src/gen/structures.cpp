@@ -144,6 +144,17 @@ void WorldGen::buildStructure(const StructPlan& P, int bx, int by, int bz, uint3
       for (int z = az; z <= cz; z++)
         for (int x = ax; x <= cx; x++) out[cidx(x - bx, y - by, z - bz)] = s;
   };
+  // empties a box (digging into a hillside); plants that stood on its top layer go too (nothing under them)
+  auto clear = [&](int x0, int y0, int z0, int x1, int y1, int z1) {
+    box(x0, y0, z0, x1, y1, z1, 0);
+    int y = y1 + 1;
+    if (y < by || y >= by + CS) return;
+    for (int z = std::max(z0, bz); z <= std::min(z1, bz + CS - 1); z++)
+      for (int x = std::max(x0, bx); x <= std::min(x1, bx + CS - 1); x++) {
+        uint32_t& c = out[cidx(x - bx, y - by, z - bz)];
+        if (c && !(reg.state(c).flags & (SF_COLLIDE | SF_LIQUID))) c = 0;
+      }
+  };
   auto ring = [&](int x0, int y0, int z0, int x1, int y1, int z1, uint32_t s) {
     box(x0, y0, z0, x1, y1, z0, s); box(x0, y0, z1, x1, y1, z1, s);
     box(x0, y0, z0, x0, y1, z1, s); box(x1, y0, z0, x1, y1, z1, s);
@@ -178,15 +189,26 @@ void WorldGen::buildStructure(const StructPlan& P, int bx, int by, int bz, uint3
   if (P.kind == 4) {
     int bottom = F - 17;
     uint32_t sb = st(full, S.tStoneBricks), water = st(full, S.tWater);
+    clear(X0 - 1, F, Z0 - 1, X1 + 1, F + 9, Z1 + 1);                          // dug into the slope
     box(X0 - 1, F - 1, Z0 - 1, X1 + 1, F - 1, Z1 + 1, st(full, S.tCobble));  // paving
     box(X0, bottom - 1, Z0, X1, bottom - 1, Z1, sb);                          // floor slab of the shaft
     ring(X0, bottom, Z0, X1, F + 1, Z1, sb);
     box(X0 + 1, bottom, Z0 + 1, X1 - 1, F + 1, Z1 - 1, 0);
     box(X0 + 1, bottom, Z0 + 1, X1 - 1, bottom + 3, Z1 - 1, water);
+    // two posts and a cross beam: where they meet, post and beam are layered in one block (the roof rests on the
+    // post tops); the chain hangs from a stub under the beam's middle
     uint32_t pst = st(S.mPillar4, S.tBarkOak);
-    for (int y = F + 2; y <= F + 6; y++) { put(X0, y, czm, pst); put(X1, y, czm, pst); }
     uint32_t beam = st(S.mPillar4, S.tBarkOak, orientationFrom(0, 2));
-    for (int x = X0; x <= X1; x++) put(x, F + 7, czm, beam);
+    Layer pb[2] = {reg.state(pst).l[0], reg.state(beam).l[0]};
+    uint32_t postBeam = reg.internLayers(pb, 2);
+    int stubM = reg.modelId("stub_4");
+    uint32_t hook = beam;
+    if (stubM >= 0) {
+      Layer bh[2] = {reg.state(beam).l[0], reg.state(st(stubM, S.tBarkOak, orientationFrom(2, 4))).l[0]};
+      hook = reg.internLayers(bh, 2);
+    }
+    for (int y = F + 2; y <= F + 6; y++) { put(X0, y, czm, pst); put(X1, y, czm, pst); }
+    for (int x = X0; x <= X1; x++) put(x, F + 7, czm, x == X0 || x == X1 ? postBeam : x == cxm ? hook : beam);
     box(X0 - 1, F + 8, Z0 - 1, X1 + 1, F + 8, Z1 + 1, st(S.mSlab, S.tPlanksOak));
     for (int y = F + 3; y <= F + 6; y++) put(cxm, y, czm, st(S.mChain, S.tIron));
     return;
@@ -278,7 +300,7 @@ void WorldGen::buildStructure(const StructPlan& P, int bx, int by, int bz, uint3
     }
     // clear the space above the floor (houses dug into hillsides), with a one voxel margin
     int clearTop = ruin ? F + 12 : roofBase + std::max(P.w, P.d) / 2 + 3;
-    box(X0 - 1, F, Z0 - 1, X1 + 1, clearTop, Z1 + 1, 0);
+    clear(X0 - 1, F, Z0 - 1, X1 + 1, clearTop, Z1 + 1);
   }
 
   // walls per storey
@@ -297,6 +319,9 @@ void WorldGen::buildStructure(const StructPlan& P, int bx, int by, int bz, uint3
           if (ruin) {
             float decay = 4 + hf(x, 0, z, P.seed + 3) * 9 - (hf(x / 3, 1, z / 3, P.seed) * 6);
             if (lvl > decay) continue;
+            // a fallen-in window: the wall over it is gone too (it would hang on nothing)
+            int sg = along % 6;
+            if (!corner && !isPost(along, len) && sg >= 2 && sg <= 4 && len > 6 && lvl >= 3) continue;
             sState = hf(x, y, z, P.seed + 5) < 0.45f ? st(full, S.tMossyCobble) : st(full, S.tCobble);
           }
           // windows between posts
@@ -319,7 +344,7 @@ void WorldGen::buildStructure(const StructPlan& P, int bx, int by, int bz, uint3
     int dx = side == 0 ? X1 : side == 1 ? X0 : cxm, dz = side == 2 ? Z1 : side == 3 ? Z0 : czm;
     int ox = side == 0 ? 1 : side == 1 ? -1 : 0, oz = side == 2 ? 1 : side == 3 ? -1 : 0;
     for (int w = -1; w <= 1; w++)
-      for (int y = F; y < F + 7; y++) put(dx + (oz != 0 ? w : 0), y, dz + (ox != 0 ? w : 0), 0);
+      for (int y = F; y < (ruin ? F + H : F + 7); y++) put(dx + (oz != 0 ? w : 0), y, dz + (ox != 0 ? w : 0), 0);
     if (!stilt) {
       int front = side == 0 ? 0 : side == 1 ? 1 : side == 2 ? 4 : 5;
       int stepsRot = orientationFrom(2, front);
@@ -351,8 +376,12 @@ void WorldGen::buildStructure(const StructPlan& P, int bx, int by, int bz, uint3
       int x = X0 - 3 + r.range(0, P.w + 6), z = Z0 - 3 + r.range(0, P.d + 6);
       int y = F;
       if (getc(x, y - 1, z) == 0 && getc(x, y - 2, z) != 0) y--;
-      if (getc(x, y, z) != 0) continue;
-      put(x, y, z, r.nextf() < 0.3f ? st(full, S.tMossyCobble) : (r.nextf() < 0.5f ? pebble : moss));
+      float pick = r.nextf(), pick2 = r.nextf();
+      if (getc(x, y, z) != 0 || !inChunk(x, y - 1, z)) continue;
+      // only on a whole top face (not on plants, slopes or the air)
+      const BlockState& under = reg.state(getc(x, y - 1, z));
+      if (!under.bonds || under.contact[2] != 0xFFFF) continue;
+      put(x, y, z, pick < 0.3f ? st(full, S.tMossyCobble) : (pick2 < 0.5f ? pebble : moss));
     }
     return;
   }
@@ -405,17 +434,16 @@ void WorldGen::buildStructure(const StructPlan& P, int bx, int by, int bz, uint3
   // interior, built at real-world scale (1 voxel = 1/3 m): a 4x3 table on legs with a lantern,
   // chairs, a 6x3 bed, a tall shelf, a fireplace by the chimney, ladders between storeys.
   int fx0 = X0 + 1, fx1 = X1 - 1, fz0 = Z0 + 1, fz1 = Z1 - 1;
-  uint32_t leg = st(S.mPillar2, S.tPlanksOak), top = st(S.mPanel, S.tPlanksOak);
+  // the top fills the upper part of the legs' second block (legs and top layered in the corners), so the lantern
+  // stands on it in a block of its own
+  uint32_t leg = st(S.mPillar2, S.tPlanksOak), top = st(S.mPanel, S.tPlanksOak, orientationFrom(3, 4));
+  Layer legTopL[2] = {reg.state(leg).l[0], reg.state(top).l[0]};
+  uint32_t legTop = reg.internLayers(legTopL, 2);
   for (int x = cxm - 2; x <= cxm + 1; x++)
-    for (int z = czm - 1; z <= czm + 1; z++) put(x, F + 2, z, top);
+    for (int z = czm - 1; z <= czm + 1; z++) put(x, F + 1, z, top);
   for (int x : {cxm - 2, cxm + 1})
-    for (int z : {czm - 1, czm + 1}) { put(x, F, z, leg); put(x, F + 1, z, leg); }
-  {
-    Layer two[2];
-    two[0].model = (uint16_t)S.mPanel; two[0].texA = two[0].texB = (uint16_t)S.tPlanksOak;
-    two[1].model = (uint16_t)S.mLantern; two[1].texA = two[1].texB = (uint16_t)S.tLampWarm;
-    put(cxm, F + 2, czm, reg.internLayers(two, 2));
-  }
+    for (int z : {czm - 1, czm + 1}) { put(x, F, z, leg); put(x, F + 1, z, legTop); }
+  put(cxm, F + 2, czm, st(S.mLantern, S.tLampWarm));
   uint32_t stool = st(S.mTable, S.tPlanksOak);
   for (int x = cxm - 1; x <= cxm; x++) {
     put(x, F, czm - 2, stool); put(x, F + 1, czm - 2, st(S.mBackPanel, S.tPlanksOak, orientationFrom(2, 4)));

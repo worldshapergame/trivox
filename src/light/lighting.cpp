@@ -196,7 +196,29 @@ struct Tracer {
   }
 };
 
-struct Emitter { vec3 pos; vec3 em; vec3 cell; };  // centre, light, the corner of its cell
+// a glowing cell: the centre and half size of its glowing part (a lantern, not the table top it is set into),
+// its light, the corner of its cell, its state and which of its layers glow
+struct Emitter { vec3 pos; vec3 half; vec3 em; vec3 cell; uint32_t state; unsigned glow; };
+
+// bounds (0..1 in the cell) of the layers that glow
+static void glowBounds(const Registry& reg, const BlockState& st, vec3& lo, vec3& hi) {
+  lo = vec3(1, 1, 1);
+  hi = vec3(0, 0, 0);
+  auto add = [&](vec3 p) {
+    for (int a = 0; a < 3; a++) { lo[a] = std::min(lo[a], p[a]); hi[a] = std::max(hi[a], p[a]); }
+  };
+  for (int i = 0; i < st.n; i++) {
+    if (!((st.glowLayers >> i) & 1u)) continue;
+    const ModelDef& m = reg.model(st.l[i].model);
+    for (const ModelBox& b : m.boxes) {
+      add(rotatePoint16(st.l[i].rot, vec3(b.a[0], b.a[1], b.a[2])) / 16.0f);
+      add(rotatePoint16(st.l[i].rot, vec3(b.b[0], b.b[1], b.b[2])) / 16.0f);
+    }
+    for (const auto& pl : m.polys)
+      for (int k = 0; k < pl.n; k++) add(rotatePoint16(st.l[i].rot, pl.v[k]) / 16.0f);
+  }
+  if (hi.x < lo.x) { lo = vec3(0, 0, 0); hi = vec3(1, 1, 1); }
+}
 namespace {
 
 vec3 cosineSample(vec3 n, Rng& rng) {
@@ -925,7 +947,9 @@ void Lighting::runJob(std::vector<std::shared_ptr<LightChunk>> batch, SkyState s
               vec3 em = (st.flags & SF_EMIT_VARIES) ? emitterLight(s, cp * CS + ivec3(x, y, z)) : st.emission;
               if (em.x + em.y + em.z < 1e-4f) continue;  // this block of the mix shows none of what glows
               vec3 c0 = (cp * CS).f() + vec3((float)x, (float)y, (float)z);
-              ems.push_back({c0 + vec3(0.5f, 0.5f, 0.5f), em, c0});
+              vec3 glo, ghi;
+              glowBounds(reg, st, glo, ghi);
+              ems.push_back({c0 + (glo + ghi) * 0.5f, (ghi - glo) * 0.5f, em, c0, s, st.glowLayers});
             }
           }
       const int p0 = lc->passes.load();
@@ -1180,7 +1204,7 @@ bool Lighting::runSlice(LightChunk& lc, Tracer& tr, const std::vector<Emitter>& 
     for (const Emitter& e : ems) {
       vec3 pe = pts[(ei++) % np];
       vec3 tp = e.pos;
-      if (pt) tp += vec3(rng.nextf() - 0.5f, rng.nextf() - 0.5f, rng.nextf() - 0.5f) * 0.8f;
+      if (pt) tp += vec3((rng.nextf() * 2 - 1) * e.half.x, (rng.nextf() * 2 - 1) * e.half.y, (rng.nextf() * 2 - 1) * e.half.z) * 0.9f;
       vec3 v = tp - pe;
       float d2 = dot(v, v);
       if (d2 > R * R || d2 < 1e-4f) continue;
@@ -1193,14 +1217,20 @@ bool Lighting::runSlice(LightChunk& lc, Tracer& tr, const std::vector<Emitter>& 
       vec3 contrib = e.em * (c * att);
       if (contrib.x + contrib.y + contrib.z < 0.01f) continue;
       // shadow ray: up to where it enters the emitter's own cell (whatever is right next to the light, a table
-      // top under a lantern, still casts its shadow); faces of the glowing cell itself need none
+      // top under a lantern, still casts its shadow), then through that cell against everything but the glowing
+      // part (a lantern set into a table top: the top still shades the floor); faces of the glowing cell itself
+      // need none
       vec3 rel = pe - e.cell;
       bool inside = rel.x > -1e-3f && rel.y > -1e-3f && rel.z > -1e-3f && rel.x < 1.001f && rel.y < 1.001f && rel.z < 1.001f;
       if (!inside) {
         float tEnter;
         int fc;
-        float maxT = rayBox(pe, l, e.cell, e.cell + vec3(1, 1, 1), tEnter, fc) ? tEnter - 1e-3f : d;
+        bool enters = rayBox(pe, l, e.cell, e.cell + vec3(1, 1, 1), tEnter, fc);
+        float maxT = enters ? tEnter - 1e-3f : d;
         if (maxT > 1e-3f && tr.trace(pe, l, maxT, nullptr, nullptr, false)) continue;
+        float th;
+        int hf;
+        if (enters && rayCellLight(reg, e.state, e.cell, pe, l, std::max(0.0f, tEnter), th, hf, e.glow) && th < d) continue;
       }
       Lsum += contrib;
     }

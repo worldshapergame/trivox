@@ -107,6 +107,7 @@ struct BlockState {
   uint16_t flags = 0;
   Physics physics = Physics::None;
   vec3 emission{0, 0, 0};
+  uint8_t glowLayers = 0;  // bit i: layer i glows
   vec3 albedo{0, 0, 0};
   uint32_t mat[MAX_LAYERS] = {0, 0, 0, 0};
   // per layer: the texture whose behaviour it has (the majority of its mix, see world/mixshare.h) and how it
@@ -152,6 +153,10 @@ const Orientation& orientation(int rot);
 int orientationFrom(int upFace, int frontFace);  // faces as DIRS indices; returns 0..23
 vec3 rotatePoint16(int rot, vec3 p);           // rotate a point in 0..16 space about the cell centre
 int rotateFace(int rot, int face);             // rotated face index
+int composeRot(int outer, int inner);          // the orientation of "inner, then outer"
+// Models the base game dropped because layers build the same shape (inner slope corner, inner/outer stair
+// corners): the layers (model, orientation in the old model's frame) that replace one in old saves. 0 if not one.
+int retiredModelParts(const class Registry& reg, const std::string& name, std::pair<int, int> out[4]);
 ivec3 rotateDir(int rot, ivec3 d);
 
 class Registry {

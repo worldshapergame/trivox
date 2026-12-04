@@ -79,6 +79,10 @@ class Bodies {
   // many simulation edits at once (falling sand / water / fire)
   void onSimEdits(const std::vector<std::pair<ivec3, uint32_t>>& edits, const std::vector<uint32_t>& old);
   void update(float dt);
+  // what the generator left that may hang on nothing (World::takeLoose): checked once the chunks around it are
+  // there; what floats comes loose and falls
+  void addLoose(std::vector<LooseCheck>&& v);
+  size_t looseWaiting() const { return loose_.size(); }
   BodyHit raycast(vec3 o, vec3 d, float maxDist) const;
   void collisionBoxes(const AABB& area, std::vector<AABB>& out) const;
   // edits on bodies (hit from raycast)
@@ -149,6 +153,9 @@ class Bodies {
   uint32_t held_ = 0;
   vec3 holdEye_, holdDir_{0, 0, -1};
   std::vector<ivec3> seeds_;
+  std::vector<LooseCheck> loose_;
+  void checkLoose();
+  bool looseFloats(const LooseCheck& lc) const;
   bool grabRequest_ = false;
   ivec3 grabCell_;
   float grabDist_ = 8;

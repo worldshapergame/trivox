@@ -20,6 +20,7 @@ enum Biome : uint8_t {
 };
 extern const char* kBiomeNames[B_COUNT];
 
+struct LooseCheck;
 struct GenParams {
   uint64_t seed = 12345;
   int preset = 0;               // 0 default, 1 amplified, 2 islands, 3 caves, 4 flat
@@ -68,7 +69,9 @@ class WorldGen {
   bool cave(int x, int y, int z, float colHeight) const;   // true if carved
   bool solidAt(int x, int y, int z) const;                  // terrain density only (no caves)
   int surfaceY(int x, int z) const;                         // y of top terrain voxel (no caves)
-  void generate(ivec3 cpos, uint32_t* out) const;           // fills CS^3 states
+  // fills CS^3 states; loose (optional): what may hang on nothing, for the world to check once the chunks around
+  // it are there (see settle)
+  void generate(ivec3 cpos, uint32_t* out, std::vector<LooseCheck>* loose = nullptr) const;
   // preview / LOD
   uint32_t previewColor(int x, int z, const ColumnInfo& c) const;  // RGBA for top-down map
   uint32_t sliceColor(int x, int y, int z) const;
@@ -87,7 +90,7 @@ class WorldGen {
     uint32_t ores[6];
     uint32_t gravelBed, sandBed;
     // models
-    int mWedge = -1, mInner = -1, mOuter = -1, mTuft = -1, mFlower = -1, mPebbles = -1, mCarpet = -1, mPillar4 = -1,
+    int mWedge = -1, mOuter = -1, mStub4 = -1, mStub8 = -1, mStub12 = -1, mCylinder = -1, mCurtain = -1, mTuft = -1, mFlower = -1, mPebbles = -1, mCarpet = -1, mPillar4 = -1,
         mPillar8 = -1, mPillar12 = -1, mLeafCluster = -1, mCone = -1, mCrystal = -1, mMushroom = -1, mReed = -1,
         mPlate = -1, mSphere = -1, mBush = -1, mFull = 0, mSlab = -1, mFrond = -1;
     // textures
@@ -121,6 +124,8 @@ class WorldGen {
   void buildStates(Registry& reg);
   Biome pickBiome(float h, float t, float hu, float w, float mountain, float river, float cont) const;
   void placeFeatures(ivec3 cpos, uint32_t* out) const;
+  void generateCells(ivec3 cpos, uint32_t* out) const;
+  void settle(ivec3 cpos, uint32_t* out, std::vector<LooseCheck>* loose) const;
   template <class WR> void featuresT(WR& W) const;
   // surface materials: the top voxel (steep: height change per voxel), the layer under it, and deeper ground
   uint32_t topMaterial(const ColumnInfo& c, int x, int y, int z, float steep) const;

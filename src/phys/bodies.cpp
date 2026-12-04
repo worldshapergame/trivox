@@ -1,4 +1,5 @@
 #include "phys/bodies.h"
+#include "phys/support.h"
 #include <queue>
 #include <unordered_map>
 #include <thread>
@@ -43,7 +44,6 @@ struct CellReader {
   }
 };
 
-bool bonded(const BlockState& a, const BlockState& b, int f) { return a.bonds && b.bonds && (a.contact[f] & b.contact[f ^ 1]) != 0; }
 
 // The exact collision boxes of a cell (1/16 units, already rotated): the model's own geometry for every
 // colliding layer. Inside a body, cells without any collision (plants, chains) rest on a thin base so a
@@ -126,6 +126,7 @@ void Bodies::clear() {
     if (onRemoved) onRemoved(*b);
   bodies_.clear();
   seeds_.clear();
+  loose_.clear();
   held_ = 0;
   grabRequest_ = false;
   searchPending_ = stepPending_ = false;
@@ -523,9 +524,52 @@ void Bodies::startStep(float dt) {
 }
 
 // ------------------------------------------------------------------ main thread update
+void Bodies::addLoose(std::vector<LooseCheck>&& v) {
+  for (auto& l : v) loose_.push_back(std::move(l));
+}
+
+// floats unless its matter bonds across one of its edges into the next chunk (or rests on sand or water there)
+bool Bodies::looseFloats(const LooseCheck& lc) const {
+  if (!w_->get(lc.cell)) return false;
+  for (auto& e : lc.edges) {
+    uint32_t a = w_->get(e.first), b = w_->get(e.first + DIRS[e.second]);
+    if (!a || !b) continue;
+    const BlockState& A = reg_->state(a);
+    const BlockState& B = reg_->state(b);
+    if (bonded(A, B, e.second)) return false;
+    if (e.second == 3 && ((B.flags & SF_LIQUID) || (!B.bonds && B.colTop >= 16 && (B.flags & SF_COLLIDE)))) return false;
+  }
+  return true;
+}
+
+void Bodies::checkLoose() {
+  if (loose_.empty()) return;
+  size_t k = 0;
+  int budget = 256;
+  for (size_t i = 0; i < loose_.size(); i++) {
+    LooseCheck& lc = loose_[i];
+    int r = -1;  // -1 wait, 0 holds (or gone), 1 floats
+    if (budget > 0) {
+      ivec3 cp(lc.cell.x >> CS_BITS, lc.cell.y >> CS_BITS, lc.cell.z >> CS_BITS);
+      if (!w_->chunk(cp)) r = 0;  // unloaded meanwhile (generated again, and checked again, if it comes back)
+      else if (w_->chunkReady(cp) && w_->neighborsReady(cp)) {
+        budget--;
+        r = looseFloats(lc) ? 1 : 0;
+      }
+    }
+    if (r == 1) seeds_.push_back(lc.cell);
+    if (r < 0) {
+      if (k != i) loose_[k] = std::move(lc);
+      k++;
+    }
+  }
+  loose_.resize(k);
+}
+
 void Bodies::update(float dt) {
   if (!w_) return;
   clock += dt;
+  checkLoose();
   startSearch();
   if (fallingCount() > 0) {
     simAcc_ += dt;
