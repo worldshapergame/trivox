@@ -41,6 +41,8 @@ class Game {
   void mouseMotion(float dx, float dy);
   void mouseButton(int button, bool down);  // SDL_BUTTON_LEFT / MIDDLE / RIGHT
   void toast(const std::string& s, double secs = 2.5);
+  // a flash of light that fades out over dur seconds (explosions)
+  void addFlash(vec3 pos, vec3 col, float reach, double dur);
   void addChat(const std::string& s);
   void sendChat(const std::string& msg);  // as the local player (shown here, and sent to the others)
 
@@ -134,6 +136,12 @@ class Game {
   // A carried body turns with you, a step (the pad's, 15 degrees) at a time about the vertical, and the pad turns it
   // any way while it is carried: the turn is holdBaseQ_ after holdYaw_ (radians you turned since it was picked up)
   void updateHeldTurn();
+  // lights that move (see gatherDynLights)
+  void gatherDynLights();
+  struct BodyGlow { uint32_t version = 0; const void* look = nullptr; std::vector<std::pair<vec3, vec3>> lights; };
+  std::unordered_map<uint32_t, BodyGlow> bodyGlow_;
+  struct Flash { vec3 pos, col; float reach; double t0, dur; };
+  std::vector<Flash> flashes_;
   vec4 heldWantQ() const;
   uint32_t holdTurnBody_ = 0;
   float holdYaw_ = 0, holdLastYaw_ = 0;

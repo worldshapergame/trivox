@@ -317,6 +317,9 @@ void Renderer::loadProg(Prog& p, GLuint id) {
   p.uChunkOffset = glGetUniformLocation(id, "uChunkOffset");
   p.uChunkTexel = glGetUniformLocation(id, "uChunkTexel");
   p.uBodyQ = glGetUniformLocation(id, "uBodyQ");
+  p.uDynN = glGetUniformLocation(id, "uDynN");
+  p.uDynPos = glGetUniformLocation(id, "uDynPos");
+  p.uDynCol = glGetUniformLocation(id, "uDynCol");
   p.uPivot = glGetUniformLocation(id, "uPivot");
   p.turnSet = false;
   p.uLightBase = glGetUniformLocation(id, "uLightBase");
@@ -774,6 +777,20 @@ void Renderer::setPartXform(uint64_t key, vec3 origin, vec4 q, vec3 pivot) {
   g.q = q;
   g.pivot = pivot;
 }
+void Renderer::setDyn(Prog& p, vec3 cam) {
+  float pos[4 * kMaxDyn], col[3 * kMaxDyn];
+  int n = (int)std::min(dyn_.size(), (size_t)kMaxDyn);
+  for (int i = 0; i < n; i++) {
+    vec3 r = dyn_[(size_t)i].pos - cam;
+    pos[i * 4] = r.x; pos[i * 4 + 1] = r.y; pos[i * 4 + 2] = r.z; pos[i * 4 + 3] = dyn_[(size_t)i].reach;
+    col[i * 3] = dyn_[(size_t)i].col.x; col[i * 3 + 1] = dyn_[(size_t)i].col.y; col[i * 3 + 2] = dyn_[(size_t)i].col.z;
+  }
+  glUniform1i(p.uDynN, n);
+  if (n > 0) {
+    glUniform4fv(p.uDynPos, n, pos);
+    glUniform3fv(p.uDynCol, n, col);
+  }
+}
 // a turned body's part is drawn turned; everything else with no turn (the uniforms stay as they are until then)
 void Renderer::setTurn(Prog& p, const ChunkGPU& g) {
   if (!g.turned && !p.turnSet) return;
@@ -879,6 +896,7 @@ void Renderer::render(const Camera& cam, const SkyState& sky, float fogStart, fl
     glUniform1f(p.uFlatLight, 0);
     glUniform1f(p.uExposure, exposure);
     glUniform1f(p.uTime, t);
+    setDyn(p, cam.pos);
   };
   auto setChunk2 = [&](Prog& p, ChunkGPU* g) {
     setTurn(p, *g);
@@ -1018,6 +1036,7 @@ void Renderer::renderTranslucent(const Camera& cam, const SkyState& sky, float f
   glUniform1f(p.uExposure, exposure);
   glUniform1f(p.uTime, (float)std::fmod(nowSeconds(), 3600.0));
   glUniform1i(p.uPass, 2);
+  setDyn(p, cam.pos);
   for (auto& v : vis) {
     setTurn(p, *v.g);
     vec3 off = v.g->origin - an.anchor;

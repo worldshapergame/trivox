@@ -1,6 +1,8 @@
 #include "game/game.h"
 #include <SDL3/SDL.h>
 #include <algorithm>
+#include <unordered_map>
+#include <unordered_set>
 #include "app/settings.h"
 #include "core/jobs.h"
 #include "core/json.h"
@@ -953,6 +955,71 @@ void Game::padPress(int b) {
   pad.shownAt = sessionTime;
 }
 
+// Lights that move: glowing blocks in loose bodies (carried, falling or lying about: their light is not in the path
+// tracer's world) and the flashes of explosions. Each body's glowing cells are gathered once per shape, in clusters
+// of 8 x 8 x 8 cells; every frame the strongest near the camera are handed to the renderer.
+void Game::addFlash(vec3 pos, vec3 col, float reach, double dur) { flashes_.push_back({pos, col, reach, sessionTime, dur}); }
+
+void Game::gatherDynLights() {
+  struct Cand { Renderer::DynLight L; float score; };
+  std::vector<Cand> cands;
+  const vec3 eye = cam.pos;
+  auto consider = [&](vec3 p, vec3 col, float reach) {
+    float d = length(p - eye);
+    if (d > reach + 64.0f) return;
+    float lum = col.x * 0.3f + col.y * 0.59f + col.z * 0.11f;
+    cands.push_back({{p, col, reach}, lum / (1.0f + d * d * 0.02f)});
+  };
+  const float kBodyReach = 24.0f;
+  std::unordered_set<uint32_t> seen;
+  for (auto& bp : bodies.list()) {
+    const Body& b = *bp;
+    seen.insert(b.id);
+    BodyGlow& g = bodyGlow_[b.id];
+    if (g.version != b.meshVersion || g.look != b.look.get()) {
+      g.version = b.meshVersion;
+      g.look = b.look.get();
+      g.lights.clear();
+      const BodyShape& S = *b.look;
+      std::unordered_map<uint32_t, std::pair<vec3, vec3>> acc;  // cluster: weighted position sum, light
+      for (int y = 0; y < S.size.y; y++)
+        for (int z = 0; z < S.size.z; z++)
+          for (int x = 0; x < S.size.x; x++) {
+            uint32_t st = S.cells[S.idx(x, y, z)];
+            if (!st) continue;
+            const BlockState& bs = reg.state(st);
+            if (!(bs.flags & SF_EMISSIVE)) continue;
+            vec3 em = (bs.flags & SF_EMIT_VARIES) ? reg.emissionAt(st, b.texel + ivec3(x, y, z)) : bs.emission;
+            float w = em.x + em.y + em.z;
+            if (w < 1e-4f) continue;
+            auto& a = acc[(uint32_t)(x >> 3) | ((uint32_t)(y >> 3) << 10) | ((uint32_t)(z >> 3) << 20)];
+            a.first += (vec3((float)x, (float)y, (float)z) + vec3(0.5f, 0.5f, 0.5f)) * w;
+            a.second += em;
+          }
+      for (auto& kv : acc) {
+        float w = kv.second.second.x + kv.second.second.y + kv.second.second.z;
+        g.lights.push_back({kv.second.first / w, kv.second.second});
+      }
+    }
+    for (auto& l : g.lights) consider(b.toWorld(l.first) + b.slide, l.second, kBodyReach);
+  }
+  for (auto it = bodyGlow_.begin(); it != bodyGlow_.end();) it = seen.count(it->first) ? std::next(it) : bodyGlow_.erase(it);
+  // explosions: a bright flash that fades out
+  for (size_t i = 0; i < flashes_.size();) {
+    const Flash& f = flashes_[i];
+    float t = (float)((sessionTime - f.t0) / f.dur);
+    if (t >= 1) { flashes_.erase(flashes_.begin() + (long)i); continue; }
+    float k = (1 - t) * (1 - t);
+    Cand c{{f.pos, f.col * k, f.reach}, 1e6f * k};  // (always first)
+    cands.push_back(c);
+    i++;
+  }
+  std::sort(cands.begin(), cands.end(), [](const Cand& a, const Cand& b) { return a.score > b.score; });
+  std::vector<Renderer::DynLight> out;
+  for (size_t i = 0; i < cands.size() && i < (size_t)Renderer::kMaxDyn; i++) out.push_back(cands[i].L);
+  ren.setDynLights(out);
+}
+
 vec4 Game::heldWantQ() const {
   float stepRad = (float)std::max(1, pad.step) * PI / 180.0f;
   // turning right turns it clockwise seen from above (about -y), so the side that faced you keeps facing you
@@ -1432,6 +1499,7 @@ void Game::frame(float dt, UI& ui) {
   glClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT);
   ren.syncMaterials(reg);
   ren.beginFrame();
+  gatherDynLights();
   bool nearRange = false;  // the near half of the depth buffer is in use (lines drawn later must use it too)
   if (lod.active()) {
     // Two depth ranges, so 0.1 voxel up close and kilometres away both keep their depth precision. The near range

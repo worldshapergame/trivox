@@ -147,6 +147,10 @@ class Renderer {
   void setPartLightDetail(uint64_t key, int base, int sub);
   bool hasChunk(ivec3 pos) const { return chunks_.count(pos) != 0; }
   void render(const Camera& cam, const SkyState& sky, float fogStart, float fogEnd);
+  // lights that move (glowing bodies, explosions): up to kMaxDyn, nearest / brightest first, drawn without shadows
+  struct DynLight { vec3 pos; vec3 col; float reach; };
+  static constexpr int kMaxDyn = 8;
+  void setDynLights(const std::vector<DynLight>& v) { dyn_ = v; if (dyn_.size() > (size_t)kMaxDyn) dyn_.resize(kMaxDyn); }
   // LOD on: world chunks are drawn only where this says (where they cover a whole eighth of a level-1 tile)
   std::function<bool(ivec3)> chunkVisible;
   // ---- LOD tiles (distant terrain)
@@ -223,10 +227,12 @@ class Renderer {
     GLuint id = 0;
     GLint uViewProj, uChunkOffset, uChunkTexel, uLightBase, uLightSub, uDetailBase, uFogColor, uFogStart, uFogEnd, uPass, uFlatLight, uFlatDir, uTime, uCamWorld;
     GLint uScale, uLodLight, uSunDir, uSunCol, uAmb, uCamFwd, uZMin, uCamRel, uSeaRel, uRuns, uGreedy, uExposure, uClip, uGhost;
-    GLint uBodyQ = -1, uPivot = -1;
+    GLint uBodyQ = -1, uPivot = -1, uDynN = -1, uDynPos = -1, uDynCol = -1;
     bool turnSet = false;  // uBodyQ / uPivot hold a turn (set back to none before drawing anything else)
   };
   void setTurn(Prog& p, const ChunkGPU& g);
+  void setDyn(Prog& p, vec3 cam);
+  std::vector<DynLight> dyn_;
   // Meshes are placed relative to an anchor, the camera position snapped to 1024 voxels, instead of the camera
   // itself: every vertex position is then exact, so meshes that share an edge put it on exactly the same pixels
   // (no hairline cracks between chunks or LOD tiles). The camera's offset from the anchor goes into the matrix.

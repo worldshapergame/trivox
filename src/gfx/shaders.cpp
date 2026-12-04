@@ -580,6 +580,11 @@ uniform float uGhost;        // > 0: a see-through preview of a block about to b
 uniform vec4 uBodyQ;         // a turned body (see the vertex shader)
 uniform vec3 uPivot;
 #define bodyTurn(v) ((v) + 2.0 * cross(uBodyQ.xyz, cross(uBodyQ.xyz, (v)) + uBodyQ.w * (v)))
+// lights that move (glowing things carried or falling, explosions): xyz relative to the camera, w their reach; their
+// light falls off as the path tracer's lamps do, without shadows
+uniform int uDynN;
+uniform vec4 uDynPos[8];
+uniform vec3 uDynCol[8];
 out vec4 oColor;
 void main(){
   // unpack the face (see packFace)
@@ -636,6 +641,19 @@ void main(){
       L = decodeDetail(base + uGreedy * (N + 1u) * (N + 1u) + (idx - uGreedy) * N * N + sc.y * N + sc.x);
     } else {
       L = decodeLight(base + uGreedy * 4u + (idx - uGreedy));
+    }
+  }
+  if (uDynN > 0 && uFlatLight <= 0.0) {
+    vec3 n = bodyTurn(nf);
+    for (int i = 0; i < 8; i++) {
+      if (i >= uDynN) break;
+      vec3 v = uDynPos[i].xyz - vView;
+      float d2 = dot(v, v), r2 = uDynPos[i].w * uDynPos[i].w;
+      if (d2 >= r2) continue;
+      float cs = dot(n, v) * inversesqrt(max(d2, 1e-4));
+      if (cs <= 0.0) continue;
+      float fall = 1.0 - d2 / r2;
+      L += uDynCol[i] * (cs * 9.0 / (1.0 + d2) * fall * fall);
     }
   }
   vec3 lin = c.rgb * c.rgb;
