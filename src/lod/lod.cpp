@@ -61,14 +61,26 @@ void lodOverlayEdits(World& w, Registry& reg, CoarseGrid& G) {
                 if (cand == st) cnt++;
                 else if (cnt == 0) { cand = st; cnt = 1; }
                 else cnt--;
-                // a top: what is seen from above
-                bool open = ly + 1 >= CS ? true : kindOf(cells[(size_t)cidx(lx, ly + 1, lz)]) != 2;
-                if (open && y + 1 < s) {
+              }
+          // its top: what each column shows from above. The ground's surface may lie in the cell above (a layer
+          // of grass one voxel thick over dirt leaves that cell mostly air, so this one is the top coarse cell
+          // and must show the grass, not the dirt under it).
+          const int yTop = std::min(CS - 1, b * s + 2 * s - 1);
+          for (int z = 0; z < s; z++)
+            for (int x = 0; x < s; x++) {
+              int lx = a * s + x, lz = d * s + z;
+              for (int ly = yTop; ly >= b * s; ly--) {
+                uint32_t st = cells[(size_t)cidx(lx, ly, lz)];
+                if (kindOf(st) != 2) continue;
+                bool open = ly + 1 >= CS || kindOf(cells[(size_t)cidx(lx, ly + 1, lz)]) != 2;
+                if (open) {
                   if (topCand == st) topCnt++;
                   else if (topCnt == 0) { topCand = st; topCnt = 1; }
                   else topCnt--;
                 }
+                break;  // (the highest ground in the column decides)
               }
+            }
           int vol = s * s * s;
           uint32_t out = 0;
           if (n[2] * 2 > vol) out = coarseCube(reg, topCand ? topCand : cand);

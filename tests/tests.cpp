@@ -1856,6 +1856,33 @@ static void testLod(Content& c, const std::string& tmp) {
     CHECK(before.cells[before.idx(gx, cy, gz)] != 0);
     CHECK(G.cells[G.idx(gx, cy, gz)] == 0);
     CHECK(G.cells[G.idx(LOD_PAD + 40, cy, LOD_PAD + 40)] == before.cells[before.idx(LOD_PAD + 40, cy, LOD_PAD + 40)]);  // elsewhere untouched
+    // 5) an edited chunk whose ground was not touched shows the same ground from afar: grass, not the dirt under
+    //    its one-voxel layer (a blast nearby once turned whole chunks of distant grass brown)
+    {
+      ivec3 at(48, gy - 6, 48);  // one voxel deep down in the chunk under (32..63, 32..63)
+      uint32_t stone = reg.simple(reg.modelFull, reg.textureId("stone"));
+      CHECK(w.set(at, w.get(at) == stone ? reg.simple(reg.modelFull, reg.textureId("dirt")) : stone, 0));
+      CoarseGrid G2;
+      w.gen().generateCoarse(1, 0, 0, G2);
+      lodOverlayEdits(w, reg, G2);
+      auto topCell = [&](const CoarseGrid& GG, int x, int z, int& y) -> uint32_t {
+        for (y = GG.ny - 1; y >= 0; y--) {
+          uint32_t st = GG.cells[GG.idx(x, y, z)];
+          if (st && (reg.state(st).flags & SF_FULL_OPAQUE) && !(reg.state(st).flags & SF_LIQUID)) return st;
+        }
+        return 0;
+      };
+      int same = 0, cols = 0;
+      for (int z = LOD_PAD + 16; z < LOD_PAD + 32; z++)
+        for (int x = LOD_PAD + 16; x < LOD_PAD + 32; x++) {
+          int ya = 0, yb = 0;
+          uint32_t a = topCell(before, x, z, ya), b = topCell(G2, x, z, yb);
+          cols++;
+          same += a && a == b && ya == yb;
+        }
+      CHECK(same * 10 >= cols * 9);
+      if (same * 10 < cols * 9) std::printf("lod overlay: %d of %d columns show the generator's ground\n", same, cols);
+    }
   }
 }
 
