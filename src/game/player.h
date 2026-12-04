@@ -42,5 +42,6 @@ class Player {
   float sweep(int axis, float amount, const AABB& b) const;  // returns allowed movement along axis
   std::vector<AABB> boxes_;
   double lastUpTap_ = -10;
+  bool holdDownIgnored_ = false;  // crouch held from before flying started (see update)
   bool crouchLatched_ = false;
 };

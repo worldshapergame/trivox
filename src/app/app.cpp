@@ -346,13 +346,22 @@ bool App::event(const SDL_Event& e) {
       if (game) game->save();
       g_settings.save(pathJoin(dataDir, "settings.json"));
       break;
+    // fingers on a touchscreen; a laptop touchpad also reports fingers, but it moves the mouse (handled below), so
+    // it neither taps the screen nor brings back the joystick
     case SDL_EVENT_FINGER_DOWN:
+      if (SDL_GetTouchDeviceType(e.tfinger.touchID) != SDL_TOUCH_DEVICE_DIRECT) break;
       pcControls_ = false;  // a finger on the screen: the touch controls (until the mouse is clicked again)
       ui.pointerDown((int64_t)e.tfinger.fingerID + 16, e.tfinger.x * pw, e.tfinger.y * ph);
       break;
-    case SDL_EVENT_FINGER_MOTION: ui.pointerMove((int64_t)e.tfinger.fingerID + 16, e.tfinger.x * pw, e.tfinger.y * ph); break;
+    case SDL_EVENT_FINGER_MOTION:
+      if (SDL_GetTouchDeviceType(e.tfinger.touchID) != SDL_TOUCH_DEVICE_DIRECT) break;
+      ui.pointerMove((int64_t)e.tfinger.fingerID + 16, e.tfinger.x * pw, e.tfinger.y * ph);
+      break;
     case SDL_EVENT_FINGER_UP:
-    case SDL_EVENT_FINGER_CANCELED: ui.pointerUp((int64_t)e.tfinger.fingerID + 16, e.tfinger.x * pw, e.tfinger.y * ph); break;
+    case SDL_EVENT_FINGER_CANCELED:
+      if (SDL_GetTouchDeviceType(e.tfinger.touchID) != SDL_TOUCH_DEVICE_DIRECT) break;
+      ui.pointerUp((int64_t)e.tfinger.fingerID + 16, e.tfinger.x * pw, e.tfinger.y * ph);
+      break;
     // PC controls: while playing with no menu open the mouse looks around and its buttons act at the crosshair;
     // otherwise (menus, pause, chat, other screens) the left button is a pointer like a finger
     case SDL_EVENT_MOUSE_BUTTON_DOWN:
@@ -1162,7 +1171,10 @@ void App::testStep() {
       continue;
     }
     if (c == "key" && game) {
-      SDL_Keycode k = SDL_GetKeyFromName(a.size() > 1 ? a[1].c_str() : "");
+      std::string kn = a.size() > 1 ? a[1] : "";
+      std::replace(kn.begin(), kn.end(), '_', ' ');  // key names with spaces: Left_Shift
+      SDL_Keycode k = SDL_GetKeyFromName(kn.c_str());
+      if (k == SDLK_UNKNOWN) logInfo("[test] unknown key %s", kn.c_str());
       std::string how = a.size() > 2 ? a[2] : "press";
       if (how == "down" || how == "press") game->keyDown((int)k, false);
       if (how == "up" || how == "press") game->keyUp((int)k);

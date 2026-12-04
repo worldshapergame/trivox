@@ -45,9 +45,17 @@ void Player::update(float dt, const PlayerInput& in, World& w, Bodies* bodies) {
   time += dt;
   // double-tap up toggles flying
   if (in.upTapped) {
-    if (time - lastUpTap_ < 0.3) { flying = !flying; vel.y = 0; lastUpTap_ = -10; }
-    else lastUpTap_ = time;
+    if (time - lastUpTap_ < 0.3) {
+      flying = !flying;
+      vel.y = 0;
+      lastUpTap_ = -10;
+      // a crouch still held when flying starts is not "fly down" (that would sink you into the ground): it only
+      // counts once it has been let go and pressed again
+      holdDownIgnored_ = flying && in.down;
+    } else lastUpTap_ = time;
   }
+  if (!in.down) holdDownIgnored_ = false;
+  bool down = in.down && !holdDownIgnored_;
   // crouch (hold, or toggle in settings); cannot stand up under a low ceiling
   bool wantCrouch = false;
   if (!flying) {
@@ -72,7 +80,7 @@ void Player::update(float dt, const PlayerInput& in, World& w, Bodies* bodies) {
   vel.x += (wish.x - vel.x) * k;
   vel.z += (wish.z - vel.z) * k;
   if (flying) {
-    float vy = (in.up ? FLY_V : 0) - (in.down ? FLY_V : 0);
+    float vy = (in.up ? FLY_V : 0) - (down ? FLY_V : 0);
     vel.y += (vy - vel.y) * std::min(1.0f, 12 * dt);
   } else if (inLiquid) {
     vel.y -= 20 * dt;
@@ -115,7 +123,7 @@ void Player::update(float dt, const PlayerInput& in, World& w, Bodies* bodies) {
   b = box();
   onGround = sweep(1, -0.05f, b) > -0.05f + 1e-5f;
 
-  // horizontal, axis by axis, with 1-voxel step-up, crouch edge guard and body pushing
+  // horizontal, axis by axis, with 1-voxel step-up and body pushing
   for (int axis : {0, 2}) {
     float amt = d[axis];
     if (std::fabs(amt) < 1e-7f) continue;
@@ -147,13 +155,6 @@ void Player::update(float dt, const PlayerInput& in, World& w, Bodies* bodies) {
         if (bodies) bodies->pushFrom(b, mv);
         vel[axis] = 0;
       }
-    }
-    if (crouching && onGround) {
-      // do not walk off edges while crouching
-      AABB nb = b;
-      nb.mn[axis] += a;
-      nb.mx[axis] += a;
-      if (sweep(1, -0.6f, nb) <= -0.6f + 1e-5f) a = 0;
     }
     pos[axis] += a;
     b = box();
