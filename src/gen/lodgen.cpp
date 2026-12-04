@@ -140,9 +140,9 @@ void WorldGen::generateCoarse(int level, int tx, int tz, CoarseGrid& G) const {
     }
 
   // ---- heights that hold anything: from below the lowest ground to above the highest trees
-  const float ohAmp = (p_.overhangs > 0 && p_.preset != 4) ? p_.overhangs * 11 * VPM * 1.75f : 0;
+  const float ohAmp = p_.overhangs > 0 ? p_.overhangs * 11 * VPM * 1.75f : 0;
   const bool useOver = ohAmp > 0 && level <= 3;
-  const bool features = level <= LOD_MAX_FEATURE_LEVEL && (p_.trees > 0 || p_.vegetation > 0);
+  const bool features = level <= LOD_MAX_FEATURE_LEVEL && anyFeatures();
   float lo = std::min(minH, (float)seaY_) - ohAmp - 2.0f * s;
   float hi = std::max(maxH + ohAmp, (float)seaY_ + 1) + (features ? 70.0f : 0.0f) + 2.0f * s;
   G.y0 = floordiv((int)std::floor(lo), s);

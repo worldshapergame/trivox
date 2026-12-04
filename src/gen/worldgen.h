@@ -5,6 +5,7 @@
 #include <vector>
 #include <string>
 #include <mutex>
+#include <atomic>
 #include <unordered_map>
 #include <memory>
 #include "core/noise.h"
@@ -19,13 +20,21 @@ enum Biome : uint8_t {
   B_BADLANDS, B_SAVANNA, B_JUNGLE, B_SWAMP, B_MOUNTAINS, B_PEAKS, B_RIVER, B_COUNT
 };
 extern const char* kBiomeNames[B_COUNT];
+// the biomes a world can be made of alone (GenParams::biome)
+constexpr int kLandBiomeCount = 12;
+extern const Biome kLandBiomes[kLandBiomeCount];
 
 struct LooseCheck;
 struct GenParams {
   uint64_t seed = 12345;
-  int preset = 0;               // 0 default, 1 amplified, 2 islands, 3 caves, 4 flat
-  float seaLevel = 0;           // meters
+  int preset = 0;               // 0 default, 1 amplified, 2 islands, 3 caves, 4 flat (the preset only sets sliders)
+  float seaLevel = 0;           // meters: the water's surface (the land stays where it is)
+  float datum = 0;              // meters: where the land's shape sits (worlds made when sea level moved the land
+                                // with it keep theirs: their sea level)
   float heightScale = 1;
+  float flatness = 0;           // 0: the land's own shape .. 1: flat at flatHeight (rivers and caves still cut it)
+  float land = 0;               // more land (+) or more sea (-)
+  int biome = -1;               // one biome for all the land (a Biome), -1: mixed by climate
   float continentScale = 1;
   float mountains = 1;
   float roughness = 1;
@@ -39,11 +48,12 @@ struct GenParams {
   float caveSize = 1;
   float ores = 1;
   float trees = 1;
-  float vegetation = 1;
+  float vegetation = 1;         // all small plants and details at once
+  float grass = 1, flowers = 1, mushrooms = 1, details = 1;  // each kind (details: stones, twigs, litter, logs...)
   float smoothing = 1;
-  float snowLine = 95;          // meters above sea level
+  float snowLine = 95;          // meters (above the datum)
   float beachWidth = 1;
-  float flatHeight = 4;         // meters (flat preset)
+  float flatHeight = 4;         // meters: the ground height flatness pulls the land to
   float structures = 1;         // houses, towers, ruins, wells (0 = none)
   Json toJson() const;
   void fromJson(const Json& j);
@@ -92,13 +102,14 @@ class WorldGen {
     // models
     int mWedge = -1, mOuter = -1, mStub4 = -1, mStub8 = -1, mStub12 = -1, mCylinder = -1, mCurtain = -1, mTuft = -1, mFlower = -1, mPebbles = -1, mCarpet = -1, mPillar4 = -1,
         mPillar8 = -1, mPillar12 = -1, mLeafCluster = -1, mCone = -1, mCrystal = -1, mMushroom = -1, mReed = -1,
-        mPlate = -1, mSphere = -1, mBush = -1, mFull = 0, mSlab = -1, mFrond = -1;
+        mPlate = -1, mSphere = -1, mBush = -1, mFull = 0, mSlab = -1, mFrond = -1, mTwig = -1, mRock = -1, mLilyPad = -1,
+        mDome = -1, mSprout = -1, mCross = -1;
     // textures
     int tLeaves = -1, tLeavesBirch = -1, tLeavesPine = -1, tLeavesJungle = -1, tLeavesAcacia = -1, tBlossom = -1,
         tBarkOak = -1, tBarkBirch = -1, tBarkPine = -1, tBarkJungle = -1, tBarkAcacia = -1, tBarkPalm = -1, tPlant = -1,
         tPlantDry = -1, tFlowers[6] = {-1, -1, -1, -1, -1, -1}, tCactus = -1, tMushRed = -1, tMushBrown = -1, tReed = -1,
         tLily = -1, tCrystal = -1, tStone = -1, tGravel = -1, tMoss = -1, tSnow = -1, tVine = -1, tCalcite = -1,
-        tPalmLeaf = -1, tIce = -1, tDeadBush = -1;
+        tPalmLeaf = -1, tIce = -1, tDeadBush = -1, tMushStem = -1, tLitter = -1;
     // structures (resolved by name; missing ones fall back to stone/full)
     int tCobble = 0, tMossyCobble = 0, tStoneBricks = 0, tSandBricks = 0, tBricks = 0, tPlaster = 0, tPlanksOak = 0,
         tPlanksPine = 0, tPlanksDark = 0, tRoofTiles = 0, tThatch = 0, tSlate = 0, tGlass = 0, tLampWarm = 0,
@@ -107,6 +118,22 @@ class WorldGen {
         mChain = 0, mFrame = 0, mBeam = 0, mPillar2 = 0, mWedgeHalf = 0, mPanel = 0, mBackPanel = 0, mLayer12 = 0;
     int tEmber = 0;
   } S;
+  // Small things turned about the vertical (in steps of 5.625 degrees), sized, mirrored and moved about in their
+  // cell, each kind as a fixed set of copies (states); and blocks bigger than a voxel as their pieces. Built once,
+  // the first time a chunk needs them, from fixed seeds and integer turns: every device makes the same ones.
+  struct Variants {
+    std::vector<uint32_t> states;
+    uint32_t pick(uint32_t h) const { return states.empty() ? 0 : states[h % states.size()]; }
+  };
+  struct BigBlock { std::vector<std::pair<ivec3, uint32_t>> pieces; };  // (cell from its own, state), bottom up
+  struct Deco {
+    Variants tuft, tuftDry, tallGrass, sprout, deadBush, flower[6], flowerPair[6], mushRed, mushBrown, mushCluster,
+        pebbles, pebblesStone, stones, stonesSand, reed, lily, seagrass, bushJungle, bushLeaves, twig[3], litter,
+        petals, moss, crystal, coneUp, coneUpPale, coneDown, coneDownPale;
+    std::vector<BigBlock> toadRed, toadBrown, rocks, rocksSand, rocksRed;
+  };
+  const Deco& deco() const;
+  bool anyFeatures() const;  // trees or anything else placed over the ground cells (see featuresT)
   // structures: a plan per region cell (deterministic). Exposed for tests/LOD/previews.
   struct StructPlan {
     int kind = 0;               // 1 house 2 tower 3 ruin 4 well 5 stilt hut
@@ -122,7 +149,8 @@ class WorldGen {
 
  private:
   void buildStates(Registry& reg);
-  Biome pickBiome(float h, float t, float hu, float w, float mountain, float river, float cont) const;
+  // hw: height above the water, hd: above the datum (meters)
+  Biome pickBiome(float hw, float hd, float t, float hu, float w, float mountain, float river, float cont) const;
   void placeFeatures(ivec3 cpos, uint32_t* out) const;
   void generateCells(ivec3 cpos, uint32_t* out) const;
   void settle(ivec3 cpos, uint32_t* out, std::vector<LooseCheck>* loose) const;
@@ -136,5 +164,10 @@ class WorldGen {
   GenParams p_;
   Noise nCont, nEro, nPeak, nHill, nDet, nWarp, nRiver, nTemp, nHum, nWeird, nOver, nCave1, nCave2, nCave3, nOre, nStoneVar, nSurf;
   int seaY_ = 0, lavaY_ = 0, deepY_ = 0, snowY_ = 0;
+  uint64_t paramKey_ = 0;  // a hash of all the params (caches keyed by it)
+  void buildDeco(Deco& d) const;
+  mutable std::mutex decoMu_;
+  mutable std::unique_ptr<Deco> deco_;
+  mutable std::atomic<const Deco*> decoPtr_{nullptr};
   Registry* reg_ = nullptr;
 };

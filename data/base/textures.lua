@@ -94,6 +94,8 @@ T("cactus", "bark", "2a6a2a 347a30 3e8a38 1a4a1a", {category = 3})
 T("lily", "moss", "2a6a2a 3a7a32 4a8a3a 5a9a44", {category = 3})
 T("mushroom_red", "speckle", "a8201a c02a20 f0f0e8 ffffff", {category = 3, params = {0.4}})
 T("mushroom_brown", "noise", "6a4a30 7a5838 8a6644 9a7450", {category = 3, params = {0.4, 0.4}})
+T("mushroom_stem", "noise", "d6ceb6 e0d8c2 e8e2ce f2eee0", {category = 3, params = {0.3, 0.3}})
+T("leaf_litter", "leaves", "6e4418 8a5820 a8702a c08c3a", C(L, {params = {0.3}}))
 local F = {category = 3, alpha = "cutout", flammability = 0.8}
 T("flower_red", "flower", "d0202a e8404a f0d040 2e6a1e", F)
 T("flower_yellow", "flower", "e8c020 f8d840 b07018 2e6a1e", F)

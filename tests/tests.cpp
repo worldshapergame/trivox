@@ -310,7 +310,7 @@ static void testTransforms(Content& c, const std::string& tmp) {
   // files and the network carry the transform itself (ids are per session)
   {
     GenParams p;
-    p.preset = 4;
+    p.applyPreset(4);
     World w(reg);
     w.init(p, pathJoin(tmp, "xfworld"));
     pad.resetAll();
@@ -621,6 +621,185 @@ static void testWorldgen(Content& c) {
   std::printf("worldgen hash (seed 4242): %016llx\n", (unsigned long long)h);
 }
 
+// World creator settings: the sea level moves the water and not the land; flatness, land and one biome come from
+// sliders (no preset is a rule of its own); worlds saved before keep their land.
+static void testGenSettings(Content& c) {
+  auto colH = [&](const GenParams& p, int n, std::vector<ColumnInfo>& out) {
+    WorldGen g;
+    g.init(p, c.reg);
+    out.clear();
+    for (int i = 0; i < n; i++)
+      for (int j = 0; j < n; j++) out.push_back(g.column((i - n / 2) * 97, (j - n / 2) * 89));
+    return g.seaLevelVox();
+  };
+  std::vector<ColumnInfo> a, b;
+  GenParams p0;
+  p0.seed = 99;
+  GenParams p1 = p0;
+  p1.seaLevel = 20;
+  int sa = colH(p0, 40, a), sb = colH(p1, 40, b);
+  CHECK(sb - sa == 60);
+  int same = 0, dry = 0, flooded = 0;
+  for (size_t i = 0; i < a.size(); i++) {
+    if (a[i].river > 0 || b[i].river > 0) continue;
+    same += a[i].height == b[i].height;
+    dry++;
+    flooded += a[i].height > sa + 1 && a[i].height < sb - 1;
+  }
+  CHECK(dry > 1000 && same == dry);  // the land stays where it is
+  CHECK(flooded > 20);               // and the water rises over the low parts of it
+  {
+    // the water really is there in the chunks: a column that was land at sea level 0 is under water at 20
+    WorldGen g;
+    g.init(p1, c.reg);
+    bool found = false, wet = false;
+    std::vector<uint32_t> out(CS3);
+    for (size_t i = 0; i < a.size() && !found; i++) {
+      if (a[i].river > 0 || !(a[i].height > sa + 6 && a[i].height < sb - 6)) continue;
+      int n = 40, x = ((int)(i / n) - n / 2) * 97, z = ((int)(i % n) - n / 2) * 89, y = sb;
+      ivec3 cp(floordiv(x, CS), floordiv(y, CS), floordiv(z, CS));
+      g.generate(cp, out.data());
+      found = true;
+      wet = out[cidx(x - cp.x * CS, y - cp.y * CS, z - cp.z * CS)] == g.S.water;
+    }
+    CHECK(found && wet);
+  }
+  // a world saved before keeps its land (it sat at its sea level then): the same land, raised with its water
+  {
+    GenParams old;
+    old.fromJson(Json::parse("{\"seed\":\"99\",\"preset\":0,\"seaLevel\":10}"));
+    CHECK(old.datum == 10 && old.seaLevel == 10);
+    std::vector<ColumnInfo> o;
+    colH(old, 40, o);
+    int ok = 0;
+    for (size_t i = 0; i < a.size(); i++) ok += std::fabs(o[i].height - (a[i].height + 30)) < 0.01f;
+    CHECK(ok == (int)a.size());
+    GenParams oldFlat, oldIsl;
+    oldFlat.fromJson(Json::parse("{\"seed\":\"5\",\"preset\":4,\"trees\":1}"));
+    CHECK(oldFlat.flatness == 1 && oldFlat.biome == B_PLAINS && oldFlat.trees == 0 && oldFlat.rivers == 0);
+    oldIsl.fromJson(Json::parse("{\"seed\":\"5\",\"preset\":2,\"seaLevel\":10}"));
+    CHECK(oldIsl.land == -0.35f && oldIsl.datum == 10);
+    GenParams round;
+    round.fromJson(oldFlat.toJson());
+    CHECK(round.flatness == 1 && round.datum == 0 && round.biome == B_PLAINS);
+  }
+  // flat: the preset only sets sliders; the ground is flat at its height (the top voxel at 4 m: y = 12)
+  {
+    GenParams f;
+    f.seed = 5;
+    f.applyPreset(4);
+    std::vector<ColumnInfo> o;
+    colH(f, 30, o);
+    int flat = 0;
+    for (auto& ci : o) flat += ci.height == 12.5f && ci.biome == B_PLAINS;
+    CHECK(flat == (int)o.size());
+    WorldGen g;
+    g.init(f, c.reg);
+    std::vector<uint32_t> out(CS3);
+    g.generate(ivec3(0, 0, 0), out.data());
+    int top = 0;
+    for (int z = 0; z < CS; z++)
+      for (int x = 0; x < CS; x++) top += out[cidx(x, 12, z)] == g.S.grass && out[cidx(x, 13, z)] == 0;
+    CHECK(top == CS2);
+    // rivers, trees and plants on it, when asked for
+    f.rivers = 2;
+    colH(f, 60, o);
+    int low = 0, level = 0;
+    for (auto& ci : o) { low += ci.height < 0; level += ci.height == 12.5f; }
+    CHECK(low > 0 && level > (int)o.size() / 2);
+  }
+  // one biome for all the land; the sea and the shores stay
+  {
+    GenParams d = p0;
+    d.biome = B_DESERT;
+    std::vector<ColumnInfo> o;
+    colH(d, 40, o);
+    int land = 0, desert = 0;
+    for (auto& ci : o) {
+      if (ci.biome == B_OCEAN || ci.biome == B_DEEP_OCEAN || ci.biome == B_RIVER || ci.biome == B_BEACH) continue;
+      land++;
+      desert += ci.biome == B_DESERT;
+    }
+    CHECK(land > 100 && desert == land);
+  }
+  // more land, or more sea
+  {
+    GenParams l = p0;
+    l.land = 0.5f;
+    std::vector<ColumnInfo> o;
+    colH(l, 40, o);
+    int above0 = 0, above1 = 0;
+    for (size_t i = 0; i < o.size(); i++) { above0 += a[i].height > sa; above1 += o[i].height > sa; }
+    CHECK(above1 > above0);
+  }
+}
+
+// The turned and sized copies of small things: each fits its cell, stands on (or hangs from) its face, and every
+// set has copies; big blocks have their foot; the same tables come out every time (every device makes the same)
+static void testDecoVariants(Content& c) {
+  GenParams p;
+  p.seed = 31;
+  WorldGen g;
+  g.init(p, c.reg);
+  double t0 = now();
+  const WorldGen::Deco& D = g.deco();
+  std::printf("deco tables: %.1f ms\n", (now() - t0) * 1000);
+  Registry& reg = c.reg;
+  std::vector<const WorldGen::Variants*> all = {&D.tuft, &D.tuftDry, &D.tallGrass, &D.sprout, &D.deadBush, &D.mushRed,
+      &D.mushBrown, &D.mushCluster, &D.pebbles, &D.pebblesStone, &D.stones, &D.stonesSand, &D.reed, &D.lily,
+      &D.seagrass, &D.bushJungle, &D.bushLeaves, &D.litter, &D.petals, &D.moss, &D.crystal, &D.coneUp,
+      &D.coneUpPale, &D.coneDown, &D.coneDownPale};
+  for (int i = 0; i < 6; i++) { all.push_back(&D.flower[i]); all.push_back(&D.flowerPair[i]); }
+  for (int i = 0; i < 3; i++) all.push_back(&D.twig[i]);
+  int empty = 0, bad = 0, turned = 0, sized = 0, total = 0;
+  for (const auto* v : all) {
+    empty += v->states.empty();
+    for (uint32_t st : v->states) {
+      total++;
+      const BlockState& bs = reg.state(st);
+      bool hang = v == &D.coneDown || v == &D.coneDownPale;
+      if (!bs.contact[hang ? 2 : 3] && bs.bonds) bad++;  // (loose matter, gravel, holds on to nothing)
+      for (int i = 0; i < bs.n; i++) {
+        ivec3 lo, hi;
+        reg.blockCells(bs.l[i], lo, hi);
+        if (lo != ivec3(0, 0, 0) || hi != ivec3(0, 0, 0)) bad++;
+        if (bs.l[i].xf) {
+          const Xform& x = reg.xform(bs.l[i].xf);
+          turned += x.q[3] != 32767;
+          sized += x.size != 16;
+        }
+      }
+    }
+  }
+  std::printf("deco variants: %d in %d sets (%d turned, %d sized)\n", total, (int)all.size(), turned, sized);
+  CHECK(empty == 0);
+  CHECK(D.mushCluster.states.size() >= 12 && D.flowerPair[0].states.size() >= 6);
+  CHECK(bad == 0);
+  CHECK(turned > total / 2 && sized > total / 2);
+  for (const auto* set : {&D.toadRed, &D.toadBrown, &D.rocks, &D.rocksSand, &D.rocksRed}) {
+    CHECK(set->size() == 8);
+    const bool tall = set == &D.toadRed || set == &D.toadBrown;
+    for (const auto& B : *set) {
+      bool foot = false;
+      int above = 0;
+      for (auto& pc : B.pieces) {
+        foot |= pc.first == ivec3(0, 0, 0);
+        above += pc.first.y > 0;
+      }
+      CHECK(foot && B.pieces.size() > 4 && (above > 0 || !tall));
+    }
+  }
+  // the foot of a giant mushroom stands on the ground
+  const auto& toad = D.toadRed[0];
+  for (auto& pc : toad.pieces)
+    if (pc.first == ivec3(0, 0, 0)) CHECK(reg.state(pc.second).contact[3] != 0);
+  // the same again (another generator for the same world, after the first)
+  WorldGen g2;
+  g2.init(p, c.reg);
+  const WorldGen::Deco& D2 = g2.deco();
+  CHECK(D2.tuft.states == D.tuft.states && D2.mushCluster.states == D.mushCluster.states && D2.toadRed[3].pieces == D.toadRed[3].pieces);
+}
+
 // Nothing the generator makes hangs in the air: every tree, root, plant, house and rock is held by the ground
 // (or floats on water). Generates a block of chunks around one spot of each biome and around a few structures,
 // then looks for pieces that touch nothing.
@@ -887,7 +1066,7 @@ static void testRetiredModels(Content& c) {
 static void testSim(Content& c, const std::string& tmp) {
   Registry& reg = c.reg;
   GenParams p;
-  p.preset = 4;
+  p.applyPreset(4);
   p.vegetation = 0;
   p.trees = 0;
   World w(reg);
@@ -974,7 +1153,7 @@ static void testSim(Content& c, const std::string& tmp) {
 static void testBodies(Content& c, const std::string& tmp) {
   Registry& reg = c.reg;
   GenParams p;
-  p.preset = 4;
+  p.applyPreset(4);
   p.vegetation = 0;
   p.trees = 0;
   World w(reg);
@@ -992,6 +1171,7 @@ static void testBodies(Content& c, const std::string& tmp) {
   auto settle = [&](double secs) {
     double t0 = now();
     while (now() - t0 < secs) {
+      w.update(vec3(0, 12, 0), 2, 2);  // (the chunks around keep loading, as in the game)
       bodies.update(1.0f / 60);
       g_jobs.runMainQueue(0.05);
       std::this_thread::sleep_for(std::chrono::milliseconds(4));
@@ -1331,7 +1511,7 @@ static void testLod(Content& c, const std::string& tmp) {
   // 4) an edited chunk shows in the coarse voxels: a pit dug through the ground is open in the level-1 tile
   {
     GenParams fp;
-    fp.preset = 4;  // flat
+    fp.applyPreset(4);  // flat
     fp.trees = 0;
     fp.vegetation = 0;
     World w(reg);
@@ -1375,6 +1555,8 @@ int main() {
   testContent(c, tmp);
   if (c.ok) {
     testWorldgen(c);
+  testGenSettings(c);
+  testDecoVariants(c);
     testNoFloating(c);
     testTreeCost(c);
     testRetiredModels(c);

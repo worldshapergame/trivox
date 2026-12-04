@@ -9,6 +9,8 @@
 const char* kBiomeNames[B_COUNT] = {"Ocean", "Deep Ocean", "Beach", "Plains", "Forest", "Birch Forest", "Blossom Grove",
                                     "Taiga", "Snowy Tundra", "Desert", "Badlands", "Savanna", "Jungle", "Swamp",
                                     "Mountains", "Peaks", "River"};
+const Biome kLandBiomes[kLandBiomeCount] = {B_PLAINS, B_FOREST, B_BIRCH, B_BLOSSOM, B_TAIGA, B_SNOWY,
+                                            B_DESERT, B_BADLANDS, B_SAVANNA, B_JUNGLE, B_SWAMP, B_MOUNTAINS};
 
 // ------------------------------------------------------------------ params
 Json GenParams::toJson() const {
@@ -21,6 +23,8 @@ Json GenParams::toJson() const {
   j["caves"] = caves; j["caveSize"] = caveSize; j["ores"] = ores; j["trees"] = trees; j["vegetation"] = vegetation;
   j["smoothing"] = smoothing; j["snowLine"] = snowLine; j["beachWidth"] = beachWidth; j["flatHeight"] = flatHeight;
   j["structures"] = structures;
+  j["datum"] = datum; j["flatness"] = flatness; j["land"] = land; j["biome"] = biome;
+  j["grass"] = grass; j["flowers"] = flowers; j["mushrooms"] = mushrooms; j["details"] = details;
   return j;
 }
 void GenParams::fromJson(const Json& j) {
@@ -33,6 +37,22 @@ void GenParams::fromJson(const Json& j) {
   f("temperature", temperature); f("humidity", humidity); f("rivers", rivers); f("caves", caves); f("caveSize", caveSize);
   f("ores", ores); f("trees", trees); f("vegetation", vegetation); f("smoothing", smoothing); f("snowLine", snowLine);
   f("beachWidth", beachWidth); f("flatHeight", flatHeight); f("structures", structures);
+  f("flatness", flatness); f("land", land); f("grass", grass); f("flowers", flowers); f("mushrooms", mushrooms);
+  f("details", details);
+  biome = j["biome"].i(biome);
+  if (biome < -1 || biome >= B_COUNT) biome = -1;
+  // worlds saved before the sea level stopped moving the land with it: their land sits at their sea level, and
+  // the flat and island presets were rules of their own (the same worlds again, from the settings that make them)
+  if (j.has("datum")) f("datum", datum);
+  else {
+    datum = seaLevel;
+    if (preset == 2 && !j.has("land")) land = -0.35f;
+    if (preset == 4 && !j.has("flatness")) {
+      flatness = 1;
+      biome = B_PLAINS;
+      trees = vegetation = caves = overhangs = rivers = structures = 0;
+    }
+  }
 }
 void GenParams::applyPreset(int p) {
   uint64_t s = seed;
@@ -41,9 +61,13 @@ void GenParams::applyPreset(int p) {
   preset = p;
   switch (p) {
     case 1: heightScale = 2.2f; mountains = 1.8f; overhangs = 0.6f; roughness = 1.3f; break;          // amplified
-    case 2: continentScale = 0.45f; seaLevel = 10; mountains = 0.5f; beachWidth = 1.8f; break;          // islands
+    case 2: continentScale = 0.45f; land = -0.35f; mountains = 0.5f; beachWidth = 1.8f; break;          // islands
     case 3: caves = 2.2f; caveSize = 1.7f; overhangs = 0.8f; ores = 2.0f; break;                        // caves
-    case 4: trees = 0.0f; vegetation = 0.0f; caves = 0; overhangs = 0; break;                           // flat
+    case 4:  // flat: grass on flat ground, nothing else (each slider brings its own back)
+      flatness = 1; flatHeight = 4; biome = B_PLAINS;
+      trees = grass = flowers = mushrooms = details = 0;
+      caves = overhangs = rivers = structures = 0;
+      break;
     default: break;
   }
 }
@@ -80,9 +104,19 @@ void WorldGen::init(const GenParams& p, Registry& reg) {
   nOver.seed(s * 31 + 11); nCave1.seed(s * 31 + 12); nCave2.seed(s * 31 + 13); nCave3.seed(s * 31 + 14); nOre.seed(s * 31 + 15);
   nStoneVar.seed(s * 31 + 16); nSurf.seed(s * 31 + 17);
   seaY_ = (int)std::floor(p.seaLevel * VPM);
-  lavaY_ = (int)((p.seaLevel - 125) * VPM);
-  deepY_ = (int)((p.seaLevel - 55) * VPM);
-  snowY_ = (int)((p.seaLevel + p.snowLine) * VPM);
+  // underground layers and the snow line belong to the land: the datum, not the water
+  lavaY_ = (int)((p.datum - 125) * VPM);
+  deepY_ = (int)((p.datum - 55) * VPM);
+  snowY_ = (int)((p.datum + p.snowLine) * VPM);
+  {
+    std::string js = p.toJson().dump();
+    paramKey_ = hash64(js.data(), js.size(), 11);
+  }
+  {
+    std::lock_guard<std::mutex> lk(decoMu_);
+    deco_.reset();
+    decoPtr_.store(nullptr);
+  }
   buildStates(reg);
 }
 
@@ -141,6 +175,8 @@ void WorldGen::buildStates(Registry& reg) {
   S.mCrystal = M("crystal"); S.mMushroom = M("mushroom"); S.mReed = M("reed"); S.mPlate = M("plate");
   S.mSphere = M("sphere"); S.mBush = M("bush"); S.mSlab = M("slab"); S.mFrond = M("frond");
   S.mStub4 = M("stub_4"); S.mStub8 = M("stub_8"); S.mStub12 = M("stub_12"); S.mCylinder = M("cylinder"); S.mCurtain = M("curtain");
+  S.mTwig = M("twig"); S.mRock = M("rock"); S.mLilyPad = M("lily_pad"); S.mDome = M("dome"); S.mSprout = M("sprout");
+  S.mCross = M("cross");
   S.tLeaves = T("leaves"); S.tLeavesBirch = T("leaves_birch", "leaves"); S.tLeavesPine = T("leaves_pine", "leaves");
   S.tLeavesJungle = T("leaves_jungle", "leaves"); S.tLeavesAcacia = T("leaves_acacia", "leaves"); S.tBlossom = T("blossom", "leaves");
   S.tBarkOak = T("bark_oak"); S.tBarkBirch = T("bark_birch", "bark_oak"); S.tBarkPine = T("bark_pine", "bark_oak");
@@ -151,7 +187,8 @@ void WorldGen::buildStates(Registry& reg) {
   S.tCactus = T("cactus"); S.tMushRed = T("mushroom_red"); S.tMushBrown = T("mushroom_brown"); S.tReed = T("reed", "plant_grass");
   S.tLily = T("lily", "leaves"); S.tCrystal = T("crystal"); S.tStone = T("stone"); S.tGravel = T("gravel"); S.tMoss = T("moss");
   S.tSnow = T("snow"); S.tVine = T("vine", "leaves"); S.tCalcite = T("calcite"); S.tPalmLeaf = T("palm_leaf", "leaves");
-  S.tIce = T("ice"); S.tDeadBush = T("dead_bush", "plant_dry");
+  S.tIce = T("ice"); S.tDeadBush = T("dead_bush", "plant_dry"); S.tMushStem = T("mushroom_stem", "calcite");
+  S.tLitter = T("leaf_litter", "leaves");
   S.tCobble = T("cobble"); S.tMossyCobble = T("mossy_cobble", "cobble"); S.tStoneBricks = T("stone_bricks");
   S.tSandBricks = T("sandstone_bricks", "sandstone"); S.tBricks = T("bricks"); S.tPlaster = T("plaster", "calcite");
   S.tPlanksOak = T("planks_oak", "bark_oak"); S.tPlanksPine = T("planks_pine", "bark_pine"); S.tPlanksDark = T("planks_dark", "bark_pine");
@@ -166,18 +203,339 @@ void WorldGen::buildStates(Registry& reg) {
   S.mPanel = M2("panel"); S.mBackPanel = M2("back_panel"); S.mLayer12 = M2("layer_12"); S.tEmber = T("ember", "lava");
 }
 
+// ------------------------------------------------------------------ turned and sized details
+namespace {
+// cos of k * 2.8125 degrees times 32767 (k = 0..32): half of a turn by k * 5.625 degrees. Integers, so every device
+// turns things exactly alike.
+const int16_t kHalfCos[33] = {32767, 32728, 32609, 32412, 32137, 31785, 31356, 30852, 30273, 29621, 28898,
+                              28105, 27245, 26319, 25329, 24279, 23170, 22005, 20787, 19519, 18204, 16846,
+                              15446, 14010, 12539, 11039, 9512,  7962,  6393,  4808,  3212,  1608,  0};
+// a turn by yaw * 5.625 degrees about the vertical (yaw = 0..63) after a tilt by tilt * 5.625 degrees about x
+// (tilt = 0..16), as the Xform's integer quaternion (its lead part positive: one sign for each turn)
+void turnQ(int yaw, int tilt, int16_t q[4]) {
+  yaw &= 63;
+  const float cy = (yaw <= 32 ? kHalfCos[yaw] : -kHalfCos[64 - yaw]) / 32767.0f;
+  const float sy = (yaw <= 32 ? kHalfCos[32 - yaw] : kHalfCos[yaw - 32]) / 32767.0f;
+  tilt = std::clamp(tilt, 0, 16);
+  const float ct = kHalfCos[tilt] / 32767.0f, st = kHalfCos[32 - tilt] / 32767.0f;
+  float v[4] = {cy * st, ct * sy, -sy * st, cy * ct};  // (0, sy, 0, cy) * (st, 0, 0, ct)
+  int lead = 3;
+  if (std::fabs(v[3]) < 1e-6f) lead = std::fabs(v[0]) > 1e-6f ? 0 : std::fabs(v[1]) > 1e-6f ? 1 : 2;
+  const float sg = v[lead] < 0 ? -1.0f : 1.0f;
+  for (int i = 0; i < 4; i++) q[i] = (int16_t)std::clamp((int)std::lround(v[i] * sg * 32767.0f), -32767, 32767);
+}
+inline vec3 mul3(const float m[3][3], vec3 v) {
+  return vec3(m[0][0] * v.x + m[0][1] * v.y + m[0][2] * v.z, m[1][0] * v.x + m[1][1] * v.y + m[1][2] * v.z,
+              m[2][0] * v.x + m[2][1] * v.y + m[2][2] * v.z);
+}
+// where a layer's model reaches in its block's own cell (1/16 units)
+void layerBounds(const Registry& reg, const Layer& l, const Xform& x, vec3& mn, vec3& mx) {
+  Affine A = layerAffine(l.rot % 24, x);
+  const ModelDef& m = reg.model(l.model);
+  mn = vec3(1e9f, 1e9f, 1e9f);
+  mx = vec3(-1e9f, -1e9f, -1e9f);
+  auto add = [&](vec3 p) {
+    vec3 q = mul3(A.m, p) + A.t;
+    mn = vec3(std::min(mn.x, q.x), std::min(mn.y, q.y), std::min(mn.z, q.z));
+    mx = vec3(std::max(mx.x, q.x), std::max(mx.y, q.y), std::max(mx.z, q.z));
+  };
+  for (auto& b : m.boxes)
+    for (int k = 0; k < 8; k++) add(vec3((k & 1) ? b.b[0] : b.a[0], (k & 2) ? b.b[1] : b.a[1], (k & 4) ? b.b[2] : b.a[2]));
+  for (auto& p : m.polys)
+    for (int i = 0; i < p.n; i++) add(p.v[i]);
+}
+// One part of a small thing: a model and its material, turned, sized and moved (offsets in 1/16 voxel)
+struct Part { Layer base; int yaw = 0, size = 16, offY = 0; bool mirror = false; };
+constexpr float kMargin = 0.12f;  // kept clear of the cell's sides (1/16 voxel)
+// The parts as layers in one cell, moved by (ox, oz) together; false if any reaches out of the cell
+bool partsAt(Registry& reg, const std::vector<Part>& parts, int ox, int oz, std::vector<Layer>& out) {
+  out.clear();
+  for (const Part& p : parts) {
+    Xform x;
+    turnQ(p.yaw, 0, x.q);
+    x.size = (uint8_t)std::clamp(p.size, 1, 255);
+    x.mirror = p.mirror ? 1 : 0;
+    // the offset is in the frame of the orientation: the move wanted along the cell's x and z taken back to it
+    // (its transpose), and offY away from the face it stands on
+    const Orientation& o = orientation(p.base.rot % 24);
+    for (int i = 0; i < 3; i++) x.off[i] = (int8_t)(o.m[0][i] * ox + o.m[2][i] * oz);
+    x.off[1] = (int8_t)(x.off[1] + p.offY);
+    vec3 mn, mx;
+    layerBounds(reg, p.base, x, mn, mx);
+    if (mn.x < kMargin || mn.z < kMargin || mx.x > 16 - kMargin || mx.z > 16 - kMargin || mn.y < -0.01f || mx.y > 16.01f)
+      return false;
+    Layer L = p.base;
+    L.xf = reg.internXform(x);
+    L = reg.canonical(L);
+    ivec3 lo, hi;
+    reg.blockCells(L, lo, hi);
+    if (lo != ivec3(0, 0, 0) || hi != ivec3(0, 0, 0)) return false;
+    out.push_back(L);
+  }
+  return true;
+}
+// how far the parts can move in x and z and stay in the cell (in whole 1/16 voxels)
+void partsSlack(Registry& reg, const std::vector<Part>& parts, int& x0, int& x1, int& z0, int& z1) {
+  x0 = z0 = -64;
+  x1 = z1 = 64;
+  for (const Part& p : parts) {
+    Xform x;
+    turnQ(p.yaw, 0, x.q);
+    x.size = (uint8_t)std::clamp(p.size, 1, 255);
+    x.mirror = p.mirror ? 1 : 0;
+    x.off[1] = (int8_t)p.offY;
+    vec3 mn, mx;
+    layerBounds(reg, p.base, x, mn, mx);
+    x0 = std::max(x0, -(int)std::floor(mn.x - kMargin));
+    x1 = std::min(x1, (int)std::floor(16 - kMargin - mx.x));
+    z0 = std::max(z0, -(int)std::floor(mn.z - kMargin));
+    z1 = std::min(z1, (int)std::floor(16 - kMargin - mx.z));
+  }
+}
+}  // namespace
+
+// The variant tables (once per world, the first time a chunk asks)
+const WorldGen::Deco& WorldGen::deco() const {
+  if (const Deco* d = decoPtr_.load(std::memory_order_acquire)) return *d;
+  std::lock_guard<std::mutex> lk(decoMu_);
+  if (!deco_) {
+    auto d = std::make_unique<Deco>();
+    buildDeco(*d);
+    deco_ = std::move(d);
+  }
+  decoPtr_.store(deco_.get(), std::memory_order_release);
+  return *deco_;
+}
+
+bool WorldGen::anyFeatures() const {
+  return p_.trees > 0 || (p_.vegetation > 0 && (p_.details > 0 || p_.mushrooms > 0));
+}
+
+void WorldGen::buildDeco(Deco& D) const {
+  Registry& reg = *reg_;
+  auto layerOf = [&](uint32_t st) { return reg.state(st).l[0]; };
+  auto base = [&](int model, int tex, int rot = 0) {
+    Layer L;
+    L.model = (uint16_t)(model < 0 ? 0xFFFF : model);
+    L.texA = L.texB = (uint16_t)std::max(0, tex);
+    L.rot = (uint8_t)rot;
+    return L;
+  };
+  // (loose matter, gravel, holds on to nothing: it rests where it lies)
+  auto standsOn = [&](uint32_t st, int face) { return st && (reg.state(st).contact[face] != 0 || !reg.state(st).bonds); };
+  // n copies of one thing (or of a few parts together: a mushroom's stem and cap): each turned the same, sized in
+  // [lo, hi] (each part by its own share; smaller where the turn takes it out of its cell), mirrored and moved
+  // about in its cell; kept when it still stands on (or hangs from) its face
+  auto make = [&](Variants& V, std::vector<Part> parts, int n, int lo, int hi, uint32_t salt, int face = 3,
+                  const Layer* under = nullptr) {
+    if (parts.empty()) return;
+    for (const Part& p : parts)
+      if ((int)p.base.model >= reg.modelCount()) return;  // (a model the content does not have)
+    std::vector<Part> ps = parts;
+    std::vector<Layer> ls;
+    for (int i = 0; i < n * 4 && (int)V.states.size() < n; i++) {
+      Rng r(salt * 1000003ull + (uint64_t)i * 7919ull + 17);
+      const int yaw = r.range(0, 64);
+      const bool mir = (r.nextu() & 1) != 0;
+      int size = r.range(lo, hi + 1);
+      bool ok = false;
+      for (; size >= std::max(3, lo / 2) && !ok; size--) {
+        for (size_t k = 0; k < ps.size(); k++) {
+          ps[k] = parts[k];
+          ps[k].yaw = (parts[k].yaw + yaw) & 63;
+          ps[k].mirror = parts[k].mirror != mir;
+          ps[k].size = std::max(1, parts[k].size * size / 16);
+          ps[k].offY = parts[k].offY * size / 16;
+        }
+        ok = partsAt(reg, ps, 0, 0, ls);
+      }
+      if (!ok) continue;
+      int x0, x1, z0, z1;
+      partsSlack(reg, ps, x0, x1, z0, z1);
+      int ox = x1 > x0 ? r.range(x0, x1 + 1) : 0, oz = z1 > z0 ? r.range(z0, z1 + 1) : 0;
+      if (!partsAt(reg, ps, ox, oz, ls) && !partsAt(reg, ps, 0, 0, ls)) continue;
+      if (under) ls.insert(ls.begin(), *under);
+      uint32_t st = reg.internLayers(ls.data(), (int)ls.size());
+      if (!standsOn(st, face)) continue;
+      V.states.push_back(st);
+    }
+  };
+  auto one = [&](Layer L) { Part p; p.base = L; return std::vector<Part>{p}; };
+  // plants
+  make(D.tuft, one(base(S.mTuft, S.tPlant)), 32, 10, 24, 1);
+  make(D.tuftDry, one(base(S.mTuft, S.tPlantDry)), 16, 10, 22, 2);
+  make(D.tallGrass, one(base(S.mCross, S.tPlant)), 16, 10, 16, 3);
+  make(D.sprout, one(base(S.mSprout, S.tPlant)), 12, 12, 28, 4);
+  make(D.deadBush, one(base(S.mTuft, S.tDeadBush)), 12, 12, 22, 5);
+  for (int c = 0; c < 6; c++) {
+    make(D.flower[c], one(base(S.mFlower, S.tFlowers[c])), 12, 9, 18, 10 + c);
+  }
+  // mushrooms: a pale stem with a cap on it (sizes for a size-16 mushroom: stem 6 high, cap from 5 up)
+  auto mushroom = [&](int capTex) {
+    Part stem, cap;
+    stem.base = base(S.mPillar4, S.tMushStem);
+    stem.size = 6;
+    cap.base = base(S.mDome, capTex);
+    cap.size = 8;
+    cap.offY = 5;
+    return std::vector<Part>{stem, cap};
+  };
+  make(D.mushRed, mushroom(S.tMushRed), 12, 12, 26, 30);
+  make(D.mushBrown, mushroom(S.tMushBrown), 12, 12, 26, 31);
+  // two of a kind side by side in one cell (a and b: parts at size 16), each turned its own way
+  auto pairs = [&](Variants& V, const std::vector<Part>& a0, const std::vector<Part>& b0, int n, int lo, int hi, uint32_t salt) {
+    std::vector<Layer> la, lb;
+    for (int i = 0; i < n * 8 && (int)V.states.size() < n; i++) {
+      Rng r(salt * 1000003ull + (uint64_t)i * 7919ull + 5);
+      std::vector<Part> a = a0, b = b0;
+      const int ya = r.range(0, 64), yb = r.range(0, 64), sa = r.range(lo, hi + 1), sb = r.range(lo, hi + 1) * 3 / 4;
+      const bool ma = r.nextu() & 1, mb = r.nextu() & 1;
+      for (auto& p : a) { p.yaw = ya; p.mirror = ma; p.size = std::max(1, p.size * sa / 16); p.offY = p.offY * sa / 16; }
+      for (auto& p : b) { p.yaw = yb; p.mirror = mb; p.size = std::max(1, p.size * sb / 16); p.offY = p.offY * sb / 16; }
+      const int d = r.range(2, 5), e = r.range(-2, 3);
+      if (!partsAt(reg, a, -d, -e, la) || !partsAt(reg, b, d, e, lb)) continue;
+      la.insert(la.end(), lb.begin(), lb.end());
+      if ((int)la.size() > MAX_LAYERS) continue;
+      uint32_t st = reg.internLayers(la.data(), (int)la.size());
+      if (standsOn(st, 3)) V.states.push_back(st);
+    }
+  };
+  for (int c = 0; c < 6; c++)
+    pairs(D.flowerPair[c], one(base(S.mFlower, S.tFlowers[c])), one(base(S.mFlower, S.tFlowers[(c + 1 + c / 3) % 6])), 8, 8, 12,
+          20 + c);
+  pairs(D.mushCluster, mushroom(S.tMushRed), mushroom(S.tMushRed), 6, 10, 16, 32);
+  pairs(D.mushCluster, mushroom(S.tMushBrown), mushroom(S.tMushBrown), 12, 10, 16, 33);
+  // stones and litter
+  Layer gravel = base(S.mPebbles, S.tGravel), stone = base(S.mPebbles, S.tStone);
+  make(D.pebbles, one(gravel), 12, 10, 18, 40);
+  make(D.pebblesStone, one(stone), 12, 10, 18, 41);
+  auto rockLayer = [&](uint32_t material) {
+    Layer L = layerOf(material);
+    L.model = (uint16_t)(S.mRock < 0 ? 0xFFFF : S.mRock);
+    L.rot = 0;
+    L.xf = 0;
+    return L;
+  };
+  make(D.stones, one(rockLayer(S.mossStone)), 12, 4, 9, 42);
+  make(D.stonesSand, one(rockLayer(S.sandstone)), 8, 4, 9, 43);
+  make(D.reed, one(base(S.mReed, S.tReed)), 16, 10, 16, 50);
+  make(D.lily, one(base(S.mLilyPad, S.tLily)), 16, 8, 16, 51);
+  {
+    Layer water = base(S.mFull, S.tWater);
+    make(D.seagrass, one(base(S.mTuft, S.tPlant)), 16, 10, 24, 52, 3, &water);
+  }
+  make(D.bushJungle, one(base(S.mBush, S.tLeavesJungle)), 12, 10, 16, 53);
+  make(D.bushLeaves, one(base(S.mBush, S.tLeaves)), 8, 8, 14, 54);
+  const int barks[3] = {S.tBarkOak, S.tBarkBirch, S.tBarkPine};
+  for (int i = 0; i < 3; i++) make(D.twig[i], one(base(S.mTwig, barks[i])), 8, 8, 16, 60 + i);
+  make(D.litter, one(base(S.mCarpet, S.tLitter)), 12, 8, 14, 63);
+  make(D.petals, one(base(S.mCarpet, S.tBlossom)), 12, 8, 14, 64);
+  make(D.moss, one(base(S.mCarpet, S.tMoss)), 12, 9, 16, 65);
+  // caves
+  make(D.crystal, one(base(S.mCrystal, S.tCrystal)), 12, 8, 18, 70);
+  make(D.coneUp, one(base(S.mCone, S.tStone)), 10, 8, 16, 71);
+  make(D.coneUpPale, one(base(S.mCone, S.tCalcite)), 10, 8, 16, 72);
+  const int down = orientationFrom(3, 4);
+  make(D.coneDown, one(base(S.mCone, S.tStone, down)), 10, 8, 16, 73, 2);
+  make(D.coneDownPale, one(base(S.mCone, S.tCalcite, down)), 10, 8, 16, 74, 2);
+
+  // ---- blocks bigger than a voxel, as their pieces: each piece a layer of its cell (two blocks meeting in a cell
+  // share it as two layers)
+  auto bigBlock = [&](const std::vector<std::pair<Layer, Xform>>& blocks) {
+    std::vector<std::pair<ivec3, std::vector<Layer>>> cells;
+    for (const auto& bx : blocks) {
+      Layer L = bx.first;
+      L.xf = reg.internXform(bx.second);
+      ivec3 lo, hi;
+      reg.blockCells(L, lo, hi);
+      for (int py = lo.y; py <= hi.y; py++)
+        for (int pz = lo.z; pz <= hi.z; pz++)
+          for (int px = lo.x; px <= hi.x; px++) {
+            Xform x = bx.second;
+            x.piece[0] = (int8_t)px; x.piece[1] = (int8_t)py; x.piece[2] = (int8_t)pz;
+            Layer P = bx.first;
+            P.xf = reg.internXform(x);
+            if (reg.shapeOf(P).empty) continue;
+            ivec3 c(px, py, pz);
+            auto it = std::find_if(cells.begin(), cells.end(), [&](auto& e) { return e.first == c; });
+            if (it == cells.end()) cells.push_back({c, {P}});
+            else if (it->second.size() < (size_t)MAX_LAYERS) it->second.push_back(P);
+          }
+    }
+    BigBlock B;
+    for (auto& c : cells) B.pieces.push_back({c.first, reg.internLayers(c.second.data(), (int)c.second.size())});
+    std::stable_sort(B.pieces.begin(), B.pieces.end(), [](auto& a, auto& b) { return a.first.y < b.first.y; });
+    return B;
+  };
+  // giant mushrooms: a stem 2.5 to 5 voxels high, a cap 3.5 to 6 across on it
+  auto giant = [&](std::vector<BigBlock>& out, int capTex, uint32_t salt) {
+    for (int i = 0; i < 8; i++) {
+      Rng r(salt * 7717 + i);
+      const int yaw = r.range(0, 64);
+      Xform xs, xc;
+      turnQ(yaw, 0, xs.q);
+      turnQ((yaw + r.range(0, 64)) & 63, 0, xc.q);
+      const int stemH = r.range(40, 81);
+      xs.size = (uint8_t)stemH;
+      xc.size = (uint8_t)r.range(56, 97);
+      xc.off[1] = (int8_t)(stemH - 6);
+      out.push_back(bigBlock({{base(S.mPillar4, S.tMushStem), xs}, {base(S.mDome, capTex), xc}}));
+    }
+  };
+  if (S.mDome >= 0 && S.mPillar4 >= 0) {
+    giant(D.toadRed, S.tMushRed, 80);
+    giant(D.toadBrown, S.tMushBrown, 81);
+  }
+  // rocks: 1.5 to 3.5 voxels, turned and tipped a little, sunk a fifth into the ground
+  auto rocks = [&](std::vector<BigBlock>& out, uint32_t material, uint32_t salt) {
+    if (S.mRock < 0) return;
+    for (int i = 0; i < 8; i++) {
+      Rng r(salt * 6151 + i);
+      Xform x;
+      turnQ(r.range(0, 64), r.range(0, 4), x.q);
+      x.size = (uint8_t)r.range(24, 65);
+      x.mirror = (uint8_t)(r.nextu() & 1);
+      x.off[1] = (int8_t)(-(int)x.size * 2 / 16);
+      out.push_back(bigBlock({{rockLayer(material), x}}));
+    }
+  };
+  rocks(D.rocks, S.mossStone, 90);
+  rocks(D.rocksSand, S.sandstone, 91);
+  rocks(D.rocksRed, S.terracotta, 92);
+}
+
 // ------------------------------------------------------------------ column
+namespace {
+// the climate a biome has when a world is made of it alone (what the climate noise gives where it grows)
+void biomeClimate(Biome b, float& t, float& hu) {
+  switch (b) {
+    case B_FOREST: t = 0.0f; hu = 0.3f; break;
+    case B_BIRCH: t = 0.0f; hu = 0.2f; break;
+    case B_BLOSSOM: t = 0.1f; hu = 0.45f; break;
+    case B_TAIGA: t = -0.35f; hu = 0.2f; break;
+    case B_SNOWY: t = -0.7f; hu = 0.0f; break;
+    case B_DESERT: case B_BADLANDS: t = 0.6f; hu = -0.5f; break;
+    case B_SAVANNA: t = 0.5f; hu = 0.0f; break;
+    case B_JUNGLE: t = 0.6f; hu = 0.6f; break;
+    case B_SWAMP: t = 0.1f; hu = 0.6f; break;
+    case B_MOUNTAINS: t = -0.2f; hu = 0.0f; break;
+    default: t = 0.0f; hu = 0.0f; break;
+  }
+}
+}  // namespace
+
+// The land's shape is made around the datum (meters), scaled by the height setting and pulled toward flat ground
+// by flatness; the sea fills it up to the sea level, and rivers cut down to just under the water wherever they run.
 ColumnInfo WorldGen::column(int x, int z) const {
   ColumnInfo c;
-  if (p_.preset == 4) { c.height = p_.flatHeight * VPM; c.biome = B_PLAINS; return c; }
   double mx = x / (double)VPM, mz = z / (double)VPM;
   double wx = mx + nWarp.fbm2(mx / 350.0, mz / 350.0, 2) * 70.0;
   double wz = mz + nWarp.fbm2(mx / 350.0 + 41.3, mz / 350.0 - 17.9, 2) * 70.0;
   double cs = 1.0 / (1500.0 * p_.continentScale);
-  double cont = nCont.fbm2(wx * cs, wz * cs, 5) * 1.25;
-  if (p_.preset == 2) cont -= 0.35;
+  double cont = nCont.fbm2(wx * cs, wz * cs, 5) * 1.25 + p_.land;
   static const double cx[] = {-1.0, -0.5, -0.28, -0.14, 0.0, 0.25, 0.55, 1.0};
   static const double cy[] = {-48, -32, -10, 1.0, 4.0, 13, 28, 46};
+  const double flat = std::clamp((double)p_.flatness, 0.0, 1.0);
   double base = spline(cx, cy, 8, cont);
   double ero = nEro.fbm2(wx / 900.0, wz / 900.0, 3) * 1.2 / std::max(0.2, (double)p_.erosion);
   double mf = sstep(0.15, -0.45, ero) * sstep(-0.1, 0.25, cont);
@@ -185,37 +543,42 @@ ColumnInfo WorldGen::column(int x, int z) const {
   double mountain = peaks * peaks * 240.0 * mf * p_.mountains;
   double hills = nHill.fbm2(wx / 160.0, wz / 160.0, 4) * 15.0 * p_.roughness * (0.35 + 0.65 * (1 - mf));
   double detail = nDet.fbm2(mx / 38.0, mz / 38.0, 3) * 2.4 * p_.roughness;
-  double h = base + mountain + hills + detail;
-  // rivers
+  double h = (base + mountain + hills + detail) * p_.heightScale + p_.datum;
+  if (flat > 0) h = lerpd(h, p_.flatHeight + 0.5 / VPM, flat);  // (flat: the middle of the top voxel's height)
+  // rivers (depths scale with the land's height, as the land does)
+  const double hS = p_.heightScale, sea = p_.seaLevel;
   double rv = nRiver.fbm2(wx / 900.0, wz / 900.0, 3);
   double rw = 0.028 * p_.rivers;
   double river = p_.rivers > 0 ? (1.0 - sstep(rw * 0.35, rw, rv < 0 ? -rv : rv)) : 0;
-  river *= 1.0 - sstep(22.0, 55.0, h);
-  if (h > -3.0 && river > 0) h = lerpd(h, -2.6 - river * 1.5, river);
-  h *= p_.heightScale;
-  h += p_.seaLevel;
+  river *= 1.0 - sstep(22.0 * hS, 55.0 * hS, h - sea);
+  if (h - sea > -3.0 * hS && river > 0) h = lerpd(h, sea - hS * (2.6 + river * 1.5), river);
   c.height = (float)(h * VPM);
   c.cont = (float)cont;
   c.erosion = (float)ero;
-  c.mountain = (float)mf;
+  c.mountain = (float)(mf * (1 - flat));
   c.river = (float)river;
   double bs = 1.0 / (1100.0 * p_.biomeScale);
-  double t = nTemp.fbm2(mx * bs, mz * bs, 3) * 1.3 + p_.temperature - std::max(0.0, h - p_.seaLevel - 22.0) / 160.0;
+  double t = nTemp.fbm2(mx * bs, mz * bs, 3) * 1.3 + p_.temperature - std::max(0.0, h - p_.datum - 22.0) / 160.0;
   double hu = nHum.fbm2(mx * bs + 91.7, mz * bs - 13.1, 3) * 1.3 + p_.humidity;
   c.temp = (float)t;
   c.humid = (float)hu;
   c.weird = (float)nWeird.fbm2(mx / 700.0, mz / 700.0, 2);
-  c.biome = pickBiome((float)(h - p_.seaLevel), c.temp, c.humid, c.weird, c.mountain, c.river, c.cont);
+  c.biome = pickBiome((float)(h - sea), (float)(h - p_.datum), c.temp, c.humid, c.weird, c.mountain, c.river, c.cont);
+  if (p_.biome >= 0 && c.biome != B_OCEAN && c.biome != B_DEEP_OCEAN && c.biome != B_RIVER && c.biome != B_BEACH) {
+    // one biome for all the land, with its climate (the sea and the shores stay what they are)
+    c.biome = (Biome)p_.biome;
+    biomeClimate(c.biome, c.temp, c.humid);
+  }
   return c;
 }
 
-Biome WorldGen::pickBiome(float h, float t, float hu, float w, float mountain, float river, float cont) const {
-  if (river > 0.55f && h < 1.0f) return B_RIVER;
-  if (h < -14) return B_DEEP_OCEAN;
-  if (h < -1.2f) return B_OCEAN;
-  if (h < 2.6f * p_.beachWidth && cont < 0.08f && t > -0.45f) return B_BEACH;
-  if (h > p_.snowLine) return B_PEAKS;
-  if (mountain > 0.5f && h > 45) return B_MOUNTAINS;
+Biome WorldGen::pickBiome(float hw, float hd, float t, float hu, float w, float mountain, float river, float cont) const {
+  if (river > 0.55f && hw < 1.0f) return B_RIVER;
+  if (hw < -14) return B_DEEP_OCEAN;
+  if (hw < -1.2f) return B_OCEAN;
+  if (hw < 2.6f * p_.beachWidth && cont < 0.08f && t > -0.45f) return B_BEACH;
+  if (hd > p_.snowLine) return B_PEAKS;
+  if (mountain > 0.5f && hd > 45) return B_MOUNTAINS;
   if (t < -0.5f) return B_SNOWY;
   if (t < -0.22f) return B_TAIGA;
   if (t > 0.32f) {
@@ -223,7 +586,7 @@ Biome WorldGen::pickBiome(float h, float t, float hu, float w, float mountain, f
     if (hu < 0.22f) return B_SAVANNA;
     return B_JUNGLE;
   }
-  if (hu > 0.38f && h < 5 && t > -0.05f) return B_SWAMP;
+  if (hu > 0.38f && hw < 5 && t > -0.05f) return B_SWAMP;
   if (hu > 0.28f && w > 0.15f) return B_BLOSSOM;
   if (hu > 0.12f) return w < -0.2f ? B_BIRCH : B_FOREST;
   if (hu > -0.05f && w > 0.3f) return B_BIRCH;
@@ -337,7 +700,7 @@ uint32_t WorldGen::deepMaterial(const ColumnInfo& c, int x, int y, int z, int de
     double th = 0.72 - 0.06 * std::min(2.0, (double)p_.ores);
     if (o > th) {
       int kind = (int)(hash3i(x >> 4, y >> 4, z >> 4, seed32 + 77) % 6);
-      int mhy = (int)(p_.seaLevel * VPM);
+      int mhy = (int)(p_.datum * VPM);
       if (kind == 3 && y > mhy - 30 * VPM) kind = 2;
       if (kind == 4 && y > mhy - 60 * VPM) kind = 1;
       if (kind == 5 && y > mhy - 45 * VPM) kind = 0;
@@ -430,15 +793,6 @@ void WorldGen::settle(ivec3 cpos, uint32_t* out, std::vector<LooseCheck>* loose)
 void WorldGen::generateCells(ivec3 cpos, uint32_t* out) const {
   const int bx = cpos.x * CS, by = cpos.y * CS, bz = cpos.z * CS;
   Registry& reg = *reg_;
-  if (p_.preset == 4) {
-    int top = (int)std::floor(p_.flatHeight * VPM);
-    for (int ly = 0; ly < CS; ly++) {
-      int y = by + ly;
-      uint32_t s = y > top ? 0 : y == top ? S.grass : y > top - 9 ? S.dirt : y > top - 60 ? S.stone : S.deepstone;
-      for (int i = 0; i < CS2; i++) out[ly * CS2 + i] = s;
-    }
-    return;
-  }
   // column data (padded by one on each side for slope smoothing)
   std::vector<ColumnInfo> cols((size_t)PADXZ * PADXZ);
   float minH = 1e9f, maxH = -1e9f;
@@ -634,38 +988,64 @@ void WorldGen::generateCells(ivec3 cpos, uint32_t* out) const {
               placed = true;
             }
           }
-          // ---- small vegetation
+          // ---- small vegetation (each kind from its own set of turned, sized copies)
           if (!placed && veg > 0) {
+            const Deco& D = deco();
             float h = hashf(x, y, z, seed32 + 11);
-            int rot = (int)(hash3i(x, y, z, seed32 + 12) & 3);
+            const uint32_t hv = hash3i(x, y, z, seed32 + 12);
             Biome b = c.biome;
             uint32_t s = 0;
+            // the kinds take their shares of [0, 1) in turn (h falls in one of them, or in none)
+            float acc = 0;
+            auto take = [&](float share) {
+              bool t = h >= acc && h < acc + share;
+              acc += share;
+              return t;
+            };
+            const float gGrass = veg * p_.grass, gFlow = veg * p_.flowers, gMush = veg * p_.mushrooms, gDet = veg * p_.details;
             bool grassy = b == B_PLAINS || b == B_FOREST || b == B_BIRCH || b == B_BLOSSOM || b == B_SAVANNA || b == B_JUNGLE ||
                           b == B_SWAMP || b == B_TAIGA || b == B_MOUNTAINS;
             bool onSnow = bs.n == 1 && bs.l[0].texB == (uint16_t)S.tSnow;
+            const bool woods = b == B_FOREST || b == B_BIRCH || b == B_TAIGA || b == B_JUNGLE || b == B_SWAMP || b == B_BLOSSOM;
             if (grassy && !onSnow) {
               float dens = b == B_JUNGLE ? 0.5f : b == B_PLAINS ? 0.38f : b == B_SAVANNA ? 0.3f : 0.22f;
               float flowers = b == B_PLAINS ? 0.035f : b == B_BLOSSOM ? 0.06f : 0.012f;
-              if (h < flowers * veg && S.mFlower >= 0) {
+              float mush = (b == B_FOREST || b == B_SWAMP || b == B_TAIGA) ? 0.025f : woods ? 0.008f : 0.002f;
+              if (take(flowers * gFlow)) {
                 int fi = (int)((nSurf.n2(x / 45.0, z / 45.0) * 0.5 + 0.5) * 6) % 6;
                 if (fi < 0) fi = 0;
-                s = reg.simple(S.mFlower, S.tFlowers[fi], rot);
-              } else if (h < (flowers + dens) * veg && S.mTuft >= 0) {
-                s = reg.simple(S.mTuft, b == B_SAVANNA ? S.tPlantDry : S.tPlant, rot);
-              } else if (h > 1 - 0.01f * veg && S.mPebbles >= 0) {
-                s = reg.simple(S.mPebbles, S.tGravel, rot);
-              } else if ((b == B_FOREST || b == B_SWAMP || b == B_TAIGA) && h > 1 - 0.025f * veg && S.mMushroom >= 0) {
-                s = reg.simple(S.mMushroom, h > 1 - 0.012f ? S.tMushRed : S.tMushBrown, rot);
-              } else if (b == B_JUNGLE && h > 1 - 0.06f * veg && S.mBush >= 0) {
-                s = reg.simple(S.mBush, S.tLeavesJungle, rot);
+                s = (hv >> 8) % 4 == 0 && !D.flowerPair[fi].states.empty() ? D.flowerPair[fi].pick(hv) : D.flower[fi].pick(hv);
+              } else if (take(mush * gMush)) {
+                const uint32_t k = (hv >> 8) % 10;
+                s = k < 3 ? D.mushCluster.pick(hv) : k < 6 ? D.mushRed.pick(hv) : D.mushBrown.pick(hv);
+              } else if (take(dens * gGrass)) {
+                const uint32_t k = (hv >> 8) % 20;
+                if (b == B_SAVANNA) s = k < 4 ? D.deadBush.pick(hv) : D.tuftDry.pick(hv);
+                else s = k < 4 ? D.tallGrass.pick(hv) : k < 7 ? D.sprout.pick(hv) : D.tuft.pick(hv);
+              } else if (take(0.01f * gDet)) {
+                s = D.pebbles.pick(hv);
+              } else if (b == B_JUNGLE && take(0.06f * gDet)) {
+                s = D.bushJungle.pick(hv);
+              } else if ((b == B_FOREST || b == B_SWAMP) && take(0.008f * gDet)) {
+                s = D.bushLeaves.pick(hv);
+              } else if (woods && take(0.02f * gDet)) {
+                s = D.twig[b == B_BIRCH ? 1 : b == B_TAIGA ? 2 : 0].pick(hv);
+              } else if ((b == B_FOREST || b == B_BIRCH) && take(0.05f * gDet)) {
+                s = D.litter.pick(hv);  // fallen leaves
+              } else if (b == B_BLOSSOM && take(0.09f * gDet)) {
+                s = D.petals.pick(hv);  // fallen petals
+              } else if ((b == B_PLAINS || b == B_MOUNTAINS || b == B_TAIGA) && take(0.006f * gDet)) {
+                s = D.stones.pick(hv);
               }
             } else if (b == B_DESERT || b == B_BADLANDS) {
-              if (h < 0.006f * veg && S.mTuft >= 0) s = reg.simple(S.mTuft, S.tDeadBush, rot);
-              else if (h > 1 - 0.008f * veg && S.mPebbles >= 0) s = reg.simple(S.mPebbles, S.tStone, rot);
+              if (take(0.006f * gGrass)) s = D.deadBush.pick(hv);
+              else if (take(0.008f * gDet)) s = D.pebblesStone.pick(hv);
+              else if (take(0.004f * gDet)) s = D.stonesSand.pick(hv);
             } else if (b == B_BEACH) {
-              if (h < 0.01f * veg && S.mPebbles >= 0) s = reg.simple(S.mPebbles, S.tGravel, rot);
+              if (take(0.01f * gDet)) s = D.pebbles.pick(hv);
             } else if (b == B_SNOWY || onSnow) {
-              if (h < 0.01f * veg && S.mPebbles >= 0) s = reg.simple(S.mPebbles, S.tStone, rot);
+              if (take(0.01f * gDet)) s = D.pebblesStone.pick(hv);
+              else if (take(0.004f * gDet)) s = D.stones.pick(hv);
             }
             if (s) out[cidx(lx, ly, lz)] = s;
           }
@@ -673,24 +1053,24 @@ void WorldGen::generateCells(ivec3 cpos, uint32_t* out) const {
         // swamp / river edges: reeds next to water, lilies on water
         if (cur == C_SKY && y == seaY_ + 1 && below == C_SKY && veg > 0 && (c.biome == B_SWAMP || c.biome == B_RIVER)) {
           float h = hashf(x, y, z, seed32 + 21);
-          if (h < 0.05f * veg && S.mCarpet >= 0) out[cidx(lx, ly, lz)] = reg.simple(S.mCarpet, S.tLily, (int)(hash3i(x, y, z, 5) & 3));
+          if (h < 0.05f * veg * p_.flowers) out[cidx(lx, ly, lz)] = deco().lily.pick(hash3i(x, y, z, 5));
         }
-        if (cur == C_SKY && below == C_SOLID && y == seaY_ + 1 && veg > 0 && S.mReed >= 0 && (c.biome == B_SWAMP || c.biome == B_RIVER || c.biome == B_BEACH)) {
+        if (cur == C_SKY && below == C_SOLID && y == seaY_ + 1 && veg > 0 && (c.biome == B_SWAMP || c.biome == B_RIVER || c.biome == B_BEACH)) {
           bool nearWater = false;
           for (int k = 0; k < 4; k++) {
             int nx = lx + (k == 0) - (k == 1), nz = lz + (k == 2) - (k == 3);
             if (CL(nx, ly - 1, nz) == C_SKY) nearWater = true;
           }
-          if (nearWater && hashf(x, y, z, seed32 + 22) < 0.3f * veg) out[cidx(lx, ly, lz)] = reg.simple(S.mReed, S.tReed, (int)(hash3i(x, y, z, 6) & 3));
+          if (nearWater && hashf(x, y, z, seed32 + 22) < 0.3f * veg * p_.grass) {
+            uint32_t r = deco().reed.pick(hash3i(x, y, z, 6));
+            if (r) out[cidx(lx, ly, lz)] = r;
+          }
         }
         // seagrass
-        if (cur == C_SKY && below == C_SOLID && y < seaY_ - 1 && veg > 0 && S.mTuft >= 0 && c.biome == B_OCEAN) {
-          if (hashf(x, y, z, seed32 + 23) < 0.12f * veg) {
-            Layer l2[2];
-            l2[0].model = (uint16_t)S.mFull; l2[0].texA = l2[0].texB = (uint16_t)reg.textureId("water");
-            l2[1].model = (uint16_t)S.mTuft; l2[1].texA = l2[1].texB = (uint16_t)S.tPlant;
-            l2[1].rot = (uint8_t)(hash3i(x, y, z, 7) & 3);
-            out[cidx(lx, ly, lz)] = reg.internLayers(l2, 2);
+        if (cur == C_SKY && below == C_SOLID && y < seaY_ - 1 && veg > 0 && c.biome == B_OCEAN) {
+          if (hashf(x, y, z, seed32 + 23) < 0.12f * veg * p_.grass) {
+            uint32_t g = deco().seagrass.pick(hash3i(x, y, z, 7));
+            if (g) out[cidx(lx, ly, lz)] = g;
           }
         }
         // cave decorations
@@ -698,12 +1078,15 @@ void WorldGen::generateCells(ivec3 cpos, uint32_t* out) const {
           float h = hashf(x, y, z, seed32 + 31);
           // (only on rock in this chunk that holds them: a cone hanging from gravel would fall)
           auto holds = [&](int ny) { return ny >= 0 && ny < CS && out[cidx(lx, ny, lz)] && reg.state(out[cidx(lx, ny, lz)]).bonds; };
-          if (above == C_SOLID && h < 0.03f && S.mCone >= 0) {
-            if (holds(ly + 1)) out[cidx(lx, ly, lz)] = reg.simple(S.mCone, h < 0.012f ? S.tCalcite : S.tStone, orientationFrom(3, 4));
+          const Deco& D = deco();
+          const uint32_t hv = hash3i(x, y, z, 8);
+          auto put = [&](uint32_t st) { if (st) out[cidx(lx, ly, lz)] = st; };
+          if (above == C_SOLID && h < 0.03f) {
+            if (holds(ly + 1)) put(h < 0.012f ? D.coneDownPale.pick(hv) : D.coneDown.pick(hv));
           } else if (below == C_SOLID) {
-            if (h < 0.02f && S.mCone >= 0) { if (holds(ly - 1)) out[cidx(lx, ly, lz)] = reg.simple(S.mCone, S.tStone, (int)(hash3i(x, y, z, 8) & 3)); }
-            else if (h > 0.996f - (y < deepY ? 0.006f : 0.0f) && S.mCrystal >= 0) out[cidx(lx, ly, lz)] = reg.simple(S.mCrystal, S.tCrystal, (int)(hash3i(x, y, z, 9) & 3));
-            else if (h > 0.97f && S.mCarpet >= 0) out[cidx(lx, ly, lz)] = reg.simple(S.mCarpet, S.tMoss, 0);
+            if (h < 0.02f) { if (holds(ly - 1)) put(h < 0.005f ? D.coneUpPale.pick(hv) : D.coneUp.pick(hv)); }
+            else if (h > 0.996f - (y < deepY ? 0.006f : 0.0f)) put(D.crystal.pick(hv));
+            else if (h > 0.97f) put(D.moss.pick(hv));
           }
         }
       }
@@ -748,13 +1131,13 @@ struct Writer {
 
 void WorldGen::placeFeatures(ivec3 cpos, uint32_t* out) const {
   if (p_.structures > 0) placeStructures(cpos, out);
-  if (p_.trees <= 0 && p_.vegetation <= 0) return;
+  if (!anyFeatures()) return;
   Writer W{this, reg_, out, cpos.x * CS, cpos.y * CS, cpos.z * CS};
   featuresT(W);
 }
 
 void WorldGen::coarseFeatures(CoarseVotes& v) const {
-  if (p_.trees <= 0 && p_.vegetation <= 0) return;
+  if (!anyFeatures()) return;
   featuresT(v);
 }
 
@@ -1077,6 +1460,7 @@ void WorldGen::featuresT(WR& W) const {
       Biome b = c.biome;
       float dens = 0;
       int kind = 0;  // 1 oak 2 birch 3 pine 4 jungle 5 acacia 6 blossom 7 palm 8 cactus 9 boulder 10 log
+                     // 11 giant mushroom 12 rock
       switch (b) {
         case B_FOREST: dens = 0.55f; kind = roll < 0.2f ? 2 : 1; break;
         case B_BIRCH: dens = 0.5f; kind = 2; break;
@@ -1097,9 +1481,19 @@ void WorldGen::featuresT(WR& W) const {
       if (!tree) {
         // boulders & fallen logs
         float rb = r.nextf();
-        if ((b == B_PLAINS || b == B_TAIGA || b == B_MOUNTAINS || b == B_SNOWY) && rb < 0.06f * p_.vegetation) kind = 9;
-        else if ((b == B_FOREST || b == B_TAIGA || b == B_BIRCH || b == B_JUNGLE) && rb < 0.08f * p_.vegetation) kind = 10;
-        else continue;
+        const float det = p_.vegetation * p_.details, mush = p_.vegetation * p_.mushrooms;
+        if ((b == B_PLAINS || b == B_TAIGA || b == B_MOUNTAINS || b == B_SNOWY) && rb < 0.06f * det) kind = 9;
+        else if ((b == B_FOREST || b == B_TAIGA || b == B_BIRCH || b == B_JUNGLE) && rb < 0.08f * det) kind = 10;
+        else {
+          // (a roll of its own: what comes before stays as it was)
+          float rc = r.nextf();
+          float m = b == B_SWAMP ? 0.07f : (b == B_FOREST || b == B_TAIGA || b == B_JUNGLE) ? 0.03f : (b == B_BIRCH || b == B_BLOSSOM) ? 0.015f : 0;
+          float k = (b == B_PLAINS || b == B_SAVANNA || b == B_MOUNTAINS || b == B_SNOWY || b == B_DESERT || b == B_BADLANDS) ? 0.05f
+                    : (b == B_TAIGA || b == B_BEACH) ? 0.03f : 0;
+          if (rc < m * mush) kind = 11;
+          else if (rc < m * mush + k * det) kind = 12;
+          else continue;
+        }
       }
       int y = surfaceY(x, z) + 1;
       if (y <= seaY_ + 1 && kind != 9) continue;
@@ -1423,6 +1817,29 @@ void WorldGen::featuresT(WR& W) const {
               }
           break;
         }
+        case 11: case 12: {
+          // a giant mushroom or a rock: a block bigger than a voxel, turned, written as its pieces (into air and
+          // small plants: what is in the way keeps its place and the block closes itself there). Its own piece,
+          // the foot, goes in whatever stands on the ground there.
+          const Deco& D = deco();
+          const std::vector<BigBlock>& set = kind == 11 ? ((r.nextu() % 3) ? D.toadRed : D.toadBrown)
+                                             : (b == B_DESERT || b == B_BEACH) ? D.rocksSand : b == B_BADLANDS ? D.rocksRed : D.rocks;
+          if (set.empty()) break;
+          const BigBlock& B = set[r.nextu() % set.size()];
+          for (const auto& pc : B.pieces) {
+            const int px = x + pc.first.x, py = y + pc.first.y, pz = z + pc.first.z;
+            const bool foot = pc.first.x == 0 && pc.first.y == 0 && pc.first.z == 0;
+            if (foot && W.in(px, py, pz)) {
+              // (a slope of the ground there gives way too; anything else, a trunk, keeps its place)
+              const uint32_t cur = W.get(px, py, pz);
+              bool slope = cur != 0;
+              const BlockState& cs = reg.state(cur);
+              for (int i = 0; i < cs.n && slope; i++) slope = cs.l[i].model == S.mWedge || cs.l[i].model == S.mOuter;
+              W.set(px, py, pz, pc.second, slope);
+            } else W.set(px, py, pz, pc.second);
+          }
+          break;
+        }
         case 10: {  // fallen log: round, lying on the ground
           int len = 5 + r.range(0, 6);
           int d = r.range(0, 2);
@@ -1444,7 +1861,7 @@ void WorldGen::featuresT(WR& W) const {
 
 // ------------------------------------------------------------------ previews / LOD colours
 uint32_t WorldGen::biomeSurfaceColor(Biome b, float heightVox) const {
-  float h = heightVox / VPM - p_.seaLevel;
+  float h = heightVox / VPM - p_.datum;
   if (h > p_.snowLine) return 0xfff2f4f6;
   switch (b) {
     case B_OCEAN: return 0xffc28a3b;
@@ -1483,7 +1900,7 @@ uint32_t WorldGen::previewColor(int x, int z, const ColumnInfo& c) const {
   ColumnInfo cx = column(x + 6, z);
   float slope = (cx.height - c.height) / 6.0f;
   float shade = clampf(1.0f - slope * 0.6f, 0.55f, 1.35f);
-  shade *= 0.85f + 0.15f * clampf((c.height / VPM - p_.seaLevel) / 120.0f, 0, 1);
+  shade *= 0.85f + 0.15f * clampf((c.height / VPM - p_.datum) / 120.0f, 0, 1);
   int r = std::min(255, (int)((col & 255) * shade)), g = std::min(255, (int)(((col >> 8) & 255) * shade)),
       b = std::min(255, (int)(((col >> 16) & 255) * shade));
   return 0xff000000u | ((uint32_t)b << 16) | ((uint32_t)g << 8) | (uint32_t)r;
@@ -1496,12 +1913,12 @@ uint32_t WorldGen::sliceColor(int x, int y, int z) const {
     if (y <= seaY_) return 0xffd08040;
     return 0xffe0c890;  // sky
   }
-  if (cave(x, y, z, c.height)) return y < (int)((p_.seaLevel - 125) * VPM) ? 0xff2060f0 : 0xff202020;
+  if (cave(x, y, z, c.height)) return y < lavaY_ ? 0xff2060f0 : 0xff202020;
   if (d < 2) return biomeSurfaceColor(c.biome, c.height);
   if (d < 8 && c.biome != B_PEAKS) return c.biome == B_DESERT || c.biome == B_BEACH ? 0xff86cde8 : 0xff2d5a86;
   if (p_.ores > 0) {
     double o = nOre.n3(x / (VPM * 3.5), y / (VPM * 3.5), z / (VPM * 3.5));
     if (o > 0.72 - 0.06 * std::min(2.0, (double)p_.ores)) return 0xff30c0e0;
   }
-  return y < (int)((p_.seaLevel - 55) * VPM) ? 0xff4a4a50 : 0xff808080;
+  return y < deepY_ ? 0xff4a4a50 : 0xff808080;
 }

@@ -157,6 +157,10 @@ game.model{name = "frond", rule = "random4", collide = false, category = 3, poly
 M("curtain", {{0, 0, 7.5, 16, 16, 8.5}}, {collide = false, category = 3})  -- hanging vines, top to bottom
 M("lily_pad", {{1, 0, 1, 15, 0.5, 15}}, {rule = "random4", collide = false, category = 3})
 M("stump", {{3, 0, 3, 13, 6, 13}, {1, 0, 6, 15, 2, 10}}, {rule = "random4", category = 3})
+M("twig", {{1, 0, 7.25, 15, 1.5, 8.75}, {9, 0, 8.75, 13, 1, 10.25}, {4, 0, 5.75, 7, 1, 7.25}},
+  {rule = "random4", collide = false, category = 3})
+M("rock", {{2, 0, 3, 13, 6, 13}, {3, 0, 2, 11, 5, 14}, {1, 0, 5, 14, 4, 11}, {4, 6, 4, 11, 9, 11}, {5, 9, 6, 9, 10, 10}},
+  {rule = "random4", category = 3})
 
 -- ---------------------------------------------------------------- furniture & details (4)
 M("table", {{0, 13, 0, 16, 16, 16}, {1, 0, 1, 3, 13, 3}, {13, 0, 1, 15, 13, 3}, {1, 0, 13, 3, 13, 15}, {13, 0, 13, 15, 13, 15}},

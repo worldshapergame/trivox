@@ -1186,7 +1186,7 @@ void NetGame::clientDatagram(const std::vector<uint8_t>& m) {
 
 void NetGame::clientChunks() {
   Game* g = game();
-  if (!g || need_.empty()) return;
+  if (!g) return;  // (what arrived is put in place even when nothing more is needed)
   // what arrived while its chunk was still being made: in place once it is ready (or kept for later)
   {
     std::lock_guard<std::mutex> l(arrivedMu_);
@@ -1206,7 +1206,7 @@ void NetGame::clientChunks() {
     }
   }
   // ask for the nearest changed chunks (a few at a time)
-  if (requested_.size() >= 12) return;
+  if (need_.empty() || requested_.size() >= 12) return;
   ivec3 pc(ifloor(g->player.pos.x) >> CS_BITS, ifloor(g->player.pos.y) >> CS_BITS, ifloor(g->player.pos.z) >> CS_BITS);
   int R = g_settings.renderDistance + 1;
   std::vector<std::pair<int, ivec3>> cand;

@@ -38,16 +38,19 @@ uint64_t parseSeed(const std::string& s) {
 struct ParamSlider { const char* label; float GenParams::*field; float mn, mx; };
 const ParamSlider kParamSliders[] = {
     {"Sea level (m)", &GenParams::seaLevel, -40, 60},     {"Height", &GenParams::heightScale, 0.2f, 3},
-    {"Continent size", &GenParams::continentScale, 0.25f, 4}, {"Mountains", &GenParams::mountains, 0, 3},
-    {"Roughness", &GenParams::roughness, 0, 3},           {"Erosion", &GenParams::erosion, 0, 3},
-    {"Overhangs", &GenParams::overhangs, 0, 1},           {"Biome size", &GenParams::biomeScale, 0.25f, 4},
-    {"Temperature", &GenParams::temperature, -1, 1},      {"Humidity", &GenParams::humidity, -1, 1},
-    {"Rivers", &GenParams::rivers, 0, 3},                 {"Caves", &GenParams::caves, 0, 3},
-    {"Cave size", &GenParams::caveSize, 0.3f, 3},         {"Ores", &GenParams::ores, 0, 3},
-    {"Trees", &GenParams::trees, 0, 3},                   {"Vegetation", &GenParams::vegetation, 0, 3},
-    {"Structures", &GenParams::structures, 0, 3},         {"Smoothing", &GenParams::smoothing, 0, 2},
-    {"Snow line (m)", &GenParams::snowLine, 20, 300},     {"Beaches", &GenParams::beachWidth, 0, 3},
-    {"Flat height (m)", &GenParams::flatHeight, 1, 64},
+    {"Flatness", &GenParams::flatness, 0, 1},             {"Ground height (m)", &GenParams::flatHeight, -30, 100},
+    {"Land", &GenParams::land, -0.8f, 0.8f},              {"Continent size", &GenParams::continentScale, 0.25f, 4},
+    {"Mountains", &GenParams::mountains, 0, 3},           {"Roughness", &GenParams::roughness, 0, 3},
+    {"Erosion", &GenParams::erosion, 0, 3},               {"Overhangs", &GenParams::overhangs, 0, 1},
+    {"Biome size", &GenParams::biomeScale, 0.25f, 4},     {"Temperature", &GenParams::temperature, -1, 1},
+    {"Humidity", &GenParams::humidity, -1, 1},            {"Rivers", &GenParams::rivers, 0, 3},
+    {"Caves", &GenParams::caves, 0, 3},                   {"Cave size", &GenParams::caveSize, 0.3f, 3},
+    {"Ores", &GenParams::ores, 0, 3},                     {"Trees", &GenParams::trees, 0, 3},
+    {"Vegetation (all)", &GenParams::vegetation, 0, 3},   {"Grass", &GenParams::grass, 0, 3},
+    {"Flowers", &GenParams::flowers, 0, 3},               {"Mushrooms", &GenParams::mushrooms, 0, 3},
+    {"Details", &GenParams::details, 0, 3},               {"Structures", &GenParams::structures, 0, 3},
+    {"Smoothing", &GenParams::smoothing, 0, 2},           {"Snow line (m)", &GenParams::snowLine, 20, 300},
+    {"Beaches", &GenParams::beachWidth, 0, 3},
 };
 }  // namespace
 
@@ -652,9 +655,23 @@ void App::drawCreate() {
   Rect sl{left.x, y, lw, left.b() - y};
   float off = ui.scrollBegin(ui.id("c_scroll"), sl, createScroll_);
   float yy = sl.y - off;
+  {
+    // the land's biome: mixed by climate, or one for all of it
+    std::vector<std::string> names{"Mixed"};
+    int cur = 0;
+    for (int i = 0; i < kLandBiomeCount; i++) {
+      names.push_back(kBiomeNames[kLandBiomes[i]]);
+      if (newParams_.biome == (int)kLandBiomes[i]) cur = i + 1;
+    }
+    if (ui.cycle(ui.id("c_biome"), {sl.x, yy, sl.w - ui.u(4), rowH}, "Biome", cur, names)) {
+      newParams_.biome = cur == 0 ? -1 : (int)kLandBiomes[cur - 1];
+      previewDirty_ = true;
+    }
+    yy += rowH + gap;
+  }
   int idx = 0;
   for (auto& ps : kParamSliders) {
-    if (ps.field == &GenParams::flatHeight && newParams_.preset != 4) continue;
+    if (ps.field == &GenParams::flatHeight && newParams_.flatness <= 0) continue;  // (only means something then)
     float v = newParams_.*(ps.field);
     if (ui.slider(ui.id("c_sl", idx), {sl.x, yy, sl.w - ui.u(4), rowH}, ps.label, v, ps.mn, ps.mx)) {
       newParams_.*(ps.field) = v;
@@ -1211,10 +1228,25 @@ void App::testStep() {
       logInfo("[test] screenshot %s: %s", path.c_str(), screenshot(path) ? "ok" : "FAILED");
       continue;
     }
+    // gen params given as name=value (the names world.json uses), after the preset
+    auto setParams = [&](GenParams& p, size_t from) {
+      Json j = p.toJson();
+      for (size_t k = from; k < a.size(); k++) {
+        size_t e = a[k].find('=');
+        if (e != std::string::npos) j[a[k].substr(0, e)] = std::atof(a[k].c_str() + e + 1);
+      }
+      p.fromJson(j);
+    };
+    if (c == "param") {  // the world creator's settings
+      setParams(newParams_, 1);
+      previewDirty_ = true;
+      continue;
+    }
     if (c == "create") {
       GenParams p;
       if (a.size() > 2) p.applyPreset(atoi(a[2].c_str())), p.preset = atoi(a[2].c_str());
       p.seed = a.size() > 1 ? parseSeed(a[1]) : 1;
+      setParams(p, 3);
       std::string dir = pathJoin(worldsDir, "test_" + (a.size() > 1 ? a[1] : std::string("1")));
       removeTree(dir);
       startWorld(dir, "Test", p, true);
@@ -1239,6 +1271,24 @@ void App::testStep() {
     }
     if (c == "look" && game) { game->player.yaw = f(1) * PI / 180; game->player.pitch = f(2) * PI / 180; continue; }
     if (c == "tp" && game) { game->player.pos = vec3(f(1), f(2), f(3)) * 3.0f; game->player.vel = vec3(0, 0, 0); continue; }
+    if (c == "tpbiome" && game) {  // to the nearest ground of a biome (by name, spaces as _), from the origin outward
+      std::string want = a.size() > 1 ? a[1] : "Plains";
+      std::replace(want.begin(), want.end(), '_', ' ');
+      const WorldGen& g = game->world->gen();
+      bool done = false;
+      for (int r = 0; r < 160 && !done; r++)
+        for (int i = -r; i <= r && !done; i++)
+          for (int k = 0; k < 4 && !done; k++) {
+            int x = (k == 0 ? i : k == 1 ? -i : k == 2 ? r : -r) * 48, z = (k == 0 ? r : k == 1 ? -r : k == 2 ? -i : i) * 48;
+            ColumnInfo ci = g.column(x, z);
+            if (want != kBiomeNames[ci.biome] || ci.height <= g.seaLevelVox() + 2) continue;
+            game->player.pos = vec3(x + 0.5f, (float)g.surfaceY(x, z) + 1.0f, z + 0.5f);
+            game->player.vel = vec3(0, 0, 0);
+            std::printf("tpbiome %s: %d %d\n", want.c_str(), x, z);
+            done = true;
+          }
+      continue;
+    }
     if (c == "fly" && game) { game->player.flying = a.size() > 1 && a[1] == "on"; continue; }
     if (c == "mode" && game) {
       std::string m = a.size() > 1 ? a[1] : "place";

@@ -23,7 +23,7 @@ thread_local PlanCache t_cache;
 
 bool WorldGen::structurePlan(int rx, int rz, StructPlan& P) const {
   // per-thread cache (plans are pure functions of seed/params/region)
-  uint64_t gk = p_.seed ^ (uint64_t)(p_.structures * 1000) ^ ((uint64_t)(p_.heightScale * 977) << 20) ^ ((uint64_t)(p_.seaLevel * 31) << 40);
+  uint64_t gk = paramKey_;
   if (t_cache.key != gk || t_cache.map.size() > 4096) { t_cache.map.clear(); t_cache.key = gk; }
   uint64_t rk = ((uint64_t)(uint32_t)rx << 32) | (uint32_t)rz;
   auto it = t_cache.map.find(rk);
