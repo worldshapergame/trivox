@@ -875,7 +875,7 @@ static void testBodies(Content& c, const std::string& tmp) {
     w.set(3, gy + 3, 0, brick, 0);
     bodies.addLoose(std::move(lc));
     bodies.addLoose(std::move(held));
-    settle(4);
+    settle(20);  // (waits for the chunks around to generate: slow on small CI machines; ends once all is settled)
     CHECK(bodies.looseWaiting() == 0);
     CHECK(bodies.list().size() == 3);
     CHECK(w.get(-12, gy + 6, 6) == 0);
