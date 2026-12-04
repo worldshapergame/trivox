@@ -379,7 +379,11 @@ void Game::applyRemoteEdits(const std::vector<std::pair<ivec3, uint32_t>>& edits
 // The orientation a block gets from the face it is placed against (never from where the camera looks):
 // upright models stand on the ground facing +Z, against the side of a block they face away from it, and with
 // flip they hang upside down from a ceiling or the upper half of a side; attached ones point out of the face.
-static int baseRot(const Registry& reg, const BlockState& st, const RayHit& h, ivec3 target, bool padTurns) {
+// How a block is placed before the pad turns it: it stands on the face it is placed on (upright models stay upright
+// on walls, and hang upside down from ceilings and the upper half of a side), and its front (a stair's low step) faces
+// out of a wall, or on the ground and ceilings, toward you (`facing`: the side face nearest to pointing at you).
+static int frontFace(const RayHit& h, int facing) { return h.face != 2 && h.face != 3 ? h.face : facing; }
+static int baseRot(const Registry& reg, const BlockState& st, const RayHit& h, ivec3 target, bool padTurns, int facing) {
   const ModelDef& m = reg.model(st.l[0].model);
   bool side = h.face != 2 && h.face != 3;
   switch (m.rule) {
@@ -393,11 +397,17 @@ static int baseRot(const Registry& reg, const BlockState& st, const RayHit& h, i
         float fy = h.point.y - std::floor(h.point.y);
         if (h.face == 3 || (side && fy > 0.5f && h.boundaryFace)) up = 3;
       }
-      return orientationFrom(up, side ? h.face : 4);
+      return orientationFrom(up, frontFace(h, facing));
     }
-    case PlaceRule::Attach: return orientationFrom(h.face, side ? 2 : 4);
+    case PlaceRule::Attach: return orientationFrom(h.face, side ? 2 : facing);
   }
   return 0;
+}
+
+// the side face of a block nearest to pointing at you (the way you look, snapped to the world's axes, reversed)
+int Game::facingFace() const {
+  ivec3 f = PlacePad::forwardAxis(cam.forward());
+  return f.x > 0 ? 1 : f.x < 0 ? 0 : f.z > 0 ? 5 : 4;
 }
 
 std::vector<Game::Piece> Game::placement(uint32_t item, const RayHit& h, ivec3 target, bool usePad) const {
@@ -405,7 +415,8 @@ std::vector<Game::Piece> Game::placement(uint32_t item, const RayHit& h, ivec3 t
   const BlockState& st = reg.state(item);
   if (!st.n) return out;
   bool turned = usePad && !pad.identity();
-  int rot = baseRot(reg, st, h, target, turned && !pad.turnIsIdentity());
+  int facing = facingFace();
+  int rot = baseRot(reg, st, h, target, turned && !pad.turnIsIdentity(), facing);
   Layer ls[MAX_LAYERS];
   for (int i = 0; i < st.n; i++) {
     ls[i] = st.l[i];
@@ -420,7 +431,8 @@ std::vector<Game::Piece> Game::placement(uint32_t item, const RayHit& h, ivec3 t
     out.push_back(pc);
     return out;
   }
-  Xform x = pad.xform();
+  // the pad's turn is yours (right, up, away from you): in the block's own frame
+  Xform x = pad.xformIn(orientation(rot), orientation(orientationFrom(2, frontFace(h, facing))));
   Layer probe = ls[0];
   probe.xf = reg.internXform(x);
   probe = reg.canonical(probe);
@@ -783,10 +795,9 @@ void Game::handleWorldPointers(UI& ui, WidgetId worldId) {
 
 // ------------------------------------------------------------------ rotation pad
 // Buttons 0..8, row by row: mirror left-right, tilt away, mirror up-down / roll left, the block, roll right /
-// turn left, tilt toward, turn right. The axes follow where the camera looks (snapped to the world's).
+// turn left, tilt toward, turn right. The axes are yours (see PlacePad): blocks are placed facing you.
 void Game::padPress(int b) {
-  vec3 f = cam.forward();
-  ivec3 F = PlacePad::forwardAxis(f), Rt = PlacePad::rightAxis(f), U(0, 1, 0);
+  const ivec3 F(0, 0, -1), Rt(1, 0, 0), U(0, 1, 0);
   float st = (float)pad.step;
   switch (b) {
     case 0: pad.flip(Rt); break;
@@ -809,6 +820,7 @@ void Game::updatePadCells() {
   ByteWriter w;
   pad.write(w);
   w.u32(item);
+  w.u8((uint8_t)facingFace());  // (it faces you)
   uint64_t key = hash64(w.buf.data(), w.buf.size(), 0x9AD);
   if (key == padCellsKey_) return;
   padCellsKey_ = key;
@@ -1055,7 +1067,7 @@ void Game::drawPadMenu(UI& ui, Rect avoid) {
   };
   auto vox = [](int sixteenths, bool sign) { return strFormat(sign ? "%+.4g" : "%.4g", sixteenths / 16.0); };
   fineRow(0, pad.size, PlacePad::kMinSize, PlacePad::kMaxSize, "Size x" + vox(pad.size, false), true);
-  const char* axes[3] = {"Move X ", "Move Y ", "Move Z "};
+  const char* axes[3] = {"Right ", "Up ", "Toward you "};
   for (int i = 0; i < 3; i++) fineRow(1 + i, pad.off[i], -PlacePad::kMaxOff, PlacePad::kMaxOff, axes[i] + vox(pad.off[i], true), false);
   {
     float bw = (w - gap) * 0.5f;

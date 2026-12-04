@@ -74,7 +74,7 @@ void PlacePad::flip(ivec3 axis) {
   mirror = !mirror;
 }
 
-Xform PlacePad::xform() const {
+static Xform makeXform(const float R[3][3], bool mirror, int size, const int off[3]) {
   float m00 = R[0][0], m11 = R[1][1], m22 = R[2][2];
   float w, x, y, z;
   float tr = m00 + m11 + m22;
@@ -100,9 +100,33 @@ Xform PlacePad::xform() const {
   Xform X;
   for (int i = 0; i < 4; i++) X.q[i] = (int16_t)std::clamp((int)std::lround(v[i] * 32767.0f), -32767, 32767);
   X.mirror = mirror ? 1 : 0;
-  X.size = (uint8_t)std::clamp(size, kMinSize, kMaxSize);
-  for (int i = 0; i < 3; i++) X.off[i] = (int8_t)std::clamp(off[i], -kMaxOff, kMaxOff);
+  X.size = (uint8_t)std::clamp(size, PlacePad::kMinSize, PlacePad::kMaxSize);
+  for (int i = 0; i < 3; i++) X.off[i] = (int8_t)std::clamp(off[i], -PlacePad::kMaxOff, PlacePad::kMaxOff);
   return X;
+}
+
+Xform PlacePad::xform() const { return makeXform(R, mirror, size, off); }
+
+// The whole linear map in your frame is L = R Mx (Mx: the model's x mirrored, when mirror is on). In the block's frame
+// it is C L C^T with C = block^T you (both integer turns), written again as R' Mx; offsets go the same way, C off.
+Xform PlacePad::xformIn(const Orientation& block, const Orientation& you) const {
+  float C[3][3];
+  for (int i = 0; i < 3; i++)
+    for (int j = 0; j < 3; j++)
+      C[i][j] = (float)(block.m[0][i] * you.m[0][j] + block.m[1][i] * you.m[1][j] + block.m[2][i] * you.m[2][j]);
+  float L[3][3], T[3][3], Rb[3][3];
+  for (int i = 0; i < 3; i++)
+    for (int j = 0; j < 3; j++) L[i][j] = R[i][j] * (mirror && j == 0 ? -1.0f : 1.0f);
+  for (int i = 0; i < 3; i++)
+    for (int j = 0; j < 3; j++) T[i][j] = C[i][0] * L[0][j] + C[i][1] * L[1][j] + C[i][2] * L[2][j];
+  for (int i = 0; i < 3; i++)
+    for (int j = 0; j < 3; j++) {
+      float v = T[i][0] * C[j][0] + T[i][1] * C[j][1] + T[i][2] * C[j][2];  // (T C^T)
+      Rb[i][j] = v * (mirror && j == 0 ? -1.0f : 1.0f);
+    }
+  int o[3];
+  for (int i = 0; i < 3; i++) o[i] = (int)std::lround(C[i][0] * off[0] + C[i][1] * off[1] + C[i][2] * off[2]);
+  return makeXform(Rb, mirror, size, o);
 }
 
 ivec3 PlacePad::forwardAxis(vec3 f) {

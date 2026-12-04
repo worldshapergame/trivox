@@ -336,6 +336,56 @@ static void testTransforms(Content& c, const std::string& tmp) {
     q.read(pr);
     CHECK(!pr.err && q.xform() == pad.xform() && q.step == pad.step);
   }
+  // the pad is yours: for a block of any base orientation, placed while you face any side, the world sees the base
+  // orientation, then the pad's turn, mirror and offset as you made them (block L' = you L you^T block)
+  {
+    PlacePad p2;
+    p2.turn(ivec3(1, 0, 0), 30);
+    p2.turn(ivec3(0, 1, 0), 20);
+    p2.flip(ivec3(1, 0, 0));
+    p2.size = 20;
+    p2.off[0] = 3; p2.off[1] = -2; p2.off[2] = 5;
+    CHECK(p2.xformIn(orientation(0), orientation(0)) == p2.xform());
+    float L[3][3];
+    for (int i = 0; i < 3; i++)
+      for (int j = 0; j < 3; j++) L[i][j] = p2.R[i][j] * (j == 0 ? -1.0f : 1.0f) * (p2.size / 16.0f);
+    auto apply = [](const int M[3][3], vec3 v) {
+      return vec3(M[0][0] * v.x + M[0][1] * v.y + M[0][2] * v.z, M[1][0] * v.x + M[1][1] * v.y + M[1][2] * v.z,
+                  M[2][0] * v.x + M[2][1] * v.y + M[2][2] * v.z);
+    };
+    auto applyT = [](const int M[3][3], vec3 v) {
+      return vec3(M[0][0] * v.x + M[1][0] * v.y + M[2][0] * v.z, M[0][1] * v.x + M[1][1] * v.y + M[2][1] * v.z,
+                  M[0][2] * v.x + M[1][2] * v.y + M[2][2] * v.z);
+    };
+    auto applyF = [](const float M[3][3], vec3 v) {
+      return vec3(M[0][0] * v.x + M[0][1] * v.y + M[0][2] * v.z, M[1][0] * v.x + M[1][1] * v.y + M[1][2] * v.z,
+                  M[2][0] * v.x + M[2][1] * v.y + M[2][2] * v.z);
+    };
+    float worst = 0;
+    for (int face : {0, 1, 4, 5}) {
+      const Orientation& you = orientation(orientationFrom(2, face));
+      for (int rb : {orientationFrom(2, face), orientationFrom(3, face), orientationFrom(face, 2), 0}) {
+        const Orientation& blk = orientation(rb);
+        Affine A = layerAffine(rb, p2.xformIn(blk, you));
+        // the linear part: block L' = you L you^T block
+        for (vec3 v : {vec3(1, 0, 0), vec3(0, 1, 0), vec3(0, 0, 1)}) {
+          vec3 want = apply(you.m, applyF(L, applyT(you.m, apply(blk.m, v))));
+          vec3 got(A.m[0][0] * v.x + A.m[0][1] * v.y + A.m[0][2] * v.z, A.m[1][0] * v.x + A.m[1][1] * v.y + A.m[1][2] * v.z,
+                   A.m[2][0] * v.x + A.m[2][1] * v.y + A.m[2][2] * v.z);
+          worst = std::max(worst, length(got - want));
+        }
+        // the offset moves the block your way: right, up, toward you
+        PlacePad only;
+        only.size = p2.size;
+        Affine As = layerAffine(rb, only.xformIn(blk, you));
+        only.off[0] = 3; only.off[1] = -2; only.off[2] = 5;
+        Affine Ao = layerAffine(rb, only.xformIn(blk, you));
+        vec3 moved = Ao.t - As.t, wantMove = apply(you.m, vec3(3, -2, 5));
+        worst = std::max(worst, length(moved - wantMove));
+      }
+    }
+    CHECK(worst < 2e-3f);
+  }
   // thicker family members: two slabs make a full block, a slab on a 4/16 layer makes a 12/16 one
   {
     CHECK(reg.thickerModel(slab, slab) == full);

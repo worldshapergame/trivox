@@ -1,8 +1,8 @@
 #pragma once
 // The rotation pad: how the next blocks are turned, mirrored, sized and moved before they are placed.
-// The turn is kept in the frame a block is placed in (on the ground: the world's own axes). The pad's buttons turn
-// about the axes the camera looks along, snapped to the world's (left-right, front-back, vertical), so "tilt away"
-// tilts the block away from you whichever way you look; what is stored never depends on the camera.
+// Everything is kept in your frame: x to your right, y up, -z away from you (the frame of a block standing on the
+// ground facing you, the way blocks are placed), so "tilt away" tilts the block away from you whichever way you
+// look. Placing turns it into the frame of the block as placed (see xformIn).
 #include "world/registry.h"
 #include "core/util.h"
 
@@ -11,7 +11,7 @@ struct PlacePad {
   bool mirror = false;                                // the model's x mirrored before the turn
   int step = 15;                                      // degrees per press
   int size = 16;                                      // 1/16 voxel (16: one voxel)
-  int off[3] = {0, 0, 0};                             // 1/16 voxel, in the placed frame (y: away from the face)
+  int off[3] = {0, 0, 0};                             // 1/16 voxel: right, up, toward you
   double shownAt = -1e9;                              // when a turn or mirror last asked for the ghost preview
 
   static constexpr int kMinSize = 4, kMaxSize = 128, kMaxOff = 32;
@@ -20,11 +20,15 @@ struct PlacePad {
   void resetAll();
   bool turnIsIdentity() const;
   bool identity() const;
-  // turn about a world axis (one of the six directions) by deg, right-handed
+  // turn about an axis of your frame (one of the six directions) by deg, right-handed
   void turn(ivec3 axis, float deg);
-  // mirror across the plane through the block's centre perpendicular to a world axis
+  // mirror across the plane through the block's centre perpendicular to an axis of your frame
   void flip(ivec3 axis);
+  // as stored (a block whose frame is yours)
   Xform xform() const;
+  // for a block placed with orientation `block` while your frame is `you` (both turning the world's axes): the same
+  // turn, mirror and offset as you see them, in the block's own frame
+  Xform xformIn(const Orientation& block, const Orientation& you) const;
   // the camera's forward and right, snapped to the nearest horizontal world axis
   static ivec3 forwardAxis(vec3 camForward);
   static ivec3 rightAxis(vec3 camForward);

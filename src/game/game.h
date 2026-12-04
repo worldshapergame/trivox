@@ -126,6 +126,7 @@ class Game {
   void drawPadMenu(UI& ui, Rect avoid);
   void updatePadCells();
   void padPress(int button);
+  int facingFace() const;
   void drawPadPreview(UI& ui, Rect r, bool frame);
   void drawGhost();
   Renderer::CellList padCells_;   // the held block as the pad shows it (cached)
