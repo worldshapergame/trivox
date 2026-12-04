@@ -49,6 +49,28 @@ Every push to `main` is built for all three platforms. The files are on the [Lat
 - **Falling sand.** Sand, gravel and snow pile up. Water and lava flow, fire spreads, and smoke and steam rise. It runs cheaply on a background thread.
   - **Water finds its level.** Connected water levels out like communicating vessels: fill one side of a U-shaped pipe and the other side rises to match; dig a pit beside a pond, open it to the pond, and the pit fills to the pond's level while the pond drops by as much (water is never made or lost). Water open to the air that cannot flow any lower looks, through the water it touches, for a free cell below its own level. Each search is bounded, and a search that finds nothing is not repeated in the same tick, so a still lake costs almost nothing, on phones too.
   - The simulation moves whole cells, so sand, water and the like turned or resized to more than a cell are placed as whole cells: every cell whose centre the block covers gets a whole block of it. Sand twice the size is 2x2x2 cells of sand, and water three times the size is 27 cells of water, which then fall and flow like any other. A turned block that sticks out of its cell becomes the one cell it mostly fills. One small enough to stay inside its cell keeps its turned shape and falls as it is. The see-through preview shows these cells before you place them. Pieces of such blocks from older worlds become whole cells the first time they move.
+- **Explosives.** Two textures blow up: *TNT* and *nuclear*. Build anything from them (a block, a slab, a mix with
+  stone) and it carries as much explosive as it holds.
+  - Fire, lava or another blast sets them off. Every explosive voxel joined to the one that caught goes off with it as one blast,
+    so a bigger lump is a bigger blast: the energy is per voxel, and the reach grows with its cube root, as real craters do.
+    The fuse fizzes and smokes for 2.5 s (a nuclear one hums for 4 s). A charge set off by another blast goes off a
+    moment later, so chains ripple outward, and charges going off together close by merge into one bigger blast.
+  - The blast's rays break what they can and are slowed by what they cross: stone shelters more than dirt, a wall
+    shields what is behind it. The crater's walls are scorched black (char is mixed into their texture, more near the
+    centre). Pieces of the walls break off in irregular fragments that tumble away. Sand, gravel, water and gas are
+    thrown outward as far as their weight allows, then fall and flow back. Every loose piece nearby is thrown away
+    from it, even pieces that were standing still or attached, and players are knocked back when the shock reaches them.
+  - You see a fireball and flash that light up the surroundings in real time, sparks, flying debris, a ring of dust
+    along the ground and smoke rising. A nuclear blast is far stronger and wider: a blinding flash, a mushroom
+    cloud that climbs for seconds with its fireball glowing inside, a base surge of dust, and fires burning across the area it reaches.
+  - Built to go off by the hundred: the blast is worked out on a worker thread, and the main thread spends at most
+    about 2 ms a frame putting its changes into the world. In a test chain of 360 charges, the main thread spent 0.4 ms a frame
+    on average. Particles are capped at a few thousand and drawn in a few instanced draws.
+  - In multiplayer the host works the blast out and everyone sees, hears and feels the same blast.
+- **Sound.** Explosions and fuses are synthesized when they happen; no recordings ship with the game. Sound reaches you at
+  the speed of sound (a blast 340 m away is heard a second after it is seen). It gets quieter and duller with
+  distance and comes from its side. TNT cracks and thumps. A nuclear blast is a deep, long roar with the ground shock
+  and rolling thunder after it. Many blasts at once are mixed into one roll instead of clipping. Volume: *Settings > Other*.
 - **Per-face lighting.**
   - *Shadows* mode: sun shadows, sky occlusion and lamps.
   - *Path traced* mode: progressive multi-bounce lighting that converges, then stops working.
@@ -155,7 +177,7 @@ In a shared world, the host and the visitors can all set the time, and everyone 
 
 Phones and PCs start with the same settings: render distance 5 chunks, 3D resolution Auto, path-traced lighting at
 High quality, GPU light tracing on (PCs that support it), light detail Auto, unlimited view distance on to 4 km at High distant detail, field of view 50,
-statistics off. Auto adjusts the 3D resolution and light detail to each device. Each settings
+sound volume 80%, statistics off. Auto adjusts the 3D resolution and light detail to each device. Each settings
 tab has a Reset button (tap it twice) that puts that tab back to these defaults.
 
 ## Building from source

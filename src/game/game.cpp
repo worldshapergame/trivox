@@ -1,4 +1,5 @@
 #include "game/game.h"
+#include "audio/audio.h"
 #include <SDL3/SDL.h>
 #include <algorithm>
 #include <unordered_map>
@@ -143,6 +144,46 @@ bool Game::start(const std::string& d, const std::string& n, const GenParams& pa
     if (!glow.empty()) lighting.onBlocksChanged(glow, 28.0f);
     if (onSimEdits) onSimEdits(edits);
   };
+  // explosives: fire or lava sets them off (the simulation sees it), a blast's edits go in a slice per frame
+  blasts.init(world.get());
+  fx_.init(world.get());
+  fx_.lightAt = [this](vec3 p) { return lightNear(p); };
+  blastClock_ = 0;
+  shocks_.clear();
+  shake_ = 0;
+  sim->onIgnite = [this](const std::vector<ivec3>& cells) {
+    for (ivec3 c : cells) blasts.ignite(c);
+  };
+  blasts.onFx = [this](const BlastFx& fx) {
+    showBlastFx(fx);
+    if (onBlastFx) onBlastFx(fx);
+  };
+  blasts.onEdits = [this](const std::vector<std::pair<ivec3, uint32_t>>& edits, const std::vector<uint32_t>& old) {
+    bodies.onSimEdits(edits, old, false);  // (bodies near it wake; what may hang on nothing comes with onDone)
+    const Registry& reg = world->reg();
+    std::vector<ivec3> plain, glow;
+    plain.reserve(edits.size());
+    for (size_t i = 0; i < edits.size(); i++) {
+      uint32_t a = old[i], b = edits[i].second;
+      bool g = (a && (reg.state(a).flags & SF_EMISSIVE)) || (b && (reg.state(b).flags & SF_EMISSIVE));
+      (g ? glow : plain).push_back(edits[i].first);
+    }
+    if (!plain.empty()) lighting.onBlocksChanged(plain);
+    if (!glow.empty()) lighting.onBlocksChanged(glow, 28.0f);
+    if (onSimEdits) onSimEdits(edits);
+  };
+  blasts.onDone = [this](BlastResult& r) {
+    // pieces of the crater's wall fly off (fewer when there are already many bodies about)
+    int room = std::max(0, bodies.maxBodies - (int)bodies.list().size() - 32);
+    for (auto& f : r.fragments) {
+      if (room <= 0) break;
+      if (bodies.throwCells(f.cells, f.vel, f.spin)) room--;
+    }
+    // bodies near it are thrown (even ones the blast did not touch)
+    bodies.blastPush(r.centre, r.reach * (r.nuclear ? 1.6f : 1.3f), r.nuclear ? 70.0f : 40.0f, r.seed);
+    bodies.addSeeds(r.around);  // (what may hang on nothing now falls)
+    sim->wakeOnly(r.wake);       // sand falls back, water flows in, fire burns
+  };
   defaultHotbar();
   player = Player();
   player.crouchToggle = g_settings.crouchToggle;
@@ -221,6 +262,14 @@ void Game::meterExposure(float dt) {
 void Game::stop() {
   if (!world) return;
   save();
+  sim->onIgnite = nullptr;
+  blasts.clear();
+  blasts.onFx = nullptr;
+  blasts.onEdits = nullptr;
+  blasts.onDone = nullptr;
+  fx_.clear();
+  fx_.lightAt = nullptr;
+  g_audio.stopAll();
   sim->shutdown();
   bodies.onRemoved = nullptr;
   bodies.clear();
@@ -960,6 +1009,51 @@ void Game::padPress(int b) {
 // of 8 x 8 x 8 cells; every frame the strongest near the camera are handed to the renderer.
 void Game::addFlash(vec3 pos, vec3 col, float reach, double dur) { flashes_.push_back({pos, col, reach, sessionTime, dur}); }
 
+// The light around a point, as smoke there would be lit: what the faces around it give off (six rays), the sky where
+// a ray meets nothing, and the sun if it is in view.
+vec3 Game::lightNear(vec3 p) {
+  if (!world) return vec3(0.5f, 0.5f, 0.5f);
+  static const vec3 dirs[6] = {{1, 0, 0}, {-1, 0, 0}, {0, 1, 0}, {0, -1, 0}, {0, 0, 1}, {0, 0, -1}};
+  vec3 sum(0, 0, 0);
+  for (const vec3& d : dirs) {
+    RayHit h = world->raycast(p, d, 40.0f, false);
+    if (h.hit) {
+      vec3 L;
+      if (lighting.lightAt(h.cell, h.face, L)) {
+        vec3 a = reg.state(world->get(h.cell)).albedo;
+        sum += vec3(L.x * a.x, L.y * a.y, L.z * a.z);
+      }
+    } else {
+      vec3 sc = sky.skyColor(d);
+      sum += vec3(sc.x * sc.x, sc.y * sc.y, sc.z * sc.z) * 1.6f;
+    }
+  }
+  vec3 L = sum * (1.0f / 3.0f);  // (each ray stands for a sixth of the sphere; smoke scatters light from all of it)
+  if (sky.sunDir.y > 0 && !world->raycast(p, sky.sunDir, 400.0f, false).hit) L += sky.sunColor * 0.8f;
+  return L;
+}
+
+// A fuse lit or a blast, here: light, fire, smoke, debris and sound now; the push and the shaking when the shock
+// arrives (it travels at the speed of sound, 343 m/s: a blast 100 m away is felt a third of a second after its flash)
+void Game::showBlastFx(const BlastFx& fx) {
+  fx_.blast(fx);
+  if (fx.kind == BlastFx::Fuse) {
+    g_audio.fuse(fx.pos, fx.fuse, fx.nuclear, fx.seed);
+    return;
+  }
+  g_audio.blast(fx.pos, fx.energy, fx.nuclear, fx.seed);
+  float R = std::max(fx.reach, 4.0f);
+  float k = std::cbrt(std::max(fx.energy, 1.0f));
+  if (fx.nuclear) {
+    addFlash(fx.pos, vec3(260.0f, 220.0f, 170.0f) * (k / 4.0f), std::min(R * 6.0f, 600.0f), 0.5);  // the first instant
+    addFlash(fx.pos + vec3(0, R * 0.3f, 0), vec3(120.0f, 60.0f, 18.0f) * (k / 4.0f), std::min(R * 4.0f, 400.0f), 4.0);
+  } else {
+    addFlash(fx.pos, vec3(40.0f, 28.0f, 15.0f) * k, R * 3.0f + 8.0f, 0.55 + 0.1 * k);
+  }
+  float dm = length(player.eye() - fx.pos) / (float)VOXELS_PER_METER;
+  shocks_.push_back({fx.pos, R, fx.energy, fx.nuclear, sessionTime + dm / 343.0});
+}
+
 void Game::gatherDynLights() {
   struct Cand { Renderer::DynLight L; float score; };
   std::vector<Cand> cands;
@@ -1013,6 +1107,12 @@ void Game::gatherDynLights() {
     Cand c{{f.pos, f.col * k, f.reach}, 1e6f * k};  // (always first)
     cands.push_back(c);
     i++;
+  }
+  // burning fuses, a nuclear cloud's fireball
+  {
+    std::vector<Effects::Light> fl;
+    fx_.lights(fl);
+    for (auto& l : fl) consider(l.pos, l.col, l.reach);
   }
   std::sort(cands.begin(), cands.end(), [](const Cand& a, const Cand& b) { return a.score > b.score; });
   std::vector<Renderer::DynLight> out;
@@ -1395,6 +1495,31 @@ void Game::frame(float dt, UI& ui) {
     }
   }
 
+  // blasts: the shock reaching the player throws them and shakes the view (a wall between them shelters)
+  for (size_t i = 0; i < shocks_.size();) {
+    const Shock& sh = shocks_[i];
+    if (sessionTime < sh.at) { i++; continue; }
+    vec3 eye = player.eye(), d = eye - sh.pos;
+    float dist = length(d), far = sh.reach * (sh.nuclear ? 4.0f : 2.5f);
+    if (dist < far) {
+      float k = 1.0f - dist / far;
+      k *= k;
+      // sheltered: something solid between, beyond what the blast takes away
+      RayHit h = world->raycast(eye, (sh.pos - eye) / std::max(dist, 1e-3f), dist, false);
+      if (h.hit && length(h.point - sh.pos) > sh.reach * 0.8f) k *= 0.3f;
+      float speed = std::min(28.0f * std::cbrt(std::max(sh.energy, 1.0f)), sh.nuclear ? 160.0f : 110.0f) * k;
+      vec3 dir = dist > 1e-3f ? d / dist : vec3(0, 1, 0);
+      dir.y = std::max(dir.y, 0.0f) * 0.6f + 0.5f;
+      if (!player.flying && speed > 0.5f) {
+        player.vel += normalize(dir) * speed;
+        player.onGround = false;
+      }
+    }
+    float felt = std::min(1.0f, (sh.nuclear ? 3.0f : 1.0f) * std::cbrt(std::max(sh.energy, 1.0f)) * sh.reach / std::max(dist + sh.reach * 0.5f, 1.0f));
+    shake_ = std::max(shake_, felt);
+    shocks_.erase(shocks_.begin() + (long)i);
+  }
+
   // player
   if (ready && !paused) {
     PlayerInput in;
@@ -1425,7 +1550,22 @@ void Game::frame(float dt, UI& ui) {
   cam.w = ui.fw;
   cam.h = ui.fh;
   cam.zfar = std::max(600.0f, (float)(R + 2) * CS * 1.8f);
+  if (shake_ > 0.002f) {
+    // a blast's shaking: a quick, irregular tremble that dies away
+    float t = (float)sessionTime, a = shake_ * shake_;
+    cam.yaw += a * 0.035f * (std::sin(t * 41.0f) * 0.6f + std::sin(t * 67.0f + 1.7f) * 0.4f);
+    cam.pitch += a * 0.035f * (std::sin(t * 53.0f + 0.4f) * 0.6f + std::sin(t * 29.0f + 2.9f) * 0.4f);
+    cam.pos += vec3(std::sin(t * 47.0f), std::sin(t * 59.0f + 1.0f), std::sin(t * 37.0f + 2.0f)) * (a * 0.25f);
+    shake_ *= std::exp(-dt * 2.5f);
+  } else {
+    shake_ = 0;
+  }
   cam.update();
+  {
+    vec3 f = cam.forward();
+    vec3 right = normalize(cross(f, vec3(0, 1, 0)));
+    g_audio.listener(cam.pos, length(right) > 0.5f ? right : vec3(std::cos(cam.yaw), 0, std::sin(cam.yaw)));
+  }
   mouseActions();
 
   // simulation
@@ -1437,8 +1577,18 @@ void Game::frame(float dt, UI& ui) {
     std::vector<Sim::BodyRef> refs;
     if (simulate && sim->activeCount() > 0)
       for (auto& b : bodies.list())
-        if (b->state != Body::Held) refs.push_back({b->shape, b->pos});
+        if (b->state != Body::Held && b->state != Body::Flying) refs.push_back({b->shape, b->pos});
     if (simulate) sim->update(dt, std::move(refs));
+    blastClock_ += dt;
+    double bt0 = nowSeconds();
+    if (simulate) blasts.update(blastClock_);
+    fx_.update(dt);
+    double bms = (nowSeconds() - bt0) * 1000.0;
+    if (!blasts.idle() || fx_.count() > 0) {
+      blastMsMax = std::max(blastMsMax, bms);
+      blastMsSum += bms;
+      blastFrames++;
+    }
     if (g_mods) g_mods->lua.tick(dt);
   }
   // bodies cast shadows: hand the tracer a fresh snapshot whenever one moved or changed shape
@@ -1540,6 +1690,7 @@ void Game::frame(float dt, UI& ui) {
     ren.renderSky(cam, sky);
     ren.renderTranslucent(cam, sky, fogStart, fogEnd);
   }
+  fx_.draw(ren, cam, sky);
   // the other players
   if (!avatars.empty()) {
     std::vector<Renderer::SolidVert> tris;

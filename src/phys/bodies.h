@@ -54,7 +54,8 @@ struct Body {
   vec4 q{0, 0, 0, 1};      // turned: the turn about the centre of `look`
   vec3 pcen{0, 0, 0};      // turned: that centre in the world, from pos
   bool turned = false;
-  enum State : uint8_t { Falling = 0, Resting = 1, Held = 2 };
+  // Flying: thrown by a blast, tumbling through the air (see Bodies::fly) until it hits something and falls as usual
+  enum State : uint8_t { Falling = 0, Resting = 1, Held = 2, Flying = 3 };
   uint8_t state = Falling;
   uint32_t simVersion = 1;     // bumped by main-thread moves; stale physics results are dropped
   uint32_t meshVersion = 1;    // bumped when the shape changes
@@ -63,6 +64,9 @@ struct Body {
   float pushAcc[3] = {0, 0, 0};
   vec3 slide{0, 0, 0};     // drawn this far from pos (pushes and carried moves glide instead of jumping a cell)
   float holdDist = 8;
+  vec3 spin{0, 0, 0};      // Flying: turning this fast (radians a second) about this axis
+  float flyT = 0;          // Flying: for how long
+  vec4 netQ{0, 0, 0, 1};   // clients: the turn the host last sent (a flying body turns smoothly to it)
   double created = 0;
   bool movedSinceRest = true;
   vec3 mn() const { return pos; }
@@ -103,7 +107,7 @@ class Bodies {
   // feed every world edit here (World::onChange)
   void onWorldChange(ivec3 p, uint32_t oldS, uint32_t newS, int flags);
   // many simulation edits at once (falling sand / water / fire)
-  void onSimEdits(const std::vector<std::pair<ivec3, uint32_t>>& edits, const std::vector<uint32_t>& old);
+  void onSimEdits(const std::vector<std::pair<ivec3, uint32_t>>& edits, const std::vector<uint32_t>& old, bool seed = true);
   void update(float dt);
   // what the generator left that may hang on nothing (World::takeLoose): checked once the chunks around it are
   // there; what floats comes loose and falls
@@ -134,6 +138,13 @@ class Bodies {
   void dropHolder(int holder);  // a player left: what they carried falls
   // the player walked into a body with this intended move
   void pushFrom(const AABB& player, vec3 move);
+  // Blasts. throwCells: cells cut out of the world (already gone from it) fly off as one body, at vel, tumbling at
+  // spin. blastPush: bodies near a blast are thrown away from it (strength: the speed right at its centre, in voxels a
+  // second; lighter ones fly faster). addSeeds: cells next to what a blast took, which may now hang on nothing.
+  uint32_t throwCells(const std::vector<std::pair<ivec3, uint32_t>>& cells, vec3 vel, vec3 spin);
+  void blastPush(vec3 centre, float reach, float strength, uint32_t seed);
+  void addSeeds(const std::vector<ivec3>& cells) { seeds_.insert(seeds_.end(), cells.begin(), cells.end()); }
+  int flyingCount() const;
 
   // ---- multiplayer. On a client (remote) the host owns every body: nothing is searched or simulated here, the
   // bodies are copies the host sends (netUpsert / netMove / netRemove), and edits, grabs and pushes become
@@ -224,6 +235,12 @@ class Bodies {
   void splitAndWake(Body& b);
   bool mergeIntoWorld(Body& b);
   void moveHeld();
+  // flying bodies: they fly and turn on the main thread (few, small and short-lived), touching the world at a few
+  // points of their box; where they hit it they land, keeping their turn if they fit there (else lying straight)
+  void startFlying(Body& b, vec3 vel, vec3 spin);
+  void fly(float dt);
+  bool flyHits(const Body& b, vec3 pivot, vec4 q) const;
+  void land(Body& b, vec3 pivot);
   World* w_ = nullptr;
   const Registry* reg_ = nullptr;
   std::vector<std::unique_ptr<Body>> bodies_;

@@ -19,6 +19,8 @@
 #include "game/player.h"
 #include "game/placepad.h"
 #include "phys/bodies.h"
+#include "game/blast.h"
+#include "audio/audio.h"
 #include "phys/support.h"
 #include "mesh/mesher.h"
 #include "gfx/renderer.h"
@@ -1445,6 +1447,140 @@ static void testBodies(Content& c, const std::string& tmp) {
   bodies.clear();
 }
 
+// Explosives: a lump of TNT on flat ground opens a crater, scorches its walls, throws sand, sets off a charge close
+// by and leaves one far away; reach grows with the cube root of the energy; nuclear sets things on fire. The sounds
+// are made, audible and bounded.
+static void testBlasts(Content& c, const std::string& tmp) {
+  Registry& reg = c.reg;
+  CHECK(reg.textureId("tnt") >= 0 && reg.textureId("nuclear") >= 0 && reg.texChar >= 0);
+  // reach: the cube root of the energy, capped
+  CHECK(std::fabs(Blasts::reachFor(1, false) - 8.0f) < 0.01f);
+  CHECK(std::fabs(Blasts::reachFor(27, false) - 24.0f) < 0.01f);
+  CHECK(Blasts::reachFor(8, false) < Blasts::reachFor(64, false));
+  CHECK(Blasts::reachFor(1e9f, false) <= 56.0f && Blasts::reachFor(1e9f, true) <= 90.0f);
+  CHECK(Blasts::reachFor(1e9f, true) > Blasts::reachFor(1e9f, false));
+  GenParams p;
+  p.applyPreset(4);
+  p.vegetation = 0;
+  p.trees = 0;
+  World w(reg);
+  w.init(p, pathJoin(tmp, "blastworld"));
+  CHECK(loadAround(w, vec3(0, 12, 0)));
+  int gy = groundY(w, 0, 0);
+  CHECK(gy > -100);
+  uint32_t tnt = reg.simple(reg.modelFull, reg.textureId("tnt"));
+  uint32_t sand = reg.simple(reg.modelFull, reg.textureId("sand"));
+  CHECK(reg.explosiveOf(tnt) == 1.0f);
+  // a 3x3x3 lump on the ground, sand 8 away, a single charge 6 away and one 40 away
+  std::vector<ivec3> lump;
+  for (int y = 1; y <= 3; y++)
+    for (int z = -1; z <= 1; z++)
+      for (int x = -1; x <= 1; x++) {
+        ivec3 q(x, gy + y, z);
+        w.set(q, tnt);
+        lump.push_back(q);
+      }
+  for (int z = -1; z <= 1; z++) w.set(8, gy + 1, z, sand);
+  const ivec3 nearCharge(-6, gy + 1, 0), farCharge(-40, gy + 1, 0);
+  w.set(nearCharge, tnt);
+  w.set(farCharge, tnt);
+  BlastResult r;
+  Blasts::compute(w, lump, 7, r);
+  CHECK(std::fabs(r.energy - 27.0f) < 0.01f);
+  CHECK(std::fabs(r.reach - 24.0f) < 0.01f);
+  CHECK(!r.nuclear);
+  CHECK(r.edits.size() == r.expect.size());
+  CHECK(r.destroyed > 50);  // a crater
+  CHECK(r.charred > 0);     // scorched walls
+  CHECK(r.thrown > 0);      // the sand flew
+  // the lump itself is gone, and the ground under it
+  auto finalOf = [&](ivec3 q, uint32_t& out) {
+    bool found = false;
+    for (auto& e : r.edits)
+      if (e.first == q) { out = e.second; found = true; }
+    return found;
+  };
+  uint32_t s0 = 1;
+  CHECK(finalOf(ivec3(0, gy + 2, 0), s0) && s0 == 0);
+  CHECK(finalOf(ivec3(0, gy, 0), s0) && s0 == 0);
+  // the crater is scorched: some edits mix char in
+  int chars = 0;
+  for (auto& e : r.edits) {
+    if (!e.second) continue;
+    const BlockState& st = reg.state(e.second);
+    for (int i = 0; i < st.n; i++)
+      if (st.l[i].texB == (uint16_t)reg.texChar || st.l[i].texA == (uint16_t)reg.texChar) { chars++; break; }
+  }
+  CHECK(chars > 0);
+  // nearest first (so the crater opens outward)
+  bool ordered = true;
+  for (size_t i = 1; i < r.edits.size(); i++) {
+    auto at = [&](ivec3 q) { return vec3((float)q.x + 0.5f, (float)q.y + 0.5f, (float)q.z + 0.5f) - r.centre; };
+    vec3 a = at(r.edits[i - 1].first), b = at(r.edits[i].first);
+    if (length(a) > length(b) + 1.5f) { ordered = false; break; }
+  }
+  CHECK(ordered);
+  // the near charge goes off next; the far one is out of reach
+  bool nearChained = false, farChained = false;
+  for (ivec3 q : r.chain) {
+    nearChained |= q == nearCharge;
+    farChained |= q == farCharge;
+  }
+  CHECK(nearChained);
+  CHECK(!farChained);
+  // the same blast works out the same way (the host and a replay agree)
+  BlastResult r2;
+  Blasts::compute(w, lump, 7, r2);
+  CHECK(r2.edits == r.edits);
+  // twice the lump, a bigger crater
+  std::vector<ivec3> lump2 = lump;
+  for (int y = 4; y <= 6; y++)
+    for (int z = -1; z <= 1; z++)
+      for (int x = -1; x <= 1; x++) {
+        ivec3 q(x, gy + y, z);
+        w.set(q, tnt);
+        lump2.push_back(q);
+      }
+  BlastResult r3;
+  Blasts::compute(w, lump2, 7, r3);
+  CHECK(r3.reach > r.reach && r3.destroyed > r.destroyed);
+  // nuclear: wider, and what it reaches burns
+  uint32_t nuke = reg.simple(reg.modelFull, reg.textureId("nuclear"));
+  uint32_t planks = reg.simple(reg.modelFull, reg.textureId("planks_oak"));
+  for (int z = -3; z <= 3; z++)
+    for (int y = 1; y <= 3; y++) w.set(30, gy + y, z, planks);
+  w.set(ivec3(20, gy + 1, 20), nuke);
+  BlastResult rn;
+  Blasts::compute(w, {ivec3(20, gy + 1, 20)}, 9, rn);
+  CHECK(rn.nuclear);
+  CHECK(rn.reach > r3.reach);
+  CHECK(rn.burning > 0);
+  CHECK(rn.destroyed > r3.destroyed);
+
+  // sounds: something to hear, never past full scale, nuclear longer and deeper than TNT
+  auto check = [&](const std::vector<float>& v, float minPeak) {
+    bool finite = true;
+    float peak = 0;
+    for (float x : v) {
+      finite &= std::isfinite(x);
+      peak = std::max(peak, std::fabs(x));
+    }
+    CHECK(finite);
+    CHECK(peak > minPeak && peak <= 1.0f);
+  };
+  auto boom = Audio::synthBoom(1, 27, false), nboom = Audio::synthBoom(1, 216, true);
+  CHECK(boom.size() > (size_t)Audio::kRate);  // more than a second, with the rumble
+  CHECK(nboom.size() > boom.size());
+  check(boom, 0.2f);
+  check(nboom, 0.2f);
+  auto fuse = Audio::synthFuse(2, 2.5f, false);
+  CHECK(std::abs((int)fuse.size() - (int)(2.5f * Audio::kRate)) < Audio::kRate / 2);
+  check(fuse, 0.02f);
+  check(Audio::synthFuse(2, 4.0f, true), 0.02f);
+  // different seeds, different booms (no two blasts sound exactly alike)
+  CHECK(Audio::synthBoom(2, 27, false) != boom);
+}
+
 static void testModImport(Content& c, const std::string& tmp) {
   std::string src = "-- hello mod\ngame.texture{name = \"test_tex\", base = \"stone\"}\n";
   std::vector<uint8_t> bytes(src.begin(), src.end());
@@ -1744,6 +1880,7 @@ int main() {
     testMaterials(c);
     testSim(c, tmp);
     testBodies(c, tmp);
+    testBlasts(c, tmp);
     testModImport(c, tmp);
     testOcclusion(c);
     testLod(c, tmp);

@@ -21,6 +21,7 @@ class Sim {
   void init(World* w);
   void shutdown();
   void wake(ivec3 p);  // p and its 6 neighbours become active
+  void wakeOnly(const std::vector<ivec3>& cells) { active_.insert(cells.begin(), cells.end()); }  // just these
   void update(float dt, std::vector<BodyRef> bodies = {});
   bool enabled = true;  // only the host simulates in multiplayer
   int activeCount() const { return activeCount_; }
@@ -30,11 +31,14 @@ class Sim {
   std::function<void(const std::vector<std::pair<ivec3, uint32_t>>& edits, const std::vector<uint32_t>& old,
                      const std::vector<ivec3>& chunks)>
       onEdits;
+  // explosives that fire or lava touched (see Blasts)
+  std::function<void(const std::vector<ivec3>& cells)> onIgnite;
 
   struct Result {
     std::vector<std::pair<ivec3, uint32_t>> edits;
     std::vector<uint32_t> expect;
     std::vector<ivec3> keep;  // still active next tick (gas, fire, budget overflow)
+    std::vector<ivec3> ignite;  // explosives set off by fire or lava
   };
 
  private:

@@ -144,6 +144,9 @@ static int l_texture(lua_State* L) {
   t.category = (int)optNumber(L, 1, "category", 0);
   t.hidden = optBool(L, 1, "hidden", false);
   t.burnsInto = optString(L, 1, "burns_into");
+  t.explosive = std::max(0.0f, (float)optNumber(L, 1, "explosive", 0));
+  t.blastFire = optBool(L, 1, "blast_fire", false);
+  t.resist = (float)optNumber(L, 1, "resist", -1);
   std::string img = optString(L, 1, "image");
   if (!img.empty()) {
     std::vector<uint8_t> bytes;

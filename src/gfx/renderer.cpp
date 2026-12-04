@@ -304,6 +304,65 @@ void main(){
 }
 )";
 
+// particles: little cubes (uCube 1) or puffs facing the camera (uCube 0), one instance each
+static const char* kPartVS = R"(
+layout(location=0) in vec3 aCorner;
+layout(location=1) in vec3 aNormal;
+layout(location=2) in vec4 iPosSize;
+layout(location=3) in vec4 iColor;
+layout(location=4) in vec4 iQ;
+uniform mat4 uViewProj; uniform vec3 uRight; uniform vec3 uUp; uniform int uCube;
+out vec4 vC; out vec2 vUV; out float vDist; out float vShade; out vec2 vShape;
+vec3 qrot(vec4 q, vec3 v){ return v + 2.0 * cross(q.xyz, cross(q.xyz, v) + q.w * v); }
+void main(){
+  vec3 p;
+  if (uCube == 1) {
+    p = iPosSize.xyz + qrot(iQ, aCorner * iPosSize.w);
+    vec3 n = qrot(iQ, aNormal);
+    vShade = 0.72 + 0.28 * n.y + 0.08 * n.x;
+    vUV = vec2(0.0); vShape = vec2(0.0);
+  } else {
+    float a = iQ.x, c = cos(a), s = sin(a);
+    vec2 k = aCorner.xy;
+    vec2 r = vec2(c * k.x - s * k.y, s * k.x + c * k.y);
+    // (iQ.w squashes it upright: dust lying low)
+    p = iPosSize.xyz + (uRight * r.x + uUp * (r.y * iQ.w)) * iPosSize.w;
+    vUV = k; vShade = 1.0; vShape = iQ.yz;
+  }
+  gl_Position = uViewProj * vec4(p, 1.0);
+  vC = iColor; vDist = length(p);
+}
+)";
+static const char* kPartFS = R"(
+in vec4 vC; in vec2 vUV; in float vDist; in float vShade; in vec2 vShape;
+uniform float uExposure; uniform vec3 uFog; uniform float uFogEnd; uniform int uCube; uniform int uAdd;
+out vec4 oColor;
+float h2(vec2 p){ return fract(sin(dot(p, vec2(127.1, 311.7))) * 43758.5453); }
+float vn2(vec2 p){ vec2 i = floor(p), f = fract(p); f = f * f * (3.0 - 2.0 * f);
+  return mix(mix(h2(i), h2(i + vec2(1.0, 0.0)), f.x), mix(h2(i + vec2(0.0, 1.0)), h2(i + vec2(1.0, 1.0)), f.x), f.y); }
+void main(){
+  float a = vC.a;
+  float shade = vShade;
+  if (uCube == 0) {
+    float d = length(vUV);
+    if (d >= 1.0) discard;
+    float hard = vShape.x;
+    // a ragged, billowing edge (two octaves of noise, a different puff for every seed)
+    vec2 o = vec2(vShape.y * 7.31, vShape.y * 3.17);
+    float n = vn2(vUV * 2.2 + o) * 0.65 + vn2(vUV * 4.7 + o.yx) * 0.35;
+    float edge = mix(1.0 - d * d - (n - 0.5) * 0.9, 1.0 - pow(d, 6.0), hard);
+    a *= clamp(edge * mix(1.6, 4.0, hard), 0.0, 1.0);
+    if (a < 0.004) discard;
+    shade = mix(0.78 + 0.44 * n - 0.25 * vUV.y * (1.0 - hard), 1.0, hard);  // lighter on top, darker below
+  }
+  vec3 col = max(vC.rgb * shade * uExposure, vec3(0.0));
+  col = sqrt(col / max(1.0, max(col.r, max(col.g, col.b))));
+  float f = clamp(vDist / max(uFogEnd, 1.0), 0.0, 1.0);
+  if (uAdd == 1) oColor = vec4(col * a * (1.0 - f * f), 1.0);
+  else oColor = vec4(mix(col, uFog, f * f), uCube == 1 ? 1.0 : a);
+}
+)";
+
 // the world shader's tone map (toneMap in shaders.cpp), for colours set from the CPU (fog)
 static vec3 toneMapCpu(vec3 c) {
   c = vec3(std::max(c.x, 0.0f), std::max(c.y, 0.0f), std::max(c.z, 0.0f));
@@ -371,7 +430,8 @@ bool Renderer::init() {
   skyProg_ = glCompileProgram("sky", kSkyVS, kSkyFS);
   lineProg = glCompileProgram("lines", kLineVS, kLineFS);
   solidProg_ = glCompileProgram("solid", kSolidVS, kSolidFS);
-  if (!q || !o || !t || !lq || !lo || !skyProg_ || !lineProg || !solidProg_) return false;
+  partProg_ = glCompileProgram("particles", kPartVS, kPartFS);
+  if (!q || !o || !t || !lq || !lo || !skyProg_ || !lineProg || !solidProg_ || !partProg_) return false;
   loadProg(quadProg_, q);
   loadProg(opaqueProg_, o);
   loadProg(triProg_, t);
@@ -396,6 +456,41 @@ bool Renderer::init() {
   glEnableVertexAttribArray(2);
   glVertexAttribPointer(2, 4, GL_UNSIGNED_BYTE, GL_TRUE, sizeof(SolidVert), (void*)24);
   glBindVertexArray(0);
+  {
+    // particle meshes: a unit cube (36 corners with normals), then a quad (4 corners, a strip)
+    std::vector<float> m;
+    const float N[6][3] = {{1, 0, 0}, {-1, 0, 0}, {0, 1, 0}, {0, -1, 0}, {0, 0, 1}, {0, 0, -1}};
+    for (int f = 0; f < 6; f++) {
+      vec3 n(N[f][0], N[f][1], N[f][2]);
+      vec3 u = std::fabs(n.y) > 0.5f ? vec3(1, 0, 0) : vec3(0, 1, 0);
+      vec3 v = cross(n, u);
+      vec3 c[4] = {n * 0.5f - u * 0.5f - v * 0.5f, n * 0.5f + u * 0.5f - v * 0.5f, n * 0.5f + u * 0.5f + v * 0.5f, n * 0.5f - u * 0.5f + v * 0.5f};
+      int idx[6] = {0, 1, 2, 0, 2, 3};
+      for (int i : idx) m.insert(m.end(), {c[i].x, c[i].y, c[i].z, n.x, n.y, n.z});
+    }
+    float quad[4][2] = {{-1, -1}, {1, -1}, {-1, 1}, {1, 1}};
+    for (auto& qd : quad) m.insert(m.end(), {qd[0], qd[1], 0.0f, 0.0f, 0.0f, 1.0f});
+    glGenBuffers(1, &partMeshVbo_);
+    glBindBuffer(GL_ARRAY_BUFFER, partMeshVbo_);
+    glBufferData(GL_ARRAY_BUFFER, (GLsizeiptr)(m.size() * sizeof(float)), m.data(), GL_STATIC_DRAW);
+    glGenBuffers(1, &partInstVbo_);
+    for (GLuint* vao : {&partCubeVao_, &partQuadVao_}) {
+      glGenVertexArrays(1, vao);
+      glBindVertexArray(*vao);
+      glBindBuffer(GL_ARRAY_BUFFER, partMeshVbo_);
+      glEnableVertexAttribArray(0);
+      glVertexAttribPointer(0, 3, GL_FLOAT, GL_FALSE, 24, (void*)0);
+      glEnableVertexAttribArray(1);
+      glVertexAttribPointer(1, 3, GL_FLOAT, GL_FALSE, 24, (void*)12);
+      glBindBuffer(GL_ARRAY_BUFFER, partInstVbo_);
+      for (int a = 0; a < 3; a++) {
+        glEnableVertexAttribArray(2 + a);
+        glVertexAttribPointer(2 + a, 4, GL_FLOAT, GL_FALSE, sizeof(ParticleInst), (void*)(size_t)(a * 16));
+        glVertexAttribDivisor(2 + a, 1);
+      }
+    }
+    glBindVertexArray(0);
+  }
 
   glGenTextures(1, &texDef_);
   glGenTextures(1, &matTex_);
@@ -1602,6 +1697,62 @@ void Renderer::drawLines(const Camera& cam, const std::vector<vec3>& pts, Color 
   glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
   glEnable(GL_DEPTH_TEST);
   glDrawArrays(GL_LINES, 0, (GLsizei)rel.size());
+  glBindVertexArray(0);
+}
+
+void Renderer::drawParticleSet(GLuint vao, GLint first, GLsizei verts, const std::vector<ParticleInst>& v) {
+  if (v.empty()) return;
+  glBindBuffer(GL_ARRAY_BUFFER, partInstVbo_);
+  size_t bytes = v.size() * sizeof(ParticleInst);
+  if (bytes > partInstCap_) {
+    partInstCap_ = std::max(bytes, partInstCap_ * 2);
+    glBufferData(GL_ARRAY_BUFFER, (GLsizeiptr)partInstCap_, nullptr, GL_STREAM_DRAW);
+  } else {
+    glBufferData(GL_ARRAY_BUFFER, (GLsizeiptr)partInstCap_, nullptr, GL_STREAM_DRAW);  // (orphaned: no stall)
+  }
+  glBufferSubData(GL_ARRAY_BUFFER, 0, (GLsizeiptr)bytes, v.data());
+  glBindVertexArray(vao);
+  glDrawArraysInstanced(vao == partCubeVao_ ? GL_TRIANGLES : GL_TRIANGLE_STRIP, first, verts, (GLsizei)v.size());
+  stats.drawCalls++;
+}
+
+void Renderer::drawParticles(const Camera& cam, const SkyState& sky, const std::vector<ParticleInst>& cubes,
+                             const std::vector<ParticleInst>& blended, const std::vector<ParticleInst>& added) {
+  if (!partProg_ || (cubes.empty() && blended.empty() && added.empty())) return;
+  glUseProgram(partProg_);
+  glUniformMatrix4fv(glGetUniformLocation(partProg_, "uViewProj"), 1, GL_FALSE, cam.viewProj.m);
+  vec3 fwd = cam.forward();
+  vec3 right = normalize(cross(fwd, vec3(0, 1, 0)));
+  if (length(right) < 0.5f) right = vec3(std::cos(cam.yaw), 0, std::sin(cam.yaw));
+  vec3 up = cross(right, fwd);
+  glUniform3f(glGetUniformLocation(partProg_, "uRight"), right.x, right.y, right.z);
+  glUniform3f(glGetUniformLocation(partProg_, "uUp"), up.x, up.y, up.z);
+  vec3 fog = toneMapCpu(sky.skyHorizon * exposure);
+  glUniform3f(glGetUniformLocation(partProg_, "uFog"), fog.x, fog.y, fog.z);
+  glUniform1f(glGetUniformLocation(partProg_, "uFogEnd"), cam.zfar);
+  glUniform1f(glGetUniformLocation(partProg_, "uExposure"), exposure);
+  GLint uCube = glGetUniformLocation(partProg_, "uCube"), uAdd = glGetUniformLocation(partProg_, "uAdd");
+  glEnable(GL_DEPTH_TEST);
+  glDisable(GL_CULL_FACE);
+  // debris: solid
+  glDisable(GL_BLEND);
+  glDepthMask(GL_TRUE);
+  glUniform1i(uCube, 1);
+  glUniform1i(uAdd, 0);
+  drawParticleSet(partCubeVao_, 0, 36, cubes);
+  // smoke and dust over it, then fire and sparks adding their light (neither writes depth)
+  glDepthMask(GL_FALSE);
+  glEnable(GL_BLEND);
+  glUniform1i(uCube, 0);
+  glBlendFuncSeparate(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA, GL_ONE, GL_ONE_MINUS_SRC_ALPHA);
+  drawParticleSet(partQuadVao_, 36, 4, blended);
+  glUniform1i(uAdd, 1);
+  glBlendFunc(GL_ONE, GL_ONE);
+  drawParticleSet(partQuadVao_, 36, 4, added);
+  glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
+  glDisable(GL_BLEND);
+  glDepthMask(GL_TRUE);
+  glEnable(GL_CULL_FACE);
   glBindVertexArray(0);
 }
 

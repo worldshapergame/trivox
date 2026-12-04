@@ -1,4 +1,6 @@
 #include "app/app.h"
+#include "audio/audio.h"
+#include <climits>
 #include "net/netgame.h"
 #include "net/tcp.h"
 #include <algorithm>
@@ -157,6 +159,7 @@ bool App::init(int argc, char** argv) {
     logError("SDL_Init: %s", SDL_GetError());
     return false;
   }
+  g_audio.init();  // (no output device: the game plays on in silence)
 #if defined(__ANDROID__)
   bool es = true;
 #else
@@ -289,6 +292,7 @@ void App::quit() {
   g_jobs.stop();
   if (gl) SDL_GL_DestroyContext(gl);
   if (window) SDL_DestroyWindow(window);
+  g_audio.shutdown();
   SDL_Quit();
 }
 
@@ -842,6 +846,11 @@ void App::drawSettings() {
   } else {
     ui.label(list.x, y + ui.u(6), "Name", ui.theme.textDim);
     ui.textField(ui.id("s_name"), {list.x + ui.u(60), y, w - ui.u(60), rowH}, s.playerName, "Player", 24);
+    y += rowH + gap;
+    {
+      int pct = (int)std::lround(s.volume * 100);
+      if (ui.sliderInt(ui.id("s_vol"), {list.x, y, w, rowH}, "Sound volume (%)", pct, 0, 100)) s.volume = (float)pct / 100.0f;
+    }
     y += rowH + gap;
     y += ui.paragraph(list.x, y + ui.u(4), w, "Optional TURN relay (only for very strict networks)", ui.theme.textDim) + ui.u(6);
     ui.textField(ui.id("s_turn"), {list.x, y, w, rowH}, s.turnServer, "turn:host:3478", 120);
@@ -1403,6 +1412,40 @@ void App::testStep() {
       for (int y = std::min(y0, y1); y <= std::max(y0, y1); y++)
         for (int z = std::min(z0, z1); z <= std::max(z0, z1); z++)
           for (int x = std::min(x0, x1); x <= std::max(x0, x1); x++) game->world->set(o + ivec3(x, y, z), st);
+      continue;
+    }
+    if (c == "ignite" && game) {  // ignite dx dy dz [fuse]: sets off the explosive there (relative to the feet)
+      ivec3 o(ifloor(game->player.pos.x), ifloor(game->player.pos.y), ifloor(game->player.pos.z));
+      ivec3 at = o + ivec3((int)f(1), (int)f(2), (int)f(3));
+      uint32_t st = game->world->get(at);
+      logInfo("[test] ignite %d %d %d: state %u, explosive %.1f", at.x, at.y, at.z, st, reg.explosiveOf(st));
+      game->blasts.ignite(at, a.size() > 4 ? f(4) : -1.0f);
+      continue;
+    }
+    if (c == "waitblasts" && game) {  // waitblasts SECS: until every fuse has burned and every blast is in
+      if (!game->blasts.idle()) {
+        if (realWaitUntil_ == 0) realWaitUntil_ = SDL_GetTicks() / 1000.0 + f(1, 60);
+        if (SDL_GetTicks() / 1000.0 < realWaitUntil_) { scriptPos_--; return; }
+        logError("[test] FAILED: %s (blasts still going)", line.c_str());
+        testFailed_ = true;
+      }
+      realWaitUntil_ = 0;
+      continue;
+    }
+    if (c == "blaststats" && game) {  // main-thread time on explosives since the last blaststats
+      logInfo("[test] blasts: %d frames, main thread avg %.2f ms, max %.2f ms, particles %d, bodies %d",
+              game->blastFrames, game->blastFrames ? game->blastMsSum / game->blastFrames : 0.0, game->blastMsMax,
+              (int)game->particles(), (int)game->bodies.list().size());
+      game->blastMsMax = game->blastMsSum = 0;
+      game->blastFrames = 0;
+      continue;
+    }
+    if (c == "modified" && game) {  // the chunks edited so far (where and how many)
+      auto list = game->world->modifiedList();
+      ivec3 lo(INT_MAX, INT_MAX, INT_MAX), hi(INT_MIN, INT_MIN, INT_MIN);
+      for (ivec3 m : list)
+        for (int k = 0; k < 3; k++) { lo[k] = std::min(lo[k], m[k]); hi[k] = std::max(hi[k], m[k]); }
+      logInfo("[test] modified chunks %d, from %d %d %d to %d %d %d", (int)list.size(), lo.x, lo.y, lo.z, hi.x, hi.y, hi.z);
       continue;
     }
     if (c == "bodies" && game) {

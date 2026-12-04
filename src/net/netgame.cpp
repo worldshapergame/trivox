@@ -16,7 +16,7 @@ enum : uint8_t { C_HELLO = 1, C_MODREQ, C_READY, C_CHUNKREQ, C_SETS, C_CHAT, C_B
 // reliable messages: host -> client
 enum : uint8_t {
   H_WELCOME = 101, H_REJECT, H_MODDATA, H_START, H_CHUNK, H_SETS, H_CHAT, H_JOIN, H_LEAVE, H_TIME,
-  H_BODY, H_BODYPOS, H_BODYDEL, H_HELD, H_TOAST, H_MODMSG, H_BYE
+  H_BODY, H_BODYPOS, H_BODYDEL, H_HELD, H_TOAST, H_MODMSG, H_BYE, H_FX
 };
 // datagrams
 enum : uint8_t { U_PLAYER = 201, U_PLAYERS = 202 };
@@ -186,6 +186,7 @@ void NetGame::detachGame() {
   g->onBulkEdits = nullptr;
   g->onChatSend = nullptr;
   g->onClockChanged = nullptr;
+  g->onBlastFx = nullptr;
   g->onRemoteToast = nullptr;
   g->extraCenters.clear();
   g->avatars.clear();
@@ -271,6 +272,20 @@ void NetGame::attachHost() {
   g->onSimEdits = bulk;
   g->onBulkEdits = bulk;
   g->onClockChanged = [this]() { lastTime_ = 0; };  // (sent to everyone with the next update)
+  g->onBlastFx = [this](const BlastFx& fx) {
+    // (ahead of its edits, which follow over the next frames)
+    ByteWriter w;
+    w.u8(H_FX);
+    w.u8(fx.kind);
+    w.u8(fx.nuclear ? 1 : 0);
+    putVec(w, fx.pos);
+    w.f32(fx.reach);
+    w.f32(fx.energy);
+    w.f32(fx.fuse);
+    w.u32(fx.seed);
+    putVec(w, fx.dust);
+    broadcast(w.buf);
+  };
   g->onChatSend = [this](const std::string& msg) {
     ByteWriter w;
     w.u8(H_CHAT);
@@ -1126,6 +1141,21 @@ void NetGame::clientMessage(const std::vector<uint8_t>& m) {
           others_.erase(others_.begin() + (long)i);
           break;
         }
+      break;
+    }
+    case H_FX: {
+      BlastFx fx;
+      fx.kind = r.u8();
+      fx.nuclear = r.u8() != 0;
+      fx.pos = getVec(r);
+      fx.reach = r.f32();
+      fx.energy = r.f32();
+      fx.fuse = r.f32();
+      fx.seed = r.u32();
+      fx.dust = getVec(r);
+      if (r.err || fx.kind > BlastFx::Blast) break;
+      if (fx.kind == BlastFx::Blast) logInfo("[net] blast: energy %.0f%s at %.0f %.0f %.0f", fx.energy, fx.nuclear ? " (nuclear)" : "", fx.pos.x, fx.pos.y, fx.pos.z);
+      g->showBlastFx(fx);
       break;
     }
     case H_TIME: {

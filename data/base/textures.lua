@@ -16,7 +16,7 @@ end
 local S = {category = 0}
 local function C(t, extra) local r = {} for k, v in pairs(t) do r[k] = v end for k, v in pairs(extra or {}) do r[k] = v end return r end
 T("stone", "stone", "6a6a6e 7b7b80 8d8d92 4a4a4e", C(S, {params = {0.5}}))
-T("deepstone", "stone", "3e3f46 4a4b53 575862 2a2a30", C(S, {params = {0.8}}))
+T("deepstone", "stone", "3e3f46 4a4b53 575862 2a2a30", C(S, {params = {0.8}, resist = 1.4}))
 T("granite", "speckle", "9a6b5a b07f6c c99e8c 5d3b33", C(S, {params = {0.6}}))
 T("diorite", "speckle", "b9b9b6 cfcfcc e4e4e0 6c6c6c", C(S, {params = {0.7}}))
 T("andesite", "speckle", "7c7d7b 8b8c8a 9c9d9b 5b5c5a", C(S, {params = {0.4}}))
@@ -26,11 +26,11 @@ T("limestone", "strata", "b8b09a c4bca6 cfc8b2 d9d2bc", C(S, {params = {0.3, 0.5
 T("sandstone", "strata", "c9b27c d6c08a e0cb98 e9d6a6", C(S, {params = {0.25, 0.3}}))
 T("red_sandstone", "strata", "a8542c b8633a c47448 d08454", C(S, {params = {0.25, 0.3}}))
 T("terracotta", "strata", "8f4a32 b06a42 c99a6a 7a5a52", C(S, {params = {0.35, 0.2}}))
-T("basalt", "stone", "2c2c30 35353a 3f3f44 1c1c20", C(S, {params = {0.9}}))
-T("obsidian", "noise", "120c1a 1a1226 241a34 3a2a52", C(S, {params = {0.2, 0.2}}))
+T("basalt", "stone", "2c2c30 35353a 3f3f44 1c1c20", C(S, {params = {0.9}, resist = 1.4}))
+T("obsidian", "noise", "120c1a 1a1226 241a34 3a2a52", C(S, {params = {0.2, 0.2}, resist = 6.0}))
 T("marble", "marble", "e8e6e2 f2f0ec 8a8a92 ffffff", C(S, {params = {0.3}}))
 T("tuff", "speckle", "6e6c5e 7a786a 8a8878 4e4c40", C(S, {params = {0.5}}))
-T("bedrock", "stone", "222226 2e2e33 3a3a40 101012", C(S, {params = {1.0}, hidden = true}))
+T("bedrock", "stone", "222226 2e2e33 3a3a40 101012", C(S, {params = {1.0}, hidden = true, resist = 1000000}))
 
 -- ---------------------------------------------------------------- ores (category 1)
 local O = {category = 1}
@@ -42,7 +42,7 @@ T("ore_gem", "ore", "6a6a6e 7b7b80 4ee2e0 2aa8c0", C(O, {params = {0.25}, emissi
 T("ore_ruby", "ore", "4a4b53 575862 e0304a a01830", C(O, {params = {0.25}, emission = 1.0}))
 
 -- ---------------------------------------------------------------- soil (category 2)
-local G = {category = 2}
+local G = {category = 2, resist = 0.6}
 T("dirt", "dirt", "5a3d29 6b4a33 7d593e 46301f", G)
 T("grass", "grass", "4f8a2e 5f9c36 6fae40 9cc85a", C(G, {params = {0.5, 0.5}}))
 T("grass_forest", "grass", "3a7428 46852e 539638 7aae4a", C(G, {params = {0.5, 0.5}}))
@@ -56,14 +56,14 @@ T("sand", "sand", "dccf9c e6d9a8 c8b884 a89868", C(G, {physics = "powder", densi
 T("red_sand", "sand", "c26a34 cc7840 aa5a2a 8a4420", C(G, {physics = "powder", density = 1.5}))
 T("gravel", "gravel", "6a6664 7e7a78 928e8c a6a2a0", C(G, {physics = "powder", density = 1.7}))
 T("snow", "noise", "e6eef4 eef4f8 f6fafc ffffff", C(G, {params = {0.5, 0.15}, physics = "powder", density = 0.4}))
-T("ice", "ice", "9cc4ec b0d4f4 d8ecff 8ab0d8", C(G, {params = {0.75}, alpha = "translucent"}))
+T("ice", "ice", "9cc4ec b0d4f4 d8ecff 8ab0d8", C(G, {params = {0.75}, alpha = "translucent", resist = 0.5}))
 T("packed_ice", "ice", "8ab4e0 9cc0e8 c0dcf8 7aa0d0", C(G, {params = {1.0}}))
 T("moss", "moss", "3e6a28 4a7c30 5a8e3a 6aa044", C(G, {flammability = 0.2}))
 T("ash", "noise", "4a4a4a 5a5a5a 6a6a6a 7a7a7a", C(G, {params = {0.3, 0.6}, physics = "powder", density = 0.6}))
 T("peat", "dirt", "2e2218 3a2c1e 463624 221810", C(G, {flammability = 0.1}))
 
 -- ---------------------------------------------------------------- wood & plants (category 3)
-local W = {category = 3, flammability = 0.25, burns_into = "ash"}
+local W = {category = 3, flammability = 0.25, burns_into = "ash", resist = 0.6}
 T("bark_oak", "bark", "4a3520 5a4228 6c5032 2e2014", W)
 T("bark_birch", "bark", "cfcac0 ddd8ce ebe6dc 3a3632", W)
 T("bark_pine", "bark", "3a2818 46321e 523c26 22160c", W)
@@ -118,7 +118,7 @@ T("tiles_terracotta", "tiles", "a04a2a b05a36 c06a42 6a2e1a", C(B, {params = {0.
 T("polished_stone", "tiles", "8a8a8e 949498 9e9ea2 6a6a6e", C(B, {params = {1.0}}))
 T("roof_tiles", "bricks", "5a2a22 6a3228 7a3a2e 2a1410", B)
 T("plaster", "noise", "dedad0 e6e2d8 eeeae0 f6f2e8", C(B, {params = {0.6, 0.1}}))
-T("concrete", "noise", "8e8e8e 969696 9e9e9e a6a6a6", C(B, {params = {0.2, 0.25}}))
+T("concrete", "noise", "8e8e8e 969696 9e9e9e a6a6a6", C(B, {params = {0.2, 0.25}, resist = 1.6}))
 T("thatch", "planks", "b8a050 c8b060 d8c070 8a7838", C(B, {flammability = 0.7}))
 
 -- ---------------------------------------------------------------- colours (category 5)
@@ -134,27 +134,27 @@ local colours = {
 }
 local order = {"white", "light_gray", "gray", "black", "red", "orange", "yellow", "lime", "green", "cyan", "light_blue", "blue", "purple", "magenta", "pink", "brown"}
 for _, n in ipairs(order) do
-  T("wool_" .. n, "fabric", colours[n], {category = 5, flammability = 0.5})
+  T("wool_" .. n, "fabric", colours[n], {category = 5, flammability = 0.5, resist = 0.3})
 end
 for _, n in ipairs(order) do
   T("paint_" .. n, "solid", colours[n], {category = 5, params = {0.15}})
 end
 
 -- ---------------------------------------------------------------- metal & glass (category 6)
-local M = {category = 6}
+local M = {category = 6, resist = 3.0}
 T("iron", "metal", "b8bcc0 c8ccd0 8a8e92 7a7e82", M)
 T("steel", "metal", "6a7078 7a8088 4a5058 3a4048", M)
 T("copper", "metal", "c06a3a d07a48 8a4a28 7a3e20", M)
 T("copper_aged", "metal", "4f9e86 5aae94 3a7a66 2e6a58", M)
 T("gold", "metal", "e8c030 f8d848 b89020 a88018", M)
-T("glass", "glass", "c8e0ec e8f4fa", C(M, {params = {0.18}, alpha = "translucent"}))
-T("glass_blue", "glass", "3a6ad0 5a8ae8", C(M, {params = {0.45}, alpha = "translucent"}))
-T("glass_green", "glass", "3aa04a 5ac06a", C(M, {params = {0.45}, alpha = "translucent"}))
-T("glass_red", "glass", "c03a3a e05a5a", C(M, {params = {0.45}, alpha = "translucent"}))
-T("glass_amber", "glass", "d0901a e8b040", C(M, {params = {0.45}, alpha = "translucent"}))
+T("glass", "glass", "c8e0ec e8f4fa", C(M, {params = {0.18}, alpha = "translucent", resist = 0.2}))
+T("glass_blue", "glass", "3a6ad0 5a8ae8", C(M, {params = {0.45}, alpha = "translucent", resist = 0.2}))
+T("glass_green", "glass", "3aa04a 5ac06a", C(M, {params = {0.45}, alpha = "translucent", resist = 0.2}))
+T("glass_red", "glass", "c03a3a e05a5a", C(M, {params = {0.45}, alpha = "translucent", resist = 0.2}))
+T("glass_amber", "glass", "d0901a e8b040", C(M, {params = {0.45}, alpha = "translucent", resist = 0.2}))
 
 -- ---------------------------------------------------------------- lights (category 7)
-local LI = {category = 7}
+local LI = {category = 7, resist = 0.5}
 T("lamp_warm", "lamp", "ffd890 ffe8b0 5a4a3a fff0d0", C(LI, {emission = 9.5}))
 T("lamp_white", "lamp", "e8f0ff f4f8ff 4a4e56 ffffff", C(LI, {emission = 9.2}))
 T("lamp_blue", "lamp", "6ab0ff 9ad0ff 2a3a5a d0e8ff", C(LI, {emission = 8.3}))
@@ -174,3 +174,70 @@ T("smoke", "smoke", "3a3a3e 5a5a60", C(FX, {params = {0.55}, alpha = "translucen
 T("steam", "smoke", "d8dce0 f4f6f8", C(FX, {params = {0.45}, alpha = "translucent", physics = "gas", density = 0.05, decay = 0.03}))
 T("toxic_gas", "smoke", "6a9a2a 9ad04a", C(FX, {params = {0.4}, alpha = "translucent", physics = "gas", density = 0.12, decay = 0.005}))
 T("oil", "water", "141210 201c18 3a3630 5a5248", C(FX, {params = {0.95}, alpha = "translucent", physics = "liquid", density = 0.8, speed = 2, flammability = 0.9}))
+
+-- ---------------------------------------------------------------- explosives (category 9)
+-- `explosive` is the energy one voxel sets free (TNT 1): a connected lump goes off as one, as strong as its volume.
+-- Fire, lava or another blast sets it off. `blast_fire` sets what the blast reaches on fire.
+game.pattern{name = "dynamite", glsl = [[
+    // a bundle of paper-wrapped sticks along model Y, 4 texels thick, tied with a band in the middle of each voxel
+    if (n.y == 0) {
+      uint x = fu % 4u, st = fu / 4u;
+      float sh = x == 0u ? 0.3 : (x == 1u ? 0.8 : (x == 2u ? 1.0 : 0.55));
+      float paper = vn(p, 3u, s) * 0.18 + r * 0.08;
+      c = ramp(t, clamp(sh * 0.5 + paper, 0.0, 0.66));
+      uint ly = p.y % 16u;
+      if (ly >= 6u && ly <= 9u) c = tdef(t, 5) * (0.5 + 0.5 * sh) * (0.88 + 0.12 * float((fu + p.y) % 2u));
+      uint off = hsh3(uvec3(st, fd, 3u), s) % 32u;
+      if ((p.y + off) % 32u == 0u) c *= 0.45;  // where one stick ends and the next begins
+    } else {
+      uint cx = fu % 4u, cz = fv % 4u;
+      vec2 d = vec2(float(cx) - 1.5, float(cz) - 1.5);
+      float r2 = dot(d, d);
+      if (r2 > 4.0) c = tdef(t, 2) * 0.3;
+      else if (r2 > 1.0) c = ramp(t, 0.42 + r * 0.2);
+      else {
+        c = mix(tdef(t, 5), vec4(0.92, 0.9, 0.85, 1.0), 0.45) * (0.85 + r * 0.15);
+        if (hf(uvec3(fu / 4u, fv / 4u, fd), s) > 0.82) c = vec4(0.08, 0.07, 0.06, 1.0);  // a cap with its fuse
+      }
+    }
+    c.a = 1.0;
+]]}
+game.pattern{name = "fuel_rods", glsl = [[
+    // a fuel assembly: rods along model Y in a steel lattice, glowing faintly
+    float gl = 0.7 + 0.3 * vn(uvec3(p.x, p.y + uint(uTime * 3.0), p.z), 6u, s);
+    if (n.y == 0) {
+      uint x = fu % 4u, ly = p.y % 16u;
+      bool grid = ly <= 1u || ly == 15u;
+      if ((x == 1u || x == 2u) && !grid) c = mix(tdef(t, 4), tdef(t, 5), gl * (x == 1u ? 0.9 : 0.55));
+      else c = mix(tdef(t, 2), tdef(t, 3), vn(p, 3u, s) * 0.5 + r * 0.2 + (grid ? 0.3 : 0.0));
+    } else {
+      uint cx = fu % 4u, cz = fv % 4u;
+      vec2 d = vec2(float(cx) - 1.5, float(cz) - 1.5);
+      if (dot(d, d) < 1.0) c = mix(tdef(t, 4), tdef(t, 5), gl);
+      else c = mix(tdef(t, 2), tdef(t, 3), r * 0.4 + ((cx == 0u || cz == 0u) ? 0.0 : 0.3));
+    }
+    c.a = 1.0;
+]]}
+local EX = {category = 9}
+T("tnt", "dynamite", "6e120c b8241a e8503c d6b886", C(EX, {explosive = 1, resist = 0.5}))
+T("nuclear", "fuel_rods", "1c2224 2c3436 3a7a1a 8ad040", C(EX, {explosive = 216, blast_fire = true, resist = 2.0, emission = 0.9}))
+-- what a blast leaves on the surfaces it scorches (mixed into them): charcoal, split into small blocks by deep cracks
+game.pattern{name = "charcoal", glsl = [[
+    vec2 fp = vec2(float(fu & 65535u), float(fv & 65535u)) / 3.5;  // (fu, fv carry a large offset: kept small for a float)
+    vec2 ip = floor(fp);
+    float d1 = 9.0, d2 = 9.0; vec2 bc = vec2(0.0);
+    for (int j = -1; j <= 1; j++) for (int i = -1; i <= 1; i++) {
+      vec2 cell = ip + vec2(i, j);
+      uvec3 hc = uvec3(uvec2(cell + 1048576.0), fd / 16u);
+      vec2 pt = cell + vec2(hf(hc, s), hf(hc, s + 1u));
+      float d = length(fp - pt);
+      if (d < d1) { d2 = d1; d1 = d; bc = cell; } else if (d < d2) d2 = d;
+    }
+    float cc = hf(uvec3(uvec2(bc + 1048576.0), 5u), s);
+    c = mix(tdef(t, 2), tdef(t, 3), cc * 0.6 + r * 0.3);
+    float e = d2 - d1;
+    if (e < 0.13) c = tdef(t, 5);
+    else if (e < 0.32 && r > 0.55) c = mix(c, tdef(t, 4), 0.55);
+    c.a = 1.0;
+]]}
+T("char", "charcoal", "1a1613 2a2420 5a524a 050404", C(EX, {resist = 0.8}))

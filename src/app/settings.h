@@ -27,6 +27,7 @@ struct Settings {
   bool invertY = false;
   bool crouchToggle = false;
   // Other
+  float volume = 0.8f;        // sound (0 silent .. 1)
   std::string playerName = "Player";
   std::string turnServer, turnUser, turnPass;  // optional TURN relay for strict NATs
   void load(const std::string& path);

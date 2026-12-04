@@ -319,6 +319,27 @@ int Registry::thickerModel(int model, int added) const {
 int Registry::textureId(const std::string& n) const { auto it = texByName_.find(n); return it == texByName_.end() ? -1 : it->second; }
 int Registry::modelId(const std::string& n) const { auto it = modelByName_.find(n); return it == modelByName_.end() ? -1 : it->second; }
 
+float Registry::blastResist(uint32_t s) const {
+  if (!s) return 0;
+  const BlockState& b = state(s);
+  if (!b.n) return 0;
+  const TextureDef& t = propTex(b, 0);
+  float r = t.resist;
+  if (r < 0) {
+    switch (t.physics) {
+      case Physics::Gas: case Physics::Fire: r = 0; break;
+      case Physics::Liquid: r = 0.5f; break;
+      case Physics::Powder: r = 0.35f; break;
+      default: r = t.alpha == AlphaMode::Cutout ? 0.12f : 1.0f; break;
+    }
+  }
+  // a thin block (slab, pane, plant) holds back less than a whole one
+  float vol = 0;
+  for (int i = 0; i < b.n; i++)
+    if (b.shp[i]) vol += b.shp[i]->volume;
+  return r * std::clamp(vol, 0.15f, 1.0f);
+}
+
 void Registry::resolveWellKnown() {
   texWater = textureId("water");
   texLava = textureId("lava");
@@ -327,6 +348,7 @@ void Registry::resolveWellKnown() {
   texSteam = textureId("steam");
   texStone = textureId("stone");
   texAsh = textureId("ash");
+  texChar = textureId("char");
   modelFull = std::max(0, modelId("full"));
 }
 

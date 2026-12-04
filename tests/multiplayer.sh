@@ -31,6 +31,10 @@ lua game.set(-2, 13, 6, game.state({model="full", tex="planks_oak"}))
 lua game.set(4, 22, 6, game.state({model="full", tex="stone_bricks"})); game.set(5, 22, 6, game.state({model="full", tex="stone_bricks"}))
 wait 90
 turnbodies 45
+lua function top(x, z) for y = 40, -40, -1 do if game.get(x, y, z) ~= 0 then return y end end return -99 end
+lua local g = top(20, 20); for x = 20, 21 do for z = 20, 21 do for y = g + 1, g + 2 do game.set(x, y, z, game.state({model="full", tex="tnt"})) end end end; game.set(22, g + 1, 20, game.state({model="full", tex="fire"}))
+waitfor 300 top(20, 20) < top(36, 20) - 1
+waitblasts 60
 say hello from Alice
 screen mp
 sleep 25
@@ -48,6 +52,8 @@ time 0.3 7
 lua game.set(2, 13, -6, game.state({model="full", tex="glass"}))
 waitfor 120 game.get(-2, 13, 6) ~= 0
 waitturned 1 120
+lua function top(x, z) for y = 40, -40, -1 do if game.get(x, y, z) ~= 0 then return y end end return -99 end
+waitfor 300 top(20, 20) < top(36, 20) - 1
 sleep 3
 netlog
 leave
@@ -78,6 +84,8 @@ expect "$W/visitor.log" "\[net\] welcome to" "the visitor was let in"
 expect "$W/visitor.log" "\[mod hostmod\] hostmod running" "the host's mod was downloaded and ran on the visitor"
 expect "$W/visitor.log" "chat: <Alice> hello from Alice" "chat from the host reached the visitor"
 expect "$W/host.log" "Bob left (left the game)" "the host saw the visitor leave"
+expect "$W/host.log" "\[blast\] energy 8" "the fire set the host's TNT off"
+expect "$W/visitor.log" "\[net\] blast: energy 8" "the visitor saw and heard the blast"
 [ "$(grep -c '\[mod ownmod\] ownmod running' "$W/visitor.log")" -ge 2 ] || { echo "FAILED: the visitor's own mod is back after leaving"; fail=1; }
 [ ! -e "$W/visitor/visit" ] || { echo "FAILED: the visit's downloads were not deleted"; fail=1; }
 [ ! -e "$W/visitor/mods/hostmod" ] || { echo "FAILED: the host's mod was installed among the visitor's own"; fail=1; }

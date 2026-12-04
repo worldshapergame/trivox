@@ -8,7 +8,7 @@
 
 #define TRIVOX_NAME "Trivox"
 #define TRIVOX_VERSION "0.1.0"
-#define TRIVOX_PROTOCOL 5
+#define TRIVOX_PROTOCOL 6
 
 void logInfo(const char* fmt, ...);
 void logError(const char* fmt, ...);

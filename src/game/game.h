@@ -13,6 +13,8 @@
 #include "ui/ui.h"
 #include "gfx/scenetarget.h"
 #include "game/placepad.h"
+#include "game/blast.h"
+#include "game/effects.h"
 
 class Sim;
 class CreativeMenu;
@@ -63,6 +65,7 @@ class Game {
   Camera cam;
   SkyState sky;
   std::unique_ptr<Sim> sim;
+  Blasts blasts;                // explosives (worked out where the simulation runs: here alone, or the host)
   std::unique_ptr<CreativeMenu> creative;
   uint32_t hotbar[9] = {};
   int selected = 0;
@@ -79,6 +82,9 @@ class Game {
   std::function<void(const std::string&)> onChatSend;
   std::function<void(int holder, const std::string&)> onRemoteToast;  // a message for another player
   std::function<void()> onClockChanged;  // the world's time was set here (the pause menu's World tab)
+  std::function<void(const BlastFx&)> onBlastFx;  // a fuse lit or a blast here (the host sends it to the others)
+  // what a blast looks, sounds and feels like here: flash, fire, smoke, debris, sound, shaking, the push
+  void showBlastFx(const BlastFx& fx);
   bool simulate = true;              // false on clients: the host runs falling sand and bodies
   bool shared = false;               // others play in this world: pausing (menus) does not stop it
   std::vector<vec3> extraCenters;    // host: chunks stay loaded around the other players too
@@ -142,6 +148,20 @@ class Game {
   std::unordered_map<uint32_t, BodyGlow> bodyGlow_;
   struct Flash { vec3 pos, col; float reach; double t0, dur; };
   std::vector<Flash> flashes_;
+  double blastClock_ = 0;  // the fuses' clock (stops while the game is paused)
+  Effects fx_;             // fire, sparks, debris, smoke
+ public:
+  // main-thread time spent on explosives (blasts, their edits, effects) per frame: the most and the sum, and frames
+  double blastMsMax = 0, blastMsSum = 0;
+  int blastFrames = 0;
+  size_t particles() const { return fx_.count(); }
+ private:
+  vec3 lightNear(vec3 p);  // the light around a point (what smoke there is lit by)
+  // a blast's push reaches the player when its shock does (sound speed), as does the shaking
+  struct Shock { vec3 pos; float reach, energy; bool nuclear; double at; };
+  std::vector<Shock> shocks_;
+  float shake_ = 0;        // camera shake (decays)
+  uint32_t shakeSeq_ = 0;
   vec4 heldWantQ() const;
   uint32_t holdTurnBody_ = 0;
   float holdYaw_ = 0, holdLastYaw_ = 0;

@@ -218,13 +218,13 @@ void Bodies::onWorldChange(ivec3 p, uint32_t oldS, uint32_t newS, int flags) {
   wakeNear(p.f() - vec3(0.5f, 0.5f, 0.5f), p.f() + vec3(1.5f, 1.5f, 1.5f), 0);
 }
 
-void Bodies::onSimEdits(const std::vector<std::pair<ivec3, uint32_t>>& edits, const std::vector<uint32_t>& old) {
+void Bodies::onSimEdits(const std::vector<std::pair<ivec3, uint32_t>>& edits, const std::vector<uint32_t>& old, bool seed) {
   if (!reg_ || remote) return;
   std::unordered_map<ivec3, AABB, IVec3Hash> areas;  // per chunk bounds of the edits
   for (size_t i = 0; i < edits.size(); i++) {
     ivec3 p = edits[i].first;
     const BlockState& os = reg_->state(old[i]);
-    if (old[i] && (os.bonds || os.colTop > 0))
+    if (seed && old[i] && (os.bonds || os.colTop > 0))
       for (int f = 0; f < 6; f++) seeds_.push_back(p + DIRS[f]);
     if (bodies_.empty()) continue;
     ivec3 c(p.x >> CS_BITS, p.y >> CS_BITS, p.z >> CS_BITS);
@@ -438,7 +438,7 @@ void Bodies::startStep(float dt) {
   sim.reserve(bodies_.size());
   bool any = false;
   for (auto& b : bodies_) {
-    if (b->state == Body::Held) continue;
+    if (b->state == Body::Held || b->state == Body::Flying) continue;
     sim.push_back({b->id, b->simVersion, b->pos, b->vel, b->state, b->shape});
     any |= b->state == Body::Falling;
   }
@@ -622,8 +622,17 @@ void Bodies::update(float dt) {
     float k = 1.0f - std::exp(-dt * 18.0f);
     for (auto& bp : bodies_) {
       Body& b = *bp;
+      if (b.state == Body::Flying) {
+        // turning: on to the turn the host sent (the shorter way)
+        vec4 t = b.netQ;
+        if (t.x * b.q.x + t.y * b.q.y + t.z * b.q.z + t.w * b.q.w < 0) t = vec4(-t.x, -t.y, -t.z, -t.w);
+        b.q = qnorm(vec4(b.q.x + (t.x - b.q.x) * k, b.q.y + (t.y - b.q.y) * k, b.q.z + (t.z - b.q.z) * k, b.q.w + (t.w - b.q.w) * k));
+      }
       vec3 d = b.vel - b.pos;  // (vel holds the target on clients)
-      if (d.x == 0 && d.y == 0 && d.z == 0) continue;
+      if (d.x == 0 && d.y == 0 && d.z == 0) {
+        if (b.state == Body::Flying && onDrawn) onDrawn(b);
+        continue;
+      }
       if (std::fabs(d.x) + std::fabs(d.y) + std::fabs(d.z) > 24 || std::fabs(d.x) + std::fabs(d.y) + std::fabs(d.z) < 0.01f) b.pos = b.vel;
       else b.pos += d * k;
       if (onMoved) onMoved(b);
@@ -642,6 +651,7 @@ void Bodies::update(float dt) {
     }
     if (onDrawn) onDrawn(b);
   }
+  fly(dt);
   checkLoose();
   startSearch();
   if (fallingCount() > 0) {
@@ -655,13 +665,180 @@ void Bodies::update(float dt) {
     simAcc_ = 0;
   }
   moveHeld();
-  // keep the body count bounded: oldest resting, grid-aligned bodies become world cells again
-  if ((int)bodies_.size() > maxBodies) {
+  // keep the body count bounded: oldest resting, grid-aligned bodies become world cells again (then turned ones,
+  // laid straight first); a few a frame when far over (after a big blast)
+  for (int k = 0; k < 8 && (int)bodies_.size() > maxBodies; k++) {
     Body* pick = nullptr;
-    for (auto& b : bodies_)
-      if (b->state == Body::Resting && !b->turned && std::fabs(b->pos.y - std::round(b->pos.y)) < 1e-3f && (!pick || b->created < pick->created)) pick = b.get();
-    if (pick) mergeIntoWorld(*pick);
+    Body* turnedPick = nullptr;
+    for (auto& b : bodies_) {
+      if (b->state != Body::Resting) continue;
+      if (!b->turned && std::fabs(b->pos.y - std::round(b->pos.y)) < 1e-3f) {
+        if (!pick || b->created < pick->created) pick = b.get();
+      } else if (!turnedPick || b->created < turnedPick->created) {
+        turnedPick = b.get();
+      }
+    }
+    if (!pick && turnedPick) {
+      turnBody(*turnedPick, vec4(0, 0, 0, 1), true);
+      turnedPick->pos.y = std::round(turnedPick->pos.y);
+      pick = turnedPick;
+    }
+    if (!pick || !mergeIntoWorld(*pick)) break;
+    if ((int)bodies_.size() <= maxBodies + 8 * 16) break;  // (only a few a frame unless far over)
   }
+}
+
+// ------------------------------------------------------------------ blasts: thrown bodies
+int Bodies::flyingCount() const {
+  int n = 0;
+  for (auto& b : bodies_) n += b->state == Body::Flying;
+  return n;
+}
+
+uint32_t Bodies::throwCells(const std::vector<std::pair<ivec3, uint32_t>>& cells, vec3 vel, vec3 spin) {
+  if (cells.empty() || !reg_) return 0;
+  ivec3 lo = cells[0].first, hi = lo;
+  for (auto& c : cells)
+    for (int a = 0; a < 3; a++) { lo[a] = std::min(lo[a], c.first[a]); hi[a] = std::max(hi[a], c.first[a]); }
+  auto sh = std::make_shared<BodyShape>();
+  sh->size = hi - lo + ivec3(1, 1, 1);
+  sh->cells.assign((size_t)sh->size.x * sh->size.y * sh->size.z, 0u);
+  for (auto& c : cells) {
+    ivec3 l = c.first - lo;
+    sh->cells[sh->idx(l.x, l.y, l.z)] = c.second;
+  }
+  sh->build(*reg_);
+  if (sh->count == 0) return 0;
+  uint32_t id = addBody(sh, lo.f(), lo);
+  if (Body* b = find(id)) startFlying(*b, vel, spin);
+  return id;
+}
+
+void Bodies::startFlying(Body& b, vec3 vel, vec3 spin) {
+  if (b.state == Body::Held)
+    holds_.erase(std::remove_if(holds_.begin(), holds_.end(), [&](const Hold& h) { return h.body == b.id; }), holds_.end());
+  vec3 mn = b.mn(), mx = b.mx();
+  vec3 P = b.pivot();
+  // in the air it is its own cells, turned about their centre (no grid cells: nothing collides with it)
+  b.shape = b.look;
+  b.turned = true;
+  if (!b.turned) b.q = vec4(0, 0, 0, 1);
+  b.pcen = b.centre();
+  b.pos = P - b.pcen;
+  b.vel = vel;
+  b.spin = spin;
+  b.flyT = 0;
+  b.slide = vec3(0, 0, 0);
+  b.state = Body::Flying;
+  b.simVersion++;
+  b.movedSinceRest = true;
+  if (onDrawn) onDrawn(b);
+  wakeNear(mn - vec3(0.1f, 0.1f, 0.1f), mx + vec3(0.1f, 1.1f, 0.1f), b.id);  // what stood on it falls
+}
+
+void Bodies::blastPush(vec3 centre, float reach, float strength, uint32_t seed) {
+  if (remote || reach <= 0) return;
+  Rng rng(seed * 7919u + 17u);
+  for (size_t i = 0; i < bodies_.size(); i++) {
+    Body& b = *bodies_[i];
+    vec3 c = b.pivot();
+    vec3 d = c - centre;
+    float dist = length(d);
+    if (dist >= reach) continue;
+    float k = 1.0f - dist / reach;
+    // lighter bodies fly faster (the push grows with their face to the blast, their weight with their volume)
+    float mass = (float)std::max(1, b.look->count);
+    float speed = strength * k * k / std::cbrt(mass);
+    if (speed < 2.0f) continue;
+    vec3 dir = dist > 1e-3f ? d * (1.0f / dist) : vec3(0, 1, 0);
+    dir.y = dir.y * 0.6f + 0.45f;
+    dir = normalize(dir);
+    vec3 axis = normalize(vec3(rng.nextf() - 0.5f, rng.nextf() - 0.5f, rng.nextf() - 0.5f) + vec3(1e-3f, 0, 0));
+    vec3 v = b.state == Body::Flying ? b.vel + dir * speed : dir * speed;
+    startFlying(b, v, axis * ((0.6f + 2.4f * rng.nextf()) * std::min(1.0f, speed / 20.0f)));
+  }
+}
+
+bool Bodies::flyHits(const Body& b, vec3 pivot, vec4 q) const {
+  // the corners and middles of its box, pulled in a little (it starts where it was, touching what was around it)
+  vec3 c = b.centre(), h = c - vec3(0.15f, 0.15f, 0.15f);
+  for (int i = 0; i < 27; i++) {
+    vec3 l((float)(i % 3 - 1), (float)((i / 3) % 3 - 1), (float)(i / 9 - 1));
+    vec3 p = pivot + qrot(q, vec3(l.x * h.x, l.y * h.y, l.z * h.z));
+    ivec3 cell(ifloor(p.x), ifloor(p.y), ifloor(p.z));
+    auto ch = w_->chunk(ivec3(cell.x >> CS_BITS, cell.y >> CS_BITS, cell.z >> CS_BITS));
+    if (!ch || ch->stage.load(std::memory_order_acquire) != ChunkStage::Ready) return true;  // (lands at the edge of the loaded world)
+    uint32_t s;
+    {
+      std::lock_guard<std::mutex> lk(ch->mu);
+      s = ch->get(cell.x & (CS - 1), cell.y & (CS - 1), cell.z & (CS - 1));
+    }
+    if (s && (reg_->state(s).flags & SF_COLLIDE)) return true;
+  }
+  return false;
+}
+
+void Bodies::fly(float dt) {
+  if (remote) return;
+  for (size_t i = 0; i < bodies_.size(); i++) {
+    Body& b = *bodies_[i];
+    if (b.state != Body::Flying) continue;
+    vec3 P0 = b.pivot();
+    b.flyT += dt;
+    b.vel.y = std::max(b.vel.y - GRAVITY * dt, -TERMINAL);
+    b.vel = b.vel * std::max(0.0f, 1.0f - 0.2f * dt);  // air
+    // a fast one takes small steps, so it does not pass through a wall
+    float travel = length(b.vel) * dt;
+    int steps = std::clamp((int)std::ceil(travel / 0.6f), 1, 16);
+    float sdt = dt / (float)steps, w = length(b.spin);
+    vec3 P = P0;
+    vec4 q = b.q;
+    bool hit = false;
+    for (int k = 0; k < steps && !hit; k++) {
+      vec3 P1 = P + b.vel * sdt;
+      vec4 q1 = w > 1e-4f ? qnorm(qmul(qaxis(b.spin * (1.0f / w), w * sdt), q)) : q;
+      if (flyHits(b, P1, q1)) hit = true;
+      else { P = P1; q = q1; }
+    }
+    if (P.y < -6000) { removeBody(b.id); i--; continue; }
+    if (hit || b.flyT > 12.0f) {
+      b.q = q;
+      b.pos = P - b.centre();
+      size_t before = bodies_.size();
+      land(b, P);
+      if (bodies_.size() < before) i--;
+      continue;
+    }
+    b.pos = P - b.centre();
+    b.q = q;
+    if (onDrawn) onDrawn(b);
+  }
+}
+
+void Bodies::land(Body& b, vec3 P) {
+  b.vel = vec3(0, 0, 0);
+  b.spin = vec3(0, 0, 0);
+  b.state = Body::Falling;
+  // keep its turn if its grid cells fit there (a little higher if need be), else lie straight; else it broke up
+  if (!qidentity(b.q, 2e-3f)) {
+    std::shared_ptr<BodyShape> sh;
+    vec3 pos, pcen;
+    if (turnedShape(*b.look, b.q, P, sh, pos, pcen))
+      for (int lift = 0; lift <= 3; lift++)
+        if (fitsAll(b, *sh, pos + vec3(0, (float)lift, 0))) {
+          setTurn(b, b.q, sh, pos + vec3(0, (float)lift, 0), pcen);
+          return;
+        }
+  }
+  vec3 p = P - b.centre();
+  p.x = std::round(p.x);
+  p.z = std::round(p.z);
+  for (int lift = 0; lift <= 3; lift++)
+    if (fitsAll(b, *b.look, p + vec3(0, (float)lift, 0))) {
+      setTurn(b, vec4(0, 0, 0, 1), b.look, p + vec3(0, (float)lift, 0), vec3(0, 0, 0));
+      return;
+    }
+  removeBody(b.id);
 }
 
 bool Bodies::mergeIntoWorld(Body& b) {
@@ -724,7 +901,7 @@ bool Bodies::fitsCells(const Body& self, const BodyShape& S, vec3 pos, const std
   }
   AABB moved{pos, pos + S.size.f()};
   for (auto& ob : bodies_) {
-    if (ob->id == self.id) continue;
+    if (ob->id == self.id || ob->state == Body::Flying) continue;
     if (!moved.overlaps(AABB{ob->mn(), ob->mx()})) continue;
     const BodyShape& T = *ob->shape;
     int ox = (int)std::lround(ob->pos.x), oz = (int)std::lround(ob->pos.z);
@@ -812,7 +989,7 @@ void Bodies::grabBody(uint32_t id, float dist, int holder) {
     return;
   }
   Body* b = find(id);
-  if (!b) return;
+  if (!b || b->state == Body::Flying) return;
   for (auto& h : holds_)
     if (h.body == id && h.holder != holder) { if (toast) toast(holder, "Someone is carrying that"); return; }
   if (heldId(holder) && heldId(holder) != id) release(holder);
@@ -860,7 +1037,7 @@ void Bodies::pushFrom(const AABB& player, vec3 move) {
   if (remote) {
     // the host pushes (only asked when a body is actually in the way)
     for (auto& bp : bodies_)
-      if (bp->state != Body::Held && ex.overlaps(AABB{bp->mn(), bp->mx()})) {
+      if (bp->state != Body::Held && bp->state != Body::Flying && ex.overlaps(AABB{bp->mn(), bp->mx()})) {
         NetRequest r;
         r.kind = NetRequest::Push;
         r.box = player;
@@ -876,7 +1053,7 @@ void Bodies::pushFrom(const AABB& player, vec3 move) {
   std::vector<AABB> boxes;
   for (size_t i = 0; i < bodies_.size(); i++) {
     Body& b = *bodies_[i];
-    if (b.state == Body::Held) continue;
+    if (b.state == Body::Held || b.state == Body::Flying) continue;
     vec3 at = b.pos + b.slide;
     if (!ex.overlaps(AABB{at, at + b.shape->size.f()})) continue;
     boxes.clear();
@@ -1042,7 +1219,7 @@ void Bodies::collisionBoxesOf(const Body& b, const AABB& area, std::vector<AABB>
 
 void Bodies::collisionBoxes(const AABB& area, std::vector<AABB>& out, bool drawn) const {
   for (auto& b : bodies_) {
-    if (b->state == Body::Held) continue;
+    if (b->state == Body::Held || b->state == Body::Flying) continue;
     vec3 at = drawn ? b->pos + b->slide : b->pos;
     if (!area.overlaps(AABB{at, at + b->shape->size.f()})) continue;
     collisionBoxesOf(*b, area, out, at);
@@ -1481,7 +1658,13 @@ void Bodies::netUpsert(uint32_t id, std::shared_ptr<BodyShape> look, vec3 pos, i
     b->meshVersion++;
     if (onShapeChanged) onShapeChanged(*b);
   }
-  if (t.on) {
+  if (t.on && state == Body::Flying) {
+    b->shape = b->look;
+    b->turned = true;
+    b->q = b->netQ = t.q;
+    b->pos = pos;
+    b->pcen = t.pivot - pos;
+  } else if (t.on) {
     std::shared_ptr<BodyShape> sh;
     vec3 tp, pcen;
     if (turnedShape(*look, t.q, t.pivot, sh, tp, pcen)) setTurn(*b, t.q, sh, pos, t.pivot - pos);
@@ -1496,7 +1679,21 @@ void Bodies::netUpsert(uint32_t id, std::shared_ptr<BodyShape> look, vec3 pos, i
 void Bodies::netMove(uint32_t id, vec3 pos, uint8_t state, const Turn& t) {
   Body* b = find(id);
   if (!b) return;
-  bool same = t.on == b->turned && (!t.on || (std::fabs(t.q.x - b->q.x) + std::fabs(t.q.y - b->q.y) + std::fabs(t.q.z - b->q.z) +
+  if (state == Body::Flying && t.on) {
+    // in the air: its own cells, turned smoothly to what the host sends (see update)
+    if (b->state != Body::Flying) {
+      b->shape = b->look;
+      b->turned = true;
+      b->q = t.q;
+    }
+    b->netQ = t.q;
+    b->pcen = t.pivot - pos;
+    b->vel = pos;
+    b->state = state;
+    return;
+  }
+  bool landed = b->state == Body::Flying;  // (its grid cells are worked out again)
+  bool same = !landed && t.on == b->turned && (!t.on || (std::fabs(t.q.x - b->q.x) + std::fabs(t.q.y - b->q.y) + std::fabs(t.q.z - b->q.z) +
                                                   std::fabs(t.q.w - b->q.w) < 1e-5f));
   if (!same) {
     if (t.on) {

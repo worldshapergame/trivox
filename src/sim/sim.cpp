@@ -188,6 +188,12 @@ void Sim::update(float dt, std::vector<BodyRef> bodies) {
             res->keep.push_back(p);
             continue;
           }
+          // fire and glowing liquids (lava) set off explosives they touch
+          if (ph == Physics::Fire || (ph == Physics::Liquid && td.glow > 0))
+            for (auto& d : DIRS) {
+              uint32_t qs;
+              if (tw.read(p + d, qs) && qs && reg->explosiveOf(qs) > 0) res->ignite.push_back(p + d);
+            }
           switch (ph) {
             case Physics::Powder: {
               uint32_t qs;
@@ -353,6 +359,7 @@ void Sim::update(float dt, std::vector<BodyRef> bodies) {
 void Sim::apply(Result& r) {
   pending_ = false;
   for (ivec3 p : r.keep) active_.insert(p);
+  if (!r.ignite.empty() && onIgnite) onIgnite(r.ignite);
   if (r.edits.empty()) return;
   std::vector<uint8_t> applied;
   auto chunks = w_->setBulk(r.edits, &r.expect, &applied);

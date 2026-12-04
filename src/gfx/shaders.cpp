@@ -156,7 +156,7 @@ vec4 texColor(int t, uvec3 p, ivec3 n, vec3 lp){
     c = mortar ? tdef(t,5) : ramp(t, bc * 0.6 + r * 0.25);
   }
   else if (pat == 14) { // cobble: worley on face plane
-    vec2 fp = vec2(float(fu), float(fv)) / 5.0;
+    vec2 fp = vec2(float(fu & 65535u), float(fv & 65535u)) / 5.0;  // (texel coordinates carry OFS: too big for a float)
     vec2 ip = floor(fp);
     float d1 = 9.0, d2 = 9.0; vec2 bestc = vec2(0);
     for (int j = -1; j <= 1; j++) for (int i = -1; i <= 1; i++) {
@@ -318,7 +318,7 @@ float mixWeight(uint mode, vec4 pr, uint seed, uvec3 p, ivec3 n, vec3 wp){
   if (mode == 4u) { // stripes
     float ang = pr.z * 3.14159;
     float period = 2.0 + pr.x * 40.0;
-    vec3 fp = vec3(p);
+    vec3 fp = vec3(p & uvec3(65535u));  // (texel coordinates carry OFS: too big for a float)
     float d = (n.y != 0) ? fp.x * cos(ang) + fp.z * sin(ang) : (fp.x + fp.z) * cos(ang) + fp.y * sin(ang);
     return fract(d / period) < pr.y ? 1.0 : 0.0;
   }
@@ -350,7 +350,7 @@ float mixWeight(uint mode, vec4 pr, uint seed, uvec3 p, ivec3 n, vec3 wp){
   }
   if (mode == 9u) { uint fu, fv, fd; faceUV(p, n, fu, fv, fd); return bayer4(fu, fv) < pr.y ? 1.0 : 0.0; }
   if (mode == 10u) { // cracks
-    vec3 fp = vec3(p) / (3.0 + pr.x * 14.0);
+    vec3 fp = vec3(p & uvec3(65535u)) / (3.0 + pr.x * 14.0);
     vec3 ip = floor(fp);
     float d1 = 9.0, d2 = 9.0;
     for (int k = -1; k <= 1; k++) for (int j = -1; j <= 1; j++) for (int i = -1; i <= 1; i++) {

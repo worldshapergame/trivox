@@ -51,6 +51,12 @@ struct TextureDef {
   int category = 0;              // creative list grouping
   bool hidden = false;           // not shown in creative menu
   std::string burnsInto;         // texture name left behind when burnt (default: nothing)
+  // explosives: the energy one voxel of it sets free when it goes off (TNT 1); blastFire: what it blows up is set on
+  // fire around the crater (nuclear). resist: how much a voxel of it holds back a blast (stone about 1.2, dirt 0.6,
+  // leaves 0.1); below 0 it is taken from what the texture is (see Registry::blastResist)
+  float explosive = 0;
+  bool blastFire = false;
+  float resist = -1;
 };
 
 struct ModelBox { float a[3], b[3]; };  // 0..16 units
@@ -289,6 +295,10 @@ class Registry {
   vec3 emissionAt(uint32_t state, ivec3 cell) const;
   // the texture whose behaviour layer i of a state has
   const TextureDef& propTex(const BlockState& s, int i) const { return textures_[s.ptex[i]]; }
+  // how much a voxel of state s holds back a blast (0 for air; liquids, gases and loose powders are thrown, not
+  // broken, and hold back little)
+  float blastResist(uint32_t s) const;
+  float explosiveOf(uint32_t s) const { return s ? propTex(state(s), 0).explosive : 0.0f; }
 
   // materials
   uint32_t internMaterial(const Material& m);
@@ -306,7 +316,7 @@ class Registry {
   std::vector<CustomPattern> customPatterns;       // pattern id = 32 + index (GLSL body, see shaders.cpp)
 
   // well-known ids (resolved after content load)
-  int texWater = -1, texLava = -1, texFire = -1, texSmoke = -1, texSteam = -1, texStone = -1, texAsh = -1;
+  int texWater = -1, texLava = -1, texFire = -1, texSmoke = -1, texSteam = -1, texStone = -1, texAsh = -1, texChar = -1;
   int modelFull = 0;
   void resolveWellKnown();
 

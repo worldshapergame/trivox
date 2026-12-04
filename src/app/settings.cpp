@@ -28,6 +28,7 @@ void Settings::resetTab(int tab) {
     invertY = d.invertY;
     crouchToggle = d.crouchToggle;
   } else {
+    volume = d.volume;
     playerName = d.playerName;
     turnServer = d.turnServer;
     turnUser = d.turnUser;
@@ -60,6 +61,7 @@ void Settings::load(const std::string& path) {
   sensitivity = (float)j["sensitivity"].num(sensitivity);
   invertY = j["invertY"].boolean(invertY);
   crouchToggle = j["crouchToggle"].boolean(crouchToggle);
+  volume = std::clamp((float)j["volume"].num(volume), 0.0f, 1.0f);
   playerName = j["playerName"].str(playerName);
   turnServer = j["turnServer"].str(turnServer);
   turnUser = j["turnUser"].str(turnUser);
@@ -86,6 +88,7 @@ void Settings::save(const std::string& path) const {
   j["resScale"] = resScale;
   j["resAuto"] = resAuto;
   j["showStats"] = showStats;
+  j["volume"] = volume;
   j["playerName"] = playerName;
   j["turnServer"] = turnServer;
   j["turnUser"] = turnUser;

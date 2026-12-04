@@ -218,6 +218,14 @@ class Renderer {
   // simple shaded triangles (other players): position, normal, colour; lit by the sun and the sky
   struct SolidVert { vec3 p, n; uint32_t rgba; };
   void drawSolid(const Camera& cam, const SkyState& sky, const std::vector<SolidVert>& tris);
+  // Particles (explosions), positions relative to the camera, colours linear and lit (exposure and tone mapping
+  // here). cubes: little tumbling cubes (size: edge, q: their turn); blended: soft puffs drawn over what is behind
+  // them in the given order (smoke, dust); added: puffs that add light (fire, sparks). Puffs: size is the radius,
+  // q.x the puff's turn, q.y how hard its edge is (0 soft and ragged, 1 a hard dot), q.z a seed for its shape, q.w its
+  // height over its width.
+  struct ParticleInst { vec3 pos; float size; vec4 col; vec4 q; };
+  void drawParticles(const Camera& cam, const SkyState& sky, const std::vector<ParticleInst>& cubes,
+                     const std::vector<ParticleInst>& blended, const std::vector<ParticleInst>& added);
 
  private:
   void bindWorldCommon(GLuint prog, const Camera& cam, const SkyState& sky, float fs, float fe);
@@ -270,5 +278,8 @@ class Renderer {
   int screenW_ = 1, screenH_ = 1;
   GLuint lineVao_ = 0, lineVbo_ = 0;
   GLuint solidProg_ = 0, solidVao_ = 0, solidVbo_ = 0;
+  GLuint partProg_ = 0, partCubeVao_ = 0, partQuadVao_ = 0, partMeshVbo_ = 0, partInstVbo_ = 0;
+  size_t partInstCap_ = 0;
+  void drawParticleSet(GLuint vao, GLint first, GLsizei verts, const std::vector<ParticleInst>& v);
   double time_ = 0;
 };
