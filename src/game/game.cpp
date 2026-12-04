@@ -6,6 +6,7 @@
 #include "core/json.h"
 #include "core/util.h"
 #include "game/creative.h"
+#include "light/gputrace.h"
 #include "mods/mods.h"
 #include "sim/sim.h"
 
@@ -695,6 +696,7 @@ void Game::frame(float dt, UI& ui) {
   lighting.setDetail(g_settings.lightDetail, g_settings.lightDetailAuto);
   lighting.setCulling(g_settings.lightCull);
   lighting.setGuard(g_settings.lightGuard);
+  lighting.setGpu(g_settings.gpuLight);
   occlusion.update(cam, g_settings.caveCull);
   lighting.update(cam, sky, dt);
   meterExposure(dt);
@@ -1057,6 +1059,12 @@ void Game::drawHUD(UI& ui) {
                                  ls.autoDetail, ls.autoDetail, g_settings.lightDetailAuto ? " auto" : "", ls.inView, ls.detailChunks, ls.unlit,
                                  ls.visibleFaces, ls.viewDone ? "view lit" : "lighting", ls.jobLimit, ls.evalRate / 1000, exposure);
       line(lt, ui.theme.textDim);
+      if (const GpuTracer* gt = lighting.gpu(); gt && ls.gpu) {
+        const auto& gs = gt->stats;
+        line(strFormat("GPU light: %d tasks  %.1fM samples/s  %.2f ms/dispatch (%dk max)  world copy %d chunks, %d to go, out to %d chunks, %.0f MB",
+                       ls.gpuTasks, gs.rate / 1e6, gs.gpuMs, gs.cap / 1000, gs.mirrored, gs.pending, gs.coverR, gs.gpuBytes / 1e6),
+             ui.theme.textDim);
+      }
       const RenderStats& rs = ren.stats;
       std::string dr = strFormat("drawn %d chunks, %d draw calls, %dk quads, %dk tris  cave culling %s: %d hidden, search %d chunks %.2f ms",
                                  rs.chunksDrawn, rs.drawCalls, rs.quads / 1000, rs.tris / 1000, g_settings.caveCull ? "on" : "off",

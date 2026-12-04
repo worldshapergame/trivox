@@ -43,17 +43,21 @@ class LightAtlas {
   int H = 2048;
   GLuint tex = 0;
   bool rg = false;                 // two channels (LOD tiles: sun and sky visibility)
-  void init(int rows, bool twoChannels = false);
+  void init(int rows, bool twoChannels = false, int maxRows = 0);  // maxRows > rows: grows when full (alloc)
   void initQuads(int rows);        // RGBA32UI: 16-byte quads (LOD tiles)
   void uploadQuads(int base, const void* data, int count);
-  int alloc(int texels);           // returns base texel index (row aligned) or -1
+  int alloc(int texels, bool grow = false);  // returns base texel index (row aligned) or -1
   void free(int base, int texels);
   int freeTexels() const { return (H - used_) * W; }
   int totalTexels() const { return H * W; }
   void upload(int base, const uint32_t* data, int count);
   void uploadRG(int base, const uint16_t* data, int count);
   int usedRows() const { return used_; }
+  int failed = 0;                  // allocations that found no room
+  int maxRows() const { return maxRows_; }
  private:
+  bool growTo(int rows);           // a taller texture, the old rows copied over on the GPU
+  int maxRows_ = 0;
   std::map<int, int> free_;        // start row -> row count
   int used_ = 0;
 };
@@ -144,7 +148,10 @@ class Renderer {
   void drawStateIcon(Draw2D& d2, Rect r, uint32_t state, float angle, float pitch = 0.5f, bool flat = false);
   void beginIcons(int screenW, int screenH);
   void clearIconCache();
-  LightAtlas light;
+  // Face light: every chunk's plain light (one value per face, corners for block faces) in `light`, which grows
+  // as more chunks need it, and the finer light detail blocks of the nearest chunks in `detail`, whose fixed size
+  // is the detail budget. Kept apart so detail can never take the room a chunk needs for its light at all.
+  LightAtlas light, detail;
   RenderStats stats;
   const Registry* reg = nullptr;
   std::unordered_map<ivec3, ChunkGPU, IVec3Hash>& chunks() { return chunks_; }
@@ -169,6 +176,7 @@ class Renderer {
   struct Anchored { vec3 anchor, rel; mat4 viewProj; };
   static Anchored anchored(const Camera& cam);
   void setCamera(Prog& p, const Anchored& a);
+  void noLight(Prog& p, bool on);
   void loadProg(Prog& p, GLuint id);
   Prog quadProg_, triProg_;
   Prog opaqueProg_;  // quads of the opaque pass: the world shader without discard, so early depth tests work

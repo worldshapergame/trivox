@@ -27,6 +27,7 @@ static const char* kCommon = R"(
 uniform highp sampler2D uTexDef;  // 8 x N RGBA8 texture definitions (highp: ids are rebuilt from bytes)
 uniform highp usampler2D uMat; // 1024 x M material table
 uniform highp sampler2D uLight;   // face light atlas (1024 wide)
+uniform highp sampler2D uDetail;  // light detail blocks (1024 wide)
 uniform mediump sampler2DArray uImages;
 uniform mediump sampler3D uNoise;  // 64^3 random lattice values, linear filtering, wraps
 uniform float uTime;
@@ -422,6 +423,11 @@ vec3 decodeLight(uint idx){
   vec4 l = texelFetch(uLight, ivec2(int(idx & 1023u), int(idx >> 10u)), 0);
   return l.rgb * l.rgb * 4.0;
 }
+vec3 decodeDetail(uint idx){
+  vec4 l = texelFetch(uDetail, ivec2(int(idx & 1023u), int(idx >> 10u)), 0);
+  return l.rgb * l.rgb * 4.0;
+}
+vec3 lightTexel(uint idx, bool det){ return det ? decodeDetail(idx) : decodeLight(idx); }
 vec3 toneMap(vec3 c){
   c = c / (1.0 + 0.25 * max(vec3(0.0), c - 1.0));
   return sqrt(clamp(c, 0.0, 1.0));
@@ -432,6 +438,7 @@ vec3 toneMap(vec3 c){
 // every vertex's outputs to memory, so fewer outputs is less memory traffic.
 //   bits 0-5 width, 6-11 height (voxels, greedy quads), 12-14 face (axis * 2 + negative), 15 greedy,
 //   16-24 orientation (ROTC code)
+//   31    one-sided: a translucent face that is not a liquid's (chunk quads)
 static const char* kPackVS = R"(
 uint packFace(uint w, uint h, uint face, uint greedy, uint rot){
   return min(w, 63u) | (min(h, 63u) << 6u) | (face << 12u) | (greedy << 15u) | (ROTC[rot] << 16u);
@@ -464,6 +471,7 @@ void main(){
   vMat = aQuad.z; vLight = aQuad.w;
   // face: axis = face / 2, positive when even
   vPack = packFace(uint(max(1.0, w)), uint(max(1.0, h)), face, (b >> 28u) & 1u, (b >> 23u) & 31u);
+  if (((b >> 30u) & 1u) == 0u) vPack |= 1u << 31u;
   gl_Position = uViewProj * vec4(vp, 1.0);
 }
 )";
@@ -563,12 +571,15 @@ uniform vec4 uClip;          // coarse LOD tiles: nothing inside x = radius^2 (x
 out vec4 oColor;
 void main(){
   // unpack the face (see packFace)
-  uint vW = vPack & 63u, vH = (vPack >> 6u) & 63u, face = (vPack >> 12u) & 7u, vGreedy = (vPack >> 15u) & 1u, rc = vPack >> 16u;
+  uint vW = vPack & 63u, vH = (vPack >> 6u) & 63u, face = (vPack >> 12u) & 7u, vGreedy = (vPack >> 15u) & 1u, rc = (vPack >> 16u) & 511u;
   int ax = int(face >> 1u), sg = (face & 1u) == 0u ? 1 : -1;
   ivec3 vN = ivec3(ax == 0 ? sg : 0, ax == 1 ? sg : 0, ax == 2 ? sg : 0);
   vec3 vView = vLocal * uScale.y + uChunkOffset - uCamRel;
 #ifndef WORLD_OPAQUE
   if (uPass == 2 && dot(vView, uCamFwd) < uZMin) discard;  // drawn by the near half of the depth split
+  // the back of a translucent face (ice, glass) seen through the block: its light is that of the other side (the
+  // underside of ice over water is dark), so only liquids show both sides (the surface seen from under water)
+  if (uPass == 2 && (vPack >> 31u) != 0u && dot(vView, vec3(vN)) > 0.0) discard;
   if (uClip.x > 0.0 && dot(vView.xz, vView.xz) < uClip.x && vView.y > uClip.y && vView.y < uClip.z) discard;  // the chunks are there
 #endif
   vec3 nf = vec3(vN);
@@ -603,13 +614,14 @@ void main(){
       uvec2 g0 = min(uvec2(g), uvec2(N - 1u));
       vec2 w = g - vec2(g0);
       uint M = N + 1u, c = base + idx * M * M + g0.y * M + g0.x;
-      L = mix(mix(decodeLight(c), decodeLight(c + 1u), w.x), mix(decodeLight(c + M), decodeLight(c + M + 1u), w.x), w.y);
+      bool det = N > 1u;
+      L = mix(mix(lightTexel(c, det), lightTexel(c + 1u, det), w.x), mix(lightTexel(c + M, det), lightTexel(c + M + 1u, det), w.x), w.y);
     } else if (N > 1u) {
       // model face: which of its N x N light texels, from the texture texel across the face
       // (axes: x faces use z,y; y faces x,z; z faces x,y)
       ivec2 t = vN.x != 0 ? lt.zy : (vN.y != 0 ? lt.xz : lt.xy);
       uvec2 sc = (uvec2(t & 15) * N) >> 4u;
-      L = decodeLight(base + uGreedy * (N + 1u) * (N + 1u) + (idx - uGreedy) * N * N + sc.y * N + sc.x);
+      L = decodeDetail(base + uGreedy * (N + 1u) * (N + 1u) + (idx - uGreedy) * N * N + sc.y * N + sc.x);
     } else {
       L = decodeLight(base + uGreedy * 4u + (idx - uGreedy));
     }

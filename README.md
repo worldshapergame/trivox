@@ -44,6 +44,12 @@ Every push to `main` is built for all three platforms. The files are on the [Lat
   - **Light detail** (Settings > Graphics): each block face can hold N×N light values instead of one, from 1×1 up to 8×8, which gives sharper shadows and finer light. The **Auto** button picks the most detail the device can handle while keeping 60 fps.
   - Lighting work follows what you can see. Faces that are off screen or turned away from you get only basic light, and detail goes to the nearest visible faces first, never finer than a few pixels on screen. With fewer faces in view, Auto can afford more detail for each.
   - A frame-time guard limits how many lighting threads run, so lighting never drags the frame rate down.
+  - **GPU light tracing** (PCs, Settings > Graphics, on by default). With path-traced lighting, on a computer whose graphics driver has OpenGL 4.3, the graphics card traces the light rays:
+    - It keeps a copy of the light-blocking blocks around you, exact shapes included, and updates it with every edit before the next rays.
+    - For each light sample it traces the sun, the sky or a bounce, and the lamps nearby. The CPU still decides what needs light and adds up the results, so the light is the same as the CPU tracer's.
+    - It frees the CPU cores for loading and meshing chunks.
+    - World generation, physics and everything multiplayer depends on stay on the CPU, so a PC with GPU tracing plays with phones and other PCs as before.
+    - Without OpenGL 4.3 (phones, macOS, old drivers), the CPU traces light as before, and the setting says it is not available.
   - **Coloured light.** A glowing block lights its surroundings in the average colour of its glowing face, so a red lamp casts red light.
 - **Unlimited view distance.**
   - Past the full-detail chunks, the terrain carries on as real voxels that double in size each time the distance doubles (2, 4, 8 … blocks). Each step outwards costs about the same, so seeing 16 km costs little more than seeing 2 km.
@@ -108,7 +114,7 @@ rested only on it falls.
 ## Settings
 
 Phones and PCs start with the same settings: render distance 5 chunks, 3D resolution Auto, path-traced lighting at
-High quality, light detail Auto, unlimited view distance on to 4 km at High distant detail, field of view 50,
+High quality, GPU light tracing on (PCs that support it), light detail Auto, unlimited view distance on to 4 km at High distant detail, field of view 50,
 day/night cycle on, statistics off. Auto adjusts the 3D resolution and light detail to each device. Each settings
 tab has a Reset button (tap it twice) that puts that tab back to these defaults.
 

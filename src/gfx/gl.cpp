@@ -17,6 +17,22 @@ void glLoadOptional(void* (*getProc)(const char*), bool (*hasExt)(const char*)) 
   g_glx.invalidateFramebuffer = (decltype(g_glx.invalidateFramebuffer))getProc("glInvalidateFramebuffer");
   g_glx.depthRangef = (decltype(g_glx.depthRangef))getProc("glDepthRangef");
   if (!g_glES) g_glx.depthRange = (decltype(g_glx.depthRange))getProc("glDepthRange");
+  {
+    GLint maj = 0, mnr = 0;
+    glGetIntegerv(GL_MAJOR_VERSION, &maj);
+    glGetIntegerv(GL_MINOR_VERSION, &mnr);
+    while (glGetError() != GL_NO_ERROR) {}
+    g_glx.glVersion = maj * 10 + mnr;
+  }
+  if (!g_glES) {
+    g_glx.dispatchCompute = (decltype(g_glx.dispatchCompute))getProc("glDispatchCompute");
+    g_glx.memoryBarrier = (decltype(g_glx.memoryBarrier))getProc("glMemoryBarrier");
+    g_glx.bindBufferBase = (decltype(g_glx.bindBufferBase))getProc("glBindBufferBase");
+    g_glx.fenceSync = (decltype(g_glx.fenceSync))getProc("glFenceSync");
+    g_glx.clientWaitSync = (decltype(g_glx.clientWaitSync))getProc("glClientWaitSync");
+    g_glx.deleteSync = (decltype(g_glx.deleteSync))getProc("glDeleteSync");
+    g_glx.getBufferSubData = (decltype(g_glx.getBufferSubData))getProc("glGetBufferSubData");
+  }
   if (g_glES && !hasExt("GL_EXT_disjoint_timer_query")) return;
   g_glx.genQueries = (decltype(g_glx.genQueries))getProc("glGenQueries");
   g_glx.deleteQueries = (decltype(g_glx.deleteQueries))getProc("glDeleteQueries");
@@ -79,6 +95,41 @@ static void dumpShader(const char* name, const char* stage, const char* src) {
   full += src;
   std::string path = std::string(dir) + "/" + name + "." + stage;
   if (FILE* f = fopen(path.c_str(), "wb")) { fwrite(full.data(), 1, full.size(), f); fclose(f); }
+}
+
+GLuint glCompileCompute(const char* name, const char* src) {
+  std::string full = "#version 430 core\n";
+  full += src;
+  GLuint s = glCreateShader(GL_COMPUTE_SHADER);
+  const char* p = full.c_str();
+  glShaderSource(s, 1, &p, nullptr);
+  glCompileShader(s);
+  GLint ok = 0;
+  glGetShaderiv(s, GL_COMPILE_STATUS, &ok);
+  if (!ok) {
+    GLint len = 0;
+    glGetShaderiv(s, GL_INFO_LOG_LENGTH, &len);
+    std::vector<char> log((size_t)len + 1);
+    glGetShaderInfoLog(s, len, nullptr, log.data());
+    logError("Compute shader '%s' compile error:\n%s", name, log.data());
+    glDeleteShader(s);
+    return 0;
+  }
+  GLuint prog = glCreateProgram();
+  glAttachShader(prog, s);
+  glLinkProgram(prog);
+  glDeleteShader(s);
+  glGetProgramiv(prog, GL_LINK_STATUS, &ok);
+  if (!ok) {
+    GLint len = 0;
+    glGetProgramiv(prog, GL_INFO_LOG_LENGTH, &len);
+    std::vector<char> log((size_t)len + 1);
+    glGetProgramInfoLog(prog, len, nullptr, log.data());
+    logError("Compute program '%s' link error:\n%s", name, log.data());
+    glDeleteProgram(prog);
+    return 0;
+  }
+  return prog;
 }
 
 GLuint glCompileProgram(const char* name, const char* vs, const char* fs) {

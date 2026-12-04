@@ -31,6 +31,8 @@
 #include "gfx/renderer.h"
 
 class World;
+class GpuTracer;
+struct GpuBatch;
 struct BodyShape;
 
 // a rigid body as seen by light rays (a snapshot; shapes are immutable)
@@ -141,6 +143,8 @@ struct LightingStats {
   long long detailTexels = 0;   // atlas texels held by detail blocks
   int autoDetail = 1;           // N chosen by the Auto setting
   int jobLimit = 0;             // lighting jobs the frame-time guard allows
+  bool gpu = false;             // light rays are traced on the GPU (see light/gputrace.h)
+  int gpuTasks = 0;             // chunk slices on their way through the GPU
   bool viewDone = false;        // everything in view is lit at its detail
   bool allDone = false;         // everything loaded is
   double raysPerSec = 0;
@@ -151,6 +155,7 @@ struct LightingStats {
 class Lighting {
  public:
   static constexpr int kMaxDetail = 32;
+  ~Lighting();
   void init(World* w, Renderer* r);
   void clear();
   // mode: 0 = shadows only, 1 = path traced
@@ -165,6 +170,11 @@ class Lighting {
   void setCulling(bool on) { cull_ = on; }
   // frame-time guard: limits concurrent light jobs so tracing never drags the frame rate down
   void setGuard(bool on) { guard_ = on; }
+  // Path tracing on the GPU where it can (desktop OpenGL 4.3): the rays of the chunks around the camera are traced
+  // by the graphics card, the CPU keeps the rest of the work. Off, or where it cannot, the CPU traces everything.
+  void setGpu(bool on) { gpuWanted_ = on; }
+  const GpuTracer* gpu() const { return gpu_.get(); }
+  bool gpuFailed() const { return gpuFailed_; }
   // cave culling: chunks hidden behind solid ground count as out of view (null: frustum only)
   void setOcclusion(const class Occlusion* o) { occ_ = o; }
   // called on the main thread after the renderer uploaded a chunk mesh
@@ -183,12 +193,36 @@ class Lighting {
   // the light falling on face `face` of cell c (0 when nothing is known there): auto exposure measures with it
   bool lightAt(ivec3 c, int face, vec3& out) const;
   std::string debugFace(ivec3 c, int face) const;  // what is known about one face (tests)
+  std::string debugUnsettled(int max) const;
+  std::string debugCell(ivec3 cell) const;  // the light faces of one cell and what they hold (tests)       // chunks in view that are not lit yet, and why (tests)
   LightingStats stats;
   float exposureAmbient = 1.0f;
 
  private:
   void runJob(std::vector<std::shared_ptr<LightChunk>> batch, SkyState sky, int mode, int target, double budgetSec);
   bool runSlice(LightChunk& lc, struct Tracer& tr, const std::vector<struct Emitter>& ems, const SkyState& sky, int mode, int tgt);
+  // runSlice in steps (the GPU path takes the same ones)
+  uint8_t slicePrelude(LightChunk& lc, int tgt);
+  bool pickTexels(LightChunk& lc, size_t i, uint8_t view, bool pt, bool firstPass, int tgt, std::vector<int>& ks, LightChunk::Prior*& pr,
+                  bool& seen);
+  void addSample(LightChunk& lc, size_t si, int k, uint16_t s0, bool fresh, vec3 Lsum, bool pt, LightChunk::Prior* pr, bool seen, int tgt);
+  void finishFace(LightChunk& lc, size_t i, LightChunk::Prior* pr, bool seen, int tgt);
+  bool endSlice(LightChunk& lc, size_t i, uint32_t lo, uint32_t hi, int tgt);
+  bool bounceLight(const LightChunk& lc, ivec3 hc, int hf, uint32_t hs, const SkyState& sky, vec3& L);
+  vec3 skyLight(vec3 d, const SkyState& sky) const;
+  void gatherEmitters(const LightChunk& lc, struct Tracer& tr, std::vector<struct Emitter>& ems);
+  // GPU light tasks (see GpuSlice in lighting.cpp)
+  static constexpr long kGpuSlice = 16384;  // texel samples per task at most
+  void gpuGen(std::shared_ptr<struct GpuSlice> sl);
+  void gpuFinish(std::shared_ptr<struct GpuSlice> sl, std::shared_ptr<GpuBatch> b);
+  void dropGpu();
+  std::unique_ptr<GpuTracer> gpu_;
+  bool gpuWanted_ = true, gpuFailed_ = false;
+  std::atomic<int> gpuTasks_{0}, gpuGenPending_{0};
+  std::atomic<uint64_t> gpuEpoch_{0};
+  std::atomic<long long> gpuSliceAvg_{4096};
+  std::atomic<uint64_t> gpuFinishMicros_{0};
+  double cpuRate_ = 0;
   void applyEvents(LightChunk& lc, int tgt);
   // corners of the block faces of planes [p0, p1] and the texels of model faces [m0, m1) (see the top of the file)
   void updateDisplay(LightChunk& lc, uint32_t lo, uint32_t hi, int tgt, bool notify);

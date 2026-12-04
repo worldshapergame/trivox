@@ -233,6 +233,7 @@ bool World::set(int x, int y, int z, uint32_t s, int flags) {
   }
   markModified(c);
   if (reg_.state(s).flags & SF_SOLID_LIGHT) updateColumnTop(c, ly);
+  noteChanged(c);
   // neighbours on borders need remeshing
   auto touch = [&](ivec3 nc) { auto n = chunk(nc); if (n) markMesh(*n); };
   if (lx == 0) touch(c + ivec3(-1, 0, 0));
@@ -328,6 +329,7 @@ std::vector<ivec3> World::setBulk(const std::vector<std::pair<ivec3, uint32_t>>&
     markModified(kv.first);
     touched.push_back(kv.first);
     updateColumnTop(kv.first, top);
+    noteChanged(kv.first);
     for (int f = 0; f < 6; f++)
       if (border[f]) { auto n = chunk(kv.first + DIRS[f]); if (n) markMesh(*n); }
   }
@@ -372,6 +374,7 @@ void World::generateJob(ChunkPtr c) {
   finishChunk(*c, cells.data());
   c->modified = fromSave;
   c->stage.store(ChunkStage::Ready, std::memory_order_release);
+  noteChanged(c->pos);
   // neighbours may now be meshable / need border updates
   for (int f = 0; f < 6; f++) {
     auto n = chunk(c->pos + DIRS[f]);
@@ -395,6 +398,7 @@ void World::replaceChunkData(ivec3 cpos, const std::vector<uint8_t>& data) {
   finishChunk(*c, cells.data());
   c->modified = true;
   markModified(cpos);
+  noteChanged(cpos);
   for (int f = 0; f < 6; f++) { auto n = chunk(cpos + DIRS[f]); if (n) markMesh(*n); }
 }
 
@@ -467,6 +471,7 @@ void World::update(vec3 center, int radius, int vRadius, const std::vector<vec3>
         ch->dirtySave = false;
       }
       chunks_.erase(c);
+      noteChanged(c);
     }
     if (!drop.empty()) {
       std::lock_guard<std::mutex> q(queueMu_);
@@ -489,6 +494,21 @@ void World::update(vec3 center, int radius, int vRadius, const std::vector<vec3>
     genPending_++;
     g_jobs.submit([this, c] { generateJob(c); }, 10 + w.d);
   }
+}
+
+void World::setChangeFeed(bool on) {
+  feedOn_ = on;
+  if (!on) {
+    std::lock_guard<std::mutex> l(feedMu_);
+    feed_.clear();
+    feed_.shrink_to_fit();
+  }
+}
+std::vector<ivec3> World::takeChanged() {
+  std::lock_guard<std::mutex> l(feedMu_);
+  std::vector<ivec3> r;
+  r.swap(feed_);
+  return r;
 }
 
 std::vector<ivec3> World::takeUnloaded() {

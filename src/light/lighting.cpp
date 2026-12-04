@@ -1,4 +1,5 @@
 #include "light/lighting.h"
+#include "light/gputrace.h"
 #include "gfx/occlusion.h"
 #include "world/world.h"
 #include "phys/bodies.h"
@@ -8,6 +9,8 @@
 #include <cmath>
 #include <climits>
 #include <array>
+#include <chrono>
+#include <thread>
 
 int32_t LightChunk::find(int cell, int face) const {
   uint64_t key = (uint64_t)(cell * 8 + face) << 32;
@@ -272,14 +275,119 @@ inline FaceGeo blockFaceGeo(const LightFace& lf) {
 }
 inline int floorDiv(int a, int b) { return a >= 0 ? a / b : -((-a + b - 1) / b); }
 inline float lum(vec3 c) { return c.x * 0.3f + c.y * 0.59f + c.z * 0.11f; }
+
+// where the sample points of a face's texels lie
+struct FaceFrame { vec3 nrm, offs, lc0, centre, tu, tv; int ax, ua, va; float cellU, cellV, eU, eV; };
+FaceFrame faceFrame(const LightFace& f, vec3 origin) {
+  FaceFrame g;
+  g.nrm = normalize(vec3(f.nx, f.ny, f.nz));
+  g.offs = g.nrm * (f.kind != 0 ? 0.05f : 0.02f);
+  g.lc0 = vec3(f.x, f.y, f.z) / 16.0f;  // face centre, chunk-local voxels
+  g.centre = origin + g.lc0 + g.offs;
+  g.tu = vec3(f.u[0], f.u[1], f.u[2]) / 16.0f;
+  g.tv = vec3(f.v[0], f.v[1], f.v[2]) / 16.0f;
+  // light detail: the face's N x N sub-texels lie on the voxel face grid across the dominant axis
+  // (x faces: z,y; y faces: x,z; z faces: x,y), exactly as the shader picks them
+  float anx = std::fabs(g.nrm.x), any = std::fabs(g.nrm.y), anz = std::fabs(g.nrm.z);
+  g.ax = (any >= anx && any >= anz) ? 1 : (anx >= anz ? 0 : 2);
+  g.ua = g.ax == 0 ? 2 : 0;
+  g.va = g.ax == 1 ? 2 : 1;
+  g.cellU = std::floor(g.lc0[g.ua] + 1e-4f);
+  g.cellV = std::floor(g.lc0[g.va] + 1e-4f);
+  g.eU = std::fabs(g.tu[g.ua]) + std::fabs(g.tv[g.ua]);
+  g.eV = std::fabs(g.tu[g.va]) + std::fabs(g.tv[g.va]);
+  return g;
+}
+// The points a sample of texel k uses. The texel stands for its whole area: path tracing samples a random point
+// of it each pass, shadows mode averages four fixed points (one per quadrant), so a thin post standing on a face
+// only darkens its share. Returns how many.
+int texelPoints(const LightFace& f, const FaceFrame& g, vec3 origin, int sub, int k, bool pt, Rng& rng, vec3* pts) {
+  const vec3 &centre = g.centre, &tu = g.tu, &tv = g.tv, &lc0 = g.lc0, &nrm = g.nrm;
+  const int ax = g.ax, ua = g.ua, va = g.va;
+  if (sub == 1) {
+    if (pt) {
+      pts[0] = centre + tu * (rng.nextf() * 2 - 1) + tv * (rng.nextf() * 2 - 1);
+      return 1;
+    }
+    for (int c = 0; c < 4; c++) pts[c] = centre + tu * ((c & 1) ? 0.5f : -0.5f) + tv * ((c & 2) ? 0.5f : -0.5f);
+    return 4;
+  }
+  int sx = k % sub, sy = k / sub;
+  float u0 = (float)sx / sub, u1 = (float)(sx + 1) / sub;
+  float v0 = (float)sy / sub, v1 = (float)(sy + 1) / sub;
+  float fu = pt ? u0 + (u1 - u0) * rng.nextf() : (u0 + u1) * 0.5f;
+  float fv = pt ? v0 + (v1 - v0) * rng.nextf() : (v0 + v1) * 0.5f;
+  float U = std::clamp(g.cellU + fu, lc0[ua] - g.eU, lc0[ua] + g.eU), V = std::clamp(g.cellV + fv, lc0[va] - g.eV, lc0[va] + g.eV);
+  vec3 qp = lc0;
+  qp[ua] = U;
+  qp[va] = V;
+  qp[ax] = lc0[ax] - (nrm[ua] * (U - lc0[ua]) + nrm[va] * (V - lc0[va])) / nrm[ax];  // on the face plane
+  if (f.kind >= 2) {
+    // polygons: keep the point inside the polygon (centre + a*tu + b*tv, |a|,|b| <= 1, a + b <= 1.2 for
+    // triangles), or it would be traced from inside the solid next to a slope
+    vec3 d = qp - lc0;
+    float g11 = dot(tu, tu), g12 = dot(tu, tv), g22 = dot(tv, tv), det = g11 * g22 - g12 * g12;
+    if (det > 1e-8f) {
+      float r1 = dot(d, tu), r2 = dot(d, tv);
+      float a = std::clamp((r1 * g22 - r2 * g12) / det, -1.0f, 1.0f), b = std::clamp((r2 * g11 - r1 * g12) / det, -1.0f, 1.0f);
+      if (f.kind == 3 && a + b > 1.2f) {
+        float ex = (a + b - 1.2f) * 0.5f;
+        a = std::max(-1.0f, a - ex);
+        b = std::max(-1.0f, b - ex);
+      }
+      qp = lc0 + tu * a + tv * b;
+    } else {
+      qp = lc0;
+    }
+  }
+  pts[0] = origin + qp + g.offs;
+  return 1;
+}
+// fixed sky directions over the upper hemisphere and the horizon (zenith + 3 rings), for the first sample's sky
+// estimate (and shadows mode's ambient); each face uses those in front of it, cosine weighted
+const std::array<vec3, 13>& skyDirs() {
+  static const std::array<vec3, 13> d = [] {
+    std::array<vec3, 13> r;
+    r[0] = vec3(0, 1, 0);
+    const float elev[3] = {1.2f, 0.7f, 0.2f};
+    for (int ring = 0; ring < 3; ring++)
+      for (int a = 0; a < 4; a++) {
+        float az = (a + (ring & 1) * 0.5f) * 1.5707963f;
+        r[(size_t)(1 + ring * 4 + a)] = vec3(std::cos(elev[ring]) * std::cos(az), std::sin(elev[ring]), std::cos(elev[ring]) * std::sin(az));
+      }
+    return r;
+  }();
+  return d;
+}
 }  // namespace
 
+Lighting::~Lighting() {
+  if (gpu_) gpu_->cancelAll();  // (Game::stop let go of it already, while the world and GL were still there)
+}
+
 void Lighting::init(World* w, Renderer* r) {
+  dropGpu();  // (it follows the old world)
   world_ = w;
   ren_ = r;
   clear();
 }
+
+// Stop GPU tracing: what is on its way is handed back (those faces come again on the CPU or later), the copy of the
+// world goes. Waits for the light tasks still running on workers.
+void Lighting::dropGpu() {
+  if (!gpu_) return;
+  gpuEpoch_++;
+  for (;;) {
+    gpu_->cancelAll();
+    if (gpuTasks_.load() == 0) break;
+    std::this_thread::sleep_for(std::chrono::milliseconds(1));
+  }
+  gpu_->detach();
+  gpu_.reset();
+}
+
 void Lighting::clear() {
+  dropGpu();
   std::unique_lock<std::shared_mutex> lk(mu_);
   for (auto& kv : chunks_) releaseDetail(*kv.second);
   for (auto& kv : parts_) releaseDetail(*kv.second);
@@ -290,7 +398,7 @@ void Lighting::clear() {
 }
 
 void Lighting::releaseDetail(LightChunk& lc) {
-  if (lc.detailBase >= 0 && ren_) ren_->light.free(lc.detailBase, (int)lc.blockSize(lc.sub));
+  if (lc.detailBase >= 0 && ren_) ren_->detail.free(lc.detailBase, (int)lc.blockSize(lc.sub));
   lc.detailBase = -1;
 }
 
@@ -315,7 +423,7 @@ void Lighting::applySub(LightChunk& lc, int ns) {
   if (ns == os || n == 0 || !lc.disp) return;
   int newBase = -1;
   if (ns > 1) {
-    newBase = ren_->light.alloc((int)lc.blockSize(ns));
+    newBase = ren_->detail.alloc((int)lc.blockSize(ns));
     if (newBase < 0) return;  // atlas full: keep what it has
   }
   size_t nss = (size_t)(ns * ns), oss = (size_t)(os * os);
@@ -398,7 +506,7 @@ void Lighting::applySub(LightChunk& lc, int ns) {
   for (size_t k = 0; k < (n + 63) / 64; k++) lc.dirty[k].store(0, std::memory_order_relaxed);
   int base = ns > 1 ? newBase : lc.lightBase;
   if (base >= 0) {
-    ren_->light.upload(base, d.data(), (int)d.size());
+    (ns > 1 ? ren_->detail : ren_->light).upload(base, d.data(), (int)d.size());
     uploaded_ += d.size();
   }
   lc.cursor = 0;
@@ -465,8 +573,9 @@ void Lighting::balanceDetail(const std::vector<std::shared_ptr<LightChunk>>& lis
     stats.autoDetail = detail_;
   }
   const int N = auto_ ? autoN_ : detail_;
-  long long reserve = std::max<long long>((long long)ren_->light.totalTexels() / 5, 512LL * LightAtlas::W);
-  long long budget = (long long)ren_->light.freeTexels() + held - reserve;
+  // (the detail atlas holds only detail: a little slack for blocks that do not fit where others were)
+  long long reserve = (long long)ren_->detail.totalTexels() / 20;
+  long long budget = (long long)ren_->detail.freeTexels() + held - reserve;
   long long cpuBudget = kCpuDetailTexels;
   int count = 0, visFaces = 0;
   for (E& e : es) {
@@ -558,6 +667,65 @@ std::string Lighting::debugFace(ivec3 c, int face) const {
   return r;
 }
 
+std::string Lighting::debugCell(ivec3 cell) const {
+  ivec3 cp(cell.x >> CS_BITS, cell.y >> CS_BITS, cell.z >> CS_BITS);
+  std::shared_ptr<LightChunk> lc;
+  {
+    std::shared_lock<std::shared_mutex> lk(mu_);
+    auto it = chunks_.find(cp);
+    if (it != chunks_.end()) lc = it->second;
+  }
+  char buf[512];
+  if (!lc) return "no light chunk";
+  snprintf(buf, sizeof buf, "chunk %d %d %d: %zu faces (%zu block), sub %d, passes %d, conv %d\n", cp.x, cp.y, cp.z, lc->faces.size(),
+           lc->greedy, lc->sub, lc->passes.load(), (int)lc->converged.load());
+  std::string r = buf;
+  vec3 lo = cell.f() - lc->origin;
+  const int ss = lc->sub * lc->sub;
+  for (size_t i = 0; i < lc->faces.size(); i++) {
+    const LightFace& f = lc->faces[i];
+    vec3 c = vec3(f.x, f.y, f.z) / 16.0f;
+    if (c.x < lo.x - 0.01f || c.y < lo.y - 0.01f || c.z < lo.z - 0.01f || c.x > lo.x + 1.01f || c.y > lo.y + 1.01f || c.z > lo.z + 1.01f) continue;
+    vec3 e = decodeLight(lc->enc[i].load());
+    snprintf(buf, sizeof buf, "  face %zu%s centre %.2f %.2f %.2f n %d %d %d kind %d enc %.3f %.3f %.3f (a%u) |", i, i < lc->greedy ? " block" : " model",
+             c.x + lc->origin.x, c.y + lc->origin.y, c.z + lc->origin.z, f.nx, f.ny, f.nz, f.kind, e.x, e.y, e.z, lc->enc[i].load() >> 24);
+    r += buf;
+    for (int k = 0; k < ss && k < 9; k++) {
+      vec3 a = lc->acc[i * (size_t)ss + (size_t)k];
+      snprintf(buf, sizeof buf, " %.3f/%d", (a.x + a.y + a.z) / 3, lc->samples[i * (size_t)ss + (size_t)k]);
+      r += buf;
+    }
+    r += "\n";
+  }
+  return r;
+}
+
+std::string Lighting::debugUnsettled(int max) const {
+  std::vector<std::shared_ptr<LightChunk>> list;
+  {
+    std::shared_lock<std::shared_mutex> lk(mu_);
+    for (auto& kv : chunks_) list.push_back(kv.second);
+    for (auto& kv : parts_) list.push_back(kv.second);
+  }
+  std::string r;
+  int n = 0, shown = 0;
+  for (auto& lc : list) {
+    bool ok = lc->converged && lc->sceneStamp == stamp_ && !lc->busy.load() && !lc->uploadPending.load() && lc->sub == lc->want;
+    if (ok || lc->faces.empty() || !lc->inView) continue;
+    n++;
+    if (shown++ >= max) continue;
+    size_t ss = (size_t)(lc->sub * lc->sub);
+    int low = 0, tgt = target(*lc);
+    for (size_t i = 0; i < lc->faces.size(); i++)
+      for (size_t k = 0; k < ss; k++) low += lc->samples[i * ss + k] < tgt;
+    r += strFormat("\n  (%d %d %d)%s faces %zu conv %d stamp %d busy %d upload %d sub %d/%d passes %d cursor %u events %zu reset %d low %d priors %zu",
+                   lc->cpos.x, lc->cpos.y, lc->cpos.z, lc->body ? " body" : "", lc->faces.size(), (int)lc->converged.load(),
+                   (int)(lc->sceneStamp == stamp_), (int)lc->busy.load(), (int)lc->uploadPending.load(), lc->sub, lc->want, lc->passes.load(),
+                   lc->cursor, lc->events.size(), lc->resetKeep.load(), low, lc->priors.size());
+  }
+  return strFormat("%d in view not settled", n) + r;
+}
+
 std::shared_ptr<LightChunk> Lighting::makeLC(const MeshData& md, int lightBase, std::shared_ptr<LightChunk> old) {
   auto lc = std::make_shared<LightChunk>();
   lc->cpos = md.cpos;
@@ -584,7 +752,7 @@ std::shared_ptr<LightChunk> Lighting::makeLC(const MeshData& md, int lightBase, 
   // keep the light detail the chunk had (edits re-mesh it; texels carry over by cell and face)
   int sub = 1;
   if (old && old->sub > 1 && old->detailBase >= 0 && n) {
-    int base = ren_->light.alloc((int)lightBlockSize(n, lc->greedy, old->sub));
+    int base = ren_->detail.alloc((int)lightBlockSize(n, lc->greedy, old->sub));
     if (base >= 0) {
       sub = old->sub;
       lc->detailBase = base;
@@ -693,7 +861,7 @@ std::shared_ptr<LightChunk> Lighting::makeLC(const MeshData& md, int lightBase, 
   }
   for (size_t k = 0; k < bs; k++) lc->disp[k].store(d[k], std::memory_order_relaxed);
   int base = sub > 1 ? lc->detailBase : lightBase;
-  if (base >= 0 && bs) ren_->light.upload(base, d.data(), (int)bs);
+  if (base >= 0 && bs) (sub > 1 ? ren_->detail : ren_->light).upload(base, d.data(), (int)bs);
   return lc;
 }
 
@@ -905,7 +1073,6 @@ void Lighting::runJob(std::vector<std::shared_ptr<LightChunk>> batch, SkyState s
     std::shared_lock<std::shared_mutex> lk(mu_);
     allBodies = bodies_;
   }
-  const Registry& reg = world_->reg();
   Tracer tr(world_, this);
   std::vector<LightBody> near;
   std::vector<Emitter> ems;
@@ -928,30 +1095,7 @@ void Lighting::runJob(std::vector<std::shared_ptr<LightChunk>> batch, SkyState s
         }
       }
       tr.bodies = &near;
-      vec3 origin = lc->origin;
-      ivec3 ccen(ifloor(origin.x + CS / 2) >> CS_BITS, ifloor(origin.y + CS / 2) >> CS_BITS, ifloor(origin.z + CS / 2) >> CS_BITS);
-      // gather emitters around this chunk
-      ems.clear();
-      for (int dz = -1; dz <= 1; dz++)
-        for (int dy = -1; dy <= 1; dy++)
-          for (int dx = -1; dx <= 1; dx++) {
-            ivec3 cp = ccen + ivec3(dx, dy, dz);
-            Chunk* ch = tr.chunkAt(cp);
-            if (!ch) continue;
-            std::lock_guard<std::mutex> l(ch->mu);
-            for (uint16_t i : ch->emitters) {
-              int x = i & (CS - 1), z = (i >> CS_BITS) & (CS - 1), y = i >> (2 * CS_BITS);
-              uint32_t s = ch->blocks.get(i);
-              const BlockState& st = reg.state(s);
-              if (!(st.flags & SF_EMISSIVE)) continue;
-              vec3 em = (st.flags & SF_EMIT_VARIES) ? emitterLight(s, cp * CS + ivec3(x, y, z)) : st.emission;
-              if (em.x + em.y + em.z < 1e-4f) continue;  // this block of the mix shows none of what glows
-              vec3 c0 = (cp * CS).f() + vec3((float)x, (float)y, (float)z);
-              vec3 glo, ghi;
-              glowBounds(reg, st, glo, ghi);
-              ems.push_back({c0 + (glo + ghi) * 0.5f, (ghi - glo) * 0.5f, em, c0, s, st.glowLayers});
-            }
-          }
+      gatherEmitters(*lc, tr, ems);
       const int p0 = lc->passes.load();
       for (;;) {
         bool more = runSlice(*lc, tr, ems, sky, mode, tgt);
@@ -963,6 +1107,34 @@ void Lighting::runJob(std::vector<std::shared_ptr<LightChunk>> batch, SkyState s
   }
   jobMicros_ += (uint64_t)((nowSeconds() - tStart) * 1e6);
   running_--;
+}
+
+// the glowing cells in and around a chunk (the 3 x 3 x 3 chunks around its centre)
+void Lighting::gatherEmitters(const LightChunk& lc, Tracer& tr, std::vector<Emitter>& ems) {
+  const Registry& reg = world_->reg();
+  vec3 origin = lc.origin;
+  ivec3 ccen(ifloor(origin.x + CS / 2) >> CS_BITS, ifloor(origin.y + CS / 2) >> CS_BITS, ifloor(origin.z + CS / 2) >> CS_BITS);
+  ems.clear();
+  for (int dz = -1; dz <= 1; dz++)
+    for (int dy = -1; dy <= 1; dy++)
+      for (int dx = -1; dx <= 1; dx++) {
+        ivec3 cp = ccen + ivec3(dx, dy, dz);
+        Chunk* ch = tr.chunkAt(cp);
+        if (!ch) continue;
+        std::lock_guard<std::mutex> l(ch->mu);
+        for (uint16_t i : ch->emitters) {
+          int x = i & (CS - 1), z = (i >> CS_BITS) & (CS - 1), y = i >> (2 * CS_BITS);
+          uint32_t s = ch->blocks.get(i);
+          const BlockState& st = reg.state(s);
+          if (!(st.flags & SF_EMISSIVE)) continue;
+          vec3 em = (st.flags & SF_EMIT_VARIES) ? emitterLight(s, cp * CS + ivec3(x, y, z)) : st.emission;
+          if (em.x + em.y + em.z < 1e-4f) continue;  // this block of the mix shows none of what glows
+          vec3 c0 = (cp * CS).f() + vec3((float)x, (float)y, (float)z);
+          vec3 glo, ghi;
+          glowBounds(reg, st, glo, ghi);
+          ems.push_back({c0 + (glo + ghi) * 0.5f, (ghi - glo) * 0.5f, em, c0, s, st.glowLayers});
+        }
+      }
 }
 
 vec3 Lighting::emitterLight(uint32_t state, ivec3 cell) {
@@ -980,12 +1152,9 @@ vec3 Lighting::emitterLight(uint32_t state, ivec3 cell) {
   return e;
 }
 
-bool Lighting::runSlice(LightChunk& lc, Tracer& tr, const std::vector<Emitter>& ems, const SkyState& sky, int mode, int tgt) {
-  const Registry& reg = world_->reg();
-  const float R = 28.0f;  // emitter reach
-  vec3 origin = lc.origin;
-  ivec3 ccen(ifloor(origin.x + CS / 2) >> CS_BITS, ifloor(origin.y + CS / 2) >> CS_BITS, ifloor(origin.z + CS / 2) >> CS_BITS);
-  const bool pt = mode == 1;
+// The start of a slice: a reset or the changes asked for are applied, and a new sweep starts afresh. Returns the
+// view (directions that can be seen) this slice works with.
+uint8_t Lighting::slicePrelude(LightChunk& lc, int tgt) {
   size_t n = lc.faces.size();
   if (lc.cursor >= n) lc.cursor = 0;
   int keepN = lc.resetKeep.exchange(-1);
@@ -1006,25 +1175,208 @@ bool Lighting::runSlice(LightChunk& lc, Tracer& tr, const std::vector<Emitter>& 
   applyEvents(lc, tgt);
   const uint8_t view = lc.view.load();
   if (lc.sub > 1) lc.sweepMask &= view;  // one texel per face: every face is refined in full anyway
+  return view;
+}
+
+// The texels of face i that get a sample this sweep (false: none). Faces that can be seen refine all their N x N
+// texels; hidden ones refine one texel at a time and stop once the face as a whole has the samples a plain texel
+// would get, which is all bounce rays need of them.
+bool Lighting::pickTexels(LightChunk& lc, size_t i, uint8_t view, bool pt, bool firstPass, int tgt, std::vector<int>& ks,
+                          LightChunk::Prior*& pr, bool& seen) {
+  const int sub = lc.sub, ss = sub * sub;
+  const size_t b0 = i * (size_t)ss;
+  seen = ss == 1 || (lc.fdirs[i] & view);
+  pr = nullptr;
+  ks.clear();
+  // the very first path-traced pass lights every other block face (a checkerboard): the corners in between
+  // come from the faces around them, so the whole chunk shows light twice as soon; the next pass does the rest
+  if (pt && firstPass && i < lc.greedy) {
+    FaceGeo g = blockFaceGeo(lc.faces[i]);
+    if ((g.u + g.v) & 1) {
+      lc.sweepNeed = true;
+      return false;
+    }
+  }
+  // the old light this face keeps until its new samples are in (see applyEvents)
+  if (pt && !lc.priors.empty()) {
+    std::lock_guard<std::mutex> l(lc.priMu);
+    auto it = lc.priors.find((uint32_t)i);
+    if (it != lc.priors.end()) pr = &it->second;
+  }
+  if (seen) {
+    for (int k = 0; k < ss; k++)
+      if (lc.samples[b0 + (size_t)k] < tgt || (pr && pr->k[(size_t)k] > 0)) ks.push_back(k);
+  } else {
+    int tot = 0, best = 0, bs = INT_MAX, c0 = (sub / 2) * sub + sub / 2;
+    for (int j = 0; j < ss; j++) {
+      int k = (c0 + j) % ss, sk = lc.samples[b0 + (size_t)k];
+      tot += sk;
+      if (sk < bs) { bs = sk; best = k; }
+    }
+    if (tot < tgt) ks.push_back(best);
+  }
+  return !ks.empty();
+}
+
+// One more sample in a texel (the first path-traced one is the fixed sky estimate, worth two). Once it has enough
+// new samples, its prior comes out again.
+void Lighting::addSample(LightChunk& lc, size_t si, int k, uint16_t s0, bool fresh, vec3 Lsum, bool pt, LightChunk::Prior* pr, bool seen,
+                         int tgt) {
+  vec3 out;
+  if (!pt) {
+    out = Lsum;
+    lc.samples[si] = 1;
+  } else {
+    float wNew = fresh ? 2.0f : 1.0f;
+    out = (lc.acc[si] * (float)s0 + Lsum * wNew) / ((float)s0 + wNew);
+    lc.samples[si] = (uint16_t)std::min<int>(s0 + (int)wNew, 4000);
+  }
+  lc.acc[si] = out;
+  if (pr && seen && pr->k[(size_t)k] > 0 && lc.samples[si] >= tgt) {
+    int kk = pr->k[(size_t)k], sN = lc.samples[si];
+    vec3 c = (lc.acc[si] * (float)sN - pr->val[(size_t)k] * (float)kk) / (float)(sN - kk);
+    lc.acc[si] = vec3(std::max(c.x, 0.0f), std::max(c.y, 0.0f), std::max(c.z, 0.0f));
+    lc.samples[si] = (uint16_t)(sN - kk);
+    pr->k[(size_t)k] = 0;
+  }
+}
+
+// After a face's samples: the face texel (read by bounce rays) is the average of the sub-texels with light, without
+// priors; priors that are all out go; the sweep goes on while the face needs more.
+void Lighting::finishFace(LightChunk& lc, size_t i, LightChunk::Prior* pr, bool seen, int tgt) {
+  const int ss = lc.sub * lc.sub;
+  const size_t b0 = i * (size_t)ss;
+  auto cleanOf = [&](int k, vec3& c) -> bool {
+    size_t t = b0 + (size_t)k;
+    int sk = lc.samples[t], kk = pr ? pr->k[(size_t)k] : 0;
+    if (kk == 0) { c = lc.acc[t]; return sk > 0 || ss == 1; }
+    if (sk <= kk) return false;
+    c = (lc.acc[t] * (float)sk - pr->val[(size_t)k] * (float)kk) / (float)(sk - kk);
+    c = vec3(std::max(c.x, 0.0f), std::max(c.y, 0.0f), std::max(c.z, 0.0f));
+    return true;
+  };
+  if (pr && !seen) {
+    // a face out of view (one texel at a time): once it has its samples, every prior comes out together
+    int tot = 0;
+    for (int k = 0; k < ss; k++) tot += lc.samples[b0 + (size_t)k];
+    if (tot >= tgt) {
+      vec3 avg(0, 0, 0);
+      int na = 0;
+      for (int k = 0; k < ss; k++) {
+        vec3 c;
+        if (cleanOf(k, c)) { avg += c; na++; }
+      }
+      if (na) avg = avg / (float)na;
+      for (int k = 0; k < ss; k++) {
+        size_t t = b0 + (size_t)k;
+        int kk = pr->k[(size_t)k];
+        if (!kk) continue;
+        vec3 c;
+        if (cleanOf(k, c)) { lc.acc[t] = c; lc.samples[t] = (uint16_t)(lc.samples[t] - kk); }
+        else { lc.acc[t] = avg; lc.samples[t] = 0; }
+        pr->k[(size_t)k] = 0;
+      }
+    }
+  }
+  vec3 sum(0, 0, 0);
+  int cnt = 0, tot = 0;
+  bool need = false, left = false;
+  for (int k = 0; k < ss; k++) {
+    int sk = lc.samples[b0 + (size_t)k];
+    tot += sk;
+    bool kp = pr && pr->k[(size_t)k] > 0;
+    left = left || kp;
+    need = need || sk < tgt || kp;
+    vec3 c;
+    if (cleanOf(k, c)) { sum += c; cnt++; }
+  }
+  if (cnt) lc.enc[i].store(encodeLight(sum / (float)cnt), std::memory_order_relaxed);
+  if (pr && !left) {
+    std::lock_guard<std::mutex> l(lc.priMu);
+    lc.priors.erase((uint32_t)i);
+  }
+  if (seen ? need : (tot < tgt || left)) lc.sweepNeed = true;
+}
+
+// The end of a slice: what changed is drawn, and a finished sweep either starts another or the chunk has converged.
+bool Lighting::endSlice(LightChunk& lc, size_t i, uint32_t lo, uint32_t hi, int tgt) {
+  if (lo < hi) updateDisplay(lc, lo, hi, tgt, true);
+  bool more = true;
+  if (i >= lc.faces.size()) {
+    lc.cursor = 0;
+    lc.passes++;
+    if (!lc.sweepNeed) {
+      lc.viewDone = lc.sweepMask;
+      lc.converged = true;
+      if (lc.resetKeep.load() >= 0) lc.converged = false;  // reset requested meanwhile
+      {
+        std::lock_guard<std::mutex> l(lc.evMu);
+        if (!lc.events.empty()) lc.converged = false;
+      }
+      more = !lc.converged;
+    }
+  } else {
+    lc.cursor = (uint32_t)i;
+  }
+  return more;
+}
+
+// The light a bounce ray that left lc brings back from face hf of cell hc (state hs). False: that face has no light
+// to give yet, and the sample waits for it.
+bool Lighting::bounceLight(const LightChunk& lc, ivec3 hc, int hf, uint32_t hs, const SkyState& sky, vec3& L) {
+  const Registry& reg = world_->reg();
+  vec3 alb = hs ? reg.state(hs).albedo : vec3(0.3f, 0.3f, 0.3f);
+  ivec3 hcp(hc.x >> CS_BITS, hc.y >> CS_BITS, hc.z >> CS_BITS);
+  std::shared_ptr<LightChunk> otherSp;
+  const LightChunk* other = &lc;
+  if (lc.body || hcp != lc.cpos) {
+    otherSp = get(hcp);
+    other = otherSp.get();
+  }
+  if (!other) {
+    // a neighbour whose light isn't there yet (about to be meshed): wait for it, so nothing leaks into a sealed
+    // room. Past the loaded edge, guess: that includes a loaded chunk that cannot be meshed because the chunks
+    // around it are not all there (the bottom of the loaded world under a cave), which would never get light
+    ivec3 dc = hcp - lc.cpos;
+    if (!lc.body && std::abs(dc.x) <= 1 && std::abs(dc.y) <= 1 && std::abs(dc.z) <= 1 && world_->neighborsReady(hcp)) return false;
+    L += alb * sky.ambient * (0.15f * sky.daylight);
+    return true;
+  }
+  if (other->passes.load() == 0 && other != &lc) return false;
+  int32_t li = other->find(cidx(hc.x & (CS - 1), hc.y & (CS - 1), hc.z & (CS - 1)), hf);
+  if (li >= 0) {
+    uint32_t e = other->enc[(size_t)li].load(std::memory_order_relaxed);
+    // nothing known there yet, or only light from before a change (it may be gone: a sealed room goes
+    // black): wait for it
+    if ((e >> 24) <= 1 || (other != &lc && other->pendingEv.load(std::memory_order_relaxed))) return false;
+    L += alb * decodeLight(e);
+  }
+  return true;
+}
+
+// a bounce ray that escaped: sky radiance (dimmer toward the horizon / below)
+vec3 Lighting::skyLight(vec3 d, const SkyState& sky) const {
+  vec3 sc = sky.skyColor(d);
+  vec3 lin(sc.x * sc.x, sc.y * sc.y, sc.z * sc.z);
+  float horizon = d.y < 0 ? 0.25f : 1.0f;
+  return lin * (1.6f * horizon) * exposureAmbient * (0.15f + 0.85f * sky.daylight) + vec3(0.004f, 0.005f, 0.008f);
+}
+
+bool Lighting::runSlice(LightChunk& lc, Tracer& tr, const std::vector<Emitter>& ems, const SkyState& sky, int mode, int tgt) {
+  const Registry& reg = world_->reg();
+  const float R = 28.0f;  // emitter reach
+  vec3 origin = lc.origin;
+  ivec3 ccen(ifloor(origin.x + CS / 2) >> CS_BITS, ifloor(origin.y + CS / 2) >> CS_BITS, ifloor(origin.z + CS / 2) >> CS_BITS);
+  const bool pt = mode == 1;
+  size_t n = lc.faces.size();
+  const uint8_t view = slicePrelude(lc, tgt);
   const bool firstPass = lc.passes.load() == 0;
   Rng rng(mix64(((uint64_t)(uint32_t)ccen.x * 73856093u) ^ ((uint64_t)(uint32_t)ccen.y * 19349663u) ^
                 ((uint64_t)(uint32_t)ccen.z * 83492791u) ^ ((uint64_t)lc.passes.load() << 40) ^ ((uint64_t)lc.cursor << 20) ^
                 (uint64_t)(uintptr_t)&lc));
   vec3 sunDir = sky.sunDir;
   bool sunUp = (sky.sunColor.x + sky.sunColor.y + sky.sunColor.z) > 0.01f;
-  // fixed sky directions over the upper hemisphere and the horizon (zenith + 3 rings), for the shadows-mode
-  // ambient estimate; each face uses those in front of it, cosine weighted
-  static const std::array<vec3, 13> kSkyDirs = [] {
-    std::array<vec3, 13> d;
-    d[0] = vec3(0, 1, 0);
-    const float elev[3] = {1.2f, 0.7f, 0.2f};
-    for (int r = 0; r < 3; r++)
-      for (int a = 0; a < 4; a++) {
-        float az = (a + (r & 1) * 0.5f) * 1.5707963f;
-        d[(size_t)(1 + r * 4 + a)] = vec3(std::cos(elev[r]) * std::cos(az), std::sin(elev[r]), std::cos(elev[r]) * std::sin(az));
-      }
-    return d;
-  }();
+  const std::array<vec3, 13>& kSkyDirs = skyDirs();
   const int sub = lc.sub, ss = sub * sub;
   const long budget = pt ? 6000 : 1500;  // texel evaluations per job: ~10-60 ms of work even on a phone
   long done = 0;
@@ -1034,93 +1386,17 @@ bool Lighting::runSlice(LightChunk& lc, Tracer& tr, const std::vector<Emitter>& 
   ks.reserve((size_t)ss);
   for (; i < n && done < budget; i++) {
     const size_t b0 = i * (size_t)ss;
-    const bool seen = ss == 1 || (lc.fdirs[i] & view);
-    // the very first path-traced pass lights every other block face (a checkerboard): the corners in between
-    // come from the faces around them, so the whole chunk shows light twice as soon; the next pass does the rest
-    if (pt && firstPass && i < lc.greedy) {
-      FaceGeo g = blockFaceGeo(lc.faces[i]);
-      if ((g.u + g.v) & 1) {
-        lc.sweepNeed = true;
-        continue;
-      }
-    }
-    // the old light this face keeps until its new samples are in (see applyEvents)
     LightChunk::Prior* pr = nullptr;
-    if (pt && !lc.priors.empty()) {
-      std::lock_guard<std::mutex> l(lc.priMu);
-      auto it = lc.priors.find((uint32_t)i);
-      if (it != lc.priors.end()) pr = &it->second;
-    }
-    ks.clear();
-    if (seen) {
-      for (int k = 0; k < ss; k++)
-        if (lc.samples[b0 + (size_t)k] < tgt || (pr && pr->k[(size_t)k] > 0)) ks.push_back(k);
-    } else {
-      int tot = 0, best = 0, bs = INT_MAX, c0 = (sub / 2) * sub + sub / 2;
-      for (int j = 0; j < ss; j++) {
-        int k = (c0 + j) % ss, sk = lc.samples[b0 + (size_t)k];
-        tot += sk;
-        if (sk < bs) { bs = sk; best = k; }
-      }
-      if (tot < tgt) ks.push_back(best);
-    }
-    if (ks.empty()) continue;
+    bool seen = true;
+    if (!pickTexels(lc, i, view, pt, firstPass, tgt, ks, pr, seen)) continue;
     const LightFace& f = lc.faces[i];
-    vec3 nrm = normalize(vec3(f.nx, f.ny, f.nz));
-    vec3 offs = nrm * (f.kind != 0 ? 0.05f : 0.02f);
-    vec3 lc0 = vec3(f.x, f.y, f.z) / 16.0f;  // face centre, chunk-local voxels
-    vec3 centre = origin + lc0 + offs;
-    vec3 tu = vec3(f.u[0], f.u[1], f.u[2]) / 16.0f, tv = vec3(f.v[0], f.v[1], f.v[2]) / 16.0f;
-    // light detail: the face's N x N sub-texels lie on the voxel face grid across the dominant axis
-    // (x faces: z,y; y faces: x,z; z faces: x,y), exactly as the shader picks them
-    float anx = std::fabs(nrm.x), any = std::fabs(nrm.y), anz = std::fabs(nrm.z);
-    int ax = (any >= anx && any >= anz) ? 1 : (anx >= anz ? 0 : 2);
-    int ua = ax == 0 ? 2 : 0, va = ax == 1 ? 2 : 1;
-    float cellU = std::floor(lc0[ua] + 1e-4f), cellV = std::floor(lc0[va] + 1e-4f);
-    float eU = std::fabs(tu[ua]) + std::fabs(tv[ua]), eV = std::fabs(tu[va]) + std::fabs(tv[va]);
+    const FaceFrame g = faceFrame(f, origin);
+    const vec3 nrm = g.nrm;
     for (int k : ks) {
     const size_t si = b0 + (size_t)k;
     const uint16_t s0 = lc.samples[si];
-    // the texel stands for its whole area: path tracing samples a random point of it each pass, shadows mode
-    // averages four fixed points (one per quadrant), so a thin post standing on a face only darkens its share
     vec3 pts[4];
-    int np = 1;
-    if (ss == 1) {
-      np = pt ? 1 : 4;
-      if (pt) pts[0] = centre + tu * (rng.nextf() * 2 - 1) + tv * (rng.nextf() * 2 - 1);
-      else
-        for (int c = 0; c < 4; c++) pts[c] = centre + tu * ((c & 1) ? 0.5f : -0.5f) + tv * ((c & 2) ? 0.5f : -0.5f);
-    } else {
-      int sx = k % sub, sy = k / sub;
-      float u0 = (float)sx / sub, u1 = (float)(sx + 1) / sub;
-      float v0 = (float)sy / sub, v1 = (float)(sy + 1) / sub;
-      float fu = pt ? u0 + (u1 - u0) * rng.nextf() : (u0 + u1) * 0.5f;
-      float fv = pt ? v0 + (v1 - v0) * rng.nextf() : (v0 + v1) * 0.5f;
-      float U = std::clamp(cellU + fu, lc0[ua] - eU, lc0[ua] + eU), V = std::clamp(cellV + fv, lc0[va] - eV, lc0[va] + eV);
-      vec3 qp = lc0;
-      qp[ua] = U;
-      qp[va] = V;
-      qp[ax] = lc0[ax] - (nrm[ua] * (U - lc0[ua]) + nrm[va] * (V - lc0[va])) / nrm[ax];  // on the face plane
-      if (f.kind >= 2) {
-        // polygons: keep the point inside the polygon (centre + a*tu + b*tv, |a|,|b| <= 1, a + b <= 1.2 for
-        // triangles), or it would be traced from inside the solid next to a slope
-        vec3 d = qp - lc0;
-        float g11 = dot(tu, tu), g12 = dot(tu, tv), g22 = dot(tv, tv), det = g11 * g22 - g12 * g12;
-        if (det > 1e-8f) {
-          float r1 = dot(d, tu), r2 = dot(d, tv);
-          float a = std::clamp((r1 * g22 - r2 * g12) / det, -1.0f, 1.0f), b = std::clamp((r2 * g11 - r1 * g12) / det, -1.0f, 1.0f);
-          if (f.kind == 3 && a + b > 1.2f) {
-            float ex = (a + b - 1.2f) * 0.5f;
-            a = std::max(-1.0f, a - ex);
-            b = std::max(-1.0f, b - ex);
-          }
-          qp = lc0 + tu * a + tv * b;
-        } else {
-          qp = lc0;
-        }
-      }
-      pts[0] = origin + qp + offs;
-    }
+    const int np = texelPoints(f, g, origin, sub, k, pt, rng, pts);
     vec3 p = pts[0];
     vec3 Lsum(0, 0, 0);
     bool skip = false;  // the bounce hit a face not lit yet: no sample this time (it would only add a guess)
@@ -1161,43 +1437,9 @@ bool Lighting::runSlice(LightChunk& lc, Tracer& tr, const std::vector<Emitter>& 
       ivec3 hc;
       int hf = 0;
       bool onBody = false;
-      if (!tr.trace(p, d, 56.0f, &hc, &hf, true, &onBody)) {
-        // escaped: sky radiance (dimmer toward the horizon / below)
-        vec3 sc = sky.skyColor(d);
-        vec3 lin(sc.x * sc.x, sc.y * sc.y, sc.z * sc.z);
-        float horizon = d.y < 0 ? 0.25f : 1.0f;
-        Lsum += lin * (1.6f * horizon) * exposureAmbient * (0.15f + 0.85f * sky.daylight) + vec3(0.004f, 0.005f, 0.008f);
-      } else if (onBody) {
-        Lsum += lc.acc[si] * 0.4f;  // bounce off a rigid body: about as lit as this face is
-      } else {
-        uint32_t hs = tr.stateAt(hc);
-        vec3 alb = hs ? reg.state(hs).albedo : vec3(0.3f, 0.3f, 0.3f);
-        ivec3 hcp(hc.x >> CS_BITS, hc.y >> CS_BITS, hc.z >> CS_BITS);
-        std::shared_ptr<LightChunk> otherSp;
-        const LightChunk* other = &lc;
-        if (lc.body || hcp != lc.cpos) {
-          otherSp = get(hcp);
-          other = otherSp.get();
-        }
-        if (!other) {
-          // a neighbour whose light isn't there yet (being rebuilt): wait for it, so nothing leaks into a sealed
-          // room; past the loaded edge, guess
-          ivec3 dc = hcp - lc.cpos;
-          if (!lc.body && std::abs(dc.x) <= 1 && std::abs(dc.y) <= 1 && std::abs(dc.z) <= 1) skip = true;
-          else Lsum += alb * sky.ambient * (0.15f * sky.daylight);
-        } else if (other->passes.load() == 0 && other != &lc) {
-          skip = true;
-        } else {
-          int32_t li = other->find(cidx(hc.x & (CS - 1), hc.y & (CS - 1), hc.z & (CS - 1)), hf);
-          if (li >= 0) {
-            uint32_t e = other->enc[(size_t)li].load(std::memory_order_relaxed);
-            // nothing known there yet, or only light from before a change (it may be gone: a sealed room goes
-            // black): wait for it
-            if ((e >> 24) <= 1 || (other != &lc && other->pendingEv.load(std::memory_order_relaxed))) skip = true;
-            else Lsum += alb * decodeLight(e);
-          }
-        }
-      }
+      if (!tr.trace(p, d, 56.0f, &hc, &hf, true, &onBody)) Lsum += skyLight(d, sky);
+      else if (onBody) Lsum += lc.acc[si] * 0.4f;  // bounce off a rigid body: about as lit as this face is
+      else skip = !bounceLight(lc, hc, hf, tr.stateAt(hc), sky, Lsum);
     }
     // --- emitters (direct, shadowed)
     int ei = 0;
@@ -1238,78 +1480,9 @@ bool Lighting::runSlice(LightChunk& lc, Tracer& tr, const std::vector<Emitter>& 
       lc.sweepNeed = true;
       continue;
     }
-    // --- accumulate (the first path-traced sample is the fixed sky estimate, worth two)
-    vec3 out;
-    if (!pt) {
-      out = Lsum;
-      lc.samples[si] = 1;
-    } else {
-      float wNew = fresh ? 2.0f : 1.0f;
-      out = (lc.acc[si] * (float)s0 + Lsum * wNew) / ((float)s0 + wNew);
-      lc.samples[si] = (uint16_t)std::min<int>(s0 + (int)wNew, 4000);
-    }
-    lc.acc[si] = out;
-    // enough new samples: the prior comes out again
-    if (pr && seen && pr->k[(size_t)k] > 0 && lc.samples[si] >= tgt) {
-      int kk = pr->k[(size_t)k], sN = lc.samples[si];
-      vec3 c = (lc.acc[si] * (float)sN - pr->val[(size_t)k] * (float)kk) / (float)(sN - kk);
-      lc.acc[si] = vec3(std::max(c.x, 0.0f), std::max(c.y, 0.0f), std::max(c.z, 0.0f));
-      lc.samples[si] = (uint16_t)(sN - kk);
-      pr->k[(size_t)k] = 0;
-    }
+    addSample(lc, si, k, s0, fresh, Lsum, pt, pr, seen, tgt);
     }  // sub-texels
-    // the face texel (read by bounce rays) is the average of the sub-texels with light, without priors
-    auto cleanOf = [&](int k, vec3& c) -> bool {
-      size_t t = b0 + (size_t)k;
-      int sk = lc.samples[t], kk = pr ? pr->k[(size_t)k] : 0;
-      if (kk == 0) { c = lc.acc[t]; return sk > 0 || ss == 1; }
-      if (sk <= kk) return false;
-      c = (lc.acc[t] * (float)sk - pr->val[(size_t)k] * (float)kk) / (float)(sk - kk);
-      c = vec3(std::max(c.x, 0.0f), std::max(c.y, 0.0f), std::max(c.z, 0.0f));
-      return true;
-    };
-    if (pr && !seen) {
-      // a face out of view (one texel at a time): once it has its samples, every prior comes out together
-      int tot = 0;
-      for (int k = 0; k < ss; k++) tot += lc.samples[b0 + (size_t)k];
-      if (tot >= tgt) {
-        vec3 avg(0, 0, 0);
-        int na = 0;
-        for (int k = 0; k < ss; k++) {
-          vec3 c;
-          if (cleanOf(k, c)) { avg += c; na++; }
-        }
-        if (na) avg = avg / (float)na;
-        for (int k = 0; k < ss; k++) {
-          size_t t = b0 + (size_t)k;
-          int kk = pr->k[(size_t)k];
-          if (!kk) continue;
-          vec3 c;
-          if (cleanOf(k, c)) { lc.acc[t] = c; lc.samples[t] = (uint16_t)(lc.samples[t] - kk); }
-          else { lc.acc[t] = avg; lc.samples[t] = 0; }
-          pr->k[(size_t)k] = 0;
-        }
-      }
-    }
-    vec3 sum(0, 0, 0);
-    int cnt = 0, tot = 0;
-    bool need = false, left = false;
-    for (int k = 0; k < ss; k++) {
-      int sk = lc.samples[b0 + (size_t)k];
-      tot += sk;
-      bool kp = pr && pr->k[(size_t)k] > 0;
-      left = left || kp;
-      need = need || sk < tgt || kp;
-      vec3 c;
-      if (cleanOf(k, c)) { sum += c; cnt++; }
-    }
-    if (cnt) lc.enc[i].store(encodeLight(sum / (float)cnt), std::memory_order_relaxed);
-    if (pr && !left) {
-      std::lock_guard<std::mutex> l(lc.priMu);
-      lc.priors.erase((uint32_t)i);
-      pr = nullptr;
-    }
-    if (seen ? need : (tot < tgt || left)) lc.sweepNeed = true;
+    finishFace(lc, i, pr, seen, tgt);
     done += (long)ks.size();
     lo = std::min(lo, (uint32_t)i);
     hi = (uint32_t)i + 1;
@@ -1318,25 +1491,149 @@ bool Lighting::runSlice(LightChunk& lc, Tracer& tr, const std::vector<Emitter>& 
   jobEvals_ += (uint64_t)done;
   rays_ += tr.steps / 8 + 1;
   tr.steps = 0;
-  if (lo < hi) updateDisplay(lc, lo, hi, tgt, true);
-  bool more = true;
-  if (i >= n) {
-    lc.cursor = 0;
-    lc.passes++;
-    if (!lc.sweepNeed) {
-      lc.viewDone = lc.sweepMask;
-      lc.converged = true;
-      if (lc.resetKeep.load() >= 0) lc.converged = false;  // reset requested meanwhile
-      {
-        std::lock_guard<std::mutex> l(lc.evMu);
-        if (!lc.events.empty()) lc.converged = false;
-      }
-      more = !lc.converged;
+  return endSlice(lc, i, lo, hi, tgt);
+}
+
+// ---------------------------------------------------------------------------------------- GPU light tasks
+// A GPU light task is one slice of a chunk's sweep: its texels are picked and their sample points made on a
+// worker (gpuGen), the rays traced on the GPU, and the results added up on a worker again (gpuFinish), with the
+// same bookkeeping as runSlice. The chunk stays busy all along, so nothing else touches its samples meanwhile.
+struct GpuSlice {
+  std::shared_ptr<LightChunk> lc;
+  SkyState sky;
+  int tgt = 1, prio = 30;
+  uint64_t epoch = 0;
+  uint32_t start = 0;  // the cursor it began at (a cancelled slice starts there again)
+  size_t end = 0;      // where it stopped
+  struct Face { uint32_t i, first, count; bool seen; };
+  struct Tex { uint16_t k, s0; bool fresh; ivec3 cell; };
+  std::vector<Face> faces;
+  std::vector<Tex> texels;
+};
+
+void Lighting::gpuGen(std::shared_ptr<GpuSlice> sl) {
+  LightChunk& lc = *sl->lc;
+  auto letGo = [&]() {
+    lc.busy.store(false, std::memory_order_release);
+    gpuGenPending_--;
+    gpuTasks_--;
+  };
+  if (sl->epoch != gpuEpoch_.load() || !gpu_) { letGo(); return; }
+  const int tgt = sl->tgt;
+  uint8_t bd = lc.borderDirty.exchange(0);
+  if (bd) refreshBorder(lc, bd, tgt);
+  if (lc.converged.load() && lc.events.empty() && lc.resetKeep.load() < 0) { letGo(); return; }
+  Tracer tr(world_, this);
+  std::vector<Emitter> ems;
+  gatherEmitters(lc, tr, ems);
+  const uint8_t view = slicePrelude(lc, tgt);
+  const bool firstPass = lc.passes.load() == 0;
+  sl->start = lc.cursor;
+  vec3 origin = lc.origin;
+  ivec3 ccen(ifloor(origin.x + CS / 2) >> CS_BITS, ifloor(origin.y + CS / 2) >> CS_BITS, ifloor(origin.z + CS / 2) >> CS_BITS);
+  Rng rng(mix64(((uint64_t)(uint32_t)ccen.x * 73856093u) ^ ((uint64_t)(uint32_t)ccen.y * 19349663u) ^
+                ((uint64_t)(uint32_t)ccen.z * 83492791u) ^ ((uint64_t)lc.passes.load() << 40) ^ ((uint64_t)lc.cursor << 20) ^
+                (uint64_t)(uintptr_t)&lc));
+  auto b = std::make_shared<GpuBatch>();
+  b->sunDir = sl->sky.sunDir;
+  b->sunUp = (sl->sky.sunColor.x + sl->sky.sunColor.y + sl->sky.sunColor.z) > 0.01f;
+  b->seed = rng.nextu();
+  b->chunk = ccen;
+  b->emitters.reserve(ems.size());
+  for (const Emitter& e : ems) b->emitters.push_back({e.pos, gpu_->emitterShape(e.state, e.glow), e.half, e.em, e.cell});
+  const int sub = lc.sub, ss = sub * sub;
+  const size_t n = lc.faces.size();
+  size_t i = lc.cursor;
+  long done = 0;
+  std::vector<int> ks;
+  vec3 pts[4];
+  for (; i < n && done < kGpuSlice; i++) {
+    LightChunk::Prior* pr = nullptr;
+    bool seen = true;
+    if (!pickTexels(lc, i, view, true, firstPass, tgt, ks, pr, seen)) continue;
+    const LightFace& f = lc.faces[i];
+    const FaceFrame g = faceFrame(f, origin);
+    const uint32_t nb = (uint32_t)(uint8_t)f.nx | ((uint32_t)(uint8_t)f.ny << 8) | ((uint32_t)(uint8_t)f.nz << 16);
+    sl->faces.push_back({(uint32_t)i, (uint32_t)sl->texels.size(), (uint32_t)ks.size(), seen});
+    for (int k : ks) {
+      const uint16_t s0 = lc.samples[i * (size_t)ss + (size_t)k];
+      texelPoints(f, g, origin, sub, k, true, rng, pts);
+      const bool fresh = s0 == 0 || (pr && s0 <= pr->k[(size_t)k]);
+      b->samples.push_back({{pts[0].x, pts[0].y, pts[0].z}, nb | (fresh ? kGpuFresh : 0u)});
+      sl->texels.push_back({(uint16_t)k, s0, fresh, ivec3(ifloor(pts[0].x), ifloor(pts[0].y), ifloor(pts[0].z))});
     }
-  } else {
-    lc.cursor = (uint32_t)i;
+    done += (long)ks.size();
   }
-  return more;
+  sl->end = i;
+  gpuSliceAvg_ = (gpuSliceAvg_.load() * 7 + (long long)b->samples.size()) / 8;
+  if (b->samples.empty()) {
+    gpuGenPending_--;
+    gpuFinish(sl, nullptr);
+    return;
+  }
+  b->done = [this, sl](const std::shared_ptr<GpuBatch>& bb) {
+    if (!bb->ok) gpuFinish(sl, bb);  // (cheap: the main thread does it right away)
+    else g_jobs.submit([this, sl, bb] { gpuFinish(sl, bb); }, sl->prio);
+  };
+  gpu_->submit(b);
+  gpuGenPending_--;
+}
+
+void Lighting::gpuFinish(std::shared_ptr<GpuSlice> sl, std::shared_ptr<GpuBatch> b) {
+  LightChunk& lc = *sl->lc;
+  if (b && !b->ok) {
+    // not traced (cancelled, or the camera moved away meanwhile): these faces come again with the next slice
+    lc.cursor = sl->start;
+    lc.busy.store(false, std::memory_order_release);
+    gpuTasks_--;
+    return;
+  }
+  const double t0 = nowSeconds();
+  const int tgt = sl->tgt;
+  const SkyState& sky = sl->sky;
+  const int ss = lc.sub * lc.sub;
+  uint32_t lo = UINT32_MAX, hi = 0;
+  long done = 0;
+  if (b) {
+    Tracer tr(world_, this);  // (the states of the cells bounce rays hit)
+    for (const GpuSlice::Face& F : sl->faces) {
+      const size_t i = F.i, b0 = i * (size_t)ss;
+      LightChunk::Prior* pr = nullptr;
+      if (!lc.priors.empty()) {
+        std::lock_guard<std::mutex> l(lc.priMu);
+        auto it = lc.priors.find((uint32_t)i);
+        if (it != lc.priors.end()) pr = &it->second;
+      }
+      for (uint32_t t = F.first; t < F.first + F.count; t++) {
+        const GpuSlice::Tex& T = sl->texels[t];
+        const GpuResult& R = b->results[t];
+        const size_t si = b0 + T.k;
+        vec3 Lsum = sky.sunColor * R.sun + R.lamps;
+        bool skip = false;
+        if (T.fresh) Lsum += sky.ambient * R.sky * exposureAmbient;
+        else if (R.kind == 1) Lsum += skyLight(R.dir, sky);
+        else if (R.kind == 2) Lsum += lc.acc[si] * 0.4f;
+        else if (R.kind == 3) {
+          ivec3 hc = T.cell + R.cell;
+          skip = !bounceLight(lc, hc, R.face, tr.stateAt(hc), sky, Lsum);
+        }
+        if (skip) {
+          lc.sweepNeed = true;
+          continue;
+        }
+        addSample(lc, si, T.k, T.s0, T.fresh, Lsum, true, pr, F.seen, tgt);
+      }
+      finishFace(lc, i, pr, F.seen, tgt);
+      done += (long)F.count;
+      lo = std::min(lo, (uint32_t)i);
+      hi = (uint32_t)i + 1;
+    }
+  }
+  evals_ += (uint64_t)done;
+  endSlice(lc, sl->end, lo, hi, tgt);
+  gpuFinishMicros_ += (uint64_t)((nowSeconds() - t0) * 1e6);
+  lc.busy.store(false, std::memory_order_release);
+  gpuTasks_--;
 }
 
 // ------------------------------------------------------------------------------------- what is drawn
@@ -1566,7 +1863,7 @@ void Lighting::update(const Camera& cam, const SkyState& sky, float frameDt) {
       size_t ta = lc->blockOffset(runA, N), tb = lc->blockOffset(runB, N);
       buf.resize(tb - ta);
       for (size_t k = ta; k < tb; k++) buf[k - ta] = lc->disp[k].load(std::memory_order_relaxed);
-      if (base >= 0) ren_->light.upload(base + (int)ta, buf.data(), (int)buf.size());
+      if (base >= 0) (N > 1 ? ren_->detail : ren_->light).upload(base + (int)ta, buf.data(), (int)buf.size());
       ub -= (long)buf.size();
       uploaded_ += buf.size();
       runA = runB = 0;
@@ -1599,6 +1896,29 @@ void Lighting::update(const Camera& cam, const SkyState& sky, float frameDt) {
     detailClock_ = now;
     balanceDetail(list, cam);
   }
+  // GPU light tracing (path traced mode, desktop OpenGL 4.3): made when first wanted, let go when not
+  bool gpuOn = false;
+  if (mode_ == 1 && gpuWanted_ && !gpuFailed_ && ren_ && g_jobs.threadCount() > 0) {
+    if (!gpu_) {
+      gpu_ = std::make_unique<GpuTracer>();
+      if (!gpu_->init(world_->reg())) {
+        gpu_.reset();
+        gpuFailed_ = true;
+        logInfo("GPU light tracing is not available here: the CPU traces light");
+      }
+    }
+    gpuOn = gpu_ != nullptr;
+  } else if (gpu_) {
+    dropGpu();
+  }
+  if (gpuOn) {
+    std::shared_ptr<const std::vector<LightBody>> bnow;
+    {
+      std::shared_lock<std::shared_mutex> lk(mu_);
+      bnow = bodies_;
+    }
+    gpu_->frame(*world_, cam.pos, bnow);
+  }
   // frame-time guard: as many light jobs as keep the frame within ~10% of what it takes without them
   bool working = running_ > 0;
   float dt = std::min(frameDt, 0.25f);
@@ -1612,21 +1932,31 @@ void Lighting::update(const Camera& cam, const SkyState& sky, float frameDt) {
     else if (busyFrame_ < goal * 1.04f && jobLimit_ < maxJobs) jobLimit_++;
   }
   jobLimit_ = std::min(jobLimit_, maxJobs);
-  // measured work rate (texel evaluations per second of one worker, times the workers allowed)
+  // measured work rate (texel evaluations per second): one worker's rate times the workers allowed, plus what the
+  // GPU gets through in its share of each frame
   {
     uint64_t us = jobMicros_.exchange(0), ev = jobEvals_.exchange(0);
     rateUs_ += us;
     rateEv_ += ev;
     if (rateUs_ > 400000) {
       double perWorker = (double)rateEv_ / ((double)rateUs_ * 1e-6);
-      double r = perWorker * jobLimit_;
-      evalRate_ = evalRate_ > 0 ? evalRate_ * 0.6 + r * 0.4 : r;
+      cpuRate_ = cpuRate_ > 0 ? cpuRate_ * 0.6 + perWorker * 0.4 : perWorker;
       rateUs_ = rateEv_ = 0;
     }
+    double r = cpuRate_ * jobLimit_;
+    if (gpuOn && gpu_->stats.rate > 0) r += gpu_->stats.rate * gpu_->budgetMs * 1e-3 / std::max(busyFrame_, 1 / 240.0f);
+    if (r > 0) evalRate_ = r;
   }
   evalsTotal_ += evals_.exchange(0);
+  // how many new GPU tasks: enough to keep about two frames of samples waiting for the GPU
+  int gpuNew = 0;
+  if (gpuOn) {
+    long long avg = std::max<long long>(256, gpuSliceAvg_.load());
+    long long want = 2LL * gpu_->stats.cap - gpu_->waiting() - (long long)gpuGenPending_.load() * avg;
+    if (want > 0) gpuNew = (int)std::min<long long>(256, want / avg + 1);
+  }
   // schedule: never lit first (everywhere gets light soon), then in view and nearest first
-  if (running_ < jobLimit_) {
+  if (running_ < jobLimit_ || gpuNew > 0) {
     struct Cand { float d; std::shared_ptr<LightChunk> lc; };
     std::vector<Cand> cands;
     for (auto& lc : list) {
@@ -1642,7 +1972,7 @@ void Lighting::update(const Camera& cam, const SkyState& sky, float frameDt) {
       cands.push_back({d, lc});
     }
     // Unlimited: with nothing else to do, the nearest settled chunks in view double their samples
-    if (cands.empty() && running_ == 0 && mode_ == 1 && quality_ == 3) {
+    if (cands.empty() && running_ == 0 && gpuTasks_ == 0 && mode_ == 1 && quality_ == 3) {
       std::shared_ptr<LightChunk> best;
       for (auto& lc : list)
         if (lc->inView && lc->converged && !lc->busy.load() && !lc->faces.empty() && baseTarget() << lc->refine < 4000 &&
@@ -1654,22 +1984,52 @@ void Lighting::update(const Camera& cam, const SkyState& sky, float frameDt) {
         cands.push_back({best->dist, best});
       }
     }
-    const int slots = jobLimit_ - running_, kBatch = 8;
+    auto byD = [](const Cand& a, const Cand& b) { return a.d < b.d; };
+    auto prepare = [&](const std::shared_ptr<LightChunk>& lc) {
+      if (lc->sceneStamp != stamp_) {
+        // environment changed: restart accumulation but keep the current estimate as a starting point
+        lc->sceneStamp = stamp_;
+        lc->requestReset(keep(2));
+      }
+      lc->busy = true;
+    };
+    // the GPU takes the chunks whose rays stay inside its copy of the world, nearest first; those never go to the
+    // CPU (its workers are left to generating and meshing chunks)
+    if (gpuOn) {
+      std::sort(cands.begin(), cands.end(), byD);
+      std::vector<Cand> rest;
+      rest.reserve(cands.size());
+      int given = 0;
+      for (auto& c : cands) {
+        const LightChunk& L = *c.lc;
+        vec3 mid = L.origin + vec3(CS / 2, CS / 2, CS / 2);
+        ivec3 cp = L.body ? ivec3(ifloor(mid.x) >> CS_BITS, ifloor(mid.y) >> CS_BITS, ifloor(mid.z) >> CS_BITS) : L.cpos;
+        if (!gpu_->covers(cp)) { rest.push_back(c); continue; }
+        if (given >= gpuNew) continue;
+        given++;
+        prepare(c.lc);
+        auto sl = std::make_shared<GpuSlice>();
+        sl->lc = c.lc;
+        sl->sky = sky;
+        sl->tgt = target(*c.lc);
+        sl->epoch = gpuEpoch_.load();
+        sl->prio = 30 + (int)(std::max(0.0f, c.d) / 16);
+        gpuTasks_++;
+        gpuGenPending_++;
+        g_jobs.submit([this, sl] { gpuGen(sl); }, sl->prio);
+      }
+      cands.swap(rest);
+    }
+    const int slots = std::max(0, jobLimit_ - running_.load()), kBatch = 8;
     size_t take = std::min(cands.size(), (size_t)(slots * kBatch));
-    std::partial_sort(cands.begin(), cands.begin() + (long)take, cands.end(), [](const Cand& a, const Cand& b) { return a.d < b.d; });
+    std::partial_sort(cands.begin(), cands.begin() + (long)take, cands.end(), byD);
     // each job gets every slots-th candidate, so all of them start with the nearest work
     double budgetSec = std::clamp((double)busyFrame_ * 1.5, 0.02, 0.15);
     for (int j = 0; j < slots && (size_t)j < take; j++) {
       std::vector<std::shared_ptr<LightChunk>> batch;
       for (size_t i = (size_t)j; i < take; i += (size_t)slots) {
-        auto& lc = cands[i].lc;
-        if (lc->sceneStamp != stamp_) {
-          // environment changed: restart accumulation but keep the current estimate as a starting point
-          lc->sceneStamp = stamp_;
-          lc->requestReset(keep(2));
-        }
-        lc->busy = true;
-        batch.push_back(lc);
+        prepare(cands[i].lc);
+        batch.push_back(cands[i].lc);
       }
       running_++;
       int mode = mode_, tgt = mode_ == 1 ? baseTarget() : 1;
@@ -1702,6 +2062,8 @@ void Lighting::update(const Camera& cam, const SkyState& sky, float frameDt) {
   stats.viewDone = viewDone;
   stats.allDone = allDone;
   stats.jobs = running_;
+  stats.gpu = gpuOn;
+  stats.gpuTasks = gpuTasks_;
   stats.jobLimit = jobLimit_;
   stats.evalRate = evalRate_;
   stats.evals = evalsTotal_;

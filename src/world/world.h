@@ -108,6 +108,10 @@ class World {
   // what newly generated chunks left that may hang on nothing (WorldGen::settle), for the rigid bodies to check
   // once the chunks around are there and to drop if it floats
   std::vector<LooseCheck> takeLoose();
+  // Chunks that were loaded, edited or unloaded since the last call (only collected while turned on): the GPU light
+  // tracer keeps its copy of the world's light-blocking cells up to date with it.
+  void setChangeFeed(bool on);
+  std::vector<ivec3> takeChanged();
 
   // queries
   RayHit raycast(vec3 origin, vec3 dir, float maxDist, bool hitLiquids = false) const;
@@ -142,6 +146,14 @@ class World {
   void finishChunk(Chunk& c, const uint32_t* cells);
   void updateColumnTop(ivec3 cpos, int localTop);
   void markModified(ivec3 c);
+  void noteChanged(ivec3 c) {
+    if (!feedOn_.load(std::memory_order_relaxed)) return;
+    std::lock_guard<std::mutex> l(feedMu_);
+    feed_.push_back(c);
+  }
+  std::atomic<bool> feedOn_{false};
+  std::mutex feedMu_;
+  std::vector<ivec3> feed_;
   Registry& reg_;
   WorldGen gen_;
   ChunkStore store_;

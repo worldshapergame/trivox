@@ -14,12 +14,14 @@ namespace {
 const int kU[6] = {2, 2, 0, 0, 0, 0};
 const int kV[6] = {1, 1, 2, 2, 1, 1};
 
-inline QuadInst packQuad(int px, int py, int pz, int w, int h, int face, int rot, bool greedy, bool liquidTop, uint32_t mat,
-                         int alpha, uint32_t light) {
+// twoSided: a liquid's face, drawn from both sides (the water's surface from under water); other translucent faces
+// show only their front, since their light is that of the side they face
+inline QuadInst packQuad(int px, int py, int pz, int w, int h, int face, int rot, bool greedy, bool liquidTop, bool twoSided,
+                         uint32_t mat, int alpha, uint32_t light) {
   QuadInst q;
   q.a = (uint32_t)px | ((uint32_t)py << 10) | ((uint32_t)pz << 20);
   q.b = (uint32_t)w | ((uint32_t)h << 10) | ((uint32_t)face << 20) | ((uint32_t)rot << 23) | ((uint32_t)greedy << 28) |
-        ((uint32_t)liquidTop << 29);
+        ((uint32_t)liquidTop << 29) | ((uint32_t)twoSided << 30);
   q.c = (mat & 0xffffffu) | ((uint32_t)alpha << 24);
   q.d = light;
   return q;
@@ -158,7 +160,8 @@ void meshChunk(const Registry& reg, const uint32_t* cells, MeshData& out) {
           int o[3];
           o[n] = (s + (pos ? 1 : 0)) * 16; o[U] = u * 16; o[V] = v * 16;
           uint32_t base = lightCount;
-          QuadInst q = packQuad(o[0], o[1], o[2], w * 16, h * 16, f, bs.l[0].rot, true, liquidTop, bs.mat[0], alpha, base);
+          QuadInst q = packQuad(o[0], o[1], o[2], w * 16, h * 16, f, bs.l[0].rot, true, liquidTop, (bs.flags & SF_LIQUID) != 0, bs.mat[0],
+                                alpha, base);
           (alpha == 0 ? out.opaque : alpha == 1 ? out.cutout : out.translucent).push_back(q);
           for (int hh = 0; hh < h; hh++)
             for (int k = 0; k < w; k++) {
@@ -219,7 +222,8 @@ void meshChunk(const Registry& reg, const uint32_t* cells, MeshData& out) {
                 o[n] = (int)(plane + 0.5f); o[U] = (int)(mn[U] + 0.5f); o[V] = (int)(mn[V] + 0.5f);
                 int base16[3] = {x * 16, y * 16, z * 16};
                 bool liquidTop = f == 2 && boundary && reg.propTex(st, li).physics == Physics::Liquid && !(nbs[2] && reg.state(nbs[2]).flags & SF_LIQUID);
-                QuadInst q = packQuad(base16[0] + o[0], base16[1] + o[1], base16[2] + o[2], w, h, f, L.rot, false, liquidTop, mat, alpha, lightCount);
+                QuadInst q = packQuad(base16[0] + o[0], base16[1] + o[1], base16[2] + o[2], w, h, f, L.rot, false, liquidTop,
+                                      reg.propTex(st, li).physics == Physics::Liquid, mat, alpha, lightCount);
                 (alpha == 0 ? out.opaque : alpha == 1 ? out.cutout : out.translucent).push_back(q);
                 LightFace lf;
                 int fc[3];

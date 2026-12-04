@@ -14,6 +14,7 @@ void Settings::resetTab(int tab) {
     lightQuality = d.lightQuality;
     lightDetail = d.lightDetail;
     lightDetailAuto = d.lightDetailAuto;
+    gpuLight = d.gpuLight;
     lod = d.lod;
     lodDetail = d.lodDetail;
     lodKm = d.lodKm;
@@ -47,6 +48,7 @@ void Settings::load(const std::string& path) {
     lightQuality = std::clamp(j["lightQuality"].i(lightQuality), 0, 3);
     lightDetail = std::clamp(j["lightDetail"].i(lightDetail), 1, 32);
     lightDetailAuto = j["lightDetailAuto"].boolean(lightDetailAuto);
+    gpuLight = j["gpuLight"].boolean(gpuLight);
     lod = j["lod2"].boolean(lod);
     lodDetail = std::clamp(j["lodDetail"].i(lodDetail), 0, 3);
     lodKm = std::clamp(j["lodKm"].i(lodKm), 1, 64);
@@ -74,6 +76,7 @@ void Settings::save(const std::string& path) const {
   j["lightQuality"] = lightQuality;
   j["lightDetail"] = lightDetail;
   j["lightDetailAuto"] = lightDetailAuto;
+  j["gpuLight"] = gpuLight;
   j["lod2"] = lod;
   j["lodDetail"] = lodDetail;
   j["lodKm"] = lodKm;

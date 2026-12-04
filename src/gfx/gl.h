@@ -93,6 +93,7 @@ typedef ptrdiff_t GLintptr;
 #define GL_TEXTURE3 0x84C3
 #define GL_TEXTURE4 0x84C4
 #define GL_TEXTURE5 0x84C5
+#define GL_TEXTURE6 0x84C6
 #define GL_RGBA16F 0x881A
 #define GL_MAX_ARRAY_TEXTURE_LAYERS 0x88FF
 #define GL_ARRAY_BUFFER 0x8892
@@ -111,6 +112,8 @@ typedef ptrdiff_t GLintptr;
 #define GL_TEXTURE_WRAP_R 0x8072
 #define GL_READ_FRAMEBUFFER 0x8CA8
 #define GL_DRAW_FRAMEBUFFER 0x8CA9
+#define GL_READ_FRAMEBUFFER_BINDING 0x8CAA
+#define GL_DRAW_FRAMEBUFFER_BINDING 0x8CA6
 #define GL_FRAMEBUFFER_COMPLETE 0x8CD5
 #define GL_COLOR_ATTACHMENT0 0x8CE0
 #define GL_DEPTH_ATTACHMENT 0x8D00
@@ -298,6 +301,25 @@ TV_GL_FUNCS(TV_DECL)
 bool glLoadFunctions(void* (*getProc)(const char*));
 
 // Optional entry points: null when the driver lacks them.
+// compute shaders and storage buffers (desktop OpenGL 4.3: GPU light tracing)
+typedef struct __GLsync* GLsync;
+typedef uint64_t GLuint64;
+#define GL_MAJOR_VERSION 0x821B
+#define GL_MINOR_VERSION 0x821C
+#define GL_SHADER_STORAGE_BUFFER 0x90D2
+#define GL_COMPUTE_SHADER 0x91B9
+#define GL_MAX_COMPUTE_SHADER_STORAGE_BLOCKS 0x90DB
+#define GL_MAX_SHADER_STORAGE_BLOCK_SIZE 0x90DE
+#define GL_BUFFER_UPDATE_BARRIER_BIT 0x00000200
+#define GL_SHADER_STORAGE_BARRIER_BIT 0x00002000
+#define GL_SYNC_GPU_COMMANDS_COMPLETE 0x9117
+#define GL_SYNC_FLUSH_COMMANDS_BIT 0x00000001
+#define GL_ALREADY_SIGNALED 0x911A
+#define GL_TIMEOUT_EXPIRED 0x911B
+#define GL_CONDITION_SATISFIED 0x911C
+#define GL_WAIT_FAILED 0x911D
+#define GL_STREAM_READ 0x88E1
+#define GL_DYNAMIC_READ 0x88E9
 #define GL_TIME_ELAPSED 0x88BF        // GL 3.3 core; GL_TIME_ELAPSED_EXT on GLES (EXT_disjoint_timer_query)
 #define GL_QUERY_RESULT 0x8866
 #define GL_QUERY_RESULT_AVAILABLE 0x8867
@@ -312,6 +334,18 @@ struct GLOptional {
   void(TVGLAPI* invalidateFramebuffer)(GLenum, GLsizei, const GLenum*) = nullptr;  // GLES 3.0 / GL 4.3
   void(TVGLAPI* depthRangef)(GLfloat, GLfloat) = nullptr;   // GLES 3.0 / GL 4.1
   void(TVGLAPI* depthRange)(double, double) = nullptr;      // desktop GL
+  void(TVGLAPI* dispatchCompute)(GLuint, GLuint, GLuint) = nullptr;
+  void(TVGLAPI* memoryBarrier)(GLbitfield) = nullptr;
+  void(TVGLAPI* bindBufferBase)(GLenum, GLuint, GLuint) = nullptr;
+  GLsync(TVGLAPI* fenceSync)(GLenum, GLbitfield) = nullptr;
+  GLenum(TVGLAPI* clientWaitSync)(GLsync, GLbitfield, GLuint64) = nullptr;
+  void(TVGLAPI* deleteSync)(GLsync) = nullptr;
+  void(TVGLAPI* getBufferSubData)(GLenum, GLintptr, GLsizeiptr, void*) = nullptr;  // desktop GL only
+  int glVersion = 0;  // major * 10 + minor
+  bool compute() const {
+    return glVersion >= 43 && dispatchCompute && memoryBarrier && bindBufferBase && fenceSync && clientWaitSync && deleteSync &&
+           getBufferSubData;
+  }
   void setDepthRange(float n, float f) const {
     if (depthRangef) depthRangef(n, f);
     else if (depthRange) depthRange(n, f);
@@ -326,3 +360,6 @@ extern int g_shaderErrors;  // shaders that failed to compile or link (a test ru
 
 // Shader helpers. Sources are written in GLSL ES 3.00 style without the #version line.
 GLuint glCompileProgram(const char* name, const char* vs, const char* fs);
+// A compute program (desktop GLSL 4.30; the source has no #version line). 0 on failure (logged, not counted as a
+// shader error: callers fall back to the CPU).
+GLuint glCompileCompute(const char* name, const char* src);

@@ -9,6 +9,7 @@
 #include "core/util.h"
 #include "game/creative.h"
 #include "game/game.h"
+#include "light/gputrace.h"
 #include "gfx/shaders.h"
 #include "stb_image_write.h"
 
@@ -164,8 +165,9 @@ bool App::init(int argc, char** argv) {
     SDL_GL_SetAttribute(SDL_GL_CONTEXT_MINOR_VERSION, 0);
     g_glES = true;
   } else {
+    // 4.3 where the driver has it (compute shaders: GPU light tracing), else 3.3 (below)
     SDL_GL_SetAttribute(SDL_GL_CONTEXT_PROFILE_MASK, SDL_GL_CONTEXT_PROFILE_CORE);
-    SDL_GL_SetAttribute(SDL_GL_CONTEXT_MAJOR_VERSION, 3);
+    SDL_GL_SetAttribute(SDL_GL_CONTEXT_MAJOR_VERSION, 4);
     SDL_GL_SetAttribute(SDL_GL_CONTEXT_MINOR_VERSION, 3);
   }
   SDL_GL_SetAttribute(SDL_GL_DEPTH_SIZE, 24);
@@ -180,6 +182,11 @@ bool App::init(int argc, char** argv) {
     return false;
   }
   gl = SDL_GL_CreateContext(window);
+  if (!gl && !es) {
+    SDL_GL_SetAttribute(SDL_GL_CONTEXT_MAJOR_VERSION, 3);
+    SDL_GL_SetAttribute(SDL_GL_CONTEXT_MINOR_VERSION, 3);
+    gl = SDL_GL_CreateContext(window);
+  }
   if (!gl) {
     logError("GL context: %s", SDL_GetError());
     return false;
@@ -773,6 +780,18 @@ void App::drawSettings() {
                                         : "Finer light and shadow on each face. Auto picks the most that keeps 60 fps",
                       ui.theme.textDim) +
          gap;
+#if !defined(__ANDROID__)
+    {
+      // path tracing on the graphics card: the CPU's cores are left to generating and meshing chunks
+      bool can = g_glx.compute() && !(game && game->lighting.gpuFailed());
+      ui.toggle(ui.id("s_gpul"), {list.x, y, w, rowH}, "GPU light tracing", s.gpuLight);
+      y += rowH + ui.u(2);
+      const char* gt = !can ? "Not available with this graphics card or driver (needs OpenGL 4.3): the CPU traces light"
+                       : s.lightMode != 1 ? "Used with path-traced lighting"
+                                          : "Light rays are traced on the graphics card, so light appears much faster and the CPU stays free for loading chunks";
+      y += ui.paragraph(list.x, y, w, gt, ui.theme.textDim) + gap;
+    }
+#endif
     ui.toggle(ui.id("s_lod"), {list.x, y, w, rowH}, "Unlimited view distance", s.lod);
     y += rowH + gap;
     if (s.lod) {
@@ -1102,6 +1121,7 @@ void App::testStep() {
             bench_.label.c_str(), done ? "done after" : bench_.minTime >= bench_.timeout ? "measured" : "TIMEOUT at", el, (ls.evals - bench_.evals0) / 1000.0, (ls.rays - bench_.rays0) / 1e6,
             (ls.uploaded - bench_.up0) * 4.0 / 1e6, avg, p95, mx, slow, (int)fr.size(), ls.autoDetail, ls.inView, ls.detailChunks, ls.visibleFaces,
             ls.detailTexels / 1000.0, ls.jobLimit, ls.evalRate / 1000);
+    if (!done) logInfo("[bench] %s: %s", bench_.label.c_str(), game->lighting.debugUnsettled(8).c_str());
     const RenderStats& rs = game->ren.stats;
     logInfo("[bench] %s: drawn %d chunks, %d draw calls, %dk quads, %dk tris | cave culling %s: %d hidden, search %d chunks %.3f ms",
             bench_.label.c_str(), rs.chunksDrawn, rs.drawCalls, rs.quads / 1000, rs.tris / 1000,
@@ -1109,6 +1129,10 @@ void App::testStep() {
     logInfo("[bench] %s: 3D view %dx%d (%.0f%% %s), GPU %s", bench_.label.c_str(), game->viewWidth(), game->viewHeight(),
             g_settings.resScale * 100, g_settings.resAuto ? "auto" : "fixed",
             bench_.gpuN ? strFormat("%.2f ms avg over %d frames", bench_.gpuSum / bench_.gpuN, bench_.gpuN).c_str() : "not measured");
+    if (const GpuTracer* gt = game->lighting.gpu(); gt && ls.gpu)
+      logInfo("[bench] %s: GPU light %.1fM samples/s, %.2f ms per dispatch (cap %d), %llu samples, world copy %d chunks (%d pending, cover %d), sync %.2f ms",
+              bench_.label.c_str(), gt->stats.rate / 1e6, gt->stats.gpuMs, gt->stats.cap, (unsigned long long)gt->stats.samples, gt->stats.mirrored,
+              gt->stats.pending, gt->stats.coverR, gt->stats.syncMs);
     bench_.on = false;
   }
   while (scriptPos_ < script_.size()) {
@@ -1187,6 +1211,25 @@ void App::testStep() {
           game->hotbar[slot] = reg.simple(m, t);
         }
       }
+      continue;
+    }
+    if (c == "atlas" && game) {  // light atlas use (tests)
+      long long held = 0, rowsHeld = 0;
+      int n = 0, none = 0;
+      for (auto& kv : game->ren.chunks()) {
+        n++;
+        if (kv.second.lightBase < 0) { none++; continue; }
+        held += kv.second.lightCount;
+        rowsHeld += (kv.second.lightCount + LightAtlas::W - 1) / LightAtlas::W;
+      }
+      logInfo("[test] atlas: light %d of %d rows (chunks %d hold %lld texels, %lld rows; %d without light), detail %d of %d rows",
+              game->ren.light.usedRows(), game->ren.light.maxRows(), n, held, rowsHeld, none, game->ren.detail.usedRows(),
+              game->ren.detail.totalTexels() / LightAtlas::W);
+      continue;
+    }
+    if (c == "lightcell" && game) {  // lightcell dx dy dz: the light faces of a cell (relative to the player's feet)
+      ivec3 o(ifloor(game->player.pos.x), ifloor(game->player.pos.y), ifloor(game->player.pos.z));
+      logInfo("[test] lightcell %s", game->lighting.debugCell(o + ivec3((int)f(1), (int)f(2), (int)f(3))).c_str());
       continue;
     }
     if (c == "time" && game) { game->world->time = f(1); continue; }
@@ -1276,6 +1319,8 @@ void App::testStep() {
       if (k == "lightcull") g_settings.lightCull = f(2) != 0;
       if (k == "cavecull") g_settings.caveCull = f(2) != 0;
       if (k == "lightguard") g_settings.lightGuard = f(2) != 0;
+      if (k == "gpulight") g_settings.gpuLight = f(2) != 0;
+      if (k == "daycycle") g_settings.dayCycle = f(2) != 0;
       if (k == "res") g_settings.resScale = std::clamp((float)f(2), 0.4f, 1.0f), g_settings.resAuto = false;
       if (k == "resauto") g_settings.resAuto = f(2) != 0;
       if (k == "settingstab") settingsTab_ = (int)f(2);

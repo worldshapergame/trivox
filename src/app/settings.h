@@ -10,6 +10,7 @@ struct Settings {
   int lightQuality = 2;       // 0 low, 1 medium, 2 high, 3 unlimited
   int lightDetail = 1;        // light texels per voxel face edge (N x N per face), 1..8
   bool lightDetailAuto = true;   // pick the highest detail that keeps 60 fps
+  bool gpuLight = true;          // path tracing on the graphics card where it can (PCs: OpenGL 4.3)
   // not saved: switches for measuring what view-dependent lighting work saves
   bool lightCull = true, lightGuard = true;
   bool caveCull = true;          // skip chunks hidden behind solid ground (off only to measure it)

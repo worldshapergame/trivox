@@ -48,8 +48,9 @@ vec3 SkyState::skyColor(vec3 dir) const {
 }
 
 // ------------------------------------------------------------------ light atlas
-void LightAtlas::init(int rows, bool twoChannels) {
+void LightAtlas::init(int rows, bool twoChannels, int maxRows) {
   H = rows;
+  maxRows_ = std::max(rows, maxRows);
   rg = twoChannels;
   glGenTextures(1, &tex);
   glBindTexture(GL_TEXTURE_2D, tex);
@@ -71,18 +72,68 @@ void LightAtlas::init(int rows, bool twoChannels) {
   free_[1] = H - 1;
   used_ = 1;
 }
-int LightAtlas::alloc(int texels) {
+int LightAtlas::alloc(int texels, bool grow) {
   int rows = std::max(1, (texels + W - 1) / W);
-  for (auto it = free_.begin(); it != free_.end(); ++it) {
-    if (it->second >= rows) {
-      int start = it->first, len = it->second;
-      free_.erase(it);
-      if (len > rows) free_[start + rows] = len - rows;
-      used_ += rows;
-      return start * W;
+  for (int pass = 0; pass < 2; pass++) {
+    for (auto it = free_.begin(); it != free_.end(); ++it) {
+      if (it->second >= rows) {
+        int start = it->first, len = it->second;
+        free_.erase(it);
+        if (len > rows) free_[start + rows] = len - rows;
+        used_ += rows;
+        return start * W;
+      }
     }
+    if (!grow || pass) break;
+    // full: a taller texture (twice as tall, or as much as this block needs at the end)
+    int tail = 0;
+    if (!free_.empty() && free_.rbegin()->first + free_.rbegin()->second == H) tail = free_.rbegin()->second;
+    if (!growTo(std::max(H * 2, H - tail + rows))) break;
   }
+  failed++;
   return -1;
+}
+bool LightAtlas::growTo(int rows) {
+  rows = std::min(rows, maxRows_);
+  if (rows <= H || rg) return false;
+  GLuint nt = 0;
+  glGenTextures(1, &nt);
+  glBindTexture(GL_TEXTURE_2D, nt);
+  glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA8, W, rows, 0, GL_RGBA, GL_UNSIGNED_BYTE, nullptr);
+  glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
+  glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
+  glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
+  glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+  // copy what is there (GPU to GPU), leaving every other framebuffer setting as it was
+  GLint prevRead = 0, prevDraw = 0, scissor = 0;
+  glGetIntegerv(GL_READ_FRAMEBUFFER_BINDING, &prevRead);
+  glGetIntegerv(GL_DRAW_FRAMEBUFFER_BINDING, &prevDraw);
+  glGetIntegerv(GL_SCISSOR_TEST, &scissor);
+  glDisable(GL_SCISSOR_TEST);
+  GLuint fb[2] = {0, 0};
+  glGenFramebuffers(2, fb);
+  glBindFramebuffer(GL_READ_FRAMEBUFFER, fb[0]);
+  glFramebufferTexture2D(GL_READ_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, tex, 0);
+  glBindFramebuffer(GL_DRAW_FRAMEBUFFER, fb[1]);
+  glFramebufferTexture2D(GL_DRAW_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, nt, 0);
+  glBlitFramebuffer(0, 0, W, H, 0, 0, W, H, GL_COLOR_BUFFER_BIT, GL_NEAREST);
+  glBindFramebuffer(GL_READ_FRAMEBUFFER, (GLuint)prevRead);
+  glBindFramebuffer(GL_DRAW_FRAMEBUFFER, (GLuint)prevDraw);
+  glDeleteFramebuffers(2, fb);
+  if (scissor) glEnable(GL_SCISSOR_TEST);
+  glDeleteTextures(1, &tex);
+  tex = nt;
+  // the new rows are free (joined to a free run at the old end)
+  int start = H, len = rows - H;
+  if (!free_.empty() && free_.rbegin()->first + free_.rbegin()->second == H) {
+    start = free_.rbegin()->first;
+    len += free_.rbegin()->second;
+    free_.erase(start);
+  }
+  free_[start] = len;
+  logInfo("light atlas: %d -> %d rows (%d MB)", H, rows, (int)((size_t)rows * W * 4 >> 20));
+  H = rows;
+  return true;
 }
 void LightAtlas::free(int base, int texels) {
   if (base < 0) return;
@@ -262,6 +313,7 @@ void Renderer::loadProg(Prog& p, GLuint id) {
   glUniform1i(glGetUniformLocation(id, "uImages"), 3);
   glUniform1i(glGetUniformLocation(id, "uNoise"), 4);
   glUniform1i(glGetUniformLocation(id, "uQuads"), 5);
+  glUniform1i(glGetUniformLocation(id, "uDetail"), 6);
 }
 
 bool Renderer::init() {
@@ -331,10 +383,15 @@ bool Renderer::init() {
     // (32 MB): finer per-face light ("light detail") is budgeted inside it, nearest chunks first
     GLint maxTex = 2048;
     glGetIntegerv(GL_MAX_TEXTURE_SIZE, &maxTex);
+    // (the plain light starts at 8 MB and grows with the chunks loaded; light detail gets a fixed 16 MB on phones,
+    // 32 MB on PCs)
+    const int maxRows = std::max(2048, std::min(16384, (int)maxTex));
+    light.init(2048, false, maxRows);
 #ifdef __ANDROID__
-    light.init(std::max(2048, std::min(4096, (int)maxTex)));
+    detail.init(std::max(2048, std::min(4096, (int)maxTex)));
 #else
-    light.init(std::max(2048, std::min(8192, (int)maxTex)));
+    // (TRIVOX_DETAIL_ROWS: another size, e.g. a phone's 4096, for tests)
+    detail.init(std::max(2048, std::min(getenv("TRIVOX_DETAIL_ROWS") ? atoi(getenv("TRIVOX_DETAIL_ROWS")) : 8192, (int)maxTex)));
 #endif
     // LOD tiles: sun and sky visibility per coarse face, two bytes a texel
 #ifdef __ANDROID__
@@ -448,6 +505,7 @@ void Renderer::measureTextures(Registry& r, const std::string& cachePath) {
     glUniform1i(glGetUniformLocation(prog, "uLight"), 2);
     glUniform1i(glGetUniformLocation(prog, "uImages"), 3);
     glUniform1i(glGetUniformLocation(prog, "uNoise"), 4);
+    glUniform1i(glGetUniformLocation(prog, "uDetail"), 6);
     GLint uTex0 = glGetUniformLocation(prog, "uTex0");
     bindWorldCommon(prog, Camera(), SkyState(), 0, 0);
     glDisable(GL_DEPTH_TEST);
@@ -586,7 +644,8 @@ bool Renderer::buildGPU(ChunkGPU& g, const MeshData& md) {
   g.greedy = 0;
   while ((size_t)g.greedy < md.faces.size() && md.faces[(size_t)g.greedy].kind == 0) g.greedy++;
   g.lightCount = (int)md.faces.size() + 3 * g.greedy;
-  g.lightBase = light.alloc(g.lightCount);
+  g.lightBase = light.alloc(g.lightCount, true);
+  if (g.lightBase < 0 && light.failed < 4) logInfo("light atlas full (%d rows): a chunk is drawn without its light", light.usedRows());
   return true;
 }
 void Renderer::freeGPU(ChunkGPU& g) {
@@ -665,12 +724,20 @@ void Renderer::setCamera(Prog& p, const Anchored& a) {
   glUniform3f(p.uCamRel, a.rel.x, a.rel.y, a.rel.z);
 }
 
+// A chunk that got no room in the light atlas (only when it is as large as the GPU allows) is drawn with plain
+// directional light instead of reading texels that belong to other chunks.
+void Renderer::noLight(Prog& p, bool on) {
+  glUniform1f(p.uFlatLight, on ? 0.8f : 0.0f);
+  if (on) glUniform3f(p.uFlatDir, 0.4f, 0.9f, 0.6f);
+}
+
 void Renderer::bindWorldCommon(GLuint, const Camera&, const SkyState&, float, float) {
   glActiveTexture(GL_TEXTURE0); glBindTexture(GL_TEXTURE_2D, texDef_);
   glActiveTexture(GL_TEXTURE1); glBindTexture(GL_TEXTURE_2D, matTex_);
   glActiveTexture(GL_TEXTURE2); glBindTexture(GL_TEXTURE_2D, light.tex);
   glActiveTexture(GL_TEXTURE3); glBindTexture(GL_TEXTURE_2D_ARRAY, images_);
   glActiveTexture(GL_TEXTURE4); glBindTexture(GL_TEXTURE_3D, noise_);
+  glActiveTexture(GL_TEXTURE6); glBindTexture(GL_TEXTURE_2D, detail.tex);
   glActiveTexture(GL_TEXTURE0);
 }
 
@@ -748,6 +815,7 @@ void Renderer::render(const Camera& cam, const SkyState& sky, float fogStart, fl
     ivec3 ct = g->texel;
     glUniform3i(p.uChunkTexel, ct.x + OFS, ct.y + OFS, ct.z + OFS);
     glUniform1ui(p.uLightBase, g->lightBase < 0 ? 0u : (unsigned)g->lightBase);
+    noLight(p, g->lightBase < 0);
     bool det = g->lightSub > 1 && g->detailBase >= 0;
     glUniform1ui(p.uLightSub, det ? (unsigned)g->lightSub : 1u);
     glUniform1ui(p.uDetailBase, det ? (unsigned)g->detailBase : 0u);
@@ -832,6 +900,7 @@ void Renderer::renderTranslucent(const Camera& cam, const SkyState& sky, float f
     ivec3 ct = v.g->texel;
     glUniform3i(p.uChunkTexel, ct.x + OFS, ct.y + OFS, ct.z + OFS);
     glUniform1ui(p.uLightBase, v.g->lightBase < 0 ? 0u : (unsigned)v.g->lightBase);
+    noLight(p, v.g->lightBase < 0);
     bool det = v.g->lightSub > 1 && v.g->detailBase >= 0;
     glUniform1ui(p.uLightSub, det ? (unsigned)v.g->lightSub : 1u);
     glUniform1ui(p.uDetailBase, det ? (unsigned)v.g->detailBase : 0u);
