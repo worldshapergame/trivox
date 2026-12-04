@@ -267,9 +267,8 @@ void main(){
     uint hh = hsh(uint(q.x + 512.0) * 73856093u ^ uint(q.y + 512.0) * 19349663u ^ uint(q.z + 512.0) * 83492791u);
     if ((hh & 1023u) < 2u) col += vec3(0.8) * (1.0 - uDaylight / 0.6) * (1.0 - 0.6 * uMoonBright) * (0.3 + 0.7 * float((hh >> 10) & 7u) / 7.0);
   }
-  col *= uExposure;
-  col = col / (1.0 + 0.25 * max(vec3(0.0), col - 1.0));
-  oColor = vec4(sqrt(clamp(col, 0.0, 1.0)), 1.0);
+  col = max(col * uExposure, vec3(0.0));
+  oColor = vec4(sqrt(col / max(1.0, max(col.r, max(col.g, col.b)))), 1.0);
 }
 )";
 static const char* kLineVS = R"(
@@ -298,9 +297,8 @@ void main(){
   vec3 n = normalize(vN);
   vec3 alb = vC.rgb * vC.rgb;
   vec3 light = uAmbient * (0.75 + 0.25 * n.y) + uSun * max(dot(n, uSunDir), 0.0);
-  vec3 col = alb * light * uExposure;
-  col = col / (1.0 + 0.25 * max(vec3(0.0), col - 1.0));
-  col = sqrt(clamp(col, 0.0, 1.0));
+  vec3 col = max(alb * light * uExposure, vec3(0.0));
+  col = sqrt(col / max(1.0, max(col.r, max(col.g, col.b))));
   float f = clamp(vDist / max(uFogEnd, 1.0), 0.0, 1.0);
   oColor = vec4(mix(col, uFog, f * f), 1.0);
 }
@@ -308,11 +306,9 @@ void main(){
 
 // the world shader's tone map (toneMap in shaders.cpp), for colours set from the CPU (fog)
 static vec3 toneMapCpu(vec3 c) {
-  auto f = [](float v) {
-    v = v / (1.0f + 0.25f * std::max(0.0f, v - 1.0f));
-    return std::sqrt(std::clamp(v, 0.0f, 1.0f));
-  };
-  return vec3(f(c.x), f(c.y), f(c.z));
+  c = vec3(std::max(c.x, 0.0f), std::max(c.y, 0.0f), std::max(c.z, 0.0f));
+  float m = std::max(1.0f, std::max(c.x, std::max(c.y, c.z)));
+  return vec3(std::sqrt(c.x / m), std::sqrt(c.y / m), std::sqrt(c.z / m));
 }
 
 void Renderer::loadProg(Prog& p, GLuint id) {
@@ -1274,8 +1270,27 @@ Renderer::IconMesh& Renderer::cellsMesh(const CellList& list) {
   return cellIcons_.emplace(key, buildIconMesh(cells)).first->second;
 }
 
-void Renderer::drawCellsIcon(Draw2D& d2, Rect r, const CellList& list, float yaw, float pitch, vec3 lo, vec3 hi,
-                             const std::vector<IconLines>& lines) {
+Renderer::IconView Renderer::fitIconView(const std::vector<vec3>& pts, float yaw, float pitch, float aspect, float margin) {
+  IconView v;
+  v.rot = mat4::rotateX(pitch) * mat4::rotateY(yaw);
+  if (pts.empty()) return v;
+  vec3 lo(1e30f, 1e30f, 1e30f), hi(-1e30f, -1e30f, -1e30f);
+  for (const vec3& p : pts) {
+    vec3 q = v.view(p);
+    lo = vec3(std::min(lo.x, q.x), std::min(lo.y, q.y), std::min(lo.z, q.z));
+    hi = vec3(std::max(hi.x, q.x), std::max(hi.y, q.y), std::max(hi.z, q.z));
+  }
+  v.cx = (lo.x + hi.x) * 0.5f;
+  v.cy = (lo.y + hi.y) * 0.5f;
+  float hx = std::max(0.05f, (hi.x - lo.x) * 0.5f), hy = std::max(0.05f, (hi.y - lo.y) * 0.5f);
+  aspect = std::max(aspect, 0.05f);
+  v.eh = std::max(hy, hx / aspect) * margin;
+  v.ew = v.eh * aspect;
+  v.depth = std::max(std::fabs(lo.z), std::fabs(hi.z)) + 2.0f;
+  return v;
+}
+
+void Renderer::drawCellsIcon(Draw2D& d2, Rect r, const CellList& list, const IconView& view, const std::vector<IconLines>& lines) {
   if (!reg) return;
   d2.flush();
   IconMesh& m = cellsMesh(list);
@@ -1295,9 +1310,13 @@ void Renderer::drawCellsIcon(Draw2D& d2, Rect r, const CellList& list, float yaw
   glEnable(GL_DEPTH_TEST);
   glDepthFunc(GL_LEQUAL);
   bindWorldCommon(0, Camera(), SkyState(), 0, 0);
-  vec3 c = (lo + hi) * 0.5f;
-  float e = std::max(0.3f, length(hi - lo) * 0.5f * 1.04f);
-  mat4 vp = mat4::ortho(-e, e, -e, e, -4 * e, 4 * e) * mat4::rotateX(pitch) * mat4::rotateY(yaw) * mat4::translate(vec3(0, 0, 0) - c);
+  mat4 vp = view.viewProj();
+  // lit from above, a little from the left and from in front, as the view has it: the top brightest, then the left,
+  // the front and the right side (each face of a block seen square-on still reads as its own)
+  vec3 lv = normalize(vec3(-0.3f, 0.8f, 0.5f)), ld;
+  const mat4& R = view.rot;
+  ld = vec3(R(0, 0) * lv.x + R(1, 0) * lv.y + R(2, 0) * lv.z, R(0, 1) * lv.x + R(1, 1) * lv.y + R(2, 1) * lv.z,
+            R(0, 2) * lv.x + R(1, 2) * lv.y + R(2, 2) * lv.z);
   auto drawWith = [&](Prog& p, int pass) {
     glUseProgram(p.id);
     glUniformMatrix4fv(p.uViewProj, 1, GL_FALSE, vp.m);
@@ -1306,9 +1325,9 @@ void Renderer::drawCellsIcon(Draw2D& d2, Rect r, const CellList& list, float yaw
     glUniform3i(p.uChunkTexel, OFS + 16 * 7, OFS + 16 * 300, OFS + 16 * 11);
     glUniform1ui(p.uLightBase, 0);
     glUniform1ui(p.uLightSub, 1u);
-    glUniform1f(p.uFlatLight, 1.15f);
+    glUniform1f(p.uFlatLight, 1.05f);
     glUniform1f(p.uExposure, 1.0f);
-    glUniform3f(p.uFlatDir, 0.4f, 0.9f, 0.6f);
+    glUniform3f(p.uFlatDir, ld.x, ld.y, ld.z);
     glUniform3f(p.uFogColor, 0, 0, 0);
     glUniform1f(p.uFogStart, 1e6f);
     glUniform1f(p.uFogEnd, 2e6f);

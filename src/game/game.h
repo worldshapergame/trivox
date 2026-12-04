@@ -120,7 +120,8 @@ class Game {
   bool placePieces(const std::vector<Piece>& pieces, bool inside);
   bool thicken(const RayHit& hit, uint32_t item);
   bool breakLayer(ivec3 cell, int layer);
-  // the rotation pad: its buttons above the mode button, its settings panel, keys, and the ghost in the world
+  // the rotation pad: its buttons above the mode button (touch), its settings panel, keys (PC: no buttons), and
+  // the ghost in the world
   void drawPad(UI& ui, Rect area);
   void drawPadMenu(UI& ui, Rect avoid);
   void updatePadCells();
@@ -130,11 +131,12 @@ class Game {
   Renderer::CellList padCells_;   // the held block as the pad shows it (cached)
   uint64_t padCellsKey_ = 0;
   vec3 padLo_, padHi_;
+  std::vector<vec3> padPts_;      // the corners of what it fills (the preview frames these)
   bool padHoldOpened_ = false;    // the menu opened by holding the centre (its release does not reset)
   std::string padStepText_;
   float padOrbit_ = 0;            // the settings' preview, turned by dragging it
   static constexpr double kPadHold = 0.45, kGhostTime = 1.6;
-  bool lmb_ = false, rmb_ = false, mmb_ = false, keyZ_ = false;
+  bool lmb_ = false, rmb_ = false, mmb_ = false, keyZ_ = false, keyCtrl_ = false;
   bool lmbClick_ = false, rmbClick_ = false, mmbClick_ = false;  // pressed since the last frame
   double lmbNext_ = 0, rmbNext_ = 0;   // held buttons repeat
   bool mouseGrab_ = false;             // carrying with the middle button: dropped when it is let go

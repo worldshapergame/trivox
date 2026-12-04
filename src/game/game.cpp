@@ -676,17 +676,17 @@ void Game::keyDown(int key, bool repeat) {
     case SDLK_T: if (!repeat) { chatOpen = true; chatInput.clear(); } break;
     case SDLK_Z: keyZ_ = true; break;
     case SDLK_F3: if (!repeat) g_settings.showStats = !g_settings.showStats; break;
-    // the rotation pad
+    // the rotation pad: up and down tilt, left and right roll (with Ctrl held: turn about the upright axis),
+    // / mirrors left-right, . mirrors up-down, Backspace straightens, R opens its settings
+    case SDLK_LCTRL: case SDLK_RCTRL: keyCtrl_ = true; break;
     case SDLK_UP: padPress(1); break;
     case SDLK_DOWN: padPress(7); break;
-    case SDLK_LEFT: padPress(3); break;
-    case SDLK_RIGHT: padPress(5); break;
-    case SDLK_COMMA: padPress(6); break;
-    case SDLK_PERIOD: padPress(8); break;
-    case SDLK_M: if (!repeat) padPress(0); break;
-    case SDLK_N: if (!repeat) padPress(2); break;
+    case SDLK_LEFT: padPress(keyCtrl_ ? 6 : 3); break;
+    case SDLK_RIGHT: padPress(keyCtrl_ ? 8 : 5); break;
+    case SDLK_SLASH: case SDLK_KP_DIVIDE: if (!repeat) padPress(0); break;
+    case SDLK_PERIOD: case SDLK_KP_PERIOD: if (!repeat) padPress(2); break;
     case SDLK_BACKSPACE: if (!repeat) padPress(4); break;
-    case SDLK_B: if (!repeat) padMenu = !padMenu; break;
+    case SDLK_R: if (!repeat) padMenu = !padMenu; break;
     default:
       if (key >= (int)SDLK_1 && key <= (int)SDLK_9) selected = key - (int)SDLK_1;
   }
@@ -700,6 +700,7 @@ void Game::keyUp(int key) {
     case SDLK_SPACE: keyUp_ = false; break;
     case SDLK_LSHIFT: case SDLK_RSHIFT: keyDown_ = false; break;
     case SDLK_Z: keyZ_ = false; break;
+    case SDLK_LCTRL: case SDLK_RCTRL: keyCtrl_ = false; break;
   }
 }
 bool Game::wantsMouseCapture() const {
@@ -812,6 +813,7 @@ void Game::updatePadCells() {
   if (key == padCellsKey_) return;
   padCellsKey_ = key;
   padCells_.clear();
+  padPts_.clear();
   padLo_ = vec3(0, 0, 0);
   padHi_ = vec3(1, 1, 1);
   if (!item) return;
@@ -830,6 +832,12 @@ void Game::updatePadCells() {
       vec3 a = pc.cell.f() + S.lo / 16.0f, b = pc.cell.f() + S.hi / 16.0f;
       lo = vec3(std::min(lo.x, a.x), std::min(lo.y, a.y), std::min(lo.z, a.z));
       hi = vec3(std::max(hi.x, b.x), std::max(hi.y, b.y), std::max(hi.z, b.z));
+      // the real corners, not the box around them (a turned or round block fills less than its box)
+      for (const ShapeBox& bx : S.boxes)
+        for (int k = 0; k < 8; k++)
+          padPts_.push_back(pc.cell.f() + vec3(k & 1 ? bx.b[0] : bx.a[0], k & 2 ? bx.b[1] : bx.a[1], k & 4 ? bx.b[2] : bx.a[2]) / 16.0f);
+      for (const ModelPoly& pl : S.polys)
+        for (int k = 0; k < pl.n; k++) padPts_.push_back(pc.cell.f() + pl.v[k] / 16.0f);
     }
   }
   if (hi.x >= lo.x) { padLo_ = lo; padHi_ = hi; }
@@ -886,42 +894,54 @@ static void padGlyph(Draw2D& d, Rect r, int b, float t, Color c) {
   }
 }
 
-// The block as the pad has it, seen from where you look (a little to the side), with a thin arrow through it along
-// the way you face; with frame, the one-voxel cube it is placed in (what sticks out of it shows).
+// The block as the pad has it, seen from where you look (from a little above), as big as the rect takes, with a
+// thin arrow through it pointing the way you face (straight up the rect); with frame, the one-voxel cube it is
+// placed in (what sticks out of it shows).
 void Game::drawPadPreview(UI& ui, Rect r, bool frame) {
   updatePadCells();
   if (padCells_.empty()) return;
   std::vector<Renderer::IconLines> lines;
-  vec3 lo = padLo_, hi = padHi_;
+  std::vector<vec3> fit = padPts_;
+  if (fit.empty()) fit = {padLo_, padHi_};
   if (frame) {
     Renderer::IconLines L;
     L.color = Color(255, 255, 255, 150);
-    vec3 a(0, 0, 0), b(1, 1, 1);
-    vec3 c[8] = {{a.x, a.y, a.z}, {b.x, a.y, a.z}, {b.x, a.y, b.z}, {a.x, a.y, b.z}, {a.x, b.y, a.z}, {b.x, b.y, a.z}, {b.x, b.y, b.z}, {a.x, b.y, b.z}};
-    int e[24] = {0, 1, 1, 2, 2, 3, 3, 0, 4, 5, 5, 6, 6, 7, 7, 4, 0, 4, 1, 5, 2, 6, 3, 7};
-    for (int i : e) L.pts.push_back(c[i]);
+    vec3 c[8];
+    for (int k = 0; k < 8; k++) c[k] = vec3((float)(k & 1), (float)((k >> 1) & 1), (float)((k >> 2) & 1));
+    for (int i = 0; i < 8; i++)
+      for (int bit = 1; bit < 8; bit <<= 1)
+        if (!(i & bit)) { L.pts.push_back(c[i]); L.pts.push_back(c[i | bit]); }  // the 12 edges
     lines.push_back(L);
+    fit.insert(fit.end(), c, c + 8);  // the view takes in the cube too
   }
-  if (frame) {  // the view takes in the cube too
-    lo = vec3(std::min(lo.x, 0.0f), std::min(lo.y, 0.0f), std::min(lo.z, 0.0f));
-    hi = vec3(std::max(hi.x, 1.0f), std::max(hi.y, 1.0f), std::max(hi.z, 1.0f));
-  }
+  const float pitch = 0.55f;
+  float yaw = player.yaw + padOrbit_;
+  Renderer::IconView v = Renderer::fitIconView(fit, yaw, pitch, r.w / std::max(1.0f, r.h), 1.05f);
   {
     vec3 f = cam.forward();
     f.y = 0;
     if (length(f) < 1e-3f) f = vec3(std::sin(player.yaw), 0, -std::cos(player.yaw));
     f = normalize(f);
     vec3 side(-f.z, 0, f.x);
-    vec3 mid = (lo + hi) * 0.5f;
-    float k = std::max(hi.x - lo.x, hi.z - lo.z) * 0.5f + 0.15f;  // (just out of the block at both ends)
+    vec3 mid = (padLo_ + padHi_) * 0.5f;
+    // just out of the block at both ends, but never out of the rect
+    float k = std::max(padHi_.x - padLo_.x, padHi_.z - padLo_.z) * 0.5f + 0.15f;
+    vec3 m = v.view(mid), fv = v.view(mid + f) - m;
+    float lim = 1e9f;
+    if (std::fabs(fv.x) > 1e-4f) lim = std::min(lim, (v.ew * 0.94f - std::fabs(m.x - v.cx)) / std::fabs(fv.x));
+    if (std::fabs(fv.y) > 1e-4f) lim = std::min(lim, (v.eh * 0.94f - std::fabs(m.y - v.cy)) / std::fabs(fv.y));
+    k = std::max(0.05f, std::min(k, lim));
     vec3 a = mid - f * k, b = mid + f * k;
+    // the head as it looks on screen: as long as it is wide, whatever the arrow's foreshortening
+    float onScreen = std::max(0.25f, std::sqrt(fv.x * fv.x + fv.y * fv.y));
+    float hw = std::min(v.ew, v.eh) * 0.16f, hl = hw * 1.3f / onScreen;
+    hl = std::min(hl, k * 0.8f);
     Renderer::IconLines L;
-    L.color = Color(255, 214, 90, 230);
-    float hl = std::min(0.22f, k * 0.3f);
-    L.pts = {a, b, b, b - f * hl + side * (hl * 0.6f), b, b - f * hl - side * (hl * 0.6f)};
+    L.color = Color(255, 214, 90, 235);
+    L.pts = {a, b, b, b - f * hl + side * hw, b, b - f * hl - side * hw};
     lines.push_back(L);
   }
-  ren.drawCellsIcon(ui.d, r, padCells_, player.yaw + 0.5f + padOrbit_, 0.45f, lo, hi, lines);
+  ren.drawCellsIcon(ui.d, r, padCells_, v, lines);
 }
 
 void Game::drawPad(UI& ui, Rect area) {
@@ -964,7 +984,15 @@ void Game::drawPadMenu(UI& ui, Rect avoid) {
   auto& d = ui.d;
   float W = (float)ui.sw, H = (float)ui.sh;
   float pw = std::min(std::max(ui.u(200), avoid.x - ui.u(16)), ui.u(380));
-  float ph = std::min(H - ui.u(12), ui.u(196));
+  // PC: the keys, under everything else (there are no buttons to show them)
+  static const char* kKeys[8][2] = {{"Up/Down", "tilt"},          {"Left/Right", "roll"},
+                                    {"Ctrl+Left/Right", "turn"},  {"/", "mirror sideways"},
+                                    {".", "mirror upside down"},  {"Backspace", "straighten"},
+                                    {"R", "these settings"},      {"Esc", "close"}};
+  const int kRows = 4;
+  float kpx = ui.textPx(1.0f), klh = std::round(11 * kpx);
+  float keysH = pcControls ? kRows * klh + ui.u(6) : 0;
+  float ph = std::min(H - ui.u(12), ui.u(196) + keysH);
   Rect P{std::max(ui.u(6), (std::min(avoid.x, W) - pw) * 0.5f), std::max(ui.u(6), (H - ph) * 0.5f - ui.u(16)), pw, ph};
   ui.blocker(P);
   ui.panel(P, ui.theme.panel);
@@ -972,7 +1000,15 @@ void Game::drawPadMenu(UI& ui, Rect avoid) {
   ui.label(P.x + m, P.y + m + rh * 0.5f - 4 * ui.fontScale, "Placing", ui.theme.text);
   if (ui.button(ui.id("padm_close"), {P.r() - m - rh, P.y + m, rh, rh}, "X")) padMenu = false;
   float top = P.y + m + rh + gap;
-  float side = std::min(P.b() - m - top, P.w * 0.42f);
+  float side = std::min(P.b() - m - keysH - top, P.w * 0.42f);
+  if (keysH > 0) {
+    float ky = std::round(P.b() - m - kRows * klh), cw = std::round((P.w - 2 * m) * 0.5f);
+    for (int i = 0; i < 2 * kRows; i++) {
+      float kx = std::round(P.x + m) + (i % 2) * cw, yy = ky + (i / 2) * klh;
+      d.text(kx, yy, kKeys[i][0], kpx, ui.theme.accent);
+      d.text(kx + std::round(d.textWidth(kKeys[i][0], kpx) + 6 * kpx), yy, kKeys[i][1], kpx, ui.theme.text);
+    }
+  }
   Rect pv{P.x + m, top, side, side};
   d.rect(pv, Color(0, 0, 0, 100));
   WidgetId pvid = ui.id("padm_view");  // drag it to look around the block
@@ -1408,19 +1444,17 @@ void Game::drawHUD(UI& ui) {
     bool placing = pcControls || mode == ToolMode::Place || mode == ToolMode::Inside;
     if (!placing || creative->open || !ready) padMenu = false;
     if (placing && !creative->open && ready && !(touchHud && modeMenu)) {
-      float c = ui.u(22);
-      Rect area = touchHud ? Rect{W - ui.u(12) - 3 * c, H - ui.u(150) - 3 * c, 3 * c, 3 * c}
-                           : Rect{W - ui.u(8) - 3 * c, H - ui.u(8) - 3 * c, 3 * c, 3 * c};
-      if (pcControls) {  // (the mouse reaches it while the settings are open; keys do the rest)
-        float px = ui.textPx(0.5f);
-        const char* hint[2] = {"Arrows , . turn  M N mirror", "Backspace straighten  B settings"};
-        for (int i = 0; i < 2; i++) {
-          float tw = d.textWidth(hint[i], px);
-          d.text(area.r() - tw, area.y - ui.u(3) - (2 - i) * 10 * px, hint[i], px, Color(255, 255, 255, 190));
-        }
+      if (pcControls) {
+        // keys only (see keyDown): no buttons on screen, the ghost shows each turn; R opens the settings,
+        // which the mouse reaches (it is let go while they are open)
+        if (padMenu) drawPadMenu(ui, Rect{W, H, 0, 0});
+      } else {
+        // above the mode button, below the top bar however short the screen
+        float c = std::min(ui.u(32), std::max(ui.u(20), (H - ui.u(150) - ui.u(40)) / 3));
+        Rect area{W - ui.u(12) - 3 * c, H - ui.u(150) - 3 * c, 3 * c, 3 * c};
+        drawPad(ui, area);
+        if (padMenu) drawPadMenu(ui, area);
       }
-      drawPad(ui, area);
-      if (padMenu) drawPadMenu(ui, area);
     }
   }
 

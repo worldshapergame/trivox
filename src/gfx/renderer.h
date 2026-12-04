@@ -161,12 +161,20 @@ class Renderer {
   void beginIcons(int screenW, int screenH);
   void clearIconCache();
   // A block of a few cells (a turned or resized block comes in pieces; cells relative to the block's own) seen from
-  // a fixed angle in a UI rect, framed to show the box lo..hi (voxels from the corner of the block's own cell),
-  // with line lists drawn over it in the same view
+  // a fixed angle in a UI rect, with line lists drawn over it in the same view
   using CellList = std::vector<std::pair<ivec3, uint32_t>>;
   struct IconLines { std::vector<vec3> pts; Color color; };
-  void drawCellsIcon(Draw2D& d2, Rect r, const CellList& cells, float yaw, float pitch, vec3 lo, vec3 hi,
-                     const std::vector<IconLines>& lines);
+  // An orthographic view turned by yaw and pitch, framed as tightly as the points allow (what the block really
+  // fills, not a sphere around it): as big as the rect takes without anything poking out
+  struct IconView {
+    mat4 rot;                      // the turn (world -> view, before the frame)
+    float cx = 0, cy = 0;          // the framed middle, in view units
+    float ew = 1, eh = 1, depth = 4;  // half width and height of what the rect shows; depth either way
+    vec3 view(vec3 p) const { vec4 q = rot * vec4(p.x, p.y, p.z, 1.0f); return vec3(q.x, q.y, q.z); }
+    mat4 viewProj() const { return mat4::ortho(cx - ew, cx + ew, cy - eh, cy + eh, -depth, depth) * rot; }
+  };
+  static IconView fitIconView(const std::vector<vec3>& pts, float yaw, float pitch, float aspect, float margin);
+  void drawCellsIcon(Draw2D& d2, Rect r, const CellList& cells, const IconView& view, const std::vector<IconLines>& lines);
   // the same cells in the world with the block's own cell at `at`, see-through with plain light (placement ghost)
   void drawGhost(const Camera& cam, const CellList& cells, ivec3 at, float alpha);
   void drawLinesVP(const mat4& viewProj, const std::vector<vec3>& pts, Color c);

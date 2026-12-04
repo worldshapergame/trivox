@@ -14,11 +14,9 @@ uint32_t hashu(uint32_t x) {
 }
 // the game's tone map (light times exposure -> what the screen shows)
 vec3 tone(vec3 c) {
-  auto f = [](float v) {
-    v = v / (1.0f + 0.25f * std::max(0.0f, v - 1.0f));
-    return std::sqrt(std::clamp(v, 0.0f, 1.0f));
-  };
-  return vec3(f(c.x), f(c.y), f(c.z));
+  c = vec3(std::max(c.x, 0.0f), std::max(c.y, 0.0f), std::max(c.z, 0.0f));
+  float m = std::max(1.0f, std::max(c.x, std::max(c.y, c.z)));
+  return vec3(std::sqrt(c.x / m), std::sqrt(c.y / m), std::sqrt(c.z / m));
 }
 uint32_t pack(vec3 c, float a = 1) {
   auto b = [](float v) { return (uint32_t)std::lround(std::clamp(v, 0.0f, 1.0f) * 255.0f); };

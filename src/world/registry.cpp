@@ -849,7 +849,9 @@ void Registry::blockCells(const Layer& l, ivec3& lo, ivec3& hi) {
 static vec3 transmittance(vec3 albedo, float opacity, bool volume) {
   float mx = std::max(std::max(albedo.x, albedo.y), std::max(albedo.z, 1e-3f));
   vec3 filter = albedo * (std::min(1.0f, 0.35f + mx) / mx);
-  float k = volume ? 0.35f * opacity : std::sqrt(opacity);
+  // a pane takes on its full colour once it is about half opaque (stained glass: the light behind it is its
+  // colour); clear glass, faintly tinted and mostly see-through, passes most light unchanged
+  float k = volume ? 0.35f * opacity : std::min(1.0f, 1.75f * opacity);
   vec3 t = vec3(1, 1, 1) * (1 - k) + filter * k;
   if (volume) t = t * (1.0f - 0.05f * opacity);
   return vec3(std::clamp(t.x, 0.0f, 1.0f), std::clamp(t.y, 0.0f, 1.0f), std::clamp(t.z, 0.0f, 1.0f));

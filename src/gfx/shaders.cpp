@@ -428,9 +428,11 @@ vec3 decodeDetail(uint idx){
   return l.rgb * l.rgb * 4.0;
 }
 vec3 lightTexel(uint idx, bool det){ return det ? decodeDetail(idx) : decodeLight(idx); }
+// past full brightness every channel scales with the brightest one, so bright coloured light keeps its colour
+// (a lamp behind red glass lights red, not white)
 vec3 toneMap(vec3 c){
-  c = c / (1.0 + 0.25 * max(vec3(0.0), c - 1.0));
-  return sqrt(clamp(c, 0.0, 1.0));
+  c = max(c, vec3(0.0));
+  return sqrt(c / max(1.0, max(c.r, max(c.g, c.b))));
 }
 )";
 
