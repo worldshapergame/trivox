@@ -12,6 +12,7 @@
 #include "game/player.h"
 #include "ui/ui.h"
 #include "gfx/scenetarget.h"
+#include "game/placepad.h"
 
 class Sim;
 class CreativeMenu;
@@ -95,9 +96,16 @@ class Game {
   int viewWidth() const { return scene_.width(); }   // the 3D view's resolution
   int viewHeight() const { return scene_.height(); }
 
-  // actions (also used by the network host for remote players)
+  // actions
   bool placeAt(vec3 origin, vec3 dir, uint32_t item, ToolMode m);
-  uint32_t orientedState(uint32_t item, const RayHit& h, vec3 lookDir, ivec3 target) const;
+  // One cell's part of a placed block. Blocks are oriented by the face they are placed against (never the camera),
+  // then turned, mirrored, sized and moved as the rotation pad says; one that reaches other cells comes in pieces.
+  struct Piece { ivec3 cell; Layer l[MAX_LAYERS]; int n = 0; };
+  std::vector<Piece> placement(uint32_t item, const RayHit& h, ivec3 target, bool usePad = true) const;
+  uint32_t orientedState(uint32_t item, const RayHit& h, vec3 lookDir, ivec3 target) const;  // the tapped cell's piece
+  bool previewPlacement(vec3 origin, vec3 dir, uint32_t item, ToolMode m, std::vector<Piece>& out, ivec3& at);
+  PlacePad pad;                 // the rotation pad (Place and Inside modes)
+  bool padMenu = false;         // its settings (holding the pad's centre): turn step, size, offset
 
  private:
   void defaultHotbar();
@@ -109,6 +117,23 @@ class Game {
   void tapAt(float sx, float sy);
   void updateInput(UI& ui, float dt);
   void mouseActions();  // PC controls: clicks and held buttons, at the crosshair
+  bool placePieces(const std::vector<Piece>& pieces, bool inside);
+  bool thicken(const RayHit& hit, uint32_t item);
+  bool breakLayer(ivec3 cell, int layer);
+  // the rotation pad: its buttons above the mode button, its settings panel, keys, and the ghost in the world
+  void drawPad(UI& ui, Rect area);
+  void drawPadMenu(UI& ui, Rect avoid);
+  void updatePadCells();
+  void padPress(int button);
+  void drawPadPreview(UI& ui, Rect r, bool frame);
+  void drawGhost();
+  Renderer::CellList padCells_;   // the held block as the pad shows it (cached)
+  uint64_t padCellsKey_ = 0;
+  vec3 padLo_, padHi_;
+  bool padHoldOpened_ = false;    // the menu opened by holding the centre (its release does not reset)
+  std::string padStepText_;
+  float padOrbit_ = 0;            // the settings' preview, turned by dragging it
+  static constexpr double kPadHold = 0.45, kGhostTime = 1.6;
   bool lmb_ = false, rmb_ = false, mmb_ = false, keyZ_ = false;
   bool lmbClick_ = false, rmbClick_ = false, mmbClick_ = false;  // pressed since the last frame
   double lmbNext_ = 0, rmbNext_ = 0;   // held buttons repeat

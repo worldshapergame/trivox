@@ -9,8 +9,9 @@ inline int pidx(int x, int y, int z) { return ((y + 1) * PAD + (z + 1)) * PAD + 
 
 // GPU quad instance (16 bytes). See gfx/shaders.cpp for decoding.
 struct QuadInst { uint32_t a, b, c, d; };
+constexpr int TRI_UNIT = 64;  // triangle corners: 1/64 voxel (turned and resized models need finer than 1/16)
 struct TriVert {
-  int16_t x, y, z;   // 1/16 voxel units, chunk-relative
+  int16_t x, y, z;   // 1/TRI_UNIT voxel units, chunk-relative
   int8_t nx, ny, nz; // normal * 127
   uint8_t rot;
   uint32_t mat;      // material id | alpha<<24

@@ -1,5 +1,6 @@
 #pragma once
 #include <unordered_map>
+#include <deque>
 #include <vector>
 #include <map>
 #include <functional>
@@ -159,6 +160,16 @@ class Renderer {
   void drawStateIcon(Draw2D& d2, Rect r, uint32_t state, float angle, float pitch = 0.5f, bool flat = false);
   void beginIcons(int screenW, int screenH);
   void clearIconCache();
+  // A block of a few cells (a turned or resized block comes in pieces; cells relative to the block's own) seen from
+  // a fixed angle in a UI rect, framed to show the box lo..hi (voxels from the corner of the block's own cell),
+  // with line lists drawn over it in the same view
+  using CellList = std::vector<std::pair<ivec3, uint32_t>>;
+  struct IconLines { std::vector<vec3> pts; Color color; };
+  void drawCellsIcon(Draw2D& d2, Rect r, const CellList& cells, float yaw, float pitch, vec3 lo, vec3 hi,
+                     const std::vector<IconLines>& lines);
+  // the same cells in the world with the block's own cell at `at`, see-through with plain light (placement ghost)
+  void drawGhost(const Camera& cam, const CellList& cells, ivec3 at, float alpha);
+  void drawLinesVP(const mat4& viewProj, const std::vector<vec3>& pts, Color c);
   // Face light: every chunk's plain light (one value per face, corners for block faces) in `light`, which grows
   // as more chunks need it, and the finer light detail blocks of the nearest chunks in `detail`, whose fixed size
   // is the detail budget. Kept apart so detail can never take the room a chunk needs for its light at all.
@@ -179,7 +190,7 @@ class Renderer {
   struct Prog {
     GLuint id = 0;
     GLint uViewProj, uChunkOffset, uChunkTexel, uLightBase, uLightSub, uDetailBase, uFogColor, uFogStart, uFogEnd, uPass, uFlatLight, uFlatDir, uTime, uCamWorld;
-    GLint uScale, uLodLight, uSunDir, uSunCol, uAmb, uCamFwd, uZMin, uCamRel, uSeaRel, uRuns, uGreedy, uExposure, uClip;
+    GLint uScale, uLodLight, uSunDir, uSunCol, uAmb, uCamFwd, uZMin, uCamRel, uSeaRel, uRuns, uGreedy, uExposure, uClip, uGhost;
   };
   // Meshes are placed relative to an anchor, the camera position snapped to 1024 voxels, instead of the camera
   // itself: every vertex position is then exact, so meshes that share an edge put it on exactly the same pixels
@@ -210,6 +221,11 @@ class Renderer {
   void freeGPU(ChunkGPU& g);
   struct IconMesh { GLuint vbo = 0, vao[3] = {0, 0, 0}, triVbo = 0, triVao = 0; int count[3] = {0, 0, 0}; int nTris = 0; };
   std::unordered_map<uint32_t, IconMesh> icons_;
+  std::unordered_map<uint64_t, IconMesh> cellIcons_;
+  std::deque<uint64_t> cellIconOrder_;
+  IconMesh buildIconMesh(const std::vector<uint32_t>& paddedCells);
+  void freeIconMesh(IconMesh& m);
+  IconMesh& cellsMesh(const CellList& cells);
   int screenW_ = 1, screenH_ = 1;
   GLuint lineVao_ = 0, lineVbo_ = 0;
   GLuint solidProg_ = 0, solidVao_ = 0, solidVbo_ = 0;

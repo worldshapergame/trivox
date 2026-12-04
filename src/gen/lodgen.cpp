@@ -66,7 +66,7 @@ uint32_t coarseCube(Registry& reg, uint32_t st) {
   if (!st) return 0;
   const BlockState& b = reg.state(st);
   const Layer& L = b.l[0];
-  if (b.n == 1 && L.model == (uint16_t)reg.modelFull && L.rot == 0) return st;
+  if (b.n == 1 && L.model == (uint16_t)reg.modelFull && L.rot == 0 && L.xf == 0) return st;
   return reg.mixed(reg.modelFull, L.texA, L.texB, L.mix, L.p, 0);
 }
 

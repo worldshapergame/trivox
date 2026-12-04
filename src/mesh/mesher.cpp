@@ -2,6 +2,7 @@
 #include "world/registry.h"
 #include <algorithm>
 #include <cstring>
+#include <cmath>
 
 int32_t MeshData::lookupFace(int cell, int face) const {
   uint64_t key = (uint64_t)(cell * 8 + face) << 32;
@@ -107,7 +108,7 @@ void meshChunk(const Registry& reg, const uint32_t* cells, MeshData& out) {
         uint32_t s = cells[pidx(x, y, z)];
         if (!s) continue;
         const BlockState& st = reg.state(s);
-        if (st.n == 1 && reg.model(st.l[0].model).full) isFull[(size_t)pidx(x, y, z)] = 1;
+        if (st.n == 1 && st.shp[0] && st.shp[0]->cube) isFull[(size_t)pidx(x, y, z)] = 1;
         else anyModel = true;
       }
 
@@ -160,7 +161,7 @@ void meshChunk(const Registry& reg, const uint32_t* cells, MeshData& out) {
           int o[3];
           o[n] = (s + (pos ? 1 : 0)) * 16; o[U] = u * 16; o[V] = v * 16;
           uint32_t base = lightCount;
-          QuadInst q = packQuad(o[0], o[1], o[2], w * 16, h * 16, f, bs.l[0].rot, true, liquidTop, (bs.flags & SF_LIQUID) != 0, bs.mat[0],
+          QuadInst q = packQuad(o[0], o[1], o[2], w * 16, h * 16, f, bs.shp[0]->texRot, true, liquidTop, (bs.flags & SF_LIQUID) != 0, bs.mat[0],
                                 alpha, base);
           (alpha == 0 ? out.opaque : alpha == 1 ? out.cutout : out.translucent).push_back(q);
           for (int hh = 0; hh < h; hh++)
@@ -197,15 +198,14 @@ void meshChunk(const Registry& reg, const uint32_t* cells, MeshData& out) {
           int cell = cidx(x, y, z);
           for (int li = 0; li < st.n; li++) {
             const Layer& L = st.l[li];
-            const ModelDef& m = reg.model(L.model);
+            const LayerShape& S = *st.shp[li];
             uint32_t mat = st.mat[li];
             int alpha = materialAlpha(reg, mat);
-            for (const ModelBox& b : m.boxes) {
-              vec3 p0 = rotatePoint16(L.rot, vec3(b.a[0], b.a[1], b.a[2]));
-              vec3 p1 = rotatePoint16(L.rot, vec3(b.b[0], b.b[1], b.b[2]));
-              float mn[3] = {std::min(p0.x, p1.x), std::min(p0.y, p1.y), std::min(p0.z, p1.z)};
-              float mx[3] = {std::max(p0.x, p1.x), std::max(p0.y, p1.y), std::max(p0.z, p1.z)};
+            for (const ShapeBox& b : S.boxes) {
+              const float* mn = b.a;
+              const float* mx = b.b;
               for (int f = 0; f < 6; f++) {
+                if ((b.open >> f) & 1) continue;  // where a bigger block was cut: inside it
                 int n = f >> 1;
                 bool pos = (f & 1) == 0;
                 int U = kU[f], V = kV[f];
@@ -216,13 +216,13 @@ void meshChunk(const Registry& reg, const uint32_t* cells, MeshData& out) {
                   if (nb == s && alpha != 0) continue;
                   if (hiddenBy(reg, nb, f, L.texA, alpha)) continue;
                 }
-                int w = (int)(mx[U] - mn[U] + 0.5f), h = (int)(mx[V] - mn[V] + 0.5f);
-                if (w <= 0 || h <= 0) continue;
                 int o[3];
-                o[n] = (int)(plane + 0.5f); o[U] = (int)(mn[U] + 0.5f); o[V] = (int)(mn[V] + 0.5f);
+                o[n] = (int)std::lround(plane); o[U] = (int)std::lround(mn[U]); o[V] = (int)std::lround(mn[V]);
+                int w = (int)std::lround(mx[U]) - o[U], h = (int)std::lround(mx[V]) - o[V];
+                if (w <= 0 || h <= 0) continue;
                 int base16[3] = {x * 16, y * 16, z * 16};
                 bool liquidTop = f == 2 && boundary && reg.propTex(st, li).physics == Physics::Liquid && !(nbs[2] && reg.state(nbs[2]).flags & SF_LIQUID);
-                QuadInst q = packQuad(base16[0] + o[0], base16[1] + o[1], base16[2] + o[2], w, h, f, L.rot, false, liquidTop,
+                QuadInst q = packQuad(base16[0] + o[0], base16[1] + o[1], base16[2] + o[2], w, h, f, S.texRot, false, liquidTop,
                                       reg.propTex(st, li).physics == Physics::Liquid, mat, alpha, lightCount);
                 (alpha == 0 ? out.opaque : alpha == 1 ? out.cutout : out.translucent).push_back(q);
                 LightFace lf;
@@ -237,12 +237,10 @@ void meshChunk(const Registry& reg, const uint32_t* cells, MeshData& out) {
                 lightCount++;
               }
             }
-            const Orientation& O = orientation(L.rot);
-            for (const ModelPoly& p : m.polys) {
-              vec3 v[4];
+            for (const ModelPoly& p : S.polys) {
+              const vec3* v = p.v;
               bool onPlane[6] = {true, true, true, true, true, true};
               for (int i = 0; i < p.n; i++) {
-                v[i] = rotatePoint16(L.rot, p.v[i]);
                 onPlane[0] &= v[i].x >= 15.99f; onPlane[1] &= v[i].x <= 0.01f;
                 onPlane[2] &= v[i].y >= 15.99f; onPlane[3] &= v[i].y <= 0.01f;
                 onPlane[4] &= v[i].z >= 15.99f; onPlane[5] &= v[i].z <= 0.01f;
@@ -251,16 +249,14 @@ void meshChunk(const Registry& reg, const uint32_t* cells, MeshData& out) {
               for (int f = 0; f < 6; f++)
                 if (onPlane[f] && hiddenBy(reg, nbs[f], f, L.texA, alpha)) culled = true;
               if (culled) continue;
-              vec3 nn(O.m[0][0] * p.normal.x + O.m[0][1] * p.normal.y + O.m[0][2] * p.normal.z,
-                      O.m[1][0] * p.normal.x + O.m[1][1] * p.normal.y + O.m[1][2] * p.normal.z,
-                      O.m[2][0] * p.normal.x + O.m[2][1] * p.normal.y + O.m[2][2] * p.normal.z);
+              vec3 nn = p.normal;
               auto mk = [&](vec3 pp) {
                 TriVert t{};
-                t.x = (int16_t)(x * 16 + (int)std::lround(pp.x));
-                t.y = (int16_t)(y * 16 + (int)std::lround(pp.y));
-                t.z = (int16_t)(z * 16 + (int)std::lround(pp.z));
+                t.x = (int16_t)(x * TRI_UNIT + (int)std::lround(pp.x * (TRI_UNIT / 16)));
+                t.y = (int16_t)(y * TRI_UNIT + (int)std::lround(pp.y * (TRI_UNIT / 16)));
+                t.z = (int16_t)(z * TRI_UNIT + (int)std::lround(pp.z * (TRI_UNIT / 16)));
                 t.nx = (int8_t)(nn.x * 127); t.ny = (int8_t)(nn.y * 127); t.nz = (int8_t)(nn.z * 127);
-                t.rot = L.rot;
+                t.rot = (uint8_t)S.texRot;
                 t.mat = (mat & 0xffffffu) | ((uint32_t)(alpha == 2 ? 1 : alpha) << 24);
                 t.light = lightCount;
                 return t;

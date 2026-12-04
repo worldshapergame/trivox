@@ -17,6 +17,7 @@
 #include "mods/mods.h"
 #include "sim/sim.h"
 #include "game/player.h"
+#include "game/placepad.h"
 #include "phys/bodies.h"
 #include "phys/support.h"
 #include "mesh/mesher.h"
@@ -172,6 +173,179 @@ static void testContent(Content& c, const std::string& tmp) {
   uint32_t sStair = reg.simple(reg.modelId("stairs"), stone);
   // a ray starting on the lower step going toward the riser is blocked inside its own cell (concave shape)
   CHECK(rayCellLight(reg, sStair, vec3(0, 0, 0), vec3(0.5f, 0.6f, 0.9f), normalize(vec3(0, 0.2f, -1)), 1e-3f, t, f));
+}
+
+// Layers turned by any angle, mirrored, sized and moved (the rotation pad); blocks bigger than a voxel come in
+// pieces, one per cell they reach; thicker family members; what files and the network carry.
+static void testTransforms(Content& c, const std::string& tmp) {
+  Registry& reg = c.reg;
+  int stone = reg.textureId("stone"), full = reg.modelFull, slab = reg.modelId("slab"), outer = reg.modelId("wedge_outer");
+  CHECK(stone >= 0 && slab >= 0 && outer >= 0);
+  if (stone < 0 || slab < 0 || outer < 0) return;
+  auto layerOf = [&](int model, const PlacePad& pad) {
+    Layer L;
+    L.model = (uint16_t)model;
+    L.texA = L.texB = (uint16_t)stone;
+    if (!pad.identity()) L.xf = reg.internXform(pad.xform());
+    return reg.canonical(L);
+  };
+  // the volume of a whole block: its pieces added up
+  auto blockVolume = [&](Layer L, int& cells) {
+    ivec3 lo, hi;
+    reg.blockCells(L, lo, hi);
+    Xform x = reg.xform(L.xf);
+    float v = 0;
+    cells = 0;
+    for (int z = lo.z; z <= hi.z; z++)
+      for (int y = lo.y; y <= hi.y; y++)
+        for (int xx = lo.x; xx <= hi.x; xx++) {
+          Xform p = x;
+          p.piece[0] = (int8_t)xx; p.piece[1] = (int8_t)y; p.piece[2] = (int8_t)z;
+          Layer P = L;
+          P.xf = reg.internXform(p);
+          const LayerShape& S = reg.shapeOf(P);
+          if (S.empty) continue;
+          cells++;
+          v += S.volume;
+        }
+    return v;
+  };
+  PlacePad pad;
+  const ivec3 U(0, 1, 0);
+  // untouched: the model's own shape
+  {
+    Layer L = layerOf(slab, pad);
+    const LayerShape& S = reg.shapeOf(L);
+    CHECK(L.xf == 0 && !S.empty && S.boxes.size() == 1 && std::fabs(S.volume - 0.5f) < 1e-3f);
+  }
+  // a quarter turn is just another of the 24 orientations
+  {
+    pad.turn(U, 90);
+    Layer L = layerOf(reg.modelId("stairs"), pad);
+    CHECK(L.xf == 0);
+    CHECK(rotateDir(L.rot, ivec3(0, 0, 1)) == ivec3(1, 0, 0));
+    pad.turn(U, 90); pad.turn(U, 90); pad.turn(U, 90);
+    CHECK(pad.turnIsIdentity());
+    pad.flip(ivec3(1, 0, 0)); pad.flip(ivec3(1, 0, 0));
+    CHECK(pad.turnIsIdentity());
+  }
+  // 45 degrees: a cube turned about the vertical reaches into the cells beside its own; its volume stays
+  {
+    pad.resetAll();
+    pad.turn(U, 45);
+    Layer L = layerOf(full, pad);
+    CHECK(L.xf != 0);
+    const LayerShape& S = reg.shapeOf(L);
+    CHECK(!S.polys.empty() && !S.collision.empty() && !S.cube);
+    ivec3 lo, hi;
+    reg.blockCells(L, lo, hi);
+    CHECK(lo == ivec3(-1, 0, -1) && hi == ivec3(1, 0, 1));
+    int cells = 0;
+    float v = blockVolume(L, cells);
+    CHECK(std::fabs(v - 1.0f) < 0.04f);
+    CHECK(cells == 5);  // its own cell and the four it pokes into
+    // light: just outside each face is open, just inside is solid, and a ray leaving a face is not blocked by it
+    {
+      uint32_t st = reg.internLayers(&L, 1);
+      int bad = 0;
+      for (auto& p : S.polys) {
+        vec3 cen(0, 0, 0);
+        for (int i = 0; i < p.n; i++) cen += p.v[i];
+        cen = cen / (16.0f * p.n);
+        float t;
+        int fc;
+        vec3 out = cen + p.normal * 0.05f, in = cen - p.normal * 0.05f;
+        if (pointInCellLight(reg, st, vec3(0, 0, 0), out)) bad |= 1;
+        if (cen.x > 0.1f && cen.x < 0.9f && cen.z > 0.1f && cen.z < 0.9f && cen.y > 0.1f && cen.y < 0.9f &&
+            !pointInCellLight(reg, st, vec3(0, 0, 0), in)) bad |= 2;
+        if (rayCellLight(reg, st, vec3(0, 0, 0), out, p.normal, 0, t, fc)) bad |= 4;
+        if (bad) { std::printf("poly n=%d normal %.2f %.2f %.2f centre %.2f %.2f %.2f bad %d\n", p.n, p.normal.x, p.normal.y, p.normal.z, cen.x, cen.y, cen.z, bad); break; }
+      }
+      CHECK(bad == 0);
+    }
+    // a turn made of many small steps lands on the same transform as one big one
+    PlacePad b;
+    b.step = 15;
+    for (int i = 0; i < 3; i++) b.turn(U, 15);
+    CHECK(reg.internXform(b.xform()) == reg.internXform(pad.xform()));
+  }
+  // twice the size: 8 voxels of stone, standing on the same floor, centred on the cell
+  {
+    pad.resetAll();
+    pad.size = 32;
+    Layer L = layerOf(full, pad);
+    ivec3 lo, hi;
+    reg.blockCells(L, lo, hi);
+    CHECK(lo == ivec3(-1, 0, -1) && hi == ivec3(1, 1, 1));
+    int cells = 0;
+    float v = blockVolume(L, cells);
+    CHECK(std::fabs(v - 8.0f) < 0.02f);
+    CHECK(cells == 18);
+    CHECK(reg.shapeOf(L).cover & (1 << 3));  // the bottom of its own cell is covered (it stands on the floor)
+  }
+  // moved half a voxel up: the upper half pokes into the cell above
+  {
+    pad.resetAll();
+    pad.off[1] = 8;
+    Layer L = layerOf(full, pad);
+    ivec3 lo, hi;
+    reg.blockCells(L, lo, hi);
+    CHECK(lo == ivec3(0, 0, 0) && hi == ivec3(0, 1, 0));
+    CHECK(std::fabs(reg.shapeOf(L).volume - 0.5f) < 1e-3f);
+  }
+  // mirrored left-right: the outer corner's apex moves from -X to +X
+  {
+    pad.resetAll();
+    pad.flip(ivec3(1, 0, 0));
+    Layer L = layerOf(outer, pad);
+    CHECK(L.xf != 0);
+    const LayerShape& S = reg.shapeOf(L);
+    CHECK(!S.occ.empty());
+    if (!S.occ.empty()) {
+      CHECK(S.solidAt(15, 14, 0));
+      CHECK(!S.solidAt(0, 14, 0));
+      CHECK(S.solidAt(0, 0, 0));
+    }
+  }
+  // files and the network carry the transform itself (ids are per session)
+  {
+    GenParams p;
+    p.preset = 4;
+    World w(reg);
+    w.init(p, pathJoin(tmp, "xfworld"));
+    pad.resetAll();
+    pad.turn(U, 30);
+    pad.turn(ivec3(1, 0, 0), 15);
+    pad.flip(ivec3(0, 1, 0));
+    pad.size = 24;
+    pad.off[0] = -3;
+    Layer L = layerOf(reg.modelId("stairs"), pad);
+    uint32_t s = reg.internLayers(&L, 1);
+    ByteWriter bw;
+    w.writeState(bw, s);
+    ByteReader br(bw.buf);
+    uint32_t back = w.readState(br);
+    CHECK(!br.err && back == s);
+    const Xform& x = reg.xform(reg.state(back).l[0].xf);
+    CHECK(x.mirror == 1 && x.size == 24 && x.off[0] == -3);
+    // the pad itself (saved with the player)
+    ByteWriter pw;
+    pad.write(pw);
+    ByteReader pr(pw.buf);
+    PlacePad q;
+    q.read(pr);
+    CHECK(!pr.err && q.xform() == pad.xform() && q.step == pad.step);
+  }
+  // thicker family members: two slabs make a full block, a slab on a 4/16 layer makes a 12/16 one
+  {
+    CHECK(reg.thickerModel(slab, slab) == full);
+    int l4 = reg.modelId("layer_4"), l12 = reg.modelId("layer_12");
+    CHECK(l4 >= 0 && l12 >= 0 && reg.thickerModel(l4, slab) == l12);
+    CHECK(reg.thickerModel(slab, reg.modelId("stairs")) < 0);  // not one family
+    int pane = reg.modelId("pane"), wall = reg.modelId("wall");
+    CHECK(pane >= 0 && wall >= 0 && reg.thickerModel(wall, wall) == full);
+    CHECK(reg.thickerModel(pane, pane) >= 0 && reg.model(reg.thickerModel(pane, pane)).thickness >= 4);
+  }
 }
 
 // Blocks behave like the texture they are made of; a mix like the texture covering most of it, half and half
@@ -1053,6 +1227,7 @@ int main() {
     testModImport(c, tmp);
     testOcclusion(c);
     testLod(c, tmp);
+    testTransforms(c, tmp);
   }
   g_jobs.stop();
   removeTree(tmp);

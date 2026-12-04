@@ -24,7 +24,16 @@ Every push to `main` is built for all three platforms. The files are on the [Lat
 - **Building with any shape.**
   - Around 60 models: slabs, stairs, slopes, pillars, arches, furniture, plants and more. There are no separate corner models where two models in one cell do the job: an inner stair corner is two stairs in one cell. Worlds saved with the old corner models load them as those pairs.
   - Any texture works on any model, and two textures can be mixed with patterns such as veins, spots, stripes or overlays.
-  - Up to 4 models can share one cell (the "Inside" mode).
+  - Up to 4 models can share one cell (the "Inside" mode). Tapping one of them breaks just that one.
+  - A block faces away from the face you place it on, never the way the camera looks. Slabs, stairs and slopes placed on a ceiling or the upper half of a side hang upside down.
+  - Slabs, layers, panes, walls and pillars grow thicker: tap one with another of its kind in the same texture (on a side it grows from) and it becomes the thicker model. Two slabs make a full block.
+  - **The rotation pad** (above the mode button in Place and Inside modes) turns, mirrors, sizes and moves the next blocks. Its buttons follow where you look:
+    - top corners: mirror left-right (vertical line) and up-down (horizontal line);
+    - top and bottom middle: tilt away from you or toward you;
+    - middle left and right: roll to the left or right;
+    - bottom corners: turn left or right about the vertical.
+    Each press turns by the step (15 degrees at first). The middle shows the block as it will be placed on the ground, with a thin arrow along the way you face. Tap it to straighten the block (turn and mirrors back). Hold it for the settings: the step (typed, or one degree at a time with - and +), the size (a quarter of a voxel to 8 voxels) and an offset, all shown live on a bigger preview with the one-voxel cube drawn around it so you see what sticks out. After each turn or mirror the block shows see-through for a moment where it would go.
+  - Turned, mirrored, scaled and moved blocks are real blocks: they collide, carry weight, cast shadows and are saved and shared in multiplayer like any other. A block bigger than a voxel, or one that sticks out of its cell, is stored in pieces, one per cell it reaches; breaking any piece breaks the whole block.
   - **Blocks behave like their texture.** A block made with the sand texture falls like sand whatever its shape; water flows, wood burns, lamps glow. A mix behaves like the texture that covers most of the block. At exactly half each (as the sliders show it, to 1%), the simpler, more static texture wins: solid before powder, liquid, gas and fire.
 - **Rigid voxel physics.**
   - Anything no longer connected to the ground breaks off and falls as one piece. Cut a roof loose and it drops.
@@ -108,6 +117,8 @@ switches to the touch controls, and clicking the mouse switches back.
 | Place | Place mode, tap where it goes | right click (hold to keep placing) |
 | Place inside a block (layers) | Inside mode, tap the block | hold Z and right click |
 | Carry | Grab mode, tap to pick up, tap again to drop | hold the middle button; let go to drop |
+| Turn / mirror the next block | the rotation pad above the mode button | arrow keys tilt and roll, `,` `.` turn, M N mirror |
+| Straighten it / pad settings | tap / hold the pad's middle | Backspace / B |
 | Hotbar | tap a slot | 1-9 or the mouse wheel |
 | Creative menu | + at the end of the hotbar | E |
 | Pause / chat | buttons at the top left | Esc / T |

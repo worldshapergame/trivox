@@ -271,6 +271,7 @@ void Game::savePlayer() {
   w.u8((uint8_t)selected);
   w.u8((uint8_t)mode);
   for (uint32_t s : hotbar) world->writeState(w, s);
+  pad.write(w);
   writeFile(pathJoin(dir, "player.bin"), w.buf.data(), w.buf.size());
 }
 
@@ -285,7 +286,8 @@ void Game::loadPlayer() {
   selected = std::clamp<int>(r.u8(), 0, 8);
   mode = (ToolMode)std::clamp<int>(r.u8(), 0, 3);
   for (auto& s : hotbar) s = world->readState(r);
-  if (r.err) player.pos = vec3(0, 0, 0);
+  if (r.err) { player.pos = vec3(0, 0, 0); return; }
+  if (r.pos < r.n) pad.read(r);  // (older saves end before the pad)
 }
 
 void Game::defaultHotbar() {
@@ -374,37 +376,229 @@ void Game::applyRemoteEdits(const std::vector<std::pair<ivec3, uint32_t>>& edits
 }
 
 // ------------------------------------------------------------------ placement
-uint32_t Game::orientedState(uint32_t item, const RayHit& h, vec3 look, ivec3 target) const {
-  const BlockState& st = reg.state(item);
-  if (!st.n) return 0;
+// The orientation a block gets from the face it is placed against (never from where the camera looks):
+// upright models stand on the ground facing +Z, against the side of a block they face away from it, and with
+// flip they hang upside down from a ceiling or the upper half of a side; attached ones point out of the face.
+static int baseRot(const Registry& reg, const BlockState& st, const RayHit& h, ivec3 target, bool padTurns) {
   const ModelDef& m = reg.model(st.l[0].model);
-  int rot = st.l[0].rot;
-  int towardPlayer = horizontalFaceToward(-look);
+  bool side = h.face != 2 && h.face != 3;
   switch (m.rule) {
-    case PlaceRule::None: break;
-    case PlaceRule::Random4: rot = orientationFrom(2, 4 + 0) + (int)(hash3i(target.x, target.y, target.z, 77) & 3); break;
+    case PlaceRule::None: return st.l[0].rot;
+    case PlaceRule::Random4:
+      if (padTurns) return 0;  // turned by hand: as turned, not at random
+      return orientationFrom(2, 4) + (int)(hash3i(target.x, target.y, target.z, 77) & 3);
     case PlaceRule::Upright: {
       int up = 2;
       if (m.flip) {
         float fy = h.point.y - std::floor(h.point.y);
-        if (h.face == 3 || (h.face != 2 && fy > 0.5f && h.boundaryFace)) up = 3;
+        if (h.face == 3 || (side && fy > 0.5f && h.boundaryFace)) up = 3;
       }
-      rot = orientationFrom(up, towardPlayer);
-      break;
+      return orientationFrom(up, side ? h.face : 4);
     }
-    case PlaceRule::Attach: {
-      int up = h.face;
-      int front = (up == 2 || up == 3) ? towardPlayer : 2;
-      rot = orientationFrom(up, front);
-      break;
-    }
+    case PlaceRule::Attach: return orientationFrom(h.face, side ? 2 : 4);
   }
+  return 0;
+}
+
+std::vector<Game::Piece> Game::placement(uint32_t item, const RayHit& h, ivec3 target, bool usePad) const {
+  std::vector<Piece> out;
+  const BlockState& st = reg.state(item);
+  if (!st.n) return out;
+  bool turned = usePad && !pad.identity();
+  int rot = baseRot(reg, st, h, target, turned && !pad.turnIsIdentity());
   Layer ls[MAX_LAYERS];
   for (int i = 0; i < st.n; i++) {
     ls[i] = st.l[i];
     ls[i].rot = (uint8_t)rot;
+    ls[i].xf = 0;
   }
-  return reg.internLayers(ls, st.n);
+  if (!turned) {
+    Piece pc;
+    pc.cell = target;
+    pc.n = st.n;
+    for (int i = 0; i < st.n; i++) pc.l[i] = ls[i];
+    out.push_back(pc);
+    return out;
+  }
+  Xform x = pad.xform();
+  Layer probe = ls[0];
+  probe.xf = reg.internXform(x);
+  probe = reg.canonical(probe);
+  if (!probe.xf) {  // a quarter turn: just another orientation
+    Piece pc;
+    pc.cell = target;
+    pc.n = st.n;
+    for (int i = 0; i < st.n; i++) { pc.l[i] = ls[i]; pc.l[i].rot = probe.rot; }
+    out.push_back(pc);
+    return out;
+  }
+  // the cells the block reaches, one piece each (the tapped cell's first, even if the block left it)
+  ivec3 lo, hi;
+  reg.blockCells(probe, lo, hi);
+  for (int i = 0; i < 3; i++) { lo[i] = std::min(lo[i], 0); hi[i] = std::max(hi[i], 0); }
+  for (int pz = lo.z; pz <= hi.z; pz++)
+    for (int py = lo.y; py <= hi.y; py++)
+      for (int px = lo.x; px <= hi.x; px++) {
+        ivec3 P(px, py, pz);
+        Xform xp = x;
+        xp.piece[0] = (int8_t)px; xp.piece[1] = (int8_t)py; xp.piece[2] = (int8_t)pz;
+        Piece pc;
+        pc.cell = target + P;
+        for (int i = 0; i < st.n; i++) {
+          Layer l = ls[i];
+          l.xf = reg.internXform(xp);
+          if (reg.shapeOf(l).empty) continue;
+          pc.l[pc.n++] = l;
+        }
+        if (pc.n || P == ivec3(0, 0, 0)) {
+          if (P == ivec3(0, 0, 0)) out.insert(out.begin(), pc);
+          else out.push_back(pc);
+        }
+      }
+  return out;
+}
+
+uint32_t Game::orientedState(uint32_t item, const RayHit& h, vec3, ivec3 target) const {
+  auto ps = placement(item, h, target);
+  if (ps.empty() || !ps[0].n) return 0;
+  return reg.internLayers(ps[0].l, ps[0].n);
+}
+
+// Puts a block's pieces into the world. The tapped cell takes its piece as the new block (inside: as more layers);
+// the cells a bigger block reaches take theirs where there is room: into empty cells, as more layers elsewhere,
+// and not at all inside full cubes (they would not show).
+bool Game::placePieces(const std::vector<Piece>& ps, bool inside) {
+  if (ps.empty()) return false;
+  std::vector<std::pair<ivec3, uint32_t>> sets;
+  for (size_t k = 0; k < ps.size(); k++) {
+    const Piece& pc = ps[k];
+    uint32_t cur = world->get(pc.cell);
+    uint32_t res = 0;
+    if (k == 0 && !inside) {
+      if (!pc.n) continue;
+      res = reg.internLayers(pc.l, pc.n);
+    } else {
+      if (!pc.n) continue;
+      if (k > 0 && replaceable(reg, cur)) res = reg.internLayers(pc.l, pc.n);
+      else {
+        if (k > 0 && cur && (reg.state(cur).flags & SF_FULL_OPAQUE)) continue;
+        res = cur;
+        for (int i = 0; i < pc.n && res; i++) res = reg.withLayer(res, pc.l[i]);
+        if (!res || res == cur) {
+          if (k == 0) { toast("No room inside"); return false; }
+          continue;
+        }
+      }
+    }
+    sets.push_back({pc.cell, res});
+  }
+  if (sets.empty()) return false;
+  // never place into the player
+  AABB pb = player.box();
+  std::vector<AABB> boxes;
+  for (auto& e : sets) {
+    boxes.clear();
+    cellCollision(reg, e.second, e.first.f(), boxes);
+    for (auto& b : boxes)
+      if (b.overlaps(pb)) return false;
+  }
+  if (g_mods)
+    for (auto& e : sets)
+      if (!g_mods->lua.place(e.first, e.second)) return false;
+  bool any = false;
+  for (auto& e : sets) any = world->set(e.first, e.second) || any;
+  return any;
+}
+
+// Tapping a slab, pane or pillar with one of its family in the same material, on a side it grows from, makes it
+// thicker (two slabs make a full block) instead of placing another beside it.
+bool Game::thicken(const RayHit& wh, uint32_t item) {
+  const BlockState& it = reg.state(item);
+  if (it.n != 1 || !wh.hit) return false;
+  uint32_t cur = world->get(wh.cell);
+  const BlockState& st = reg.state(cur);
+  if (wh.layer < 0 || wh.layer >= st.n) return false;
+  Layer L = st.l[wh.layer];
+  if (L.xf || !L.sameMaterial(it.l[0])) return false;
+  int nm = reg.thickerModel(L.model, it.l[0].model);
+  if (nm < 0 || nm == L.model) return false;
+  int mf = -1;  // the model's own face that was tapped
+  for (int f = 0; f < 6; f++)
+    if (rotateFace(L.rot, f) == wh.face) mf = f;
+  if (mf < 0 || !((reg.model(L.model).growFaces >> mf) & 1)) return false;
+  Layer ls[MAX_LAYERS];
+  for (int i = 0; i < st.n; i++) ls[i] = st.l[i];
+  ls[wh.layer].model = (uint16_t)nm;
+  if (nm == reg.modelFull) ls[wh.layer].rot = 0;
+  uint32_t res = reg.internLayers(ls, st.n);
+  std::vector<AABB> boxes;
+  cellCollision(reg, res, wh.cell.f(), boxes);
+  AABB pb = player.box();
+  for (auto& b : boxes)
+    if (b.overlaps(pb)) return true;  // (would grow into the player: nothing happens, nothing else either)
+  if (g_mods && !g_mods->lua.place(wh.cell, res)) return true;
+  world->set(wh.cell, res);
+  return true;
+}
+
+// Breaks one layer of a cell (the one tapped, when several models share it). A layer that is a piece of a bigger
+// block takes the whole block's pieces with it.
+bool Game::breakLayer(ivec3 cell, int layer) {
+  uint32_t cur = world->get(cell);
+  const BlockState& st = reg.state(cur);
+  if (!st.n) return false;
+  layer = std::clamp(layer, 0, st.n - 1);
+  Layer L = st.l[layer];
+  std::vector<std::pair<ivec3, uint32_t>> sets;
+  auto without = [&](uint32_t s, int i) { return reg.state(s).n > 1 ? reg.withoutLayer(s, i) : 0u; };
+  sets.push_back({cell, without(cur, layer)});
+  if (L.xf) {
+    Xform x = reg.xform(L.xf);
+    ivec3 own = cell - ivec3(x.piece[0], x.piece[1], x.piece[2]);
+    ivec3 lo, hi;
+    reg.blockCells(L, lo, hi);
+    for (int pz = lo.z; pz <= hi.z; pz++)
+      for (int py = lo.y; py <= hi.y; py++)
+        for (int px = lo.x; px <= hi.x; px++) {
+          ivec3 c = own + ivec3(px, py, pz);
+          if (c == cell) continue;
+          uint32_t s = world->get(c);
+          const BlockState& cs = reg.state(s);
+          for (int i = 0; i < cs.n; i++) {
+            const Layer& M = cs.l[i];
+            if (!M.xf || M.model != L.model || M.rot != L.rot || !M.sameMaterial(L)) continue;
+            const Xform& mx = reg.xform(M.xf);
+            if (!mx.sameBlock(x) || mx.piece[0] != px || mx.piece[1] != py || mx.piece[2] != pz) continue;
+            sets.push_back({c, without(s, i)});
+            break;
+          }
+        }
+  }
+  if (g_mods && !g_mods->lua.breakBlock(cell, cur)) return false;
+  bool any = false;
+  for (auto& e : sets) any = world->set(e.first, e.second) || any;
+  return any;
+}
+
+// what a tap would place and where (the cell of the block's own first), without placing it
+bool Game::previewPlacement(vec3 o, vec3 d, uint32_t item, ToolMode m, std::vector<Piece>& out, ivec3& at) {
+  out.clear();
+  if (!item || !world || (m != ToolMode::Place && m != ToolMode::Inside)) return false;
+  d = normalize(d);
+  RayHit wh = world->raycast(o, d, REACH);
+  BodyHit bh = bodies.raycast(o, d, wh.hit ? wh.t : REACH);
+  if (!wh.hit || (bh.hit && bh.t < wh.t)) return false;
+  if (m == ToolMode::Inside) {
+    at = wh.cell;
+    out = placement(item, wh, at);
+    return !out.empty();
+  }
+  bool intoPlant = softPlant(reg, world->get(wh.cell)) && !softPlant(reg, item);
+  at = intoPlant ? wh.cell : wh.cell + DIRS[wh.face];
+  RayHit wt = wh;
+  if (intoPlant) wt.face = 2;
+  out = placement(item, wt, at);
+  return !out.empty();
 }
 
 bool Game::placeAt(vec3 o, vec3 d, uint32_t item, ToolMode m) {
@@ -423,49 +617,33 @@ bool Game::placeAt(vec3 o, vec3 d, uint32_t item, ToolMode m) {
   switch (m) {
     case ToolMode::Place: {
       if (!item) return false;
-      if (onBody) return bodies.place(bh, orientedState(item, asWorld, d, bh.cell + DIRS[bh.face]));
+      if (onBody) {  // (bodies take the piece in the tapped cell)
+        uint32_t s = orientedState(item, asWorld, d, bh.cell + DIRS[bh.face]);
+        return s && bodies.place(bh, s);
+      }
       if (!wh.hit) return false;
+      if (thicken(wh, item)) return true;
       bool intoPlant = softPlant(reg, world->get(wh.cell)) && !softPlant(reg, item);
       ivec3 t = intoPlant ? wh.cell : wh.cell + DIRS[wh.face];
       RayHit wt = wh;
       if (intoPlant) wt.face = 2;  // orient as if placed on the ground the plant stands on
       uint32_t cur = world->get(t);
       if (!replaceable(reg, cur)) return false;
-      uint32_t s = orientedState(item, wt, d, t);
-      // never place into the player
-      std::vector<AABB> boxes;
-      cellCollision(reg, s, t.f(), boxes);
-      AABB pb = player.box();
-      for (auto& b : boxes)
-        if (b.overlaps(pb)) return false;
-      if (g_mods && !g_mods->lua.place(t, s)) return false;
-      return world->set(t, s);
+      return placePieces(placement(item, wt, t), false);
     }
     case ToolMode::Break: {
       if (onBody) return bodies.breakCell(bh);
       if (!wh.hit) return false;
-      uint32_t cur = world->get(wh.cell);
-      const BlockState& st = reg.state(cur);
-      uint32_t ns = st.n > 1 ? reg.withoutLayer(cur, wh.layer) : 0;
-      if (g_mods && !g_mods->lua.breakBlock(wh.cell, cur)) return false;
-      return world->set(wh.cell, ns);
+      return breakLayer(wh.cell, wh.layer);
     }
     case ToolMode::Inside: {
       if (!item) return false;
-      const BlockState& it = reg.state(item);
       if (onBody) {
         uint32_t s = orientedState(item, asWorld, d, bh.cell);
-        return bodies.addLayer(bh, reg.state(s).l[0]) || (it.n > 0 && false);
+        return s && bodies.addLayer(bh, reg.state(s).l[0]);
       }
       if (!wh.hit) return false;
-      uint32_t cur = world->get(wh.cell);
-      uint32_t s = orientedState(item, wh, d, wh.cell);
-      const BlockState& ns = reg.state(s);
-      uint32_t res = cur;
-      for (int i = 0; i < ns.n && res; i++) res = reg.withLayer(res, ns.l[i]);
-      if (!res || res == cur) { toast("No room inside"); return false; }
-      if (g_mods && !g_mods->lua.place(wh.cell, res)) return false;
-      return world->set(wh.cell, res);
+      return placePieces(placement(item, wh, wh.cell), true);
     }
     case ToolMode::Grab: {
       if (bodies.heldId()) { bodies.release(); return true; }
@@ -498,6 +676,17 @@ void Game::keyDown(int key, bool repeat) {
     case SDLK_T: if (!repeat) { chatOpen = true; chatInput.clear(); } break;
     case SDLK_Z: keyZ_ = true; break;
     case SDLK_F3: if (!repeat) g_settings.showStats = !g_settings.showStats; break;
+    // the rotation pad
+    case SDLK_UP: padPress(1); break;
+    case SDLK_DOWN: padPress(7); break;
+    case SDLK_LEFT: padPress(3); break;
+    case SDLK_RIGHT: padPress(5); break;
+    case SDLK_COMMA: padPress(6); break;
+    case SDLK_PERIOD: padPress(8); break;
+    case SDLK_M: if (!repeat) padPress(0); break;
+    case SDLK_N: if (!repeat) padPress(2); break;
+    case SDLK_BACKSPACE: if (!repeat) padPress(4); break;
+    case SDLK_B: if (!repeat) padMenu = !padMenu; break;
     default:
       if (key >= (int)SDLK_1 && key <= (int)SDLK_9) selected = key - (int)SDLK_1;
   }
@@ -514,7 +703,7 @@ void Game::keyUp(int key) {
   }
 }
 bool Game::wantsMouseCapture() const {
-  return pcControls && world && ready && !paused && !wantsPause && !chatOpen && !creative->open;
+  return pcControls && world && ready && !paused && !wantsPause && !chatOpen && !creative->open && !padMenu;
 }
 void Game::mouseMotion(float dx, float dy) {
   if (!wantsMouseCapture()) return;
@@ -589,6 +778,270 @@ void Game::handleWorldPointers(UI& ui, WidgetId worldId) {
     }
     if (p.released && !p.moved) tapAt(p.x + ui.ox, p.y + ui.oy);  // UI coordinates -> framebuffer pixels
   }
+}
+
+// ------------------------------------------------------------------ rotation pad
+// Buttons 0..8, row by row: mirror left-right, tilt away, mirror up-down / roll left, the block, roll right /
+// turn left, tilt toward, turn right. The axes follow where the camera looks (snapped to the world's).
+void Game::padPress(int b) {
+  vec3 f = cam.forward();
+  ivec3 F = PlacePad::forwardAxis(f), Rt = PlacePad::rightAxis(f), U(0, 1, 0);
+  float st = (float)pad.step;
+  switch (b) {
+    case 0: pad.flip(Rt); break;
+    case 1: pad.turn(Rt, -st); break;  // the top away from you
+    case 2: pad.flip(U); break;
+    case 3: pad.turn(F, -st); break;   // counterclockwise as you see it
+    case 4: pad.resetTurn(); break;
+    case 5: pad.turn(F, st); break;
+    case 6: pad.turn(U, -st); break;   // the side facing you goes left
+    case 7: pad.turn(Rt, st); break;
+    case 8: pad.turn(U, st); break;
+    default: return;
+  }
+  pad.shownAt = sessionTime;
+}
+
+// the held block as placed on flat ground with the pad's turn, size and offset (cells around its own, at 0,0,0)
+void Game::updatePadCells() {
+  uint32_t item = hotbar[selected];
+  ByteWriter w;
+  pad.write(w);
+  w.u32(item);
+  uint64_t key = hash64(w.buf.data(), w.buf.size(), 0x9AD);
+  if (key == padCellsKey_) return;
+  padCellsKey_ = key;
+  padCells_.clear();
+  padLo_ = vec3(0, 0, 0);
+  padHi_ = vec3(1, 1, 1);
+  if (!item) return;
+  RayHit h;
+  h.hit = true;
+  h.face = 2;
+  h.cell = ivec3(0, -1, 0);
+  h.point = vec3(0.5f, 0.0f, 0.5f);
+  vec3 lo(1e9f, 1e9f, 1e9f), hi(-1e9f, -1e9f, -1e9f);  // what the block really fills
+  for (auto& pc : placement(item, h, ivec3(0, 0, 0))) {
+    if (!pc.n) continue;
+    padCells_.push_back({pc.cell, reg.internLayers(pc.l, pc.n)});
+    for (int i = 0; i < pc.n; i++) {
+      const LayerShape& S = reg.shapeOf(pc.l[i]);
+      if (S.empty) continue;
+      vec3 a = pc.cell.f() + S.lo / 16.0f, b = pc.cell.f() + S.hi / 16.0f;
+      lo = vec3(std::min(lo.x, a.x), std::min(lo.y, a.y), std::min(lo.z, a.z));
+      hi = vec3(std::max(hi.x, b.x), std::max(hi.y, b.y), std::max(hi.z, b.z));
+    }
+  }
+  if (hi.x >= lo.x) { padLo_ = lo; padHi_ = hi; }
+}
+
+static void seg2(Draw2D& d, vec2 a, vec2 b, float t, Color c) {
+  vec2 v = b - a;
+  float l = v.len();
+  if (l < 1e-4f) return;
+  vec2 n(-v.y / l * t * 0.5f, v.x / l * t * 0.5f);
+  d.triangle(a + n, b + n, b - n, c);
+  d.triangle(a + n, b - n, a - n, c);
+}
+// an elliptical arc (angles in radians, screen y down) with an arrowhead where it ends
+static void arcArrow(Draw2D& d, vec2 c, float rx, float ry, float a0, float a1, float t, float head, Color col) {
+  const int N = 16;
+  vec2 prev;
+  for (int i = 0; i <= N; i++) {
+    float a = a0 + (a1 - a0) * (float)i / N;
+    vec2 q(c.x + rx * std::cos(a), c.y + ry * std::sin(a));
+    if (i) seg2(d, prev, q, t, col);
+    prev = q;
+  }
+  float sg = a1 > a0 ? 1.0f : -1.0f;
+  vec2 tg(-rx * std::sin(a1) * sg, ry * std::cos(a1) * sg);
+  float l = tg.len();
+  if (l < 1e-5f) return;
+  tg = tg * (1.0f / l);
+  vec2 n(-tg.y, tg.x);
+  d.triangle(prev + tg * (head * 0.75f), prev - tg * (head * 0.25f) + n * (head * 0.55f), prev - tg * (head * 0.25f) - n * (head * 0.55f), col);
+}
+static void padGlyph(Draw2D& d, Rect r, int b, float t, Color c) {
+  vec2 C(r.cx(), r.cy());
+  float w = r.w, h = r.h, hd = w * 0.24f;
+  const float D = PI / 180.0f;
+  Color half(c.r, c.g, c.b, (uint8_t)(c.a / 2));
+  switch (b) {
+    case 0:  // mirror left-right: a vertical line between a shape and its mirror image
+      seg2(d, {C.x, C.y - h * 0.34f}, {C.x, C.y + h * 0.34f}, t, c);
+      d.triangle({C.x - w * 0.09f, C.y - h * 0.16f}, {C.x - w * 0.09f, C.y + h * 0.16f}, {C.x - w * 0.33f, C.y}, c);
+      d.triangle({C.x + w * 0.09f, C.y - h * 0.16f}, {C.x + w * 0.33f, C.y}, {C.x + w * 0.09f, C.y + h * 0.16f}, half);
+      break;
+    case 2:  // mirror up-down
+      seg2(d, {C.x - w * 0.34f, C.y}, {C.x + w * 0.34f, C.y}, t, c);
+      d.triangle({C.x - w * 0.16f, C.y - h * 0.09f}, {C.x, C.y - h * 0.33f}, {C.x + w * 0.16f, C.y - h * 0.09f}, c);
+      d.triangle({C.x - w * 0.16f, C.y + h * 0.09f}, {C.x + w * 0.16f, C.y + h * 0.09f}, {C.x, C.y + h * 0.33f}, half);
+      break;
+    case 1: arcArrow(d, C, w * 0.15f, h * 0.3f, 105 * D, -65 * D, t, hd, c); break;   // tilt away
+    case 7: arcArrow(d, C, w * 0.15f, h * 0.3f, -105 * D, 65 * D, t, hd, c); break;   // tilt toward
+    case 3: arcArrow(d, {C.x, C.y + h * 0.04f}, w * 0.26f, h * 0.26f, 35 * D, -200 * D, t, hd, c); break;  // roll left
+    case 5: arcArrow(d, {C.x, C.y + h * 0.04f}, w * 0.26f, h * 0.26f, 145 * D, 380 * D, t, hd, c); break;  // roll right
+    case 6: arcArrow(d, {C.x, C.y - h * 0.02f}, w * 0.32f, h * 0.14f, -15 * D, 178 * D, t, hd, c); break;   // turn left
+    case 8: arcArrow(d, {C.x, C.y - h * 0.02f}, w * 0.32f, h * 0.14f, 195 * D, 2 * D, t, hd, c); break;    // turn right
+  }
+}
+
+// The block as the pad has it, seen from where you look (a little to the side), with a thin arrow through it along
+// the way you face; with frame, the one-voxel cube it is placed in (what sticks out of it shows).
+void Game::drawPadPreview(UI& ui, Rect r, bool frame) {
+  updatePadCells();
+  if (padCells_.empty()) return;
+  std::vector<Renderer::IconLines> lines;
+  vec3 lo = padLo_, hi = padHi_;
+  if (frame) {
+    Renderer::IconLines L;
+    L.color = Color(255, 255, 255, 150);
+    vec3 a(0, 0, 0), b(1, 1, 1);
+    vec3 c[8] = {{a.x, a.y, a.z}, {b.x, a.y, a.z}, {b.x, a.y, b.z}, {a.x, a.y, b.z}, {a.x, b.y, a.z}, {b.x, b.y, a.z}, {b.x, b.y, b.z}, {a.x, b.y, b.z}};
+    int e[24] = {0, 1, 1, 2, 2, 3, 3, 0, 4, 5, 5, 6, 6, 7, 7, 4, 0, 4, 1, 5, 2, 6, 3, 7};
+    for (int i : e) L.pts.push_back(c[i]);
+    lines.push_back(L);
+  }
+  if (frame) {  // the view takes in the cube too
+    lo = vec3(std::min(lo.x, 0.0f), std::min(lo.y, 0.0f), std::min(lo.z, 0.0f));
+    hi = vec3(std::max(hi.x, 1.0f), std::max(hi.y, 1.0f), std::max(hi.z, 1.0f));
+  }
+  {
+    vec3 f = cam.forward();
+    f.y = 0;
+    if (length(f) < 1e-3f) f = vec3(std::sin(player.yaw), 0, -std::cos(player.yaw));
+    f = normalize(f);
+    vec3 side(-f.z, 0, f.x);
+    vec3 mid = (lo + hi) * 0.5f;
+    float k = std::max(hi.x - lo.x, hi.z - lo.z) * 0.5f + 0.15f;  // (just out of the block at both ends)
+    vec3 a = mid - f * k, b = mid + f * k;
+    Renderer::IconLines L;
+    L.color = Color(255, 214, 90, 230);
+    float hl = std::min(0.22f, k * 0.3f);
+    L.pts = {a, b, b, b - f * hl + side * (hl * 0.6f), b, b - f * hl - side * (hl * 0.6f)};
+    lines.push_back(L);
+  }
+  ren.drawCellsIcon(ui.d, r, padCells_, player.yaw + 0.5f + padOrbit_, 0.45f, lo, hi, lines);
+}
+
+void Game::drawPad(UI& ui, Rect area) {
+  auto& d = ui.d;
+  float c = area.w / 3;
+  float t = std::max(1.0f, ui.s * 0.75f);
+  for (int b = 0; b < 9; b++) {
+    Rect rr = Rect{area.x + (b % 3) * c, area.y + (b / 3) * c, c, c}.shrink(ui.u(1));
+    WidgetId wid = ui.id("pad_btn", b);
+    ui.hit(wid, rr);
+    Pointer* p = ui.owned(wid);
+    bool down = p && !p->released;
+    if (b == 4) {
+      // tap: straighten (turn and mirrors back); hold: the settings
+      double held = down ? nowSeconds() - p->startTime : 0;
+      if (down && !p->moved && !padHoldOpened_ && held > kPadHold) {
+        padMenu = true;
+        padHoldOpened_ = true;
+      }
+      if (p && p->released) {
+        if (!padHoldOpened_ && !p->moved && rr.contains(p->x, p->y)) padPress(4);
+        padHoldOpened_ = false;
+      }
+      d.rect(rr, Color(0, 0, 0, down ? 150 : 110));
+      drawPadPreview(ui, rr, pad.size != 16 || pad.off[0] || pad.off[1] || pad.off[2]);
+      if (down && !padHoldOpened_ && !p->moved && held > 0.12) {  // the hold filling up
+        float k = clampf((float)((held - 0.12) / (kPadHold - 0.12)), 0, 1);
+        d.rect({rr.x, rr.b() - ui.u(2), rr.w * k, ui.u(2)}, ui.theme.accent);
+      }
+      if (padMenu) d.rectOutline(rr, std::max(1.0f, ui.s * 0.6f), ui.theme.accent);
+    } else {
+      if (p && p->released && rr.contains(p->x, p->y)) padPress(b);
+      d.rect(rr, Color(0, 0, 0, down ? 150 : 90));
+      padGlyph(d, rr, b, t, Color(255, 255, 255, down ? 255 : 205));
+    }
+  }
+}
+
+void Game::drawPadMenu(UI& ui, Rect avoid) {
+  auto& d = ui.d;
+  float W = (float)ui.sw, H = (float)ui.sh;
+  float pw = std::min(std::max(ui.u(200), avoid.x - ui.u(16)), ui.u(380));
+  float ph = std::min(H - ui.u(12), ui.u(196));
+  Rect P{std::max(ui.u(6), (std::min(avoid.x, W) - pw) * 0.5f), std::max(ui.u(6), (H - ph) * 0.5f - ui.u(16)), pw, ph};
+  ui.blocker(P);
+  ui.panel(P, ui.theme.panel);
+  float m = ui.u(6), rh = ui.u(20), gap = ui.u(4);
+  ui.label(P.x + m, P.y + m + rh * 0.5f - 4 * ui.fontScale, "Placing", ui.theme.text);
+  if (ui.button(ui.id("padm_close"), {P.r() - m - rh, P.y + m, rh, rh}, "X")) padMenu = false;
+  float top = P.y + m + rh + gap;
+  float side = std::min(P.b() - m - top, P.w * 0.42f);
+  Rect pv{P.x + m, top, side, side};
+  d.rect(pv, Color(0, 0, 0, 100));
+  WidgetId pvid = ui.id("padm_view");  // drag it to look around the block
+  ui.hit(pvid, pv);
+  if (Pointer* p = ui.owned(pvid))
+    if (p->moved && !p->released) padOrbit_ += p->dx * 0.012f;
+  drawPadPreview(ui, pv, true);
+  ui.d.text(pv.x + ui.u(3), pv.b() - ui.u(3) - 8 * ui.textPx(0.5f), "drag to look around", ui.textPx(0.5f), ui.theme.textDim);
+
+  float x = pv.r() + m, w = P.r() - m - x, y = top;
+  // the turn step: typed, or one degree at a time
+  {
+    float lw = std::min(w * 0.42f, ui.u(70));
+    ui.label(x, y + rh * 0.5f - 4 * ui.fontScale, "Turn step", ui.theme.text);
+    Rect dec{x + lw, y, rh, rh}, inc{x + w - rh, y, rh, rh};
+    Rect fld{dec.r() + gap, y, inc.x - gap - dec.r() - gap, rh};
+    if (ui.button(ui.id("padm_step_dec"), dec, "-")) pad.step = std::max(1, pad.step - 1);
+    if (ui.button(ui.id("padm_step_inc"), inc, "+")) pad.step = std::min(180, pad.step + 1);
+    WidgetId fid = ui.id("padm_step");
+    if (ui.focused() != fid) padStepText_ = std::to_string(pad.step) + " deg";
+    else if (padStepText_.find(' ') != std::string::npos) padStepText_ = std::to_string(pad.step);
+    bool was = ui.focused() == fid;
+    if (ui.textField(fid, fld, padStepText_, "15", 3)) {
+      std::string digits;
+      for (char ch : padStepText_) if (ch >= '0' && ch <= '9') digits += ch;
+      padStepText_ = digits;
+      if (!digits.empty()) pad.step = std::clamp(std::atoi(digits.c_str()), 1, 180);
+    }
+    if (!was && ui.focused() == fid) padStepText_ = std::to_string(pad.step);
+    y += rh + gap;
+  }
+  // size and offset: a slider, and a sixteenth of a voxel at a time with the buttons beside it
+  auto fineRow = [&](int idx, int& v, int mn, int mx, const std::string& lbl, bool logScale) {
+    Rect a{x, y, rh, rh}, b{x + w - rh, y, rh, rh}, sr{x + rh + gap, y, w - 2 * rh - 2 * gap, rh};
+    int old = v;
+    if (ui.button(ui.id("padm_dec", idx), a, "-")) v = std::max(mn, v - 1);
+    if (ui.button(ui.id("padm_inc", idx), b, "+")) v = std::min(mx, v + 1);
+    float tt = logScale ? std::log((float)v / mn) / std::log((float)mx / mn) : (float)(v - mn) / (float)(mx - mn);
+    if (ui.slider(ui.id("padm_sl", idx), sr, lbl, tt, 0, 1, ""))
+      v = logScale ? (int)std::lround(mn * std::pow((float)mx / mn, tt)) : (int)std::lround(mn + tt * (mx - mn));
+    v = std::clamp(v, mn, mx);
+    if (v != old) pad.shownAt = sessionTime;
+    y += rh + gap;
+  };
+  auto vox = [](int sixteenths, bool sign) { return strFormat(sign ? "%+.4g" : "%.4g", sixteenths / 16.0); };
+  fineRow(0, pad.size, PlacePad::kMinSize, PlacePad::kMaxSize, "Size x" + vox(pad.size, false), true);
+  const char* axes[3] = {"Move X ", "Move Y ", "Move Z "};
+  for (int i = 0; i < 3; i++) fineRow(1 + i, pad.off[i], -PlacePad::kMaxOff, PlacePad::kMaxOff, axes[i] + vox(pad.off[i], true), false);
+  {
+    float bw = (w - gap) * 0.5f;
+    if (ui.button(ui.id("padm_reset"), {x, y, bw, rh}, "Reset all")) { pad.resetAll(); pad.shownAt = sessionTime; }
+    if (ui.button(ui.id("padm_done"), {x + bw + gap, y, bw, rh}, "Done")) padMenu = false;
+  }
+}
+
+// Shortly after a turn or mirror, the block shows see-through where it would go (at the screen's middle).
+void Game::drawGhost() {
+  double age = sessionTime - pad.shownAt;
+  if (age < 0 || age > kGhostTime || !ready || creative->open) return;
+  ToolMode m = pcControls ? (keyZ_ ? ToolMode::Inside : ToolMode::Place) : mode;
+  uint32_t item = hotbar[selected];
+  std::vector<Piece> ps;
+  ivec3 at;
+  if (!previewPlacement(player.eye(), cam.forward(), item, m, ps, at)) return;
+  Renderer::CellList list;
+  for (auto& pc : ps)
+    if (pc.n) list.push_back({pc.cell - at, reg.internLayers(pc.l, pc.n)});
+  float fade = age < kGhostTime - 0.5 ? 1.0f : (float)((kGhostTime - age) / 0.5);
+  ren.drawGhost(cam, list, at, 0.72f * fade);
 }
 
 // ------------------------------------------------------------------ frame
@@ -794,6 +1247,7 @@ void Game::frame(float dt, UI& ui) {
     for (int i : e) L.push_back(c[i]);
     ren.drawLines(cam, L, Color(20, 20, 20));
   }
+  drawGhost();
   if (nearRange) ren.setDepthRange(0.0f, 1.0f);
   scene_.end();
   gpuTimer_.end();
@@ -946,6 +1400,27 @@ void Game::drawHUD(UI& ui) {
       // tapping anywhere else closes the dropdown
       for (auto& p : ui.pointers())
         if (p.justPressed && !menu.contains(p.sx, p.sy) && !mb.contains(p.sx, p.sy)) modeMenu = false;
+    }
+  }
+
+  // ---------------------------------------------------------- rotation pad (Place and Inside) and its settings
+  {
+    bool placing = pcControls || mode == ToolMode::Place || mode == ToolMode::Inside;
+    if (!placing || creative->open || !ready) padMenu = false;
+    if (placing && !creative->open && ready && !(touchHud && modeMenu)) {
+      float c = ui.u(22);
+      Rect area = touchHud ? Rect{W - ui.u(12) - 3 * c, H - ui.u(150) - 3 * c, 3 * c, 3 * c}
+                           : Rect{W - ui.u(8) - 3 * c, H - ui.u(8) - 3 * c, 3 * c, 3 * c};
+      if (pcControls) {  // (the mouse reaches it while the settings are open; keys do the rest)
+        float px = ui.textPx(0.5f);
+        const char* hint[2] = {"Arrows , . turn  M N mirror", "Backspace straighten  B settings"};
+        for (int i = 0; i < 2; i++) {
+          float tw = d.textWidth(hint[i], px);
+          d.text(area.r() - tw, area.y - ui.u(3) - (2 - i) * 10 * px, hint[i], px, Color(255, 255, 255, 190));
+        }
+      }
+      drawPad(ui, area);
+      if (padMenu) drawPadMenu(ui, area);
     }
   }
 

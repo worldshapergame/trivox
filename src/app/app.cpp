@@ -411,7 +411,8 @@ bool App::event(const SDL_Event& e) {
       if (e.key.key == SDLK_ESCAPE || e.key.key == SDLK_AC_BACK) {
         if (typing) { ui.unfocus(); if (game) game->chatOpen = false; }
         else if (game && screen == Screen::Playing) {
-          if (game->creative->open) game->creative->open = false;
+          if (game->padMenu) game->padMenu = false;
+          else if (game->creative->open) game->creative->open = false;
           else game->paused = !game->paused;
         } else if (screen != Screen::Title && screen != Screen::Playing) screen = game ? Screen::Playing : Screen::Title;
         break;

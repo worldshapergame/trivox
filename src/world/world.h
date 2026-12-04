@@ -82,6 +82,9 @@ class World {
                              std::vector<uint8_t>* applied = nullptr);
   // state <-> bytes using the world's saved id tables (bodies, network)
   void writeState(ByteWriter& w, uint32_t s) const;
+  void writeLayer(ByteWriter& w, const Layer& l) const;
+  // lenient: ids beyond the name tables are taken as they are (states made before any file was read)
+  void readLayer(ByteReader& r, Layer& l, uint16_t& fileModelId, bool lenient) const;
   uint32_t readState(ByteReader& r) const;
 
   // streaming

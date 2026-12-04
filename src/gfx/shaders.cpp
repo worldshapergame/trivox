@@ -533,7 +533,7 @@ uniform vec3 uChunkOffset;
 out vec3 vLocal; out vec2 vCells;
 flat out uint vMat; flat out uint vLight; flat out uint vPack;
 void main(){
-  vec3 pos = aPos / 16.0;
+  vec3 pos = aPos / 64.0;  // (TRI_UNIT)
   vLocal = pos; vec3 vp = pos + uChunkOffset; vCells = vec2(0.0);
   vMat = aMat; vLight = aLight;
   // the axis the normal is closest to
@@ -568,6 +568,7 @@ uniform int uLodLight;       // LOD tiles: light texels hold sun and sky visibil
 uniform vec3 uSunDir; uniform vec3 uSunCol; uniform vec3 uAmb;
 uniform vec3 uCamFwd; uniform float uZMin;  // translucent: nothing nearer than uZMin along the view (depth split)
 uniform vec4 uClip;          // coarse LOD tiles: nothing inside x = radius^2 (xz) and y..z (height) around the camera
+uniform float uGhost;        // > 0: a see-through preview of a block about to be placed (this much opacity)
 out vec4 oColor;
 void main(){
   // unpack the face (see packFace)
@@ -632,7 +633,7 @@ void main(){
   float dist = length(vView);
   float fog = clamp((dist - uFogStart) / max(1.0, uFogEnd - uFogStart), 0.0, 1.0);
   col = mix(col, uFogColor, fog * fog);
-  oColor = vec4(col, c.a);
+  oColor = vec4(col, uGhost > 0.0 ? c.a * uGhost : c.a);
 }
 )";
 

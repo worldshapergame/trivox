@@ -263,13 +263,10 @@ static void glowBounds(const Registry& reg, const BlockState& st, vec3& lo, vec3
   };
   for (int i = 0; i < st.n; i++) {
     if (!((st.glowLayers >> i) & 1u)) continue;
-    const ModelDef& m = reg.model(st.l[i].model);
-    for (const ModelBox& b : m.boxes) {
-      add(rotatePoint16(st.l[i].rot, vec3(b.a[0], b.a[1], b.a[2])) / 16.0f);
-      add(rotatePoint16(st.l[i].rot, vec3(b.b[0], b.b[1], b.b[2])) / 16.0f);
-    }
-    for (const auto& pl : m.polys)
-      for (int k = 0; k < pl.n; k++) add(rotatePoint16(st.l[i].rot, pl.v[k]) / 16.0f);
+    const LayerShape& S = *st.shp[i];
+    if (S.boxes.empty() && S.polys.empty()) continue;
+    add(S.lo / 16.0f);
+    add(S.hi / 16.0f);
   }
   if (hi.x < lo.x) { lo = vec3(0, 0, 0); hi = vec3(1, 1, 1); }
 }

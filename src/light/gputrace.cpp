@@ -562,17 +562,14 @@ bool GpuTracer::init(const Registry& reg) {
 // plants, not liquids, gases or fire), as boxes and triangles in 0..1. Shapes are shared by every state with the
 // same geometry; one that is exactly a full cube is shape 1.
 // a layer's boxes (min, max) and triangles (a, b, c, normal) as vec4s in 0..1
-static void layerGeo(const Registry& reg, const Layer& L, std::vector<float>& boxes, std::vector<float>& tris) {
-  const ModelDef& m = reg.model(L.model);
-  for (auto& b : m.boxes) {
-    vec3 p0 = rotatePoint16(L.rot, vec3(b.a[0], b.a[1], b.a[2])) / 16.0f, p1 = rotatePoint16(L.rot, vec3(b.b[0], b.b[1], b.b[2])) / 16.0f;
-    float v[8] = {std::min(p0.x, p1.x), std::min(p0.y, p1.y), std::min(p0.z, p1.z), 0,
-                  std::max(p0.x, p1.x), std::max(p0.y, p1.y), std::max(p0.z, p1.z), 0};
+static void layerGeo(const LayerShape& S, std::vector<float>& boxes, std::vector<float>& tris) {
+  for (auto& b : S.boxes) {
+    float v[8] = {b.a[0] / 16.0f, b.a[1] / 16.0f, b.a[2] / 16.0f, 0, b.b[0] / 16.0f, b.b[1] / 16.0f, b.b[2] / 16.0f, 0};
     boxes.insert(boxes.end(), v, v + 8);
   }
-  for (auto& p : m.polys) {
+  for (auto& p : S.polys) {
     vec3 v[4];
-    for (int i = 0; i < p.n; i++) v[i] = rotatePoint16(L.rot, p.v[i]) / 16.0f;
+    for (int i = 0; i < p.n; i++) v[i] = p.v[i] / 16.0f;
     vec3 n = normalize(cross(v[1] - v[0], v[2] - v[0]));
     auto tri = [&](vec3 a, vec3 b, vec3 c) {
       float f[16] = {a.x, a.y, a.z, 0, b.x, b.y, b.z, 0, c.x, c.y, c.z, 0, n.x, n.y, n.z, 0};
@@ -612,13 +609,12 @@ uint32_t GpuTracer::shapeFor(uint32_t state, unsigned skip) {
     std::vector<float> boxes, tris;
     for (int li = 0; li < st.n; li++) {
       if ((skip >> li) & 1u) continue;
-      const Layer& L = st.l[li];
-      const ModelDef& m = reg_->model(L.model);
+      const ModelDef& m = reg_->model(st.l[li].model);
       const TextureDef& t = reg_->propTex(st, li);
       if (st.alpha[li] == AlphaMode::Translucent) continue;
       if (st.alpha[li] == AlphaMode::Cutout && !(m.collide && m.volume > 0.02f)) continue;
       if (t.physics == Physics::Liquid || t.physics == Physics::Gas || t.physics == Physics::Fire) continue;
-      layerGeo(*reg_, L, boxes, tris);
+      layerGeo(*st.shp[li], boxes, tris);
     }
     if (!boxes.empty() || !tris.empty()) id = internShape(boxes, tris, 0);
   }
@@ -658,12 +654,12 @@ uint32_t GpuTracer::tintShapeFor(uint32_t state) {
       const BlockState& st = reg_->state(state);
       for (int li = 0; li < st.n; li++) {
         if (st.alpha[li] != AlphaMode::Translucent || reg_->propTex(st, li).physics == Physics::Fire) continue;
-        if (reg_->model(st.l[li].model).full) {
+        if (st.shp[li]->cube) {
           boxes = {0, 0, 0, 0, 1, 1, 1, 0};
           tris.clear();
           break;
         }
-        layerGeo(*reg_, st.l[li], boxes, tris);
+        layerGeo(*st.shp[li], boxes, tris);
       }
     }
     id = internShape(boxes, tris, w);

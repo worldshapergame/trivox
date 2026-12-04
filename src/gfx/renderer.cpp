@@ -343,6 +343,7 @@ void Renderer::loadProg(Prog& p, GLuint id) {
   p.uRuns = glGetUniformLocation(id, "uRuns");
   p.uClip = glGetUniformLocation(id, "uClip");
   p.uGreedy = glGetUniformLocation(id, "uGreedy");
+  p.uGhost = glGetUniformLocation(id, "uGhost");
   p.uExposure = glGetUniformLocation(id, "uExposure");
   glUseProgram(id);
   // chunk drawing unless a LOD pass sets otherwise (and puts these back)
@@ -1199,21 +1200,18 @@ void Renderer::clearIconCache() {
     if (m.triVao) glDeleteVertexArrays(1, &m.triVao);
   }
   icons_.clear();
+  for (auto& kv : cellIcons_) freeIconMesh(kv.second);
+  cellIcons_.clear();
+  cellIconOrder_.clear();
 }
 
 void Renderer::beginIcons(int sw, int sh) { screenW_ = sw; screenH_ = sh; }
 
-void Renderer::drawStateIcon(Draw2D& d2, Rect r, uint32_t state, float angle, float pitch, bool flat) {
-  if (!state || !reg) return;
-  d2.flush();
-  auto it = icons_.find(state);
-  if (it == icons_.end()) {
-    static std::vector<uint32_t> cells;
-    cells.assign((size_t)PAD * PAD * PAD, 0);
-    cells[(size_t)pidx(0, 0, 0)] = state;
-    MeshData md;
-    meshChunk(*reg, cells.data(), md);
-    IconMesh m;
+Renderer::IconMesh Renderer::buildIconMesh(const std::vector<uint32_t>& cells) {
+  MeshData md;
+  meshChunk(*reg, cells.data(), md);
+  IconMesh m;
+  {
     size_t nq = md.opaque.size() + md.cutout.size() + md.translucent.size();
     if (nq) {
       glGenBuffers(1, &m.vbo);
@@ -1239,7 +1237,164 @@ void Renderer::drawStateIcon(Draw2D& d2, Rect r, uint32_t state, float angle, fl
       setupTriVAO(m.triVao, m.triVbo);
       m.nTris = (int)md.tris.size();
     }
-    it = icons_.emplace(state, m).first;
+  }
+  return m;
+}
+void Renderer::freeIconMesh(IconMesh& m) {
+  if (m.vbo) glDeleteBuffers(1, &m.vbo);
+  if (m.triVbo) glDeleteBuffers(1, &m.triVbo);
+  for (int i = 0; i < 3; i++) if (m.vao[i]) glDeleteVertexArrays(1, &m.vao[i]);
+  if (m.triVao) glDeleteVertexArrays(1, &m.triVao);
+  m = IconMesh();
+}
+
+// the mesh of a few cells around the middle of a chunk (the cell of a block's own at 16,16,16); kept for the last
+// few blocks asked for (sliders make a new one every step)
+Renderer::IconMesh& Renderer::cellsMesh(const CellList& list) {
+  uint64_t key = 1469598103934665603ull;
+  for (auto& c : list) {
+    uint32_t v[4] = {(uint32_t)c.first.x, (uint32_t)c.first.y, (uint32_t)c.first.z, c.second};
+    key = hash64(v, sizeof v, key);
+  }
+  auto it = cellIcons_.find(key);
+  if (it != cellIcons_.end()) return it->second;
+  while (cellIconOrder_.size() >= 12) {
+    auto old = cellIcons_.find(cellIconOrder_.front());
+    if (old != cellIcons_.end()) { freeIconMesh(old->second); cellIcons_.erase(old); }
+    cellIconOrder_.pop_front();
+  }
+  static std::vector<uint32_t> cells;
+  cells.assign((size_t)PAD * PAD * PAD, 0);
+  for (auto& c : list) {
+    ivec3 p = c.first + ivec3(16, 16, 16);
+    if (p.x < 0 || p.y < 0 || p.z < 0 || p.x >= CS || p.y >= CS || p.z >= CS) continue;
+    cells[(size_t)pidx(p.x, p.y, p.z)] = c.second;
+  }
+  cellIconOrder_.push_back(key);
+  return cellIcons_.emplace(key, buildIconMesh(cells)).first->second;
+}
+
+void Renderer::drawCellsIcon(Draw2D& d2, Rect r, const CellList& list, float yaw, float pitch, vec3 lo, vec3 hi,
+                             const std::vector<IconLines>& lines) {
+  if (!reg) return;
+  d2.flush();
+  IconMesh& m = cellsMesh(list);
+  vec2 o = d2.origin();
+  int fbH = d2.height();
+  int vx = (int)(r.x + o.x), vy = fbH - (int)(r.y + o.y + r.h), vw = (int)r.w, vh = (int)r.h;
+  Rect sc = r, cl;
+  if (d2.clip(cl)) {
+    float x0 = std::max(sc.x, cl.x), y0 = std::max(sc.y, cl.y), x1 = std::min(sc.r(), cl.r()), y1 = std::min(sc.b(), cl.b());
+    if (x1 <= x0 || y1 <= y0) return;
+    sc = {x0, y0, x1 - x0, y1 - y0};
+  }
+  glViewport(vx, vy, vw, vh);
+  glEnable(GL_SCISSOR_TEST);
+  glScissor((int)(sc.x + o.x), fbH - (int)(sc.y + o.y + sc.h), (int)sc.w, (int)sc.h);
+  glClear(GL_DEPTH_BUFFER_BIT);
+  glEnable(GL_DEPTH_TEST);
+  glDepthFunc(GL_LEQUAL);
+  bindWorldCommon(0, Camera(), SkyState(), 0, 0);
+  vec3 c = (lo + hi) * 0.5f;
+  float e = std::max(0.3f, length(hi - lo) * 0.5f * 1.04f);
+  mat4 vp = mat4::ortho(-e, e, -e, e, -4 * e, 4 * e) * mat4::rotateX(pitch) * mat4::rotateY(yaw) * mat4::translate(vec3(0, 0, 0) - c);
+  auto drawWith = [&](Prog& p, int pass) {
+    glUseProgram(p.id);
+    glUniformMatrix4fv(p.uViewProj, 1, GL_FALSE, vp.m);
+    glUniform3f(p.uChunkOffset, -16, -16, -16);
+    glUniform3f(p.uCamRel, 0, 0, 0);
+    glUniform3i(p.uChunkTexel, OFS + 16 * 7, OFS + 16 * 300, OFS + 16 * 11);
+    glUniform1ui(p.uLightBase, 0);
+    glUniform1ui(p.uLightSub, 1u);
+    glUniform1f(p.uFlatLight, 1.15f);
+    glUniform1f(p.uExposure, 1.0f);
+    glUniform3f(p.uFlatDir, 0.4f, 0.9f, 0.6f);
+    glUniform3f(p.uFogColor, 0, 0, 0);
+    glUniform1f(p.uFogStart, 1e6f);
+    glUniform1f(p.uFogEnd, 2e6f);
+    glUniform1f(p.uTime, (float)std::fmod(nowSeconds(), 3600.0));
+    glUniform1i(p.uPass, pass);
+    glUniform1f(p.uGhost, 0.0f);
+  };
+  glDisable(GL_CULL_FACE);
+  glDisable(GL_BLEND);
+  drawWith(quadProg_, 1);
+  for (int i = 0; i < 2; i++)
+    if (m.count[i]) { glBindVertexArray(m.vao[i]); glDrawArraysInstanced(GL_TRIANGLES, 0, 6, m.count[i]); }
+  if (m.nTris) {
+    drawWith(triProg_, 1);
+    glBindVertexArray(m.triVao);
+    glDrawArrays(GL_TRIANGLES, 0, m.nTris);
+  }
+  if (m.count[2]) {
+    glEnable(GL_BLEND);
+    glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
+    drawWith(quadProg_, 2);
+    glBindVertexArray(m.vao[2]);
+    glDrawArraysInstanced(GL_TRIANGLES, 0, 6, m.count[2]);
+  }
+  glBindVertexArray(0);
+  // lines over everything: the one-voxel frame and the facing arrow
+  glDisable(GL_DEPTH_TEST);
+  for (auto& L : lines) drawLinesVP(vp, L.pts, L.color);
+  d2.restoreState();
+}
+
+void Renderer::drawGhost(const Camera& cam, const CellList& list, ivec3 at, float alpha) {
+  if (!reg || list.empty() || alpha <= 0) return;
+  IconMesh& m = cellsMesh(list);
+  const Anchored an = anchored(cam);
+  vec3 origin((float)(at.x - 16), (float)(at.y - 16), (float)(at.z - 16));
+  bindWorldCommon(0, cam, SkyState(), 0, 0);
+  vec3 off = origin - an.anchor;
+  auto drawWith = [&](Prog& p, int pass) {
+    glUseProgram(p.id);
+    setCamera(p, an);
+    glUniform3f(p.uChunkOffset, off.x, off.y, off.z);
+    glUniform3i(p.uChunkTexel, (at.x - 16) * 16 + OFS, (at.y - 16) * 16 + OFS, (at.z - 16) * 16 + OFS);
+    glUniform1ui(p.uLightBase, 0);
+    glUniform1ui(p.uLightSub, 1u);
+    glUniform1f(p.uFlatLight, 1.1f);
+    glUniform1f(p.uExposure, 1.0f);
+    vec3 ld = normalize(vec3(0.35f, 0.9f, 0.55f));
+    glUniform3f(p.uFlatDir, ld.x, ld.y, ld.z);
+    glUniform3f(p.uFogColor, 0, 0, 0);
+    glUniform1f(p.uFogStart, 1e6f);
+    glUniform1f(p.uFogEnd, 2e6f);
+    glUniform1f(p.uZMin, -1e30f);
+    glUniform4f(p.uClip, 0, 0, 0, 0);
+    glUniform1f(p.uTime, (float)std::fmod(nowSeconds(), 3600.0));
+    glUniform1i(p.uPass, pass);
+    glUniform1f(p.uGhost, alpha);
+  };
+  glEnable(GL_DEPTH_TEST);
+  glDepthFunc(GL_LEQUAL);
+  glEnable(GL_BLEND);
+  glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
+  glEnable(GL_CULL_FACE);
+  drawWith(quadProg_, 2);
+  for (int i = 0; i < 3; i++)
+    if (m.count[i]) { glBindVertexArray(m.vao[i]); glDrawArraysInstanced(GL_TRIANGLES, 0, 6, m.count[i]); }
+  glDisable(GL_CULL_FACE);
+  if (m.nTris) {
+    drawWith(triProg_, 2);
+    glBindVertexArray(m.triVao);
+    glDrawArrays(GL_TRIANGLES, 0, m.nTris);
+  }
+  glBindVertexArray(0);
+  glDisable(GL_BLEND);
+  glEnable(GL_CULL_FACE);
+}
+
+void Renderer::drawStateIcon(Draw2D& d2, Rect r, uint32_t state, float angle, float pitch, bool flat) {
+  if (!state || !reg) return;
+  d2.flush();
+  auto it = icons_.find(state);
+  if (it == icons_.end()) {
+    static std::vector<uint32_t> cells;
+    cells.assign((size_t)PAD * PAD * PAD, 0);
+    cells[(size_t)pidx(0, 0, 0)] = state;
+    it = icons_.emplace(state, buildIconMesh(cells)).first;
   }
   IconMesh& m = it->second;
   vec2 o = d2.origin();  // 2D coordinates are relative to the safe area
@@ -1277,6 +1432,7 @@ void Renderer::drawStateIcon(Draw2D& d2, Rect r, uint32_t state, float angle, fl
     glUniform1f(p.uFogEnd, 2e6f);
     glUniform1f(p.uTime, (float)std::fmod(nowSeconds(), 3600.0));
     glUniform1i(p.uPass, pass);
+    glUniform1f(p.uGhost, 0.0f);
   };
   glDisable(GL_CULL_FACE);
   glDisable(GL_BLEND);
@@ -1298,6 +1454,21 @@ void Renderer::drawStateIcon(Draw2D& d2, Rect r, uint32_t state, float angle, fl
   glBindVertexArray(0);
   glDisable(GL_DEPTH_TEST);
   d2.restoreState();
+}
+
+void Renderer::drawLinesVP(const mat4& vp, const std::vector<vec3>& pts, Color c) {
+  if (pts.empty()) return;
+  glUseProgram(lineProg);
+  glUniformMatrix4fv(glGetUniformLocation(lineProg, "uViewProj"), 1, GL_FALSE, vp.m);
+  glUniform4f(glGetUniformLocation(lineProg, "uColor"), c.r / 255.f, c.g / 255.f, c.b / 255.f, c.a / 255.f);
+  glBindVertexArray(lineVao_);
+  glBindBuffer(GL_ARRAY_BUFFER, lineVbo_);
+  glBufferData(GL_ARRAY_BUFFER, (GLsizeiptr)(pts.size() * sizeof(vec3)), pts.data(), GL_STREAM_DRAW);
+  glEnable(GL_BLEND);
+  glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
+  glDrawArrays(GL_LINES, 0, (GLsizei)pts.size());
+  glDisable(GL_BLEND);
+  glBindVertexArray(0);
 }
 
 void Renderer::drawLines(const Camera& cam, const std::vector<vec3>& pts, Color c) {

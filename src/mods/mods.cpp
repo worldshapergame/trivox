@@ -248,6 +248,22 @@ static int l_model(lua_State* L) {
   m.collide = optBool(L, 1, "collide", true);
   m.category = (int)optNumber(L, 1, "category", 0);
   m.hidden = optBool(L, 1, "hidden", false);
+  // thickness families: a model tapped with one of its family (same material) grows by the held one's thickness
+  m.family = optString(L, 1, "family", "");
+  m.thickness = (float)optNumber(L, 1, "thickness", 0);
+  m.fills = optBool(L, 1, "fills", false);
+  {
+    std::string g = optString(L, 1, "grow", "");
+    m.growFaces = 0;
+    for (size_t i = 0; i < g.size(); i++) {
+      char c = g[i];
+      if (c != 'x' && c != 'y' && c != 'z') continue;
+      int ax = c - 'x';
+      char sg = i > 0 ? g[i - 1] : 0;
+      if (sg != '-') m.growFaces |= (uint8_t)(1u << (ax * 2));      // +axis
+      if (sg != '+') m.growFaces |= (uint8_t)(1u << (ax * 2 + 1));  // -axis
+    }
+  }
   lua_pushinteger(L, h->reg->addModel(m));
   return 1;
 }
@@ -289,7 +305,10 @@ static void readLayer(lua_State* L, int t, Registry* reg, Layer& l) {
     for (int i = 0; i < MIX_COUNT; i++) if (strLower(kMixNames[i]) == s) l.mix = (uint8_t)i;
   }
   lua_pop(L, 1);
-  l.rot = (uint8_t)optNumber(L, t, "rot", 0);
+  l.rot = (uint8_t)((int)optNumber(L, t, "rot", 0) % 24);
+  // a transform (turn, mirror, size, offset) read from game.layers, kept as it is
+  uint32_t xf = (uint32_t)optNumber(L, t, "xf", 0);
+  l.xf = xf < reg->xformCount() ? xf : 0;
   lua_getfield(L, t, "p");
   if (lua_istable(L, -1))
     for (int i = 1; i <= 4; i++) { lua_rawgeti(L, -1, i); if (lua_isnumber(L, -1)) l.p[i - 1] = (uint8_t)std::clamp((int)lua_tointeger(L, -1), 0, 255); lua_pop(L, 1); }
@@ -333,6 +352,7 @@ static int l_layers(lua_State* L) {
     lua_pushstring(L, h->reg->tex(l.texB).name.c_str()); lua_setfield(L, -2, "tex_b");
     lua_pushinteger(L, l.mix); lua_setfield(L, -2, "mix");
     lua_pushinteger(L, l.rot); lua_setfield(L, -2, "rot");
+    if (l.xf) { lua_pushinteger(L, l.xf); lua_setfield(L, -2, "xf"); }
     lua_createtable(L, 4, 0);
     for (int k = 0; k < 4; k++) { lua_pushinteger(L, l.p[k]); lua_rawseti(L, -2, k + 1); }
     lua_setfield(L, -2, "p");

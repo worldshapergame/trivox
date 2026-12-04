@@ -8,6 +8,7 @@
 #include <mutex>
 #include <atomic>
 #include <array>
+#include <cstring>
 #include <memory>
 #include "core/math.h"
 
@@ -74,19 +75,74 @@ struct ModelDef {
   int category = 0;
   bool hidden = false;
   float volume = 0;               // fraction of the cell filled (0..1)
+  // thickness family (slabs, panes, pillars): tapping a model with one of its family makes it thicker
+  std::string family;
+  float thickness = 0;            // 1/16 voxel
+  uint8_t growFaces = 0;          // bit f: tapping model face f (unturned) grows it
+  bool fills = false;             // the family ends in the full cube (16 thick)
 };
+
+// A layer's free transform, on top of its orientation (rot): any turn, a mirror, a size and an offset. Blocks
+// bigger than a voxel (or moved partly out of it) are kept as pieces, one layer per cell they reach, each drawing
+// only its own cell's part of the block: every cell stays self-contained for drawing, light and collisions.
+// All integers, so every machine derives exactly the same geometry from it.
+struct Xform {
+  int16_t q[4] = {0, 0, 0, 32767};  // turn as a unit quaternion (x, y, z, w) * 32767, in the frame of rot
+  uint8_t mirror = 0;               // 1: the model's x is mirrored before it is turned
+  uint8_t size = 16;                // size in 1/16 voxel (16: one voxel); grows from the face it stands on
+  int8_t off[3] = {0, 0, 0};        // offset in 1/16 voxel, in the frame of rot (y: away from the face it stands on)
+  int8_t piece[3] = {0, 0, 0};      // which cell of the block this layer holds, from the block's own (world axes)
+  bool operator==(const Xform& o) const { return !memcmp(this, &o, sizeof(Xform)); }
+  bool identity() const { return *this == Xform(); }
+  bool sameBlock(const Xform& o) const {  // equal apart from the piece
+    return !memcmp(q, o.q, sizeof q) && mirror == o.mirror && size == o.size && !memcmp(off, o.off, sizeof off);
+  }
+};
+static_assert(sizeof(Xform) == 16, "Xform size");
 
 // One model+material layer inside a voxel. Up to 4 layers ("inside" placement).
 struct Layer {
   uint16_t model = 0, texA = 0, texB = 0;
   uint8_t rot = 0, mix = 0;
   uint8_t p[4] = {128, 128, 128, 0};
+  uint32_t xf = 0;  // interned Xform (0: none); ids are per session, files and the network carry the Xform itself
   bool operator==(const Layer& o) const {
     return model == o.model && texA == o.texA && texB == o.texB && rot == o.rot && mix == o.mix &&
-           p[0] == o.p[0] && p[1] == o.p[1] && p[2] == o.p[2] && p[3] == o.p[3];
+           p[0] == o.p[0] && p[1] == o.p[1] && p[2] == o.p[2] && p[3] == o.p[3] && xf == o.xf;
+  }
+  bool sameMaterial(const Layer& o) const { return texA == o.texA && texB == o.texB && mix == o.mix && !memcmp(p, o.p, 4); }
+};
+static_assert(sizeof(Layer) == 16, "Layer size");
+constexpr int MAX_LAYERS = 4;
+
+// The geometry of one layer in its cell (0..16 units), with its orientation and transform applied and cut to the
+// cell. Shared by every state that has the same model, orientation and transform.
+struct ShapeBox {
+  float a[3], b[3];
+  uint8_t open = 0;  // bit f: face f is where the block was cut at the cell's side (inside the block: not drawn)
+};
+struct LayerShape {
+  std::vector<ShapeBox> boxes;      // axis aligned
+  std::vector<ModelPoly> polys;     // anything else (3 or 4 corners, normal of unit length)
+  std::vector<ModelBox> collision;  // sorted min/max
+  uint16_t contact[6] = {0, 0, 0, 0, 0, 0};  // see BlockState::contact
+  uint8_t cover = 0;                // bit f: face f of the cell fully covered
+  bool cube = false;                // exactly the whole cell (one box, nothing else)
+  bool empty = true;                // nothing of the block in this cell
+  int texRot = 0;                   // the orientation textures follow (the nearest of the 24)
+  float volume = 0;                 // share of the cell filled
+  vec3 lo{16, 16, 16}, hi{0, 0, 0}; // bounds
+  std::vector<uint64_t> occ;        // transformed layers: the solid on the 1/16 grid (bit i = (y*16+z)*16+x)
+  // transformed layers: where a point of this cell (1/16 units) lies in the model's own frame, inv * p + invOff
+  // (exact inside tests against the model: see pointInModel)
+  bool transformed = false;
+  float inv[3][3] = {{1, 0, 0}, {0, 1, 0}, {0, 0, 1}};
+  vec3 invOff{0, 0, 0};
+  bool solidAt(int x, int y, int z) const {  // (transformed layers only)
+    int i = (y * 16 + z) * 16 + x;
+    return (occ[(size_t)(i >> 6)] >> (i & 63)) & 1u;
   }
 };
-constexpr int MAX_LAYERS = 4;
 
 enum StateFlags : uint16_t {
   SF_SOLID_LIGHT = 1,   // blocks light rays
@@ -126,6 +182,7 @@ struct BlockState {
   uint16_t contact[6] = {0, 0, 0, 0, 0, 0};
   uint8_t colBot = 0, colTop = 0;  // collision extent along Y in 1/16 voxel (top 0 = no collision)
   bool bonds = false;              // solid matter that can be part of a rigid body
+  const LayerShape* shp[MAX_LAYERS] = {nullptr, nullptr, nullptr, nullptr};  // each layer's geometry
 };
 // face plane axes used by contact masks: axis X -> (z, y), axis Y -> (x, z), axis Z -> (x, y)
 inline void faceAxes(int face, int& u, int& v) {
@@ -166,6 +223,16 @@ int composeRot(int outer, int inner);          // the orientation of "inner, the
 // corners): the layers (model, orientation in the old model's frame) that replace one in old saves. 0 if not one.
 int retiredModelParts(const class Registry& reg, const std::string& name, std::pair<int, int> out[4]);
 ivec3 rotateDir(int rot, ivec3 d);
+int nearestRot(const float m[3][3]);           // the orientation closest to a rotation matrix
+
+// Where a layer's model points end up in the cell of its block's own (piece 0): p' = m p + t (1/16 units)
+struct Affine { float m[3][3]; vec3 t; };
+Affine layerAffine(int rot, const Xform& x);
+void quatToMatrix(const int16_t q[4], float m[3][3]);
+struct ModelDef;
+// whether a point (1/16 units, the model's own frame) lies inside a model's solid: one of its boxes, or the closed
+// solid its polygons make (an odd number of them along a ray from the point)
+bool pointInModel(const ModelDef& m, vec3 p);  // unit rotation matrix (entries that are nearly 0 or 1 snapped)
 
 class Registry {
  public:
@@ -179,6 +246,8 @@ class Registry {
   const TextureDef& tex(int id) const { return textures_[(size_t)id]; }
   const ModelDef& model(int id) const { return models_[(size_t)id]; }
   int textureCount() const { return (int)textures_.size(); }
+  // the family member a model becomes when one `added` thick joins it (-1: none thicker / not one family)
+  int thickerModel(int model, int added) const;
   int modelCount() const { return (int)models_.size(); }
   std::vector<TextureDef>& texturesMut() { return textures_; }
   std::vector<ModelDef>& modelsMut() { return models_; }
@@ -195,6 +264,16 @@ class Registry {
   uint32_t withLayer(uint32_t state, const Layer& l);
   uint32_t withoutLayer(uint32_t state, int layerIndex);
   void resetStates();
+  // transforms (thread-safe interning; reads lock free). 0 is "none" (the identity)
+  uint32_t internXform(const Xform& x);
+  const Xform& xform(uint32_t id) const { return xfPages_[id >> PAGE_BITS][id & (PAGE - 1)]; }
+  uint32_t xformCount() const { return xfCount_.load(std::memory_order_acquire); }
+  // the geometry of a layer (built when first asked; shared, never freed while states live)
+  const LayerShape& shapeOf(const Layer& l);
+  // a layer with its transform folded into rot when it is just a quarter turn (fewer, simpler shapes)
+  Layer canonical(Layer l);
+  // the cells a layer's block reaches, relative to the cell of its piece 0 (lo..hi inclusive)
+  void blockCells(const Layer& l, ivec3& lo, ivec3& hi);
   // the renderer measured a texture's average colour as drawn: its light and every mix using it follow
   void setAlbedo(int tex, vec3 albedo, float opacity);
   // recompute what materials and states derive from textures (after setAlbedo; no world may be running)
@@ -243,6 +322,13 @@ class Registry {
   std::atomic<uint32_t> stateCount_{0};
   std::unordered_map<uint64_t, std::vector<uint32_t>> stateHash_;
   std::mutex stateMu_;
+
+  std::unique_ptr<Xform[]> xfPages_[MAX_PAGES];
+  std::atomic<uint32_t> xfCount_{0};
+  std::unordered_map<uint64_t, std::vector<uint32_t>> xfHash_;
+  std::mutex xfMu_;
+  std::unordered_map<uint64_t, std::unique_ptr<LayerShape>> shapes_;
+  std::mutex shapeMu_;
 
   std::unique_ptr<Material[]> matPages_[MAX_PAGES];
   std::atomic<uint32_t> matCount_{0};

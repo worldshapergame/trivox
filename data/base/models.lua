@@ -1,8 +1,9 @@
 -- Models: game.model{ name, boxes = {{x0,y0,z0,x1,y1,z1}, ...}, polys = {{{x,y,z},...}, ...}, rule, flip, collide }
 -- Coordinates are 0..16 inside one voxel. +Y is up, the "front" of a model faces +Z.
--- rule: "upright" (stays upright, turns to face you; flip=true lets it hang upside down when placed on
--- a ceiling or the upper half of a side), "attach" (its +Y points out of the face you tap: pillars,
--- panels, buttons), "random4" (random turn, for plants), "none".
+-- rule: "upright" (stays upright; placed against the side of a block its front faces away from it, on the ground
+-- it faces +Z; flip=true lets it hang upside down when placed on a ceiling or the upper half of a side),
+-- "attach" (its +Y points out of the face you tap: pillars, panels, buttons), "random4" (random turn, for
+-- plants), "none". Where the camera looks never matters: the rotation pad turns, mirrors and sizes what you place.
 local function M(name, boxes, opt)
   opt = opt or {}
   opt.name, opt.boxes = name, boxes
@@ -26,12 +27,23 @@ local function cross(name, inset, h, opt)
 end
 
 -- ---------------------------------------------------------------- basic shapes (0)
+-- Thickness families: a model tapped (on the side it grows from) with one of its family in the same material
+-- becomes the member as thick as both together; a family that fills the voxel at 16 ends in the full cube.
+-- Only the thinnest and the half-thick member show in the creative menu: the rest come from stacking.
+local function layer(t, opt)
+  opt = opt or {}
+  opt.family, opt.thickness, opt.grow, opt.fills = "layer", t, "+y", true
+  return opt
+end
 M("full", {{0, 0, 0, 16, 16, 16}}, {rule = "none", category = 0})
-M("slab", {{0, 0, 0, 16, 8, 16}}, {flip = true, category = 0})
-M("layer_4", {{0, 0, 0, 16, 4, 16}}, {flip = true, category = 0})
-M("layer_12", {{0, 0, 0, 16, 12, 16}}, {flip = true, category = 0})
-M("carpet", {{0, 0, 0, 16, 1, 16}}, {rule = "attach", category = 0})
-M("panel", {{0, 0, 0, 16, 3, 16}}, {rule = "attach", category = 0})
+M("slab", {{0, 0, 0, 16, 8, 16}}, layer(8, {flip = true, category = 0}))
+M("layer_4", {{0, 0, 0, 16, 4, 16}}, layer(4, {flip = true, category = 0, hidden = true}))
+M("layer_12", {{0, 0, 0, 16, 12, 16}}, layer(12, {flip = true, category = 0, hidden = true}))
+M("carpet", {{0, 0, 0, 16, 1, 16}}, layer(1, {rule = "attach", category = 0}))
+M("panel", {{0, 0, 0, 16, 3, 16}}, layer(3, {rule = "attach", category = 0, hidden = true}))
+for _, t in ipairs({2, 5, 6, 7, 9, 10, 11, 13, 14, 15}) do
+  M("layer_" .. t, {{0, 0, 0, 16, t, 16}}, layer(t, {flip = true, category = 0, hidden = true}))
+end
 M("quarter", {{0, 0, 0, 16, 8, 8}}, {flip = true, category = 0})
 M("eighth", {{0, 0, 0, 8, 8, 8}}, {flip = true, category = 0})
 M("mini_cube", {{4, 4, 4, 12, 12, 12}}, {rule = "none", category = 0})
@@ -80,19 +92,27 @@ P("spike", {  -- square pyramid
 }, {rule = "attach", category = 1})
 
 -- ---------------------------------------------------------------- pillars, beams, rails (2)
-M("pillar_2", {{7, 0, 7, 9, 16, 9}}, {rule = "attach", category = 2})
-M("pillar_4", {{6, 0, 6, 10, 16, 10}}, {rule = "attach", category = 2})
-M("pillar_8", {{4, 0, 4, 12, 16, 12}}, {rule = "attach", category = 2})
-M("pillar_12", {{2, 0, 2, 14, 16, 14}}, {rule = "attach", category = 2})
+local function fam(name, t, grow, fills, opt)
+  opt.family, opt.thickness, opt.grow, opt.fills = name, t, grow, fills
+  return opt
+end
+M("pillar_2", {{7, 0, 7, 9, 16, 9}}, fam("pillar", 2, "xz", true, {rule = "attach", category = 2}))
+M("pillar_4", {{6, 0, 6, 10, 16, 10}}, fam("pillar", 4, "xz", true, {rule = "attach", category = 2, hidden = true}))
+M("pillar_8", {{4, 0, 4, 12, 16, 12}}, fam("pillar", 8, "xz", true, {rule = "attach", category = 2}))
+M("pillar_12", {{2, 0, 2, 14, 16, 14}}, fam("pillar", 12, "xz", true, {rule = "attach", category = 2, hidden = true}))
 -- stubs: a pillar from the face you tap to the middle of the block. Two layered in one block make an elbow (roots,
 -- branches, bent trunks), three a T
-M("stub_4", {{6, 0, 6, 10, 10, 10}}, {rule = "attach", category = 2})
-M("stub_8", {{4, 0, 4, 12, 12, 12}}, {rule = "attach", category = 2})
-M("stub_12", {{2, 0, 2, 14, 14, 14}}, {rule = "attach", category = 2})
+M("stub_4", {{6, 0, 6, 10, 10, 10}}, fam("stub", 4, "xz", false, {rule = "attach", category = 2}))
+M("stub_8", {{4, 0, 4, 12, 12, 12}}, fam("stub", 8, "xz", false, {rule = "attach", category = 2}))
+M("stub_12", {{2, 0, 2, 14, 14, 14}}, fam("stub", 12, "xz", false, {rule = "attach", category = 2, hidden = true}))
 M("beam", {{0, 4, 4, 16, 12, 12}}, {category = 2})
-M("wall", {{0, 0, 4, 16, 16, 12}}, {category = 2})
-M("thin_wall", {{0, 0, 6, 16, 16, 10}}, {category = 2})
-M("pane", {{0, 0, 7, 16, 16, 9}}, {category = 2})
+M("wall", {{0, 0, 4, 16, 16, 12}}, fam("pane", 8, "z", true, {category = 2}))
+M("thin_wall", {{0, 0, 6, 16, 16, 10}}, fam("pane", 4, "z", true, {category = 2, hidden = true}))
+M("pane", {{0, 0, 7, 16, 16, 9}}, fam("pane", 2, "z", true, {category = 2}))
+for _, t in ipairs({6, 10, 12, 14}) do
+  local a = 8 - t / 2
+  M("pane_" .. t, {{0, 0, a, 16, 16, 16 - a}}, fam("pane", t, "z", true, {category = 2, hidden = true}))
+end
 M("fence", {{6, 0, 6, 10, 16, 10}, {0, 6, 7, 16, 8, 9}, {0, 12, 7, 16, 14, 9}}, {category = 2})
 M("bars", {{1, 0, 7, 3, 16, 9}, {5, 0, 7, 7, 16, 9}, {9, 0, 7, 11, 16, 9}, {13, 0, 7, 15, 16, 9},
   {0, 0, 7, 16, 2, 9}, {0, 14, 7, 16, 16, 9}}, {category = 2})

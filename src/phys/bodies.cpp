@@ -55,12 +55,12 @@ const std::vector<ModelBox>& boxesOf(const Registry& reg, uint32_t s, bool inBod
     Physics ph = reg.propTex(st, i).physics;
     return reg.model(st.l[i].model).collide && ph != Physics::Liquid && ph != Physics::Gas && ph != Physics::Fire;
   };
-  if (st.n == 1 && (st.flags & SF_COLLIDE) && usable(0)) return reg.model(st.l[0].model).rotCollision[st.l[0].rot];
+  if (st.n == 1 && (st.flags & SF_COLLIDE) && usable(0)) return st.shp[0]->collision;
   tmp.clear();
   if (st.flags & SF_COLLIDE)
     for (int i = 0; i < st.n; i++)
       if (usable(i)) {
-        const auto& v = reg.model(st.l[i].model).rotCollision[st.l[i].rot];
+        const auto& v = st.shp[i]->collision;
         tmp.insert(tmp.end(), v.begin(), v.end());
       }
   if (tmp.empty()) {

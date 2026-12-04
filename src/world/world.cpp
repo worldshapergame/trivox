@@ -245,14 +245,49 @@ bool World::set(int x, int y, int z, uint32_t s, int flags) {
   return true;
 }
 
+// A layer in files and messages: model, textures, orientation (bit 7: a transform follows), mix and its settings,
+// then the transform itself if any (its fields, never its session id)
+void World::writeLayer(ByteWriter& w, const Layer& L) const {
+  w.u16(fileModel(L.model)); w.u16(fileTex(L.texA)); w.u16(fileTex(L.texB));
+  w.u8((uint8_t)(L.rot | (L.xf ? 0x80 : 0))); w.u8(L.mix);
+  w.bytes(L.p, 4);
+  if (L.xf) {
+    const Xform& x = reg_.xform(L.xf);
+    for (int i = 0; i < 4; i++) w.u16((uint16_t)x.q[i]);
+    w.u8(x.mirror); w.u8(x.size);
+    for (int i = 0; i < 3; i++) w.u8((uint8_t)x.off[i]);
+    for (int i = 0; i < 3; i++) w.u8((uint8_t)x.piece[i]);
+  }
+}
+void World::readLayer(ByteReader& r, Layer& L, uint16_t& fileModelId, bool lenient) const {
+  uint16_t m = r.u16(), ta = r.u16(), tb = r.u16();
+  fileModelId = m;
+  if (lenient) {
+    L.model = (uint16_t)(m < modelRemap.size() ? modelRemap[m] : (m < (uint16_t)reg_.modelCount() && modelRemap.empty() ? m : reg_.modelFull));
+    L.texA = (uint16_t)(ta < texRemap.size() ? texRemap[ta] : (texRemap.empty() && ta < (uint16_t)reg_.textureCount() ? ta : 0));
+    L.texB = (uint16_t)(tb < texRemap.size() ? texRemap[tb] : (texRemap.empty() && tb < (uint16_t)reg_.textureCount() ? tb : 0));
+  } else {
+    L.model = (uint16_t)(m < modelRemap.size() ? modelRemap[m] : reg_.modelFull);
+    L.texA = (uint16_t)(ta < texRemap.size() ? texRemap[ta] : 0);
+    L.texB = (uint16_t)(tb < texRemap.size() ? texRemap[tb] : 0);
+  }
+  uint8_t rot = r.u8();
+  L.rot = (uint8_t)((rot & 0x7f) % 24); L.mix = r.u8();
+  r.bytes(L.p, 4);
+  L.xf = 0;
+  if (rot & 0x80) {
+    Xform x;
+    for (int i = 0; i < 4; i++) x.q[i] = (int16_t)r.u16();
+    x.mirror = r.u8() & 1; x.size = std::max<uint8_t>(1, r.u8());
+    for (int i = 0; i < 3; i++) x.off[i] = (int8_t)r.u8();
+    for (int i = 0; i < 3; i++) x.piece[i] = (int8_t)r.u8();
+    L.xf = const_cast<Registry&>(reg_).internXform(x);
+  }
+}
 void World::writeState(ByteWriter& w, uint32_t s) const {
   const BlockState& st = reg_.state(s);
   w.u8(st.n);
-  for (int i = 0; i < st.n; i++) {
-    const Layer& L = st.l[i];
-    w.u16(fileModel(L.model)); w.u16(fileTex(L.texA)); w.u16(fileTex(L.texB)); w.u8(L.rot); w.u8(L.mix);
-    w.bytes(L.p, 4);
-  }
+  for (int i = 0; i < st.n; i++) writeLayer(w, st.l[i]);
 }
 uint32_t World::readState(ByteReader& r) const {
   int n = std::min<int>(r.u8(), MAX_LAYERS);
@@ -260,12 +295,8 @@ uint32_t World::readState(ByteReader& r) const {
   int k = 0;
   for (int i = 0; i < n; i++) {
     Layer L;
-    uint16_t m = r.u16(), ta = r.u16(), tb = r.u16();
-    L.model = (uint16_t)(m < modelRemap.size() ? modelRemap[m] : (m < (uint16_t)reg_.modelCount() && modelRemap.empty() ? m : reg_.modelFull));
-    L.texA = (uint16_t)(ta < texRemap.size() ? texRemap[ta] : (texRemap.empty() && ta < (uint16_t)reg_.textureCount() ? ta : 0));
-    L.texB = (uint16_t)(tb < texRemap.size() ? texRemap[tb] : (texRemap.empty() && tb < (uint16_t)reg_.textureCount() ? tb : 0));
-    L.rot = r.u8(); L.mix = r.u8();
-    r.bytes(L.p, 4);
+    uint16_t m;
+    readLayer(r, L, m, true);
     k += fileLayers(m, L, ls + k, MAX_LAYERS - k);
   }
   return k == 0 ? 0 : const_cast<Registry&>(reg_).internLayers(ls, k);
@@ -652,6 +683,18 @@ bool rayTri(vec3 o, vec3 d, vec3 a, vec3 b, vec3 c, float& t) {
   return t >= 0;
 }
 
+// the axis face a polygon normal is closest to, facing against the ray
+static int polyFace(vec3 n, vec3 d) {
+  if (dot(n, d) > 0) n = -n;
+  return std::fabs(n.y) >= std::fabs(n.x) && std::fabs(n.y) >= std::fabs(n.z) ? (n.y > 0 ? 2 : 3)
+         : std::fabs(n.x) >= std::fabs(n.z) ? (n.x > 0 ? 0 : 1) : (n.z > 0 ? 4 : 5);
+}
+static bool rayPoly(vec3 o, vec3 d, vec3 base, const ModelPoly& p, float& t) {
+  vec3 v0 = base + p.v[0] / 16.0f, v1 = base + p.v[1] / 16.0f, v2 = base + p.v[2] / 16.0f;
+  if (rayTri(o, d, v0, v1, v2, t)) return true;
+  return p.n == 4 && rayTri(o, d, v0, v2, base + p.v[3] / 16.0f, t);
+}
+
 bool rayCell(const Registry& reg, uint32_t s, vec3 base, vec3 o, vec3 d, bool hitLiquids, float& outT, int& outFace, int& outLayer,
              bool& outBoundary) {
   const BlockState& st = reg.state(s);
@@ -659,13 +702,12 @@ bool rayCell(const Registry& reg, uint32_t s, vec3 base, vec3 o, vec3 d, bool hi
   int bestFace = 2, bestLayer = 0;
   bool boundary = true;
   for (int li = 0; li < st.n; li++) {
-    const Layer& L = st.l[li];
-    const ModelDef& m = reg.model(L.model);
+    const LayerShape& S = *st.shp[li];
     Physics lp = reg.propTex(st, li).physics;
     if (!hitLiquids && lp != Physics::None && lp != Physics::Powder) continue;
-    for (auto& b : m.boxes) {
-      vec3 p0 = rotatePoint16(L.rot, vec3(b.a[0], b.a[1], b.a[2])) / 16.0f, p1 = rotatePoint16(L.rot, vec3(b.b[0], b.b[1], b.b[2])) / 16.0f;
-      vec3 mn(std::min(p0.x, p1.x), std::min(p0.y, p1.y), std::min(p0.z, p1.z)), mx(std::max(p0.x, p1.x), std::max(p0.y, p1.y), std::max(p0.z, p1.z));
+    for (auto& b : S.boxes) {
+      vec3 mn(b.a[0], b.a[1], b.a[2]), mx(b.b[0], b.b[1], b.b[2]);
+      mn = mn / 16.0f; mx = mx / 16.0f;
       vec3 grow(0.06f, 0.06f, 0.06f);  // make tiny shapes easier to tap
       float te; int fc;
       if (rayBox(o, d, base + mn - grow, base + mx + grow, te, fc) && te < bestT) {
@@ -675,17 +717,11 @@ bool rayCell(const Registry& reg, uint32_t s, vec3 base, vec3 o, vec3 d, bool hi
         boundary = (fc & 1) ? plane <= 0.001f : plane >= 0.999f;
       }
     }
-    for (auto& p : m.polys) {
-      vec3 v[4];
-      for (int i = 0; i < p.n; i++) v[i] = base + rotatePoint16(L.rot, p.v[i]) / 16.0f;
+    for (auto& p : S.polys) {
       float tt;
-      bool h = rayTri(o, d, v[0], v[1], v[2], tt) || (p.n == 4 && rayTri(o, d, v[0], v[2], v[3], tt));
-      if (h && tt < bestT) {
+      if (rayPoly(o, d, base, p, tt) && tt < bestT) {
         bestT = tt; bestLayer = li;
-        vec3 n = normalize(cross(v[1] - v[0], v[2] - v[0]));
-        if (dot(n, d) > 0) n = -n;
-        bestFace = std::fabs(n.y) >= std::fabs(n.x) && std::fabs(n.y) >= std::fabs(n.z) ? (n.y > 0 ? 2 : 3)
-                   : std::fabs(n.x) >= std::fabs(n.z) ? (n.x > 0 ? 0 : 1) : (n.z > 0 ? 4 : 5);
+        bestFace = polyFace(p.normal, d);
         boundary = false;
       }
     }
@@ -695,8 +731,17 @@ bool rayCell(const Registry& reg, uint32_t s, vec3 base, vec3 o, vec3 d, bool hi
   return true;
 }
 
-// Light ray against the exact shape of a cell: boxes and polygons of every layer that blocks light
-// (opaque, or cutout with volume such as leaves; thin plants and translucent layers are skipped).
+// Whether layer li of a state blocks light (opaque, or cutout with volume such as leaves; thin plants, translucent
+// layers, liquids, gases and fire let it through)
+static bool blocksLight(const Registry& reg, const BlockState& st, int li) {
+  const ModelDef& m = reg.model(st.l[li].model);
+  const TextureDef& t = reg.propTex(st, li);
+  if (st.alpha[li] == AlphaMode::Translucent) return false;
+  if (st.alpha[li] == AlphaMode::Cutout && !(m.collide && m.volume > 0.02f)) return false;
+  return !(t.physics == Physics::Liquid || t.physics == Physics::Gas || t.physics == Physics::Fire);
+}
+
+// Light ray against the exact shape of a cell: boxes and polygons of every layer that blocks light.
 // Hits closer than tMin are ignored, except that starting inside a box counts as blocked.
 bool rayCellLight(const Registry& reg, uint32_t s, vec3 base, vec3 o, vec3 d, float tMin, float& outT, int& outFace, unsigned skipLayers) {
   const BlockState& st = reg.state(s);
@@ -704,32 +749,20 @@ bool rayCellLight(const Registry& reg, uint32_t s, vec3 base, vec3 o, vec3 d, fl
   int bestFace = 2;
   for (int li = 0; li < st.n; li++) {
     if ((skipLayers >> li) & 1u) continue;
-    const Layer& L = st.l[li];
-    const ModelDef& m = reg.model(L.model);
-    const TextureDef& t = reg.propTex(st, li);
-    if (st.alpha[li] == AlphaMode::Translucent) continue;
-    if (st.alpha[li] == AlphaMode::Cutout && !(m.collide && m.volume > 0.02f)) continue;
-    if (t.physics == Physics::Liquid || t.physics == Physics::Gas || t.physics == Physics::Fire) continue;
-    for (auto& b : m.boxes) {
-      vec3 p0 = rotatePoint16(L.rot, vec3(b.a[0], b.a[1], b.a[2])) / 16.0f, p1 = rotatePoint16(L.rot, vec3(b.b[0], b.b[1], b.b[2])) / 16.0f;
-      vec3 mn(std::min(p0.x, p1.x), std::min(p0.y, p1.y), std::min(p0.z, p1.z)), mx(std::max(p0.x, p1.x), std::max(p0.y, p1.y), std::max(p0.z, p1.z));
+    if (!blocksLight(reg, st, li)) continue;
+    const LayerShape& S = *st.shp[li];
+    for (auto& b : S.boxes) {
       float te;
       int fc;
-      if (!rayBox(o, d, base + mn, base + mx, te, fc)) continue;
+      if (!rayBox(o, d, base + vec3(b.a[0], b.a[1], b.a[2]) / 16.0f, base + vec3(b.b[0], b.b[1], b.b[2]) / 16.0f, te, fc)) continue;
       if (te < tMin) te = tMin;  // inside (or grazing the start): blocked right away
       if (te < bestT) { bestT = te; bestFace = fc; }
     }
-    for (auto& p : m.polys) {
-      vec3 v[4];
-      for (int i = 0; i < p.n; i++) v[i] = base + rotatePoint16(L.rot, p.v[i]) / 16.0f;
+    for (auto& p : S.polys) {
       float tt;
-      bool h = rayTri(o, d, v[0], v[1], v[2], tt) || (p.n == 4 && rayTri(o, d, v[0], v[2], v[3], tt));
-      if (h && tt >= tMin && tt < bestT) {
+      if (rayPoly(o, d, base, p, tt) && tt >= tMin && tt < bestT) {
         bestT = tt;
-        vec3 n = normalize(cross(v[1] - v[0], v[2] - v[0]));
-        if (dot(n, d) > 0) n = -n;
-        bestFace = std::fabs(n.y) >= std::fabs(n.x) && std::fabs(n.y) >= std::fabs(n.z) ? (n.y > 0 ? 2 : 3)
-                   : std::fabs(n.x) >= std::fabs(n.z) ? (n.x > 0 ? 0 : 1) : (n.z > 0 ? 4 : 5);
+        bestFace = polyFace(p.normal, d);
       }
     }
   }
@@ -745,21 +778,16 @@ bool rayCellTint(const Registry& reg, uint32_t s, vec3 base, vec3 o, vec3 d, flo
   const BlockState& st = reg.state(s);
   for (int li = 0; li < st.n; li++) {
     if (st.alpha[li] != AlphaMode::Translucent || reg.propTex(st, li).physics == Physics::Fire) continue;
-    const ModelDef& m = reg.model(st.l[li].model);
-    if (m.full) return true;
-    const Layer& L = st.l[li];
-    for (auto& b : m.boxes) {
-      vec3 p0 = rotatePoint16(L.rot, vec3(b.a[0], b.a[1], b.a[2])) / 16.0f, p1 = rotatePoint16(L.rot, vec3(b.b[0], b.b[1], b.b[2])) / 16.0f;
-      vec3 mn(std::min(p0.x, p1.x), std::min(p0.y, p1.y), std::min(p0.z, p1.z)), mx(std::max(p0.x, p1.x), std::max(p0.y, p1.y), std::max(p0.z, p1.z));
+    const LayerShape& S = *st.shp[li];
+    if (S.cube) return true;
+    for (auto& b : S.boxes) {
       float te;
       int fc;
-      if (rayBox(o, d, base + mn, base + mx, te, fc) && te <= t1) return true;
+      if (rayBox(o, d, base + vec3(b.a[0], b.a[1], b.a[2]) / 16.0f, base + vec3(b.b[0], b.b[1], b.b[2]) / 16.0f, te, fc) && te <= t1) return true;
     }
-    for (auto& p : m.polys) {
-      vec3 v[4];
-      for (int i = 0; i < p.n; i++) v[i] = base + rotatePoint16(L.rot, p.v[i]) / 16.0f;
+    for (auto& p : S.polys) {
       float tt;
-      if ((rayTri(o, d, v[0], v[1], v[2], tt) || (p.n == 4 && rayTri(o, d, v[0], v[2], v[3], tt))) && tt >= t0 - 1e-3f && tt <= t1) return true;
+      if (rayPoly(o, d, base, p, tt) && tt >= t0 - 1e-3f && tt <= t1) return true;
     }
   }
   return false;
@@ -767,31 +795,33 @@ bool rayCellTint(const Registry& reg, uint32_t s, vec3 base, vec3 o, vec3 d, flo
 
 // Whether point p lies inside the light-blocking shape of a cell (the layers rayCellLight tests): inside one of
 // its boxes, or inside the closed polygon solid of a layer (an odd number of its polygons along a ray from p).
+// Turned or resized layers (cut at the cell's sides, so not closed) test the point in the model's own frame.
 bool pointInCellLight(const Registry& reg, uint32_t s, vec3 base, vec3 p) {
   const BlockState& st = reg.state(s);
   const vec3 dir(0.5377f, 0.8221f, 0.1873f);  // (no polygon edge or face lies along it)
+  vec3 q = p - base;
   for (int li = 0; li < st.n; li++) {
-    const Layer& L = st.l[li];
-    const ModelDef& m = reg.model(L.model);
-    const TextureDef& t = reg.propTex(st, li);
-    if (st.alpha[li] == AlphaMode::Translucent) continue;
-    if (st.alpha[li] == AlphaMode::Cutout && !(m.collide && m.volume > 0.02f)) continue;
-    if (t.physics == Physics::Liquid || t.physics == Physics::Gas || t.physics == Physics::Fire) continue;
-    for (auto& b : m.boxes) {
-      vec3 p0 = rotatePoint16(L.rot, vec3(b.a[0], b.a[1], b.a[2])) / 16.0f, p1 = rotatePoint16(L.rot, vec3(b.b[0], b.b[1], b.b[2])) / 16.0f;
-      vec3 q = p - base;
-      if (q.x > std::min(p0.x, p1.x) && q.x < std::max(p0.x, p1.x) && q.y > std::min(p0.y, p1.y) && q.y < std::max(p0.y, p1.y) &&
-          q.z > std::min(p0.z, p1.z) && q.z < std::max(p0.z, p1.z))
+    if (!blocksLight(reg, st, li)) continue;
+    const LayerShape& S = *st.shp[li];
+    if (S.transformed) {  // exactly: the point taken back into the model's own frame
+      if (q.x >= 0 && q.y >= 0 && q.z >= 0 && q.x <= 1 && q.y <= 1 && q.z <= 1 &&
+          pointInModel(reg.model(st.l[li].model),
+                       vec3(S.inv[0][0] * q.x + S.inv[0][1] * q.y + S.inv[0][2] * q.z,
+                            S.inv[1][0] * q.x + S.inv[1][1] * q.y + S.inv[1][2] * q.z,
+                            S.inv[2][0] * q.x + S.inv[2][1] * q.y + S.inv[2][2] * q.z) * 16.0f + S.invOff))
         return true;
+      continue;
     }
-    if (m.polys.empty() || m.volume < 0.02f) continue;  // (a lone sheet has no inside)
+    for (auto& b : S.boxes)
+      if (q.x * 16 > b.a[0] && q.x * 16 < b.b[0] && q.y * 16 > b.a[1] && q.y * 16 < b.b[1] && q.z * 16 > b.a[2] && q.z * 16 < b.b[2])
+        return true;
+    if (S.polys.empty() || reg.model(st.l[li].model).volume < 0.02f) continue;  // (a lone sheet has no inside)
     int crossings = 0;
-    for (auto& pl : m.polys) {
-      vec3 v[4];
-      for (int i = 0; i < pl.n; i++) v[i] = base + rotatePoint16(L.rot, pl.v[i]) / 16.0f;
+    for (auto& pl : S.polys) {
+      vec3 v0 = base + pl.v[0] / 16.0f, v1 = base + pl.v[1] / 16.0f, v2 = base + pl.v[2] / 16.0f;
       float tt;
-      if (rayTri(p, dir, v[0], v[1], v[2], tt)) crossings++;
-      if (pl.n == 4 && rayTri(p, dir, v[0], v[2], v[3], tt)) crossings++;
+      if (rayTri(p, dir, v0, v1, v2, tt)) crossings++;
+      if (pl.n == 4 && rayTri(p, dir, v0, v2, base + pl.v[3] / 16.0f, tt)) crossings++;
     }
     if (crossings & 1) return true;
   }
@@ -805,9 +835,8 @@ void cellCollision(const Registry& reg, uint32_t s, vec3 base, std::vector<AABB>
     const Layer& L = st.l[li];
     const TextureDef& t = reg.propTex(st, li);
     if (t.physics == Physics::Liquid || t.physics == Physics::Gas || t.physics == Physics::Fire) continue;
-    const ModelDef& m = reg.model(L.model);
-    if (!m.collide) continue;
-    for (auto& b : m.rotCollision[L.rot])
+    if (!reg.model(L.model).collide) continue;
+    for (auto& b : st.shp[li]->collision)
       out.push_back({base + vec3(b.a[0], b.a[1], b.a[2]) / 16.0f, base + vec3(b.b[0], b.b[1], b.b[2]) / 16.0f});
   }
 }
@@ -885,17 +914,9 @@ std::vector<uint8_t> World::serializeChunk(const Chunk& c) const {
     idx[i] = (uint16_t)it->second;
   }
   ByteWriter w;
-  w.u8(1);
+  w.u8(2);  // 2: layers may carry a transform (see writeLayer)
   w.varu(pal.size());
-  for (uint32_t s : pal) {
-    const BlockState& st = reg_.state(s);
-    w.u8(st.n);
-    for (int i = 0; i < st.n; i++) {
-      const Layer& L = st.l[i];
-      w.u16(fileModel(L.model)); w.u16(fileTex(L.texA)); w.u16(fileTex(L.texB)); w.u8(L.rot); w.u8(L.mix);
-      w.bytes(L.p, 4);
-    }
-  }
+  for (uint32_t s : pal) writeState(w, s);
   if (pal.size() > 1) {
     if (pal.size() <= 256) for (int i = 0; i < CS3; i++) w.u8((uint8_t)idx[i]);
     else for (int i = 0; i < CS3; i++) w.u16(idx[i]);
@@ -907,7 +928,8 @@ bool World::deserializeChunk(const std::vector<uint8_t>& data, uint32_t* cells) 
   std::vector<uint8_t> raw;
   if (!decompressBytes(data.data(), data.size(), raw)) return false;
   ByteReader r(raw);
-  if (r.u8() != 1) return false;
+  uint8_t ver = r.u8();
+  if (ver != 1 && ver != 2) return false;
   size_t np = (size_t)r.varu();
   if (np == 0 || np > CS3) return false;
   std::vector<uint32_t> pal(np);
@@ -918,12 +940,8 @@ bool World::deserializeChunk(const std::vector<uint8_t>& data, uint32_t* cells) 
     int got = 0;
     for (int i = 0; i < n; i++) {
       Layer L;
-      uint16_t m = r.u16(), ta = r.u16(), tb = r.u16();
-      L.model = (uint16_t)(m < modelRemap.size() ? modelRemap[m] : reg_.modelFull);
-      L.texA = (uint16_t)(ta < texRemap.size() ? texRemap[ta] : 0);
-      L.texB = (uint16_t)(tb < texRemap.size() ? texRemap[tb] : 0);
-      L.rot = r.u8(); L.mix = r.u8();
-      r.bytes(L.p, 4);
+      uint16_t m;
+      readLayer(r, L, m, false);
       got += fileLayers(m, L, ls + got, MAX_LAYERS - got);
     }
     pal[k] = got == 0 ? 0 : const_cast<Registry&>(reg_).internLayers(ls, got);
