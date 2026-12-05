@@ -2246,7 +2246,8 @@ static void testCommandBlocks(Content& c, World& w, TestCmdEnv& env, cmd::Comman
     CHECK(other.get(F) && other.get(F)->text == " say tick ");
   }
   // ---- deleting the blocks takes their commands; the clocks stop
-  run("delete command blocks within 80 of " + at(ivec3(-30, y1, -30)) + " force");
+  // (the box they are all in: a sphere round them would reach chunks the test world has not loaded)
+  run("select from " + at(ivec3(-64, y1 - 2, -64)) + " to " + at(ivec3(-1, y1 + 16, -1)) + "; delete command blocks in selection force");
   ticks(2);
   CHECK(host.blocks.size() == 0);
   run("fill from " + at(ivec3(-64, y1, -64)) + " to " + at(ivec3(-1, y1 + 12, -1)) + " with air");
