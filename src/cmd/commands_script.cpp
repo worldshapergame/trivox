@@ -546,4 +546,158 @@ void addScriptCommands(std::vector<CmdDef>& out) {
   }
 }
 
+
+// ------------------------------------------------------------------ a mod's command (game.command)
+namespace {
+Json cellJson(ivec3 p) {
+  Json a = Json::array();
+  a.push((double)p.x);
+  a.push((double)p.y);
+  a.push((double)p.z);
+  return a;
+}
+// a phrase's value as its Lua function gets it: numbers, {x, y, z} places, {lo=, hi=} areas, player names, block
+// states, text
+bool modValue(Exec& ex, const NodeP& n, uint32_t kind, Json& out) {
+  if ((kind & K_GROUP) && n->k == N::Group) {
+    out = n->s;
+    return true;
+  }
+  if (kind & K_NUM) {
+    double v;
+    if (!ex.num(n, v)) return false;
+    out = v;
+    return true;
+  }
+  if (kind & K_DURATION) {
+    double v;
+    if (!ex.seconds(n, v)) return false;
+    out = v;
+    return true;
+  }
+  if (kind & K_ANGLE) {
+    double v;
+    if (!ex.degrees(n, v)) return false;
+    out = v;
+    return true;
+  }
+  if (kind & K_SIZE) {
+    double v[3];
+    int c = 0;
+    if (!ex.size(n, v, c)) return false;
+    out = Json::array();
+    for (int i = 0; i < c; i++) out.push(v[i]);
+    return true;
+  }
+  if (kind & K_POS) {
+    std::vector<Anchor> v;
+    if (!ex.pos(n, v)) return false;
+    if (v.size() == 1) {
+      out = cellJson(v[0].cell);
+    } else {
+      out = Json::array();
+      for (auto& a : v) out.push(cellJson(a.cell));
+    }
+    return true;
+  }
+  if (kind & (K_AREA | K_TARGET)) {
+    RegionP r;
+    FilterP f;
+    if (!((kind & K_TARGET) ? ex.target(n, r, &f) : ex.area(n, r))) return false;
+    out = Json::object();
+    out["lo"] = cellJson(r->lo);
+    out["hi"] = cellJson(r->hi);
+    if (f) out["filter"] = f->describe(ex.reg);
+    return true;
+  }
+  if (kind & K_PLAYERS) {
+    std::vector<int> ids;
+    if (!ex.players(n, ids)) return false;
+    out = Json::array();
+    for (int id : ids) {
+      PlayerInfo p;
+      if (ex.playerInfo(id, p)) out.push(p.name);
+    }
+    return true;
+  }
+  if (kind & K_BLOCK) {
+    BlockP b;
+    if (!ex.block(n, b)) return false;
+    out = Json::object();
+    out["state"] = (double)(b->air ? 0 : b->state);
+    out["name"] = b->describe(ex.reg);
+    return true;
+  }
+  if (kind & K_FILTER) {
+    FilterP f;
+    if (!ex.filter(n, f)) return false;
+    out = f ? f->describe(ex.reg) : std::string("anything");
+    return true;
+  }
+  if (kind & (K_BOOL | K_COND)) {
+    bool b;
+    if (!ex.cond(n, b)) return false;
+    out = b;
+    return true;
+  }
+  if (kind & K_DIR) {
+    ivec3 d;
+    if (!ex.dir(n, d)) return false;
+    out = cellJson(d);
+    return true;
+  }
+  std::string t;
+  if ((kind & (K_TEXT | K_WORD | K_NAME)) && ex.text(n, t)) {
+    out = t;
+    return true;
+  }
+  Val v;
+  if (!ex.any(n, v)) return false;
+  if (v.t == Val::NUM) out = v.num;
+  else if (v.t == Val::BOOL) out = v.num != 0;
+  else out = v.t == Val::TEXT ? v.text : v.show(ex.reg);
+  return true;
+}
+}  // namespace
+
+int runModCommand(Exec& ex, const Stmt& st) {
+  const CmdDef& d = *st.cmd;
+  if (!g_modCommand) return ex.fail("the mod that added `" + d.name() + "` is not running"), RES_ERR;
+  Json ctx = Json::object();
+  PlayerInfo me;
+  if (ex.runner(me)) {
+    ctx["player"] = me.name;
+    ctx["id"] = (double)me.id;
+    Json f = Json::array();
+    f.push((double)me.feet.x);
+    f.push((double)me.feet.y);
+    f.push((double)me.feet.z);
+    ctx["pos"] = f;
+  }
+  if (ex.ctx().hasSelf) ctx["self"] = cellJson(ex.ctx().self);
+  Anchor th;
+  if (ex.there(th, true)) ctx["there"] = cellJson(th.cell);
+  ctx["line"] = ex.src;
+  Json args = Json::object();
+  if (st.object) {
+    Json v;
+    if (!modValue(ex, st.object, d.object, v)) return RES_ERR;
+    args["object"] = v;
+  }
+  for (size_t i = 0; i < d.phrases.size(); i++)
+    if (NodeP n = st.phrase((int)i)) {
+      Json v;
+      if (!modValue(ex, n, d.phrases[i].kind, v)) return RES_ERR;
+      args[d.phrases[i].name().empty() ? std::string("value") : d.phrases[i].name()] = v;
+    }
+  Json flags = Json::object();
+  for (size_t f = 0; f < d.flagList.size(); f++)
+    if (st.flag((int)f) && !d.flagList[f].empty()) flags[d.flagList[f][0]] = true;
+  args["flags"] = flags;
+  std::string said, err;
+  if (!g_modCommand(d, ctx, args, said, err)) return ex.fail(err.empty() ? d.name() + " failed" : err), RES_ERR;
+  if (!said.empty()) ex.out(said, 1);
+  return RES_OK;
+}
+
 }  // namespace cmd

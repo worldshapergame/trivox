@@ -2561,12 +2561,15 @@ struct Parser {
   const CmdDef* matchVerb(size_t k, int& n) const {
     static std::unordered_map<std::string, const CmdDef*> byName;
     static int maxWords = 1;
-    if (byName.empty()) {
-      for (auto& c : commands())
-        for (auto& nm : c.nameList) {
-          byName.emplace(nm, &c);
+    static uint32_t version = 0;
+    if (version != commandsVersion()) {  // (mods added or took away commands)
+      byName.clear();
+      for (const CmdDef* c : commands())
+        for (auto& nm : c->nameList) {
+          byName.emplace(nm, c);
           maxWords = std::max(maxWords, (int)std::count(nm.begin(), nm.end(), ' ') + 1);
         }
+      version = commandsVersion();
     }
     n = 0;
     const CmdDef* best = nullptr;
@@ -2583,11 +2586,11 @@ struct Parser {
   }
   std::vector<std::string> nearVerbs(const std::string& x) const {
     std::vector<std::pair<int, std::string>> c;
-    for (auto& d : commands())
-      for (auto& nm : d.nameList) {
+    for (const CmdDef* d : commands())
+      for (auto& nm : d->nameList) {
         int e = editDistance(x, nm, 2);
         if (e <= maxTypos(x.size()) || (x.size() >= 3 && nm.compare(0, x.size(), x) == 0))
-          c.push_back({std::min(e, 2), d.name()});
+          c.push_back({std::min(e, 2), d->name()});
       }
     std::sort(c.begin(), c.end());
     std::vector<std::string> out;
@@ -2609,7 +2612,7 @@ struct Parser {
     fillers();
     if (done()) return nullptr;
     std::vector<std::string> verbs;
-    for (auto& c : commands()) verbs.push_back(c.name());
+    for (const CmdDef* c : commands()) verbs.push_back(c->name());
     expect(K_VERB, verbs);
     // a { group } alone: do it
     if (isTok(T::Group)) {

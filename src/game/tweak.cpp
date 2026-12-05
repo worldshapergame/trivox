@@ -70,6 +70,7 @@ void Game::fillCompleteCtx(cmd::CompleteCtx& cx) {
     for (auto& v : cmds->globals()) addVar(v.first);
   }
   cx.recent = cmdRecent;
+  cx.definitions = defNames;
   if (uint32_t h = hotbar[selected]) {
     const BlockState& bs = reg.state(h);
     if (bs.n) {
@@ -105,7 +106,7 @@ void Game::openTweak(ivec3 cell) {
   tweak.lastH = 0;
   tweak.ed = CmdEditor();
   tweak.ed.commands = true;
-  tweak.ed.isDefinition = chatEd.isDefinition;
+  tweak.ed.isDefinition = [this](const std::string& n) { return isDefName(n); };
   if (!pcControls) {  // (a phone has no crosshair: `there` is the block tapped last)
     tweakThere = true;
     tweakCell = cell;

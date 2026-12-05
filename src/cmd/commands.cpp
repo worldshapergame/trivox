@@ -618,7 +618,7 @@ int runList(Exec& ex, const Stmt& st) {
     for (auto& p : ex.env.players()) items.push_back(p.name);
     outList(ex, "Players", items);
   } else if (what == "commands" || what == "command" || what == "verbs") {
-    for (auto& c : commands()) items.push_back(c.name());
+    for (const CmdDef* c : commands()) items.push_back(c->name());
     outList(ex, "Commands (help <command> tells more)", items);
   } else if (what == "variables" || what == "vars" || what == "variable") {
     for (auto& v : ex.task.locals) items.push_back("$" + v.first + " = " + v.second.show(reg));
@@ -644,12 +644,12 @@ int runHelp(Exec& ex, const Stmt& st) {
   if (what.empty()) {
     ex.out("Commands read like English: /fill from ~ ~ ~ to ~5 ~3 ~5 with stone; /place ice under me; /delete ice", 0);
     std::vector<std::string> groups;
-    for (auto& c : commands())
-      if (std::find(groups.begin(), groups.end(), c.group) == groups.end()) groups.push_back(c.group);
+    for (const CmdDef* c : commands())
+      if (std::find(groups.begin(), groups.end(), c->group) == groups.end()) groups.push_back(c->group);
     for (auto& g : groups) {
       std::string line = g + ":";
-      for (auto& c : commands())
-        if (c.group == g) line += " " + c.name();
+      for (const CmdDef* c : commands())
+        if (c->group == g) line += " " + c->name();
       ex.out(line, 0);
     }
     ex.out("help <command> shows how one works. Separate commands with ; or then. Tutorials are in the pause menu.", 0);
@@ -658,10 +658,10 @@ int runHelp(Exec& ex, const Stmt& st) {
   const CmdDef* c = command(what);
   if (!c) {
     std::vector<std::pair<int, std::string>> near;
-    for (auto& d : commands())
-      for (auto& n : d.nameList) {
+    for (const CmdDef* d : commands())
+      for (auto& n : d->nameList) {
         int e = editDistance(what, n, 2);
-        if (e <= 2) near.push_back({e, d.name()});
+        if (e <= 2) near.push_back({e, d->name()});
       }
     std::sort(near.begin(), near.end());
     std::string msg = "there is no command `" + what + "`";

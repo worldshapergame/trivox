@@ -106,6 +106,7 @@ class NetGame {
   void hostFlushBodies(bool force);
   void sendTo(Client& c, const std::vector<uint8_t>& m);
   void broadcast(const std::vector<uint8_t>& m, int except = -1);
+  std::vector<uint8_t> defsMsg();  // the names of the world's definitions (H_DEFS)
   std::vector<uint8_t> welcomeFor(const Client& c);
   std::vector<uint8_t> startFor(const Client& c);
   void clientUpdate(float dt);

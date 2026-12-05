@@ -464,6 +464,8 @@ class CommandHost {
   // ---- what the world keeps besides its blocks (commands.json): definitions, aliases, rules, shared $variables
   std::map<std::string, Definition> defs;
   std::function<void()> onDefsChanged;  // (the game: the other players learn the names, for colours)
+  // a line about to run (typed, sent by a visitor, or from a mod): false stops it (mods: game.on("command"))
+  std::function<bool(const Ctx& ctx, const std::string& line)> allowLine;
   bool rule(const std::string& name) const;  // by its name (ruleList)
   void setRule(const std::string& name, bool on);
   const std::map<std::string, bool>& rules() const { return rules_; }
@@ -515,12 +517,15 @@ class CommandHost {
   std::map<std::string, Val> globals_;
   std::map<std::string, bool> rules_;
   int nextId_ = 1;
+  int stepping_ = 0;  // (inside stepTask)
   uint32_t wantedVersion_ = 0;
   std::vector<ivec3> wanted_;
 };
 
 // a command the world was taught (define, alias), run (commands_script.cpp)
 int runDefinition(Exec& ex, const Stmt& st);
+// a mod's command (game.command): the values of its phrases worked out and handed to its Lua function
+int runModCommand(Exec& ex, const Stmt& st);
 
 // numbers as people read them: 4,096
 std::string fmtCount(int64_t n);

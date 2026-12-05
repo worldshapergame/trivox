@@ -80,6 +80,8 @@ void Sim::init(World* w) {
   shutdown();
   w_ = w;
   reg_ = &w->reg();
+  still_.store(0);
+  held_.clear();
 }
 
 void Sim::shutdown() {
@@ -124,8 +126,9 @@ void Sim::update(float dt, std::vector<BodyRef> bodies) {
   const Registry* reg = reg_;
   std::weak_ptr<int> alive = alive_;
   auto bodyList = std::make_shared<std::vector<BodyRef>>(std::move(bodies));
+  uint8_t still = still_.load();
   g_jobs.submit(
-      [this, w, reg, cells = std::move(cells), tick, alive, bodyList]() mutable {
+      [this, w, reg, cells = std::move(cells), tick, alive, bodyList, still]() mutable {
         auto res = std::make_shared<Result>();
         TickWorld tw{w, reg, bodyList.get(), {}, {}, {}, {}};
         std::sort(cells.begin(), cells.end(), [](const ivec3& a, const ivec3& b) { return a.y < b.y; });
@@ -153,6 +156,10 @@ void Sim::update(float dt, std::vector<BodyRef> bodies) {
           if (st.n != 1) continue;
           Physics ph = st.physics;
           if (ph == Physics::None) continue;
+          if ((still >> (int)ph) & 1u) {  // (its kind of motion is stopped: it waits)
+            res->held.push_back(p);
+            continue;
+          }
           if (st.flags & SF_PIECE) {
             // a piece of a turned or resized block of sand, water... bigger than a cell (from an older world, or a
             // mod): the simulation moves whole cells, so it becomes one if the block covers the cell's centre (as
@@ -356,9 +363,20 @@ void Sim::update(float dt, std::vector<BodyRef> bodies) {
       45);
 }
 
+void Sim::setStill(Physics p, bool on) {
+  uint8_t bit = (uint8_t)(1u << (int)p), was = still_.load();
+  still_.store(on ? (uint8_t)(was | bit) : (uint8_t)(was & ~bit));
+  if (on || !(was & bit) || !w_) return;
+  // started again: what waited moves on (cells of the kinds still stopped wait again at once)
+  active_.insert(held_.begin(), held_.end());
+  held_.clear();
+}
+
 void Sim::apply(Result& r) {
   pending_ = false;
   for (ivec3 p : r.keep) active_.insert(p);
+  if (still_.load()) held_.insert(r.held.begin(), r.held.end());
+  else active_.insert(r.held.begin(), r.held.end());  // (started again while that tick ran)
   if (!r.ignite.empty() && onIgnite) onIgnite(r.ignite);
   if (r.edits.empty()) return;
   std::vector<uint8_t> applied;

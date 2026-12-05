@@ -26,6 +26,10 @@ class GameCmdEnv : public cmd::CmdEnv {
   int canTurn(const std::vector<std::pair<ivec3, uint32_t>>& cells, vec4 q, vec3 pivot, float& lift, std::string& why) override;
   uint32_t turnCells(const std::vector<std::pair<ivec3, uint32_t>>& cells, vec4 q, vec3 pivot, float lift) override;
   bool removeBody(uint32_t id) override;
+  void ruleChanged(const std::string& name, bool on) override;
+  void ignite(const std::vector<ivec3>& cells, float fuse) override;
+  bool throwCells(const std::vector<std::pair<ivec3, uint32_t>>& cells, vec3 vel) override;
+  void setSpawn(vec3 feet) override;
 
  private:
   Game& g_;

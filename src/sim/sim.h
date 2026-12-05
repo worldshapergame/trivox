@@ -10,6 +10,7 @@
 #include <atomic>
 #include <memory>
 #include "core/math.h"
+#include "world/registry.h"
 
 class World;
 class Registry;
@@ -24,6 +25,10 @@ class Sim {
   void wakeOnly(const std::vector<ivec3>& cells) { active_.insert(cells.begin(), cells.end()); }  // just these
   void update(float dt, std::vector<BodyRef> bodies = {});
   bool enabled = true;  // only the host simulates in multiplayer
+  // a kind of motion stopped (rules: sand falls off...): bit (int)Physics. Cells of that kind that would have moved
+  // sleep where they are, and wake again when it starts again (setStill)
+  void setStill(Physics p, bool still);
+  bool still(Physics p) const { return (still_.load() >> (int)p) & 1u; }
   int activeCount() const { return activeCount_; }
   float tickRate = 20;
   int budget = 6000;  // cell updates per tick
@@ -39,12 +44,15 @@ class Sim {
     std::vector<uint32_t> expect;
     std::vector<ivec3> keep;  // still active next tick (gas, fire, budget overflow)
     std::vector<ivec3> ignite;  // explosives set off by fire or lava
+    std::vector<ivec3> held;    // would have moved, but their kind of motion is stopped
   };
 
  private:
   World* w_ = nullptr;
   const Registry* reg_ = nullptr;
   std::unordered_set<ivec3, IVec3Hash> active_;
+  std::atomic<uint8_t> still_{0};
+  std::unordered_set<ivec3, IVec3Hash> held_;  // cells waiting for their motion to start again
   std::atomic<bool> running_{false};
   bool pending_ = false;
   int activeCount_ = 0;

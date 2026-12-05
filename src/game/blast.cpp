@@ -111,7 +111,7 @@ void Blasts::clear() {
 }
 
 void Blasts::ignite(ivec3 cell, float fuse) {
-  if (!w_ || lit_.count(cell) || filling_.count(cell)) return;
+  if (!w_ || !enabled || lit_.count(cell) || filling_.count(cell)) return;
   uint32_t s0 = w_->get(cell);
   if (!s0 || w_->reg().explosiveOf(s0) <= 0) return;
   filling_.insert(cell);

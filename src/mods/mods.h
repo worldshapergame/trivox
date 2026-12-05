@@ -8,6 +8,7 @@
 #include <mutex>
 #include <functional>
 #include "core/math.h"
+#include "core/json.h"
 
 struct lua_State;
 class Registry;
@@ -43,6 +44,10 @@ struct ModHooks {
   std::function<int()> heldSlot;
   std::function<uint32_t(int)> hotbarGet;
   std::function<void(int, uint32_t)> hotbarSet;
+  // commands: run a line as the local player; a command block's data (CmdBlock::toJson) at a cell, read or set
+  std::function<void(const std::string&)> runCommand;
+  std::function<bool(ivec3, Json&)> cmdBlockGet;
+  std::function<bool(ivec3, const Json&)> cmdBlockSet;
 };
 extern ModHooks g_modHooks;
 
@@ -64,6 +69,7 @@ class LuaHost {
   bool place(ivec3 p, uint32_t state);    // false: cancelled
   bool breakBlock(ivec3 p, uint32_t old); // false: cancelled
   bool chat(const std::string& who, const std::string& msg);  // false: swallow
+  bool command(const std::string& who, const std::string& line);  // a line of commands about to run (false: not)
   void drawHud(int w, int h);
   bool pointer(const char* kind, float x, float y);  // true: consumed
   void chunkGenerated(ivec3 cpos, uint32_t* cells);  // CS^3 cells; called from worker threads

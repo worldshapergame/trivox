@@ -71,6 +71,7 @@ class Blasts {
   // something set off the explosive at `cell`: it goes off after `fuse` seconds (< 0: its own fuse), with every
   // explosive voxel joined to it
   void ignite(ivec3 cell, float fuse = -1);
+  bool enabled = true;  // (rule explosives off: nothing goes off)
   void update(double now);
   bool idle() const { return fuses_.empty() && ready_.empty() && jobs_.load() == 0 && fills_.load() == 0; }
   size_t fuses() const { return fuses_.size(); }

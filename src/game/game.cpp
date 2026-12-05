@@ -90,6 +90,8 @@ bool Game::start(const std::string& d, const std::string& n, const GenParams& pa
   makeDirs(dir);
   world = std::make_unique<World>(reg);
   world->init(params, pathJoin(dir, "regions"));
+  spawnSet = false;
+  blasts.enabled = true;  // (the world's rules come back with its commands.json)
   if (!isNew) {
     std::string text;
     if (readTextFile(pathJoin(dir, "world.json"), text)) {
@@ -101,6 +103,9 @@ bool Game::start(const std::string& d, const std::string& n, const GenParams& pa
       world->time = j["time"].num(0.3);
       world->day = std::max<int64_t>(0, (int64_t)j["day"].num(0));
       world->timeCycle = j["cycle"].boolean(true);
+      const Json& sp = j["spawn"];
+      spawnSet = sp.a.size() == 3;
+      if (spawnSet) spawnAt = vec3((float)sp.a[0].num(), (float)sp.a[1].num(), (float)sp.a[2].num());
     }
   } else {
     world->time = 0.3;
@@ -200,6 +205,21 @@ bool Game::start(const std::string& d, const std::string& n, const GenParams& pa
   // commands: run here when this game simulates the world (alone, or as the host)
   cmdEnv_ = std::make_unique<GameCmdEnv>(*this);
   cmds = std::make_unique<cmd::CommandHost>(*cmdEnv_);
+  defNames.clear();
+  // mods may stop a line of commands (game.on("command", function(who, line) return false end))
+  cmds->allowLine = [this](const cmd::Ctx& c, const std::string& line) {
+    if (!g_mods || !g_mods->lua.has("command")) return true;
+    std::string who = g_settings.playerName;
+    for (auto& a : avatars)
+      if (a.id == c.player) who = a.name;
+    return g_mods->lua.command(c.player < 0 ? std::string() : who, line);
+  };
+  cmds->onDefsChanged = [this] {
+    std::vector<std::string> names;
+    for (auto& d : cmds->defs) names.push_back(d.first);
+    setDefNames(std::move(names));
+    if (onDefsChanged) onDefsChanged();
+  };
   cmdClock = 0;
   tweak = TweakPanel();
   tweakThere = false;
@@ -210,6 +230,13 @@ bool Game::start(const std::string& d, const std::string& n, const GenParams& pa
       Json j = Json::parse(cb, &ok);
       if (ok) cmds->blocks.fromJson(j);
       else logInfo("commandblocks.json could not be read");
+    }
+    std::string cs;  // what commands taught the world: definitions, aliases, globals, rules
+    if (readTextFile(pathJoin(dir, "commands.json"), cs)) {
+      bool ok = false;
+      Json j = Json::parse(cs, &ok);
+      if (ok) cmds->loadState(j);
+      else logInfo("commands.json could not be read");
     }
   }
   defaultHotbar();
@@ -245,6 +272,21 @@ bool Game::start(const std::string& d, const std::string& n, const GenParams& pa
   g_modHooks.heldSlot = [this]() { return selected; };
   g_modHooks.hotbarGet = [this](int i) { return (i >= 0 && i < 9) ? hotbar[i] : 0u; };
   g_modHooks.hotbarSet = [this](int i, uint32_t s) { if (i >= 0 && i < 9) hotbar[i] = s; };
+  g_modHooks.runCommand = [this](const std::string& line) { runCommand(line); };
+  g_modHooks.cmdBlockGet = [this](ivec3 p, Json& out) {
+    const cmd::CmdBlock* b = cmds ? cmds->blocks.get(p) : nullptr;
+    if (!b) return false;
+    out = b->toJson();
+    return true;
+  };
+  g_modHooks.cmdBlockSet = [this](ivec3 p, const Json& j) {  // (only what it names changes; the host's blocks only)
+    if (!cmds || !simulate || !world || !cmds->blocks.isBlock(world->get(p))) return false;
+    const cmd::CmdBlock* b = cmds->blocks.get(p);
+    Json cur = b ? b->toJson() : Json::object();
+    for (auto& e : j.o) cur[e.first] = e.second;
+    cmds->blocks.set(p, cmd::CmdBlock::fromJson(cur));
+    return true;
+  };
   if (g_mods) g_mods->lua.worldLoaded();
   return true;
 }
@@ -325,6 +367,13 @@ void Game::save() {
   j["time"] = world->time;
   j["day"] = (double)world->day;
   j["cycle"] = world->timeCycle;
+  if (spawnSet) {
+    Json sp = Json::array();
+    sp.push((double)spawnAt.x);
+    sp.push((double)spawnAt.y);
+    sp.push((double)spawnAt.z);
+    j["spawn"] = sp;
+  }
   j["version"] = TRIVOX_VERSION;
   j["lastPlayed"] = (double)std::time(nullptr);
   Json tex = Json::array(), models = Json::array();
@@ -357,6 +406,7 @@ void Game::save() {
       for (ivec3 h : gone) cmds->blocks.dropParked(h);
     }
     writeTextFile(pathJoin(dir, "commandblocks.json"), cmds->blocks.toJson().dump(2));
+    writeTextFile(pathJoin(dir, "commands.json"), cmds->stateJson().dump(2));
   }
   savePlayer();
 }
@@ -409,6 +459,7 @@ void Game::defaultHotbar() {
 }
 
 vec3 Game::spawnPoint() const {
+  if (spawnSet) return spawnAt;
   const WorldGen& gen = world->gen();
   int sea = gen.seaLevelVox();
   int bx = 0, bz = 0, by = gen.surfaceY(0, 0);
@@ -438,6 +489,7 @@ void Game::addChat(const std::string& s, int kind) {
   if (kind == 4) {  // a command as typed: one line, its words in their colours
     ChatLine l{s, sessionTime, kind, {}};
     cmd::ParseOpts o;
+    o.isDefinition = [this](const std::string& n) { return isDefName(n); };
     cmd::ScriptP sc = cmd::parse(reg, s, o);
     cmd::highlight(*sc, reg, l.runs);
     chat.push_back(std::move(l));
@@ -456,6 +508,7 @@ void Game::addChat(const std::string& s, int kind) {
 void Game::openChat(const std::string& with) {
   chatOpen = true;
   chatEd.history = &chatHistory;
+  chatEd.isDefinition = [this](const std::string& n) { return isDefName(n); };
   fillCompleteCtx(chatEd.ctx);  // what suggestions know: the players, your variables, what you hold and look at
   chatEd.setText(with, reg);
 }

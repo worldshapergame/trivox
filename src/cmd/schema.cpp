@@ -1,6 +1,7 @@
 // Trivox commands: the table of commands (see commands.cpp for each one), with its lists filled in.
 #include "cmd/schema.h"
 #include "cmd/lexer.h"
+#include <deque>
 #include <mutex>
 #include <unordered_map>
 
@@ -55,29 +56,73 @@ std::string CmdDef::usage() const {
   return s;
 }
 
-const std::vector<CmdDef>& commands() {
-  static std::vector<CmdDef> all;
+namespace {
+// the built-in commands, the ones mods added (every one ever added stays: lines parsed before a reload still point
+// at theirs), and the list and names of those in use now
+struct Table {
+  std::vector<CmdDef> builtin;
+  std::deque<CmdDef> mods;
+  std::vector<const CmdDef*> live;
+  std::unordered_map<std::string, const CmdDef*> by;
+  size_t firstLiveMod = 0;  // (mods[firstLiveMod...] are in use)
+  uint32_t version = 1;
+};
+void fillIn(CmdDef& c) {
+  c.nameList = splitKeys(c.names);
+  for (auto& p : c.phrases) p.keyList = splitKeys(p.keys);
+  c.flagList.clear();
+  for (auto& f : c.flags) c.flagList.push_back(splitKeys(f));
+}
+Table& table() {
+  static Table t;
   static std::once_flag once;
   std::call_once(once, [] {
-    addCommands(all);
-    for (auto& c : all) {
-      c.nameList = splitKeys(c.names);
-      for (auto& p : c.phrases) p.keyList = splitKeys(p.keys);
-      for (auto& f : c.flags) c.flagList.push_back(splitKeys(f));
+    addCommands(t.builtin);
+    for (auto& c : t.builtin) {
+      fillIn(c);
+      t.live.push_back(&c);
+      for (auto& n : c.nameList) t.by.emplace(n, &c);
     }
   });
-  return all;
+  return t;
 }
+}  // namespace
+
+const std::vector<const CmdDef*>& commands() { return table().live; }
+uint32_t commandsVersion() { return table().version; }
 
 const CmdDef* command(const std::string& name) {
-  static std::unordered_map<std::string, const CmdDef*> by;
-  static std::once_flag once;
-  std::call_once(once, [] {
-    for (auto& c : commands())
-      for (auto& n : c.nameList) by.emplace(n, &c);
-  });
-  auto it = by.find(normName(name));
-  return it == by.end() ? nullptr : it->second;
+  Table& t = table();
+  auto it = t.by.find(normName(name));
+  return it == t.by.end() ? nullptr : it->second;
 }
+
+const CmdDef* addModCommand(CmdDef c, std::string& why) {
+  Table& t = table();
+  fillIn(c);
+  if (c.nameList.empty()) return why = "a command needs a name", nullptr;
+  for (auto& n : c.nameList)
+    if (t.by.count(n)) return why = "`" + n + "` is a command already", nullptr;
+  if (c.flagList.size() > 60) return why = "a command has at most 60 flags", nullptr;
+  t.mods.push_back(std::move(c));
+  const CmdDef* d = &t.mods.back();
+  t.live.push_back(d);
+  for (auto& n : d->nameList) t.by.emplace(n, d);
+  t.version++;
+  return d;
+}
+
+void retireModCommands() {
+  Table& t = table();
+  if (t.firstLiveMod == t.mods.size()) return;
+  t.live.resize(t.builtin.size());
+  t.by.clear();
+  for (auto& c : t.builtin)
+    for (auto& n : c.nameList) t.by.emplace(n, &c);
+  t.firstLiveMod = t.mods.size();
+  t.version++;
+}
+
+std::function<bool(const CmdDef& def, const Json& ctx, const Json& args, std::string& said, std::string& err)> g_modCommand;
 
 }  // namespace cmd

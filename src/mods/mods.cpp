@@ -1,3 +1,5 @@
+#include "cmd/schema.h"
+#include "core/json.h"
 #include "mods/mods.h"
 #include "world/registry.h"
 #include "world/chunk.h"
@@ -547,6 +549,195 @@ static int l_on(lua_State* L) {
   return 0;
 }
 
+
+// ====================================================================== commands
+// Json <-> Lua (a command's context and values, a command block's data)
+static void pushJson(lua_State* L, const Json& j) {
+  switch (j.type) {
+    case Json::Bool: lua_pushboolean(L, j.b); break;
+    case Json::Num:
+      if (j.n == std::floor(j.n) && std::fabs(j.n) < 9e15) lua_pushinteger(L, (lua_Integer)j.n);
+      else lua_pushnumber(L, j.n);
+      break;
+    case Json::Str: lua_pushlstring(L, j.s.data(), j.s.size()); break;
+    case Json::Arr:
+      lua_createtable(L, (int)j.a.size(), 0);
+      for (size_t i = 0; i < j.a.size(); i++) {
+        pushJson(L, j.a[i]);
+        lua_rawseti(L, -2, (lua_Integer)i + 1);
+      }
+      break;
+    case Json::Obj:
+      lua_createtable(L, 0, (int)j.o.size());
+      for (auto& e : j.o) {
+        pushJson(L, e.second);
+        lua_setfield(L, -2, e.first.c_str());
+      }
+      break;
+    default: lua_pushnil(L); break;
+  }
+}
+static Json toJson(lua_State* L, int idx, int depth = 0) {
+  idx = lua_absindex(L, idx);
+  switch (lua_type(L, idx)) {
+    case LUA_TBOOLEAN: return Json(lua_toboolean(L, idx) != 0);
+    case LUA_TNUMBER: return Json((double)lua_tonumber(L, idx));
+    case LUA_TSTRING: return Json(std::string(lua_tostring(L, idx)));
+    case LUA_TTABLE: {
+      if (depth > 16) return Json();
+      lua_Integer n = (lua_Integer)luaL_len(L, idx);
+      if (n > 0) {
+        Json a = Json::array();
+        for (lua_Integer i = 1; i <= n; i++) {
+          lua_rawgeti(L, idx, i);
+          a.push(toJson(L, -1, depth + 1));
+          lua_pop(L, 1);
+        }
+        return a;
+      }
+      Json o = Json::object();
+      lua_pushnil(L);
+      while (lua_next(L, idx)) {
+        if (lua_type(L, -2) == LUA_TSTRING) o[lua_tostring(L, -2)] = toJson(L, -1, depth + 1);
+        lua_pop(L, 1);
+      }
+      return o;
+    }
+    default: return Json();
+  }
+}
+
+// the kind of value a phrase takes, by its Lua name
+static uint32_t kindNamed(const std::string& k) {
+  static const std::pair<const char*, uint32_t> kinds[] = {
+      {"number", cmd::K_NUM}, {"num", cmd::K_NUM}, {"pos", cmd::K_POS}, {"position", cmd::K_POS}, {"place", cmd::K_POS},
+      {"area", cmd::K_AREA}, {"target", cmd::K_TARGET}, {"blocks", cmd::K_TARGET}, {"filter", cmd::K_FILTER},
+      {"block", cmd::K_BLOCK}, {"players", cmd::K_PLAYERS}, {"player", cmd::K_PLAYERS}, {"duration", cmd::K_DURATION},
+      {"time", cmd::K_DURATION}, {"angle", cmd::K_ANGLE}, {"axis", cmd::K_AXIS}, {"direction", cmd::K_DIR},
+      {"dir", cmd::K_DIR}, {"text", cmd::K_TEXT}, {"bool", cmd::K_BOOL}, {"boolean", cmd::K_BOOL},
+      {"commands", cmd::K_GROUP}, {"group", cmd::K_GROUP}, {"condition", cmd::K_COND}, {"word", cmd::K_WORD},
+      {"name", cmd::K_NAME}, {"size", cmd::K_SIZE}, {"any", cmd::K_ANY}};
+  for (auto& e : kinds)
+    if (k == e.first) return e.second;
+  return 0;
+}
+
+// game.command{ name = "greet|hello", help = "...", object = "players", phrases = { {"with", "text", "what to say"} },
+//   flags = {"loud|shout"}, examples = {"greet everyone with hi"}, run = function(ctx, args) ... end }
+static int l_command(lua_State* L) {
+  LuaHost* h = host(L);
+  luaL_checktype(L, 1, LUA_TTABLE);
+  cmd::CmdDef c;
+  c.names = optString(L, 1, "name");
+  std::string syn = optString(L, 1, "synonyms");
+  if (lua_getfield(L, 1, "synonyms") == LUA_TTABLE) {
+    std::vector<std::string> v;
+    lua_pop(L, 1);
+    readStrings(L, 1, "synonyms", v);
+    for (auto& x : v) c.names += "|" + x;
+  } else {
+    lua_pop(L, 1);
+    if (!syn.empty()) c.names += "|" + syn;
+  }
+  c.help = optString(L, 1, "help", "a command from the mod " + h->currentMod);
+  c.group = optString(L, 1, "group", "Mods");
+  c.more = optString(L, 1, "more");
+  std::string eff = optString(L, 1, "effect", "reads");
+  c.effect = eff == "creates" ? cmd::O_CREATES : eff == "destroys" ? cmd::O_DESTROYS : cmd::O_READS;
+  std::string obj = optString(L, 1, "object");
+  if (!obj.empty()) {
+    c.object = kindNamed(obj);
+    if (!c.object) return luaL_error(L, "game.command: unknown kind of value '%s'", obj.c_str());
+    c.objectHelp = optString(L, 1, "object_help", obj);
+    c.objectRequired = optBool(L, 1, "object_required", false);
+  }
+  if (lua_getfield(L, 1, "phrases") == LUA_TTABLE) {
+    int n = (int)luaL_len(L, -1);
+    for (int i = 1; i <= n; i++) {
+      lua_rawgeti(L, -1, i);
+      if (lua_istable(L, -1)) {
+        int t = lua_gettop(L);
+        lua_rawgeti(L, t, 1);
+        std::string keys = lua_isstring(L, -1) ? lua_tostring(L, -1) : optString(L, t, "keys");
+        lua_pop(L, 1);
+        lua_rawgeti(L, t, 2);
+        std::string kind = lua_isstring(L, -1) ? lua_tostring(L, -1) : optString(L, t, "kind", "any");
+        lua_pop(L, 1);
+        lua_rawgeti(L, t, 3);
+        std::string help = lua_isstring(L, -1) ? lua_tostring(L, -1) : optString(L, t, "help");
+        lua_pop(L, 1);
+        cmd::PhraseDef p;
+        p.keys = keys;
+        p.kind = kindNamed(kind);
+        if (!p.kind) return luaL_error(L, "game.command: unknown kind of value '%s'", kind.c_str());
+        p.required = optBool(L, t, "required", false);
+        p.help = help;
+        c.phrases.push_back(p);
+      }
+      lua_pop(L, 1);
+    }
+  }
+  lua_pop(L, 1);
+  readStrings(L, 1, "flags", c.flags);
+  readStrings(L, 1, "examples", c.examples);
+  if (lua_getfield(L, 1, "run") != LUA_TFUNCTION) return luaL_error(L, "game.command: run = function(ctx, args) is missing");
+  c.modRef = luaL_ref(L, LUA_REGISTRYINDEX);
+  c.mod = h->currentMod;
+  std::string why;
+  if (!cmd::addModCommand(std::move(c), why)) return luaL_error(L, "game.command: %s", why.c_str());
+  return 0;
+}
+
+// game.run("fill selection with stone; say done"): runs commands as you (what they say goes to the chat)
+static int l_run(lua_State* L) {
+  if (g_modHooks.runCommand) g_modHooks.runCommand(luaL_checkstring(L, 1));
+  return 0;
+}
+
+// game.command_block(x, y, z) -> {text=, trigger=, param=, ...} or nil; game.command_block(x, y, z, data) sets it
+static int l_commandBlock(lua_State* L) {
+  ivec3 p((int)luaL_checkinteger(L, 1), (int)luaL_checkinteger(L, 2), (int)luaL_checkinteger(L, 3));
+  if (lua_isnoneornil(L, 4)) {
+    Json j;
+    if (!g_modHooks.cmdBlockGet || !g_modHooks.cmdBlockGet(p, j)) return 0;
+    pushJson(L, j);
+    return 1;
+  }
+  luaL_checktype(L, 4, LUA_TTABLE);
+  Json j = toJson(L, 4);
+  bool ok = g_modHooks.cmdBlockSet && g_modHooks.cmdBlockSet(p, j);
+  lua_pushboolean(L, ok);
+  return 1;
+}
+
+// a mod's command running: its function gets the context and the values; it may return what to say, or false and
+// why it failed
+static bool runModCommand(LuaHost& h, const cmd::CmdDef& d, const Json& ctx, const Json& args, std::string& said, std::string& err) {
+  std::lock_guard<std::recursive_mutex> lk(h.mu);
+  lua_State* L = h.L;
+  if (!L || d.modRef < 0) return err = "the mod that added `" + d.name() + "` is not running", false;
+  lua_rawgeti(L, LUA_REGISTRYINDEX, d.modRef);
+  pushJson(L, ctx);
+  pushJson(L, args);
+  if (lua_pcall(L, 2, 2, 0) != LUA_OK) {
+    err = d.name() + " (" + d.mod + "): " + (lua_tostring(L, -1) ? lua_tostring(L, -1) : "?");
+    lua_pop(L, 1);
+    h.log.push_back("error in command " + d.name() + ": " + err);
+    if (h.log.size() > 100) h.log.erase(h.log.begin());
+    return false;
+  }
+  bool ok = true;
+  if (lua_isboolean(L, -2) && !lua_toboolean(L, -2)) {
+    ok = false;
+    if (lua_isstring(L, -1)) err = lua_tostring(L, -1);
+  } else if (lua_isstring(L, -2)) {
+    said = lua_tostring(L, -2);
+  }
+  lua_pop(L, 2);
+  return ok;
+}
+
+
 static const luaL_Reg kGameFns[] = {
     {"texture", l_texture}, {"model", l_model}, {"pattern", l_pattern}, {"reaction", l_reaction}, {"alias", l_alias},
     {"tex_id", l_texId}, {"model_id", l_modelId}, {"state", l_state}, {"layers", l_layers},
@@ -554,13 +745,16 @@ static const luaL_Reg kGameFns[] = {
     {"player", l_player}, {"teleport", l_teleport}, {"fly", l_fly}, {"hotbar", l_hotbar},
     {"chat", l_chat}, {"toast", l_toast}, {"send", l_send}, {"text", l_text}, {"rect", l_rect},
     {"setting", l_setting}, {"time", l_time}, {"log", l_log}, {"read", l_read}, {"require", l_require},
-    {"on", l_on}, {nullptr, nullptr}};
+    {"on", l_on}, {"command", l_command}, {"run", l_run}, {"command_block", l_commandBlock}, {nullptr, nullptr}};
 
 // ====================================================================== LuaHost
 LuaHost::~LuaHost() { close(); }
 void LuaHost::close() {
   std::lock_guard<std::recursive_mutex> lk(mu);
-  if (L) lua_close(L);
+  if (L) {
+    cmd::retireModCommands();  // (their functions go with this Lua state)
+    lua_close(L);
+  }
   L = nullptr;
 }
 
@@ -580,6 +774,9 @@ void LuaHost::reset(Registry* r) {
   lua_pushnil(L); lua_setglobal(L, "loadfile");
   lua_pushlightuserdata(L, this);
   lua_setfield(L, LUA_REGISTRYINDEX, "trivox_host");
+  cmd::g_modCommand = [this](const cmd::CmdDef& d, const Json& ctx, const Json& args, std::string& said, std::string& err) {
+    return runModCommand(*this, d, ctx, args, said, err);
+  };
   lua_newtable(L);
   lua_setfield(L, LUA_REGISTRYINDEX, "trivox_events");
   luaL_newlib(L, kGameFns);
@@ -665,6 +862,9 @@ bool LuaHost::breakBlock(ivec3 p, uint32_t s) {
 }
 bool LuaHost::chat(const std::string& who, const std::string& msg) {
   return fire(*this, "chat", [&](lua_State* L) { lua_pushstring(L, who.c_str()); lua_pushstring(L, msg.c_str()); return 2; });
+}
+bool LuaHost::command(const std::string& who, const std::string& line) {
+  return fire(*this, "command", [&](lua_State* L) { lua_pushstring(L, who.c_str()); lua_pushstring(L, line.c_str()); return 2; });
 }
 void LuaHost::drawHud(int w, int h) { fire(*this, "draw_hud", [&](lua_State* L) { lua_pushinteger(L, w); lua_pushinteger(L, h); return 2; }); }
 bool LuaHost::pointer(const char* kind, float x, float y) {

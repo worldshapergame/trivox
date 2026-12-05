@@ -1,4 +1,5 @@
 #pragma once
+#include <algorithm>
 // One running world session: world + bodies + simulation + player + HUD.
 #include <memory>
 #include <string>
@@ -78,7 +79,9 @@ class Game {
   std::function<void(const std::string&)> onCommandSend;                     // (visitor) a line for the host
   std::function<void(int id, const std::string&, int kind)> onCommandOutput;  // (host) a result line for a visitor
   std::function<void(int id, const PlayerDo&)> onPlayerDo;                   // (host) ...done to a visitor
-  vec3 spawnPoint() const;  // where a new player starts (above the ground near 0, 0)
+  vec3 spawnPoint() const;  // where a new player starts (above the ground near 0, 0, or where spawnpoint set it)
+  bool spawnSet = false;    // (spawnpoint: saved with the world)
+  vec3 spawnAt{0, 0, 0};
   // ---- Tweak (the mode; PC: holding the right button on a command block, or I): a block's panel. A command
   // block's shows its commands to edit (coloured, with suggestions, several lines), when it runs, Run, and what it
   // said; any other block's shows what it is, the command that makes it (edit it and Apply), and its place as a
@@ -146,6 +149,15 @@ class Game {
   std::function<void(const std::string&)> onChatSend;
   std::function<void(int holder, const std::string&)> onRemoteToast;  // a message for another player
   std::function<void()> onClockChanged;  // the world's time was set here (the pause menu's World tab)
+  // the names of the commands this world was taught (define, alias): coloured and suggested as commands. The host
+  // knows them; the other players get them (setDefNames)
+  std::vector<std::string> defNames;
+  std::function<void()> onDefsChanged;  // (the host: send them)
+  bool isDefName(const std::string& n) const { return std::binary_search(defNames.begin(), defNames.end(), n); }
+  void setDefNames(std::vector<std::string> names) {
+    std::sort(names.begin(), names.end());
+    defNames = std::move(names);
+  }
   std::function<void(const BlastFx&)> onBlastFx;  // a fuse lit or a blast here (the host sends it to the others)
   // what a blast looks, sounds and feels like here: flash, fire, smoke, debris, sound, shaking, the push
   void showBlastFx(const BlastFx& fx);

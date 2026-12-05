@@ -2,9 +2,11 @@
 // Trivox commands: every command declares its words once here (its names, the noun after it, its phrases with the
 // keyword each starts with and the kind of value it takes, its flags, help and examples). The parser, the colours,
 // the suggestions, /help and the reference in the docs all come from this.
+#include <functional>
 #include <string>
 #include <vector>
 #include "cmd/ast.h"
+#include "core/json.h"
 
 namespace cmd {
 
@@ -41,6 +43,9 @@ struct CmdDef {
   std::string more;                   // longer help (the docs)
   RunFn run = nullptr;
   PreviewFn preview = nullptr;
+  // a mod's command (game.command): its Lua function (a registry reference) and the mod
+  int modRef = -1;
+  std::string mod;
   // (filled in)
   std::vector<std::string> nameList;
   std::vector<std::vector<std::string>> flagList;
@@ -50,8 +55,17 @@ struct CmdDef {
   std::string usage() const;  // "fill <area> with <block> [replacing <what>] [hollow|walls|floor]"
 };
 
-const std::vector<CmdDef>& commands();
+// every command in use (the built-in ones, then those mods added)
+const std::vector<const CmdDef*>& commands();
 const CmdDef* command(const std::string& name);  // by any of its names
+uint32_t commandsVersion();                      // (changes when mods add or take away commands)
+// Commands mods add (game.command): filled in like the built-ins, found and listed with them, and run by
+// g_modCommand (null: its name is taken; why says so). Reloading the mods retires them all first.
+const CmdDef* addModCommand(CmdDef c, std::string& why);
+void retireModCommands();
+// runs a mod's command: the context (who, where) and the values of its phrases, worked out; what it says, or why it
+// failed (false)
+extern std::function<bool(const CmdDef& def, const Json& ctx, const Json& args, std::string& said, std::string& err)> g_modCommand;
 // split "a|b|c" (normalized)
 std::vector<std::string> splitKeys(const std::string& s);
 

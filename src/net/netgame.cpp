@@ -17,7 +17,7 @@ enum : uint8_t { C_HELLO = 1, C_MODREQ, C_READY, C_CHUNKREQ, C_SETS, C_CHAT, C_B
 // reliable messages: host -> client
 enum : uint8_t {
   H_WELCOME = 101, H_REJECT, H_MODDATA, H_START, H_CHUNK, H_SETS, H_CHAT, H_JOIN, H_LEAVE, H_TIME,
-  H_BODY, H_BODYPOS, H_BODYDEL, H_HELD, H_TOAST, H_MODMSG, H_BYE, H_FX, H_CMDOUT, H_PLAYERDO, H_CBLOCK
+  H_BODY, H_BODYPOS, H_BODYDEL, H_HELD, H_TOAST, H_MODMSG, H_BYE, H_FX, H_CMDOUT, H_PLAYERDO, H_CBLOCK, H_DEFS
 };
 // datagrams
 enum : uint8_t { U_PLAYER = 201, U_PLAYERS = 202 };
@@ -223,6 +223,7 @@ void NetGame::detachGame() {
   g->onCommandOutput = nullptr;
   g->onPlayerDo = nullptr;
   g->onCmdBlockSend = nullptr;
+  g->onDefsChanged = nullptr;
   if (g->cmds) g->cmds->blocks.onChanged = nullptr;
   g->extraCenters.clear();
   g->avatars.clear();
@@ -308,6 +309,8 @@ void NetGame::attachHost() {
   g->onSimEdits = bulk;
   g->onBulkEdits = bulk;
   g->onClockChanged = [this]() { lastTime_ = 0; };  // (sent to everyone with the next update)
+  // the names of the commands this world was taught (define, alias): everyone colours and suggests them
+  g->onDefsChanged = [this]() { broadcast(defsMsg()); };
   g->onBlastFx = [this](const BlastFx& fx) {
     // (ahead of its edits, which follow over the next frames)
     ByteWriter w;
@@ -405,6 +408,16 @@ void NetGame::attachHost() {
 void NetGame::sendTo(Client& c, const std::vector<uint8_t>& m) {
   if (c.peer) c.peer->send(m);
 }
+std::vector<uint8_t> NetGame::defsMsg() {
+  ByteWriter w;
+  w.u8(H_DEFS);
+  Game* g = game();
+  size_t n = g ? std::min<size_t>(g->defNames.size(), 4096) : 0;
+  w.varu(n);
+  for (size_t i = 0; i < n; i++) w.str(g->defNames[i]);
+  return w.buf;
+}
+
 void NetGame::broadcast(const std::vector<uint8_t>& m, int except) {
   for (auto& c : clients_)
     if (c->st == Client::Ready && c->id != except) sendTo(*c, m);
@@ -575,13 +588,15 @@ void NetGame::hostMessage(Client& c, const std::vector<uint8_t>& m) {
       hostFlushBodies(true);
       c.st = Client::Ready;
       sendTo(c, startFor(c));
-      if (g->cmds)  // the command blocks: what they hold (their panels show it)
+      if (g->cmds) {  // the command blocks: what they hold (their panels show it); the commands the world was taught
         for (auto& e : g->cmds->blocks.all()) {
           ByteWriter w;
           w.u8(H_CBLOCK);
           putCmdBlock(w, e.first, &e.second);
           sendTo(c, w.buf);
         }
+        if (!g->defNames.empty()) sendTo(c, defsMsg());
+      }
       ByteWriter w;
       w.u8(H_JOIN);
       w.u32((uint32_t)c.id);
@@ -1394,6 +1409,13 @@ void NetGame::clientMessage(const std::vector<uint8_t>& m) {
     }
     case H_HELD: g->bodies.netSetHeld(r.u32()); break;
     case H_TOAST: g->toast(r.str()); break;
+    case H_DEFS: {
+      size_t n = (size_t)r.varu();
+      std::vector<std::string> names;
+      for (size_t i = 0; i < n && i < 4096 && !r.err; i++) names.push_back(r.str());
+      if (!r.err) g->setDefNames(std::move(names));
+      break;
+    }
     case H_CMDOUT: {
       int kind = (int)r.u8() - 1;
       std::string text = r.str();

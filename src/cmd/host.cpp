@@ -1522,6 +1522,7 @@ void CommandHost::run(const std::string& line, int player, bool chat) {
   run(line, c, chat);
 }
 void CommandHost::run(const std::string& line, const Ctx& ctx, bool chat) {
+  if (allowLine && !allowLine(ctx, line)) return;
   ParseOpts o;
   o.chat = chat;
   o.isDefinition = isDefinition;
@@ -1542,7 +1543,8 @@ void CommandHost::run(const std::string& line, const Ctx& ctx, bool chat) {
   if (s.history.size() > 200) s.history.erase(s.history.begin());
   Task& t = spawn(ctx, sc, &sc->stmts, 0, false);
   stepTask(t, env.wall() + 0.004);
-  tasks_.erase(std::remove_if(tasks_.begin(), tasks_.end(), [](const std::unique_ptr<Task>& x) { return x->dead; }), tasks_.end());
+  if (!stepping_)
+    tasks_.erase(std::remove_if(tasks_.begin(), tasks_.end(), [](const std::unique_ptr<Task>& x) { return x->dead; }), tasks_.end());
 }
 
 Task& CommandHost::spawn(const Ctx& ctx, ScriptP script, const std::vector<StmtP>* list, double wakeAt, bool quiet) {
@@ -1583,6 +1585,12 @@ int CommandHost::runStmt(Task& t, const Stmt& st) {
     if (r == RES_ERR) report(t, ex.error().empty() ? st.def + " failed" : ex.error(), 2);
     return r;
   }
+  if (st.cmd && st.cmd->modRef >= 0) {  // a mod's command (game.command)
+    Exec ex(*this, t, st);
+    int r = runModCommand(ex, st);
+    if (r == RES_ERR) report(t, ex.error().empty() ? st.cmd->name() + " failed" : ex.error(), 2);
+    return r;
+  }
   if (!st.cmd || !st.cmd->run) {
     report(t, st.def.empty() ? "that command cannot run" : "`" + st.def + "` is not defined", 2);
     return RES_ERR;
@@ -1596,6 +1604,11 @@ int CommandHost::runStmt(Task& t, const Stmt& st) {
 }
 
 void CommandHost::stepTask(Task& t, double deadline) {
+  struct Depth {  // (a line run from inside a statement, by a mod's command: it leaves the task list as it is)
+    int& d;
+    explicit Depth(int& x) : d(x) { d++; }
+    ~Depth() { d--; }
+  } depth(stepping_);
   bool first = true;
   while (!t.dead && (first || env.wall() < deadline)) {
     first = false;

@@ -1244,6 +1244,26 @@ static void testSim(Content& c, const std::string& tmp) {
     CHECK(pieces == 0);
     CHECK(w.get(bigAt.x, bigAt.y, bigAt.z) == 0);  // fell
   }
+  // rule sand falls off: sand stays in the air, water still flows; on again, the sand falls
+  {
+    auto steps = [&](int n) {
+      for (int i = 0; i < n; i++) {
+        sim.update(0.05f);
+        g_jobs.runMainQueue(0.05);
+        std::this_thread::sleep_for(std::chrono::milliseconds(2));
+      }
+    };
+    sim.setStill(Physics::Powder, true);
+    CHECK(sim.still(Physics::Powder) && !sim.still(Physics::Liquid));
+    w.set(-12, gy + 8, -12, sand);
+    w.set(-14, gy + 8, -12, water);
+    steps(40);
+    CHECK(w.get(-12, gy + 8, -12) == sand);
+    CHECK(w.get(-14, gy + 8, -12) == 0);  // (the water fell)
+    sim.setStill(Physics::Powder, false);
+    steps(60);
+    CHECK(w.get(-12, gy + 8, -12) == 0 && w.get(-12, gy + 1, -12) == sand);
+  }
   sim.shutdown();
   w.onChange = nullptr;
 
@@ -2797,6 +2817,58 @@ static void testNatureCommands(Content& c, World& w, TestCmdEnv& env, cmd::Comma
   CHECK(env.failed());
 }
 
+// commands mods add (game.command): found, coloured and run like the built-in ones, with their values worked out;
+// game.run, game.on("command") stopping a line, and a reload taking them away
+template <class RunFn>
+static void testModCommands(Content& c, World& w, TestCmdEnv& env, cmd::CommandHost& host, RunFn& run, int gy) {
+  using namespace cmd;
+  Registry& reg = c.reg;
+  const int y1 = gy + 1;
+  std::string err;
+  bool ok = c.mods.lua.run(R"(
+    game.command{ name = "greet|hello", help = "says hello", object = "players",
+      phrases = { {"with", "text", "what to say"}, {"at", "pos", "where a lamp goes"}, {"times", "number"} },
+      flags = {"loud|shout"}, examples = {"greet me with hi", "greet everyone loud"},
+      run = function(ctx, args)
+        local who = args.object and table.concat(args.object, ",") or "nobody"
+        local s = (args.with or "hello") .. " " .. who .. " from " .. (ctx.player or "?")
+        if args.flags.loud then s = string.upper(s) end
+        if args.times then s = s .. " x" .. args.times end
+        if args.at then game.run("place glass at " .. args.at[1] .. " " .. args.at[2] .. " " .. args.at[3]) end
+        return s
+      end }
+    game.command{ name = "nope", run = function() return false, "not today" end }
+    game.on("command", function(who, line) if line:find("forbidden") then return false end end)
+  )", "test_commands", err);
+  if (!err.empty()) std::printf("lua: %s\n", err.c_str());
+  CHECK(ok && command("greet") && command("hello") == command("greet"));
+  auto prevRun = g_modHooks.runCommand;
+  g_modHooks.runCommand = [&](const std::string& line) { host.run(line, 0); };
+  host.allowLine = [&](const Ctx&, const std::string& line) { return c.mods.lua.command("Tester", line); };
+  run("greet me with \"hi\" loud times 3");  // (text runs to the end of the line unless it is in quotes)
+  CHECK(env.said("HI TESTER FROM TESTER x3"));
+  run("hello everyone at 10 " + std::to_string(y1 + 30) + " 10");
+  CHECK(env.said("hello Tester from Tester"));
+  CHECK(w.get(10, y1 + 30, 10) == reg.simple(reg.modelFull, reg.textureId("glass")));
+  run("nope");
+  CHECK(env.failed() && env.said("not today"));
+  run("say forbidden words");
+  CHECK(!env.said("forbidden"));
+  {
+    ScriptP sc = parse(reg, "/greet me with \"yo\" shout");
+    CHECK(sc->ok() && sc->stmts.size() == 1 && sc->stmts[0]->cmd == command("greet"));
+    bool verb = false;
+    for (auto& sp : sc->spans) verb |= sp.cat == Cat::Verb && sp.pos == 1;
+    CHECK(verb);
+  }
+  // a reload of the mods takes them away (lines parsed before keep working until then)
+  retireModCommands();
+  CHECK(!command("greet") && !command("nope"));
+  CHECK(!parse(reg, "greet me")->ok());
+  host.allowLine = nullptr;
+  g_modHooks.runCommand = prevRun;
+}
+
 static void testCommands(Content& c, const std::string& tmp) {
   using namespace cmd;
   Registry& reg = c.reg;
@@ -3016,8 +3088,8 @@ static void testCommands(Content& c, const std::string& tmp) {
   {
     // every example in the help parses
     int bad = 0, n = 0;
-    for (auto& cd : commands())
-      for (auto& ex : cd.examples) {
+    for (const CmdDef* cd : commands())
+      for (auto& ex : cd->examples) {
         n++;
         ScriptP s = P(ex);
         if (!s->ok()) {
@@ -3226,6 +3298,7 @@ static void testCommands(Content& c, const std::string& tmp) {
   testCommandBlocks(c, w, env, host, run, pump, gy);
   testScriptCommands(c, w, env, host, run, gy);
   testNatureCommands(c, w, env, host, run, gy);
+  testModCommands(c, w, env, host, run, gy);
 }
 
 int main() {

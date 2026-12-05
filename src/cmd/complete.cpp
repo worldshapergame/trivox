@@ -184,8 +184,9 @@ Completion complete(const Script& sc, const Registry& reg, int caret, const Comp
     cand.push_back(c);
   }
   if (kinds & K_VERB) {
-    for (auto& c : commands())
-      for (size_t k = 0; k < c.nameList.size(); k++) {
+    for (const CmdDef* cp : commands())
+      for (size_t k = 0; k < cp->nameList.size(); k++) {
+        const CmdDef& c = *cp;
         Cand v;
         v.text = c.nameList[k];
         v.kind = SK_VERB;

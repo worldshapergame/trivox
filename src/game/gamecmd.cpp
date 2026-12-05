@@ -239,3 +239,45 @@ uint32_t GameCmdEnv::turnCells(const std::vector<std::pair<ivec3, uint32_t>>& ce
   return g_.bodies.turnCells(cells, q, pivot, lift);
 }
 bool GameCmdEnv::removeBody(uint32_t id) { return g_.bodies.remove(id); }
+
+// The rules of the world: the motion each stops sleeps where it is (and moves on when it starts again); with
+// explosives off nothing goes off. (Command blocks and time are the command host's and the world's own.)
+void GameCmdEnv::ruleChanged(const std::string& name, bool on) {
+  if (name == "sand falls") g_.sim->setStill(Physics::Powder, !on);
+  else if (name == "liquids flow") g_.sim->setStill(Physics::Liquid, !on);
+  else if (name == "gas rises") g_.sim->setStill(Physics::Gas, !on);
+  else if (name == "fire burns") g_.sim->setStill(Physics::Fire, !on);
+  else if (name == "explosives") g_.blasts.enabled = on;
+}
+
+// Explosives set off by a command: one spark for each joined group (a blast takes every explosive voxel joined to
+// the one lit), each after `fuse` seconds
+void GameCmdEnv::ignite(const std::vector<ivec3>& cells, float fuse) {
+  std::unordered_set<ivec3, IVec3Hash> left(cells.begin(), cells.end());
+  std::vector<ivec3> stack;
+  for (ivec3 c : cells) {
+    if (!left.erase(c)) continue;
+    g_.blasts.ignite(c, fuse);
+    stack.push_back(c);
+    while (!stack.empty()) {
+      ivec3 p = stack.back();
+      stack.pop_back();
+      for (auto& d : DIRS)
+        if (left.erase(p + d)) stack.push_back(p + d);
+    }
+  }
+}
+
+// Cells a command cut loose (drop, launch): one body, thrown at vel, turning a little as a thrown thing does
+bool GameCmdEnv::throwCells(const std::vector<std::pair<ivec3, uint32_t>>& cells, vec3 vel) {
+  if (cells.empty()) return false;
+  float sp = length(vel) * 0.04f;
+  vec3 spin(vel.z * 0.03f, 0, -vel.x * 0.03f);
+  if (sp <= 0) spin = vec3(0, 0, 0);
+  return g_.bodies.throwCells(cells, vel, spin) != 0;
+}
+
+void GameCmdEnv::setSpawn(vec3 feet) {
+  g_.spawnSet = true;
+  g_.spawnAt = feet;
+}

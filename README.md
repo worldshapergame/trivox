@@ -211,9 +211,33 @@ Commands read like plain English, and several can share one line, separated by `
   `write "Welcome" with gold scale 2`. Without `at` a shape stands on the face you look at; without a block it is made
   of what you hold. `hollow` (or `thickness 2`) keeps a shell, `open` leaves the ends off, `keep` only fills air and
   `replacing water` only changes what matches; `turned` and `tilted` turn the shape itself.
+- **Growing and building:** `grow oak at there`, `grow jungle giant at 10 40 -20`, `grow pine there snowy` (oak, birch,
+  pine, jungle giant, acacia, blossom, palm, cactus, boulder, fallen log, giant mushroom, rock; without a species, what
+  the land there grows), `forest around me radius 40` (`density 80%`, `spacing 12`, species to mix; every spot grows
+  what its own land grows, only on soil with room above), `build house at there`, `build nordic tower there stories 5`,
+  `build ruin`, `build well`, `build stilt hut` (styles village, nordic, desert, mountain, tropical; `facing south`,
+  `size 20 by 14`, `seed 3`). They are made by the same code that makes the world, so they look like what you find
+  exploring, sit on the ground the same way (foundations down to the lowest ground, dug into hillsides) and can be
+  undone.
+- **Land and nature:** `hill at there radius 15 height 10`, `crater`, `flatten`, `raise`/`lower`, `smooth` (steps
+  become slopes), `roughen`, `erode`/`dilate`, `cover selection with snow`, `scatter red flower tuft on grass in
+  selection chance 5%`, `naturalize`, `flood selection` (water to the brim; it refuses to pour into a hole without a
+  bottom) and `drain`, `ignite at there`/`extinguish`, `explode at there power 100` (not undoable), `nuke`,
+  `drop selection` (it comes loose and falls), `launch`, `hollow`, `line`/`curve` through places,
+  `reshape selection into slab` (shapes change, textures stay), `unmix`, `expand`/`contract` (the selection), `biome`,
+  `spawnpoint here`.
+- **Rules** of the world (saved with it): `rule sand falls off` (powders hang where they are), `liquids flow`,
+  `gas rises`, `fire burns`, `explosives`, `command blocks`, `time passes`. What stops waits and goes on where it was
+  when the rule is back on; `/rules` lists them.
+- **Your own commands:** `define tower $h $what { cylinder of $what radius 3 height $h at there; dome of glass radius 3
+  at there + $h up }` and then `/tower 20 stone` works like a built-in one (suggested and coloured too, also for the
+  other players in a shared game). `alias h = help`, `undefine`, `definitions`. Definitions are saved with the world
+  (`commands.json`, with its rules and `global` variables).
+- **Logic:** variables (`let $h = 12`, `set $h to $h + 1`, `global $score`), `if`/`unless`/`else`, `repeat 5 times`,
+  `repeat while`, `for each $p in everyone { place glass under $p }`, `for each $i from 1 to 10 step 2 {...}`,
+  `for each $c in tnt within 20 {...}`, `wait`, `after`, `every` (background tasks), `tasks`, `stop`.
 - **Also:** select, pos1/pos2, inspect (prints the exact command that makes the block), count, find, measure, where,
-  list, help, calc, tp, give, fly, look, time, say, tell, toast, undo, redo, history, cancel, save, variables
-  (`let $h = 12`), if/else, repeat, wait, after, every (background tasks), tasks, stop.
+  list, help, calc, tp, give, fly, look, time, say, tell, toast, undo, redo, history, cancel, save.
 - Every command that changes blocks can be undone (`/undo`, `/redo`, `/history`). One command changes at most
   2,000,000 blocks (Settings > Other; add `force` to go past it). Big ones go in a slice per frame, so the game never
   stalls, and areas far away load while they are built.
@@ -267,6 +291,27 @@ mix, any layer) is a command block: it holds commands and runs them.
 - Command blocks are saved with the world (`commandblocks.json`, readable text). One that comes loose and falls, or
   that you carry, keeps its commands, and they run again once it rests on the grid. In a shared game they run on the
   host; visitors see and edit them unless the host turns **Visitors can use commands** off.
+
+### Commands from mods
+
+A Lua mod can add commands that work like the built-in ones (suggestions, colours, `/help`):
+
+```lua
+game.command{
+  name = "greet", synonyms = {"hello"}, help = "says hello to players",
+  object = "players", object_required = true,
+  phrases = { {keys = "with", kind = "text", help = "what to say"} },
+  flags = {"loud"},
+  examples = {"greet me with \"hi\""},
+  run = function(ctx, args)          -- ctx: player, pos, there, self, line; args: object, phrases, flags
+    for _, name in ipairs(args.object) do game.chat(name .. ": " .. (args.with or "hello")) end
+    return "greeted " .. #args.object  -- what the command says (false, "why" for an error)
+  end,
+}
+game.run("fill from 0 40 0 to 4 44 4 with glass")       -- runs a line of commands
+game.on("command", function(who, line) return not line:find("nuke") end)  -- false: the line does not run
+game.command_block(8, 13, -8, {text = "say tick", trigger = "every", param = 2})  -- reads or changes one
+```
 
 ## World time
 
