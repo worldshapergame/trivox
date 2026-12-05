@@ -3,6 +3,7 @@
 // reference in the docs.
 #include "cmd/schema.h"
 #include "cmd/host.h"
+#include "cmd/cmdutil.h"
 #include "cmd/parser.h"
 #include "cmd/vocab.h"
 #include "cmd/lexer.h"
@@ -14,12 +15,8 @@
 #include <cstdio>
 
 namespace cmd {
-namespace {
 
-using Edits = std::vector<std::pair<ivec3, uint32_t>>;
-
-vec3 centre(ivec3 c) { return vec3((float)c.x + 0.5f, (float)c.y + 0.5f, (float)c.z + 0.5f); }
-ivec3 floorv3(vec3 p) { return ivec3(ifloor(p.x), ifloor(p.y), ifloor(p.z)); }
+// ------------------------------------------------------------------ shared with the other command files (cmdutil.h)
 std::string plural(int64_t n, const std::string& one, const std::string& many) {
   return fmtCount(n) + " " + (n == 1 ? one : many);
 }
@@ -32,6 +29,11 @@ std::string num1(double v) {
   if (s == "-0") s = "0";
   return s;
 }
+
+namespace {
+
+vec3 centre(ivec3 c) { return vec3((float)c.x + 0.5f, (float)c.y + 0.5f, (float)c.z + 0.5f); }
+ivec3 floorv3(vec3 p) { return ivec3(ifloor(p.x), ifloor(p.y), ifloor(p.z)); }
 std::string clockText(double t) {
   int m = (int)std::lround(t * 24 * 60) % (24 * 60);
   char b[16];
@@ -87,6 +89,8 @@ std::string stateWords(const Registry& reg, uint32_t s) {
   return out;
 }
 
+}  // namespace
+
 // the area a target names: what blocks in which area ("ice in the selection"), or an area
 bool targetArea(Exec& ex, const Stmt& st, RegionP& area, FilterP& f, std::string& where) {
   NodeP obj = st.object, in = ex.ph("in");
@@ -135,7 +139,7 @@ int startArea(Exec& ex, RegionP area, std::function<bool(ivec3, uint32_t, uint32
   op->done = std::move(done);
   return ex.edit(std::move(op));
 }
-int startList(Exec& ex, Edits list, std::function<void(EditOp&)> done, bool record = true) {
+int startList(Exec& ex, Edits list, std::function<void(EditOp&)> done, bool record) {
   if (!withinLimit(ex, (int64_t)list.size())) return RES_ERR;
   auto op = std::make_unique<EditOp>();
   op->list = std::move(list);
@@ -143,6 +147,8 @@ int startList(Exec& ex, Edits list, std::function<void(EditOp&)> done, bool reco
   op->done = std::move(done);
   return ex.edit(std::move(op));
 }
+
+namespace {
 
 // ------------------------------------------------------------------ building
 // where a fill puts blocks: the whole area, or a part of its shape (bits)
@@ -952,6 +958,11 @@ int runUndo(Exec& ex, const Stmt& st, bool redo) {
     if (redo) {
       for (size_t i = 0; i < r->cells.size(); i++) list.push_back({r->cells[i], r->now[i]});
     } else {
+      // a build turned into a body: the body goes (wherever it is now), its blocks come back
+      if (r->body && r->body->id) {
+        ex.env.removeBody(r->body->id);
+        r->body->id = 0;
+      }
       for (size_t i = r->cells.size(); i-- > 0;) list.push_back({r->cells[i], r->was[i]});
     }
   }
@@ -962,9 +973,19 @@ int runUndo(Exec& ex, const Stmt& st, bool redo) {
   op->list = std::move(list);
   op->record = false;
   op->verb = redo ? "redo" : "undo";
+  if (redo)  // (a turned build becomes its body again once its blocks are gone)
+    op->applied = [env, recs](EditOp&) {
+      for (auto it = recs.rbegin(); it != recs.rend(); ++it)
+        if (auto& b = (*it)->body) b->id = env->turnCells(b->cells, b->q, b->pivot, b->lift);
+    };
   op->done = [host, env, session, player, recs, redo](EditOp& o) {
     Session& ss = host->session(session);
     for (auto& r : recs) {
+      if (r->selMoved) {  // (the selection goes back where it was, or with it again)
+        ss.a = redo ? r->selA1 : r->selA0;
+        ss.b = redo ? r->selB1 : r->selB0;
+        ss.hasA = ss.hasB = true;
+      }
       if (redo) {
         ss.undo.push_back(r);
         ss.undoBytes += r->bytes();
@@ -1179,8 +1200,10 @@ int runStop(Exec& ex, const Stmt& st) {
   return RES_OK;
 }
 
+}  // namespace
+
 // ------------------------------------------------------------------ the table
-PhraseDef P(const char* keys, uint32_t kind, bool required, bool implicit, const char* help = "") {
+PhraseDef P(const char* keys, uint32_t kind, bool required, bool implicit, const char* help) {
   PhraseDef p;
   p.keys = keys;
   p.kind = kind;
@@ -1189,8 +1212,6 @@ PhraseDef P(const char* keys, uint32_t kind, bool required, bool implicit, const
   p.help = help;
   return p;
 }
-
-}  // namespace
 
 void addCommands(std::vector<CmdDef>& out) {
   auto add = [&](CmdDef c) { out.push_back(std::move(c)); };
@@ -1276,6 +1297,8 @@ void addCommands(std::vector<CmdDef>& out) {
     c.run = runPaint;
     add(c);
   }
+  addShapeCommands(out);
+  addTransformCommands(out);
   // ---------------------------------------------------------------- Selection
   {
     CmdDef c;

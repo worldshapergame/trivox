@@ -1783,12 +1783,16 @@ void Game::frame(float dt, UI& ui) {
     const cmd::Session& ses = cmds->session(0);
     if (ses.hasSel()) {
       cmd::PreviewShape ps;
-      ps.area = -2;
+      ps.area = cmd::PreviewShape::SELECTION;
       cmd::boxRegion(ses.a, ses.b)->outline(ps.lines);
       cmdPreview_.push_back(std::move(ps));
     }
+    // (where a move, copy, turn or shape puts things: light cyan)
     for (auto& ps : cmdPreview_) {
-      Color col = ps.area >= 0 ? cmd::areaColor(ps.area) : ps.area == -2 ? Color(255, 255, 255) : Color(206, 120, 255);
+      Color col = ps.area >= 0 ? cmd::areaColor(ps.area)
+                  : ps.area == cmd::PreviewShape::SELECTION ? Color(255, 255, 255)
+                  : ps.area == cmd::PreviewShape::RESULT    ? Color(120, 235, 255)
+                                                            : Color(206, 120, 255);
       ren.drawLines(cam, ps.lines, col.alpha(ps.area == -1 ? 150 : 80), true);
       ren.drawLines(cam, ps.lines, col.alpha(ps.area == -2 ? 170 : 255));
     }

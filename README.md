@@ -186,6 +186,30 @@ Commands read like plain English, and several can share one line, separated by `
   (`lantern inside there`) or varied (`50% stone, 50% andesite`).
 - **Areas:** `from A to B`, `selection`, `around me radius 6`, `sphere/cylinder of radius R at A`, `within R of A`,
   `connected glass at there`, `chunk at here`, and `A and B`, `A except B`.
+- **Copying and transforming** work on what you name, or the selection, and the selection goes with it:
+  - `copy`, `cut` and `paste` (`paste`, `paste at ~ ~ ~5 rotated 90 mirrored left-right`), `move selection 5 up`,
+    `clone selection 8 north 5 times`, `stack selection 3 up gap 1`.
+  - `rotate` (`turn`, `spin`), `tilt` (its top away from you) and `roll`, by any angle, about any axis or a place
+    (`rotate selection 90 around x`, `rotate selection 45 around there`). Quarter turns stay on the grid and are exact:
+    stairs face the new way and every block's own turn, size, offset and mirror go with it, so four quarter turns
+    give back exactly what was there. Any other angle turns the build the way a grabbed thing turns: it becomes one
+    body, drawn and lit turned, that rests on what is under it (grab it to turn it more; undo puts the blocks back).
+    One block alone turns in its own cell, as the rotation pad turns it.
+  - `mirror` (`flip`): left-right as you see it, `along x`, `up-down`, or `mirror selection to the east` for a
+    mirrored copy beside it (build one half, mirror the other). Mirrored blocks are mirror images: stairs face the
+    other way.
+  - `resize` (`scale`, `stretch`): `scale selection 2`, `resize selection by 50%`, `resize selection to 20 10 20`,
+    `stretch selection by 1 2 1`. A whole number makes every block that many times bigger, exactly (a slab twice as
+    big is a slab two blocks wide and one tall); other sizes take the nearest block, and shrinking keeps what most of
+    the blocks were.
+  - While you type, the world shows where the result goes (a light cyan box, turned with it).
+- **Shapes** (a block wherever its centre is inside the shape): sphere, ellipsoid, dome, cylinder (tube and pipe are
+  hollow and open), cone, pyramid, box, torus, disc, arch, helix, ramp, staircase, prism (`sides 8`) and `write` (letters
+  of the game's font made of blocks). For example `sphere of glass radius 8`, `box of planks 9 by 5 by 9 hollow`,
+  `cylinder of stone radius 3 height 12 pointing east`, `arch of stone bricks width 9 height 8 turned 90`,
+  `write "Welcome" with gold scale 2`. Without `at` a shape stands on the face you look at; without a block it is made
+  of what you hold. `hollow` (or `thickness 2`) keeps a shell, `open` leaves the ends off, `keep` only fills air and
+  `replacing water` only changes what matches; `turned` and `tilted` turn the shape itself.
 - **Also:** select, pos1/pos2, inspect (prints the exact command that makes the block), count, find, measure, where,
   list, help, calc, tp, give, fly, look, time, say, tell, toast, undo, redo, history, cancel, save, variables
   (`let $h = 12`), if/else, repeat, wait, after, every (background tasks), tasks, stop.

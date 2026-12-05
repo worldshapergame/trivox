@@ -46,6 +46,7 @@ enum Kind : uint32_t {
   K_BOOL = 1u << 11, K_GROUP = 1u << 12, K_COND = 1u << 13, K_VAR = 1u << 14, K_NAME = 1u << 15, K_WORD = 1u << 16,
   K_TARGET = 1u << 17, K_ANY = 1u << 18, K_VERB = 1u << 19,
   K_MODEL = 1u << 20, K_MIX = 1u << 21,  // (suggestions only: a model after a texture, a mix after two textures)
+  K_SIZE = 1u << 22,                     // one to three numbers: 10, 10 by 6 by 8, 10x6x8 (width, height, depth)
 };
 const char* kindName(uint32_t k);  // "a block", "a place"...
 

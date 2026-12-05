@@ -52,6 +52,20 @@ class CmdEnv {
   virtual void save() {}
   virtual double now() = 0;  // seconds of game time (waits, repeats, timeouts: it stops while the game is paused)
   virtual double wall();     // seconds of real time (how long a frame's share of work may take)
+  // Turning a build by any angle: its cells become one rigid body turned by q about pivot (voxels), the way a
+  // grabbed body turns. canTurn asks first, while the cells are still in the world (they do not count as in the
+  // way): 1 it fits (lifted by `lift` voxels, 0..), 0 something is in the way, -1 it cannot be (too big; why says).
+  // turnCells makes it once the cells are gone from the world: the body's id (0: it could not be made).
+  virtual int canTurn(const std::vector<std::pair<ivec3, uint32_t>>& cells, vec4 q, vec3 pivot, float& lift, std::string& why) {
+    (void)cells; (void)q; (void)pivot; (void)lift;
+    why = "turning by any angle needs the game";
+    return -1;
+  }
+  virtual uint32_t turnCells(const std::vector<std::pair<ivec3, uint32_t>>& cells, vec4 q, vec3 pivot, float lift) {
+    (void)cells; (void)q; (void)pivot; (void)lift;
+    return 0;
+  }
+  virtual bool removeBody(uint32_t id) { (void)id; return false; }
 };
 
 // ------------------------------------------------------------------ values
@@ -166,11 +180,32 @@ struct Ctx {
   int depth = 0;
 };
 
+// a build turned by any angle: the body its cells became (undo takes the body away; redo makes it again)
+struct BodyTurn {
+  std::vector<std::pair<ivec3, uint32_t>> cells;
+  vec4 q{0, 0, 0, 1};
+  vec3 pivot{0, 0, 0};
+  float lift = 0;
+  uint32_t id = 0;
+};
+
 struct UndoRec {
   std::string label;
   std::vector<ivec3> cells;
   std::vector<uint32_t> was, now;
-  size_t bytes() const { return cells.size() * (sizeof(ivec3) + 8) + 64; }
+  std::shared_ptr<BodyTurn> body;
+  // the selection went with what it held (move, turn, resize): undo puts it back too
+  bool selMoved = false;
+  ivec3 selA0{0, 0, 0}, selB0{0, 0, 0}, selA1{0, 0, 0}, selB1{0, 0, 0};
+  size_t bytes() const { return cells.size() * (sizeof(ivec3) + 8) + (body ? body->cells.size() * 16 : 0) + 64; }
+};
+
+// what copy and cut keep: cells relative to an anchor (the bottom middle of what was copied)
+struct Clipboard {
+  std::vector<std::pair<ivec3, uint32_t>> cells;  // (relative to the anchor; air too unless skipped)
+  ivec3 lo{0, 0, 0}, hi{0, 0, 0};                 // their bounds (relative)
+  int64_t blocks = 0;                             // not air
+  std::string what;
 };
 
 struct Session {
@@ -181,6 +216,11 @@ struct Session {
   size_t undoBytes = 0;
   std::vector<std::string> history;
   std::map<std::string, Val> vars;
+  std::shared_ptr<const Clipboard> clip;
+  // where a selection that was turned turns about: a box with sides of different evenness cannot keep its middle
+  // exactly (it moves half a block), so turned again it turns about the middle it had (four quarter turns: as it was)
+  bool hasTurn = false;
+  ivec3 turnLo{0, 0, 0}, turnHi{0, 0, 0}, turnCentre2{0, 0, 0};
   bool hasSel() const { return hasA && hasB; }
 };
 
@@ -191,8 +231,15 @@ struct EditOp {
   RegionP area;          // the cells it visits (chunk by chunk)...
   std::function<bool(ivec3 p, uint32_t cur, uint32_t& out)> fn;  // ...and what each becomes (false: as it is)
   std::vector<std::pair<ivec3, uint32_t>> list;                  // or just these cells
+  // or read first, then edit: the cells of `area` are read (chunk by chunk, as they load; air only with readAir),
+  // then plan makes `list` from them (copy, move, rotate...: what they become depends on all of them)
+  std::function<void(EditOp&)> plan;
+  std::vector<std::pair<ivec3, uint32_t>> read;
+  bool readAir = true;
+  bool planned = false;
   bool record = true;                     // keep it for undo
   std::shared_ptr<UndoRec> undo;
+  std::function<void(EditOp&)> applied;   // once its edits are in the world (before the report)
   std::function<void(EditOp&)> done;      // the report
   // progress
   std::vector<ivec3> chunks;
@@ -242,6 +289,13 @@ class Exec {
   bool block(const NodeP& n, BlockP& out);
   bool players(const NodeP& n, std::vector<int>& out);
   bool text(const NodeP& n, std::string& out);
+  // an axis in the world (x, up, your left-right...): out a unit vector; sense: it names a direction (a turn's
+  // sense follows it), else +x/+y/+z
+  bool axis(const NodeP& n, ivec3& out, bool* sense = nullptr);
+  bool dir(const NodeP& n, ivec3& out);          // a direction in the world (yours: snapped to the nearest)
+  bool size(const NodeP& n, double out[3], int& count);  // 1 to 3 numbers (lengths: m, c)
+  bool offset(const NodeP& n, ivec3& out);       // a distance and direction: 5 up, 3 north + 2 east, 2 0 5
+  ivec3 lookAxis(bool level = true);             // where the runner looks, as one of the six directions
   bool cond(const NodeP& n, bool& out);
   bool any(const NodeP& n, Val& out);
   // who and where
@@ -296,7 +350,8 @@ struct Task {
 
 // what a line being written would touch, to draw in the world while it is typed
 struct PreviewShape {
-  int area = -1;              // the area's number in the line (-1: a place it names)
+  enum : int { PLACE = -1, SELECTION = -2, RESULT = -3 };
+  int area = -1;              // the area's number in the line (-1: a place it names; -3: where a move, copy or turn puts it)
   std::vector<vec3> lines;    // pairs of points, in voxels
 };
 
@@ -343,6 +398,7 @@ class CommandHost {
  private:
   friend class Exec;
   bool work(EditOp& op, double deadline);
+  void repin(const EditOp& head);
   void finishOp(EditOp& op);
   void applyEdits(EditOp& op, std::vector<std::pair<ivec3, uint32_t>>& edits);
   void stepTask(Task& t, double deadline);

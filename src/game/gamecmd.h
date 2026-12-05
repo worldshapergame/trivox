@@ -23,6 +23,9 @@ class GameCmdEnv : public cmd::CmdEnv {
   vec3 spawn() override;
   void save() override;
   double now() override;
+  int canTurn(const std::vector<std::pair<ivec3, uint32_t>>& cells, vec4 q, vec3 pivot, float& lift, std::string& why) override;
+  uint32_t turnCells(const std::vector<std::pair<ivec3, uint32_t>>& cells, vec4 q, vec3 pivot, float lift) override;
+  bool removeBody(uint32_t id) override;
 
  private:
   Game& g_;

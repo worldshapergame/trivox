@@ -22,6 +22,7 @@
 #include <atomic>
 #include <string>
 #include <unordered_map>
+#include <unordered_set>
 #include "core/math.h"
 #include "core/util.h"
 #include "world/world.h"
@@ -142,6 +143,17 @@ class Bodies {
   // spin. blastPush: bodies near a blast are thrown away from it (strength: the speed right at its centre, in voxels a
   // second; lighter ones fly faster). addSeeds: cells next to what a blast took, which may now hang on nothing.
   uint32_t throwCells(const std::vector<std::pair<ivec3, uint32_t>>& cells, vec3 vel, vec3 spin);
+  // Commands turning a build by any angle (the way a grabbed body turns): its cells become one body turned by q
+  // about pivot (world). canTurnCells asks while the cells are still in the world (they are not in the way): 1 it
+  // fits (lifted `lift` voxels, as a landing body is), 0 something is in the way, -1 too big to turn. turnCells
+  // makes it once they are gone from the world: its id (0: none).
+  int canTurnCells(const std::vector<std::pair<ivec3, uint32_t>>& cells, vec4 q, vec3 pivot, float& lift, int maxLift = 48);
+  uint32_t turnCells(const std::vector<std::pair<ivec3, uint32_t>>& cells, vec4 q, vec3 pivot, float lift);
+  bool remove(uint32_t id) {  // (undo)
+    if (!find(id)) return false;
+    removeBody(id);
+    return true;
+  }
   void blastPush(vec3 centre, float reach, float strength, uint32_t seed);
   void addSeeds(const std::vector<ivec3>& cells) { seeds_.insert(seeds_.end(), cells.begin(), cells.end()); }
   int flyingCount() const;
@@ -231,6 +243,8 @@ class Bodies {
   void setTurn(Body& b, vec4 q, std::shared_ptr<const BodyShape> shape, vec3 pos, vec3 pcen);
   uint32_t solidState();
   uint32_t solid_ = 0;
+  std::shared_ptr<BodyShape> shapeOfCells(const std::vector<std::pair<ivec3, uint32_t>>& cells, ivec3& lo) const;
+  const std::unordered_set<ivec3, IVec3Hash>* ignore_ = nullptr;  // world cells fitsCells does not count (canTurnCells)
   void replaceShape(Body& b, std::shared_ptr<BodyShape> s, ivec3 shift);
   void splitAndWake(Body& b);
   bool mergeIntoWorld(Body& b);

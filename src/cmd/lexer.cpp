@@ -219,6 +219,7 @@ std::vector<Token> lex(const std::string& s, int base) {
       int k = j;
       if (k < n && s[k] == '%') { t.unit = "%"; k++; }
       else if (k + 1 < n && (unsigned char)s[k] == 0xC2 && ((unsigned char)s[k + 1] == 0xB0 || (unsigned char)s[k + 1] == 0xBA)) { t.unit = "deg"; k += 2; }
+      else if (k + 1 < n && (s[k] == 'x' || s[k] == 'X') && std::isdigit((unsigned char)s[k + 1])) { t.unit = "x"; k++; }  // 10x6x8
       else if (k < n && std::isalpha((unsigned char)s[k])) {
         int m = k;
         while (m < n && std::isalpha((unsigned char)s[m])) m++;

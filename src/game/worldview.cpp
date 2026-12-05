@@ -136,6 +136,9 @@ void WorldView::meshBody(Body& b) {
           }
           placeParts(*b);
           b->meshedVersion = ver;
+          // (its new parts have no light yet: a body made where it rests, by a command turning a build, would
+          // otherwise rest unlit, as it came to rest before it had parts)
+          relightBody(*b);
         });
       },
       20);

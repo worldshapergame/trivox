@@ -1937,7 +1937,316 @@ struct TestCmdEnv : cmd::CmdEnv {
       if (o.first == 2) return true;
     return false;
   }
+  // builds turned by any angle (the game makes them bodies): what was asked
+  std::map<uint32_t, std::vector<std::pair<ivec3, uint32_t>>> bodies;
+  uint32_t nextBody = 1;
+  vec4 lastQ{0, 0, 0, 1};
+  int canTurn(const std::vector<std::pair<ivec3, uint32_t>>& cells, vec4, vec3, float& lift, std::string&) override {
+    lift = 0;
+    return cells.empty() ? -1 : 1;
+  }
+  uint32_t turnCells(const std::vector<std::pair<ivec3, uint32_t>>& cells, vec4 q, vec3, float) override {
+    for (auto& c : cells)  // (they are gone from the world first)
+      if (w.get(c.first.x, c.first.y, c.first.z)) return 0;
+    lastQ = q;
+    bodies[nextBody] = cells;
+    return nextBody++;
+  }
+  bool removeBody(uint32_t id) override { return bodies.erase(id) > 0; }
 };
+
+// copy, paste, move, clone, stack, rotate, mirror, resize and shapes (on the command test world)
+template <class RunFn>
+static void testTransformCommands(Content& c, World& w, TestCmdEnv& env, cmd::CommandHost& host, RunFn& run, int gy) {
+  using namespace cmd;
+  Registry& reg = c.reg;
+  const int y1 = gy + 1;
+  auto S = [](int v) { return std::to_string(v); };
+  auto at = [&](int x, int y, int z) { return S(x) + " " + S(y) + " " + S(z); };
+  auto box = [&](ivec3 a, ivec3 b) { return "from " + at(a.x, a.y, a.z) + " to " + at(b.x, b.y, b.z); };
+  auto countIn = [&](ivec3 a, ivec3 b, std::function<bool(uint32_t)> f) {
+    int n = 0;
+    for (int y = a.y; y <= b.y; y++)
+      for (int z = a.z; z <= b.z; z++)
+        for (int x = a.x; x <= b.x; x++) n += f(w.get(x, y, z));
+    return n;
+  };
+  auto isAir = [](uint32_t s) { return s == 0; };
+  auto notAir = [](uint32_t s) { return s != 0; };
+  auto snap = [&](ivec3 a, ivec3 b) {
+    std::vector<uint32_t> v;
+    for (int y = a.y; y <= b.y; y++)
+      for (int z = a.z; z <= b.z; z++)
+        for (int x = a.x; x <= b.x; x++) v.push_back(w.get(x, y, z));
+    return v;
+  };
+  uint32_t stone = reg.simple(reg.modelFull, reg.textureId("stone"));
+  uint32_t ice = reg.simple(reg.modelFull, reg.textureId("ice"));
+  const int stairsModel = reg.modelId("stairs");
+  // ---- the words
+  {
+    ScriptP a = parse(reg, "rotate selection 90 around x");
+    CHECK(a->ok() && a->stmts.size() == 1 && a->stmts[0]->cmd && a->stmts[0]->cmd->name() == "rotate");
+    if (a->ok()) {
+      NodeP ax = a->stmts[0]->phrase(a->stmts[0]->cmd->phraseIndex("around"));
+      CHECK(ax && ax->k == N::Word && ax->s == "axis" && ax->v == ivec3(1, 0, 0));
+    }
+    ScriptP b = parse(reg, "box of stone 5 by 3 by 7");
+    CHECK(b->ok());
+    if (b->ok()) {
+      NodeP sz = b->stmts[0]->phrase(b->stmts[0]->cmd->phraseIndex("size"));
+      CHECK(sz && sz->s == "size" && sz->kids.size() == 3);
+    }
+    ScriptP b2 = parse(reg, "box of stone 5x3x7");
+    CHECK(b2->ok() && b2->stmts[0]->phrase(b2->stmts[0]->cmd->phraseIndex("size")) &&
+          b2->stmts[0]->phrase(b2->stmts[0]->cmd->phraseIndex("size"))->kids.size() == 3);
+    ScriptP d = parse(reg, "sphere of glass 5 at 1 2 3");  // a number for the radius, three for the place
+    CHECK(d->ok());
+    if (d->ok()) {
+      NodeP r = d->stmts[0]->phrase(d->stmts[0]->cmd->phraseIndex("radius"));
+      NodeP p = d->stmts[0]->phrase(d->stmts[0]->cmd->phraseIndex("at"));
+      CHECK(r && r->k == N::Num && r->num == 5 && p);
+    }
+    ScriptP e = parse(reg, "helix of gold radius 4 height 20 turns 3");  // "turns" here is not an angle's unit
+    CHECK(e->ok());
+    ScriptP f = parse(reg, "box of glass 3 by 3 by 3 turned 45");  // the box turns, not each block
+    CHECK(f->ok());
+    if (f->ok()) {
+      CHECK(f->stmts[0]->phrase(f->stmts[0]->cmd->phraseIndex("turned")) != nullptr);
+      NodeP blk = f->stmts[0]->phrase(f->stmts[0]->cmd->phraseIndex("of"));
+      CHECK(blk && blk->blk && blk->blk->layers.size() == 1 && blk->blk->layers[0].ops.empty());
+    }
+  }
+  // ---- a little build: stone, ice and stairs, not the same any way round
+  const ivec3 A(50, y1, 50), B(52, y1 + 1, 52);
+  auto build = [&]() {
+    run("delete " + box(ivec3(40, y1, 40), ivec3(70, y1 + 12, 70)) + " force");
+    run("place stone at " + at(50, y1, 50) + "; place stone at " + at(51, y1, 50) + "; place ice at " + at(52, y1, 52) +
+        "; place oak stairs facing north at " + at(50, y1 + 1, 51) + "; place stone at " + at(50, y1, 52));
+  };
+  build();
+  const int blocks0 = countIn(A, B, notAir);
+  CHECK(blocks0 == 5);
+  std::vector<uint32_t> orig = snap(A, B);
+  run("select " + box(A, B));
+  // ---- four quarter turns: as it was (a square footprint keeps its place)
+  run("rotate selection 90");
+  CHECK(!env.failed() && env.said("Turned"));
+  CHECK(snap(A, B) != orig && countIn(A, B, notAir) == blocks0);
+  // the stairs turned with it: facing east now (clockwise from above), at the cell the turn took them to
+  int stairsEast = 0;
+  for (int z = A.z; z <= B.z; z++)
+    for (int x = A.x; x <= B.x; x++) {
+      uint32_t s = w.get(x, y1 + 1, z);
+      if (s && reg.state(s).l[0].model == stairsModel) stairsEast++;
+    }
+  CHECK(stairsEast == 1);
+  run("rotate selection 90; rotate selection 90; rotate selection 90");
+  CHECK(snap(A, B) == orig);
+  {
+    Session& se = host.session(0);
+    CHECK(se.hasSel() && se.a == A && se.b == B);
+  }
+  run("rotate selection 180 around x");
+  CHECK(countIn(A, B, notAir) == blocks0 && snap(A, B) != orig);
+  run("undo");
+  CHECK(snap(A, B) == orig);
+  // stairs turned four times by quarter turns about the other axes too
+  run("tilt selection 90; tilt selection 90; tilt selection 90; tilt selection 90");
+  CHECK(snap(A, B) == orig);
+  // ---- mirrors: twice is as it was; mirrored stairs face the other way
+  run("mirror selection along z");
+  CHECK(countIn(A, B, notAir) == blocks0 && snap(A, B) != orig);
+  {
+    run("place oak stairs facing south at " + at(60, y1, 60));
+    uint32_t south = w.get(60, y1, 60);
+    int found = 0;
+    for (int z = A.z; z <= B.z; z++)
+      for (int x = A.x; x <= B.x; x++) {
+        uint32_t s = w.get(x, y1 + 1, z);
+        if (s && reg.state(s).l[0].model == stairsModel) found += s == south ? 1 : 100;
+      }
+    CHECK(found == 1);  // (the same block as stairs placed facing south: folded into its orientations, no mirror kept)
+  }
+  run("mirror selection along z");
+  CHECK(snap(A, B) == orig);
+  run("mirror selection along x; mirror selection along x; flip selection up-down; flip selection up-down");
+  CHECK(snap(A, B) == orig);
+  // a mirrored copy on one side: the original stays
+  run("mirror selection to the east");
+  CHECK(snap(A, B) == orig && countIn(ivec3(53, y1, 50), ivec3(55, y1 + 1, 52), notAir) == blocks0);
+  CHECK(w.get(55, y1, 50) == stone && w.get(53, y1, 52) == ice);
+  run("undo");
+  CHECK(countIn(ivec3(53, y1, 50), ivec3(55, y1 + 1, 52), notAir) == 0);
+  // ---- copy and paste
+  run("copy selection");
+  CHECK(env.said("Copied 5 blocks"));
+  run("paste at " + at(61, y1, 61));  // (the bottom middle of what was copied goes there)
+  CHECK(snap(ivec3(60, y1, 60), ivec3(62, y1 + 1, 62)) == orig);
+  run("undo");
+  run("paste at " + at(61, y1, 61) + " rotated 90");
+  CHECK(countIn(ivec3(60, y1, 60), ivec3(62, y1 + 1, 62), notAir) == blocks0 && snap(ivec3(60, y1, 60), ivec3(62, y1 + 1, 62)) != orig);
+  run("undo");
+  run("paste at " + at(61, y1, 61) + " rotated 30");
+  CHECK(env.failed());
+  run("cut selection");
+  CHECK(countIn(A, B, notAir) == 0);
+  run("paste at " + at(51, y1, 51));
+  CHECK(snap(A, B) == orig);
+  // ---- move: the selection goes with it; undo puts it back
+  run("move selection 5 up");
+  CHECK(countIn(A, B, notAir) == 0 && snap(A + ivec3(0, 5, 0), B + ivec3(0, 5, 0)) == orig);
+  {
+    Session& se = host.session(0);
+    CHECK(se.a == A + ivec3(0, 5, 0) && se.b == B + ivec3(0, 5, 0));
+  }
+  run("undo");
+  CHECK(snap(A, B) == orig && countIn(A + ivec3(0, 5, 0), B + ivec3(0, 5, 0), notAir) == 0);
+  run("select " + box(A, B));
+  run("move selection 1 east");  // overlapping itself
+  CHECK(snap(A + ivec3(1, 0, 0), B + ivec3(1, 0, 0)) == orig && countIn(A, ivec3(A.x, B.y, B.z), notAir) == 0);
+  run("undo; select " + box(A, B));
+  // ---- clone and stack
+  run("clone selection 4 north 3 times");
+  for (int k = 1; k <= 3; k++) CHECK(snap(A - ivec3(0, 0, 4 * k), B - ivec3(0, 0, 4 * k)) == orig);
+  CHECK(snap(A, B) == orig);
+  run("undo");
+  run("stack selection 2 up");
+  CHECK(snap(A + ivec3(0, 2, 0), B + ivec3(0, 2, 0)) == orig && snap(A + ivec3(0, 4, 0), B + ivec3(0, 4, 0)) == orig);
+  run("undo");
+  run("stack selection 1 toward east gap 1");
+  CHECK(snap(A + ivec3(4, 0, 0), B + ivec3(4, 0, 0)) == orig && countIn(ivec3(53, y1, 50), ivec3(53, y1 + 1, 52), notAir) == 0);
+  run("undo");
+  // ---- resize: whole numbers exactly
+  run("delete " + box(ivec3(40, y1, 40), ivec3(70, y1 + 12, 70)) + " force");
+  run("place stone at " + at(50, y1, 50) + "; place ice at " + at(51, y1, 50));
+  run("select " + box(ivec3(50, y1, 50), ivec3(51, y1, 50)));
+  run("scale selection 2");
+  CHECK(!env.failed());
+  CHECK(countIn(ivec3(48, y1, 48), ivec3(54, y1 + 3, 52), [&](uint32_t s) { return s == stone; }) == 8);
+  CHECK(countIn(ivec3(48, y1, 48), ivec3(54, y1 + 3, 52), [&](uint32_t s) { return s == ice; }) == 8);
+  CHECK(countIn(ivec3(48, y1, 48), ivec3(54, y1 + 3, 52), notAir) == 16);
+  {
+    Session& se = host.session(0);
+    ivec3 sz = se.b - se.a + ivec3(1, 1, 1);
+    CHECK(sz == ivec3(4, 2, 2));
+  }
+  run("undo");
+  CHECK(w.get(50, y1, 50) == stone && w.get(51, y1, 50) == ice && countIn(ivec3(48, y1, 48), ivec3(54, y1 + 3, 52), notAir) == 2);
+  // a slab twice as big is as tall as a block: the cells it fills are plain blocks
+  {
+    run("place stone slab at " + at(60, y1, 60));
+    run("scale from " + at(60, y1, 60) + " to " + at(60, y1, 60) + " by 2");
+    int whole = countIn(ivec3(58, y1, 58), ivec3(62, y1 + 2, 62), [&](uint32_t s) { return s == stone; });
+    int any = countIn(ivec3(58, y1, 58), ivec3(62, y1 + 2, 62), notAir);
+    CHECK(whole == 4 && any == 4);
+    run("undo");
+    run("delete " + box(ivec3(60, y1, 60), ivec3(60, y1, 60)));
+  }
+  // shrinking: what most of the blocks were
+  run("fill " + box(ivec3(50, y1, 50), ivec3(53, y1 + 3, 53)) + " with stone");
+  run("select " + box(ivec3(50, y1, 50), ivec3(53, y1 + 3, 53)));
+  run("resize selection by 50%");
+  CHECK(countIn(ivec3(46, y1, 46), ivec3(57, y1 + 5, 57), [&](uint32_t s) { return s == stone; }) == 8);
+  CHECK(countIn(ivec3(46, y1, 46), ivec3(57, y1 + 5, 57), notAir) == 8);
+  run("undo");
+  CHECK(countIn(ivec3(50, y1, 50), ivec3(53, y1 + 3, 53), [&](uint32_t s) { return s == stone; }) == 64);
+  {
+    Session& se = host.session(0);  // (undo put the selection back too)
+    CHECK(se.hasSel() && se.a == ivec3(50, y1, 50) && se.b == ivec3(53, y1 + 3, 53));
+  }
+  run("resize selection to 6 4 4");  // stretched one way: the nearest block
+  CHECK(countIn(ivec3(44, y1, 44), ivec3(60, y1 + 6, 60), notAir) == 96);
+  run("undo");
+  // ---- any angle: the build becomes a body turned the way a grabbed one turns
+  run("rotate selection 30");
+  CHECK(!env.failed() && env.bodies.size() == 1 && env.said("one body"));
+  CHECK(countIn(ivec3(50, y1, 50), ivec3(53, y1 + 3, 53), notAir) == 0);
+  if (env.bodies.size() == 1) CHECK(env.bodies.begin()->second.size() == 64);
+  CHECK(std::fabs(env.lastQ.y) > 0.2f && std::fabs(env.lastQ.y) < 0.3f);  // (sin 15 degrees)
+  run("undo");
+  CHECK(env.bodies.empty() && countIn(ivec3(50, y1, 50), ivec3(53, y1 + 3, 53), [&](uint32_t s) { return s == stone; }) == 64);
+  run("redo");
+  CHECK(env.bodies.size() == 1 && countIn(ivec3(50, y1, 50), ivec3(53, y1 + 3, 53), notAir) == 0);
+  run("undo");
+  CHECK(env.bodies.empty());
+  // one block alone turns in its own cell (a cube turned 45 degrees reaches into the cells round it)
+  run("delete " + box(ivec3(40, y1, 40), ivec3(70, y1 + 12, 70)) + " force");
+  run("place stone at " + at(55, y1 + 2, 55));
+  run("rotate from " + at(55, y1 + 2, 55) + " to " + at(55, y1 + 2, 55) + " 45");
+  CHECK(!env.failed() && env.bodies.empty());
+  {
+    uint32_t s = w.get(55, y1 + 2, 55);
+    CHECK(s && reg.state(s).n >= 1 && reg.state(s).l[0].xf != 0);
+    CHECK(w.get(56, y1 + 2, 55) != 0 && w.get(54, y1 + 2, 55) != 0);  // (its corners)
+  }
+  run("undo");
+  CHECK(w.get(55, y1 + 2, 55) == stone && w.get(56, y1 + 2, 55) == 0 && w.get(54, y1 + 2, 55) == 0);
+  run("delete " + box(ivec3(55, y1 + 2, 55), ivec3(55, y1 + 2, 55)));
+  // ---- shapes: a block where its centre is inside
+  {
+    auto ballCount = [](double r, int shell) {
+      auto in = [&](int x, int y, int z) { return std::sqrt((double)(x * x + y * y + z * z)) < r + 0.5; };
+      int n = 0, R = (int)r + 2;
+      for (int y = -R; y <= R; y++)
+        for (int z = -R; z <= R; z++)
+          for (int x = -R; x <= R; x++) {
+            if (!in(x, y, z)) continue;
+            if (!shell) { n++; continue; }
+            bool edge = !in(x + 1, y, z) || !in(x - 1, y, z) || !in(x, y + 1, z) || !in(x, y - 1, z) || !in(x, y, z + 1) || !in(x, y, z - 1);
+            n += edge;
+          }
+      return n;
+    };
+    ivec3 c(55, y1 + 6, 55), lo = c - ivec3(5, 5, 5), hi = c + ivec3(5, 5, 5);
+    const ivec3 flo(lo.x, y1, lo.z);  // (from the ground up)
+    run("sphere of stone radius 3 at " + at(c.x, c.y, c.z));
+    CHECK(countIn(lo, hi, [&](uint32_t s) { return s == stone; }) == ballCount(3, 0));
+    CHECK(w.get(c.x, c.y, c.z) == stone && w.get(c.x + 3, c.y, c.z) == stone && w.get(c.x + 4, c.y, c.z) == 0);
+    run("undo");
+    CHECK(countIn(lo, hi, notAir) == 0);
+    run("sphere of glass radius 4 at " + at(c.x, c.y, c.z) + " hollow");
+    CHECK(countIn(lo, hi, notAir) == ballCount(4, 1) && w.get(c.x, c.y, c.z) == 0);
+    run("undo");
+    run("cylinder of stone radius 2 height 5 at " + at(c.x, y1, c.z));
+    CHECK(countIn(flo, hi, notAir) == 105);
+    run("undo");
+    run("tube of stone radius 2 height 5 at " + at(c.x, y1, c.z));  // hollow and open: a ring of 12 each layer
+    CHECK(countIn(flo, hi, notAir) == 5 * 12);
+    run("undo");
+    run("box of ice 3 by 2 by 4 at " + at(c.x, y1, c.z));
+    CHECK(countIn(flo, hi, [&](uint32_t s) { return s == ice; }) == 24);
+    run("undo");
+    // standing on the face you look at, made of what you hold
+    env.heldState = ice;
+    CHECK(loadAround(w, vec3(0, 12, 0)));
+    run("sphere radius 1");
+    CHECK(env.said("Placed 19 blocks"));  // (where the test player looks: the ground)
+    run("undo");
+    env.heldState = 0;
+    // letters: the font's pixels
+    run("write \"I\" with stone at " + at(c.x, y1, c.z));
+    int px = 0;
+    {
+      static const uint8_t I[8] = {0x1E, 0x0C, 0x0C, 0x0C, 0x0C, 0x0C, 0x1E, 0x00};
+      for (int r = 0; r < 8; r++) px += __builtin_popcount(I[r]);
+    }
+    CHECK(countIn(flo - ivec3(10, 0, 10), hi + ivec3(10, 10, 10), notAir) == px);
+    run("undo");
+    // everything with a preview shows where it goes
+    ParseOpts po;
+    ScriptP pv = parse(reg, "rotate selection 90; sphere of stone radius 3 at 0 50 0; move selection 3 up", po);
+    CHECK(pv->ok());
+    Ctx cx;
+    cx.player = 0;
+    std::vector<PreviewShape> shapes;
+    host.preview(*pv, cx, shapes);
+    int results = 0;
+    for (auto& ps : shapes) results += ps.area == PreviewShape::RESULT;
+    CHECK(results == 3);
+  }
+  run("delete " + box(ivec3(40, y1, 40), ivec3(70, y1 + 12, 70)) + " force");
+}
 
 static void testCommands(Content& c, const std::string& tmp) {
   using namespace cmd;
@@ -2364,6 +2673,7 @@ static void testCommands(Content& c, const std::string& tmp) {
   CHECK(env.said("Undo history"));
   run("help fill");
   CHECK(env.said("fill from"));
+  testTransformCommands(c, w, env, host, run, gy);
 }
 
 int main() {

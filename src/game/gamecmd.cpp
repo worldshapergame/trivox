@@ -223,3 +223,15 @@ void GameCmdEnv::toast(int player, const std::string& text) {
 vec3 GameCmdEnv::spawn() { return g_.spawnPoint(); }
 void GameCmdEnv::save() { g_.save(); }
 double GameCmdEnv::now() { return g_.cmdClock; }
+
+// A build turned by any angle becomes one rigid body, turned the way a grabbed one is (drawn and lit turned, landing
+// on what is under it): the bodies are the host's, and the other players get it as they get any body.
+int GameCmdEnv::canTurn(const std::vector<std::pair<ivec3, uint32_t>>& cells, vec4 q, vec3 pivot, float& lift, std::string& why) {
+  int r = g_.bodies.canTurnCells(cells, q, pivot, lift);
+  if (r < 0) why = "it is too big to turn by that angle (turn a smaller part, or a quarter turn at a time)";
+  return r;
+}
+uint32_t GameCmdEnv::turnCells(const std::vector<std::pair<ivec3, uint32_t>>& cells, vec4 q, vec3 pivot, float lift) {
+  return g_.bodies.turnCells(cells, q, pivot, lift);
+}
+bool GameCmdEnv::removeBody(uint32_t id) { return g_.bodies.remove(id); }

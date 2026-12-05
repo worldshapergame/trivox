@@ -695,9 +695,10 @@ int Bodies::flyingCount() const {
   return n;
 }
 
-uint32_t Bodies::throwCells(const std::vector<std::pair<ivec3, uint32_t>>& cells, vec3 vel, vec3 spin) {
-  if (cells.empty() || !reg_) return 0;
-  ivec3 lo = cells[0].first, hi = lo;
+std::shared_ptr<BodyShape> Bodies::shapeOfCells(const std::vector<std::pair<ivec3, uint32_t>>& cells, ivec3& lo) const {
+  if (cells.empty() || !reg_) return nullptr;
+  lo = cells[0].first;
+  ivec3 hi = lo;
   for (auto& c : cells)
     for (int a = 0; a < 3; a++) { lo[a] = std::min(lo[a], c.first[a]); hi[a] = std::max(hi[a], c.first[a]); }
   auto sh = std::make_shared<BodyShape>();
@@ -708,9 +709,61 @@ uint32_t Bodies::throwCells(const std::vector<std::pair<ivec3, uint32_t>>& cells
     sh->cells[sh->idx(l.x, l.y, l.z)] = c.second;
   }
   sh->build(*reg_);
-  if (sh->count == 0) return 0;
+  if (sh->count == 0) return nullptr;
+  return sh;
+}
+
+uint32_t Bodies::throwCells(const std::vector<std::pair<ivec3, uint32_t>>& cells, vec3 vel, vec3 spin) {
+  ivec3 lo;
+  auto sh = shapeOfCells(cells, lo);
+  if (!sh) return 0;
   uint32_t id = addBody(sh, lo.f(), lo);
   if (Body* b = find(id)) startFlying(*b, vel, spin);
+  return id;
+}
+
+int Bodies::canTurnCells(const std::vector<std::pair<ivec3, uint32_t>>& cells, vec4 q, vec3 pivot, float& lift, int maxLift) {
+  lift = 0;
+  ivec3 lo;
+  auto sh = shapeOfCells(cells, lo);
+  if (!sh) return -1;
+  q = qnorm(q);
+  vec3 c0 = lo.f() + sh->size.f() * 0.5f;           // its centre now
+  vec3 P = pivot + qrot(q, c0 - pivot);             // ...and turned
+  std::shared_ptr<BodyShape> t;
+  vec3 pos, pcen;
+  if (!turnedShape(*sh, q, P, t, pos, pcen)) return -1;
+  std::unordered_set<ivec3, IVec3Hash> own;
+  own.reserve(cells.size() * 2);
+  for (auto& c : cells) own.insert(c.first);
+  Body probe;  // (id 0: no body has it)
+  probe.shape = t;
+  probe.look = sh;
+  ignore_ = &own;
+  int found = -1;
+  for (int k = 0; k <= maxLift && found < 0; k++)
+    if (fitsAll(probe, *t, pos + vec3(0, (float)k, 0))) found = k;
+  ignore_ = nullptr;
+  if (found < 0) return 0;
+  lift = (float)found;
+  return 1;
+}
+
+uint32_t Bodies::turnCells(const std::vector<std::pair<ivec3, uint32_t>>& cells, vec4 q, vec3 pivot, float lift) {
+  ivec3 lo;
+  auto sh = shapeOfCells(cells, lo);
+  if (!sh) return 0;
+  q = qnorm(q);
+  uint32_t id = addBody(sh, lo.f(), lo);
+  Body* b = find(id);
+  if (!b) return 0;
+  vec3 c0 = lo.f() + sh->size.f() * 0.5f;
+  vec3 P = pivot + qrot(q, c0 - pivot);
+  std::shared_ptr<BodyShape> t;
+  vec3 pos, pcen;
+  if (qidentity(q, 2e-3f) || !turnedShape(*sh, q, P, t, pos, pcen)) return id;  // (as it was)
+  setTurn(*b, q, t, pos + vec3(0, lift, 0), pcen);
+  b->state = Body::Falling;  // (it lands on what is under it, or falls)
   return id;
 }
 
@@ -894,6 +947,7 @@ bool Bodies::fitsCells(const Body& self, const BodyShape& S, vec3 pos, const std
         uint32_t s;
         if (!rd.get(ivec3(wx, cy, wz), s)) return false;
         if (!s) continue;
+        if (ignore_ && ignore_->count(ivec3(wx, cy, wz))) continue;
         for (const ModelBox& wb : boxesOf(*reg_, s, false, tmpB))
           if (overlap3(ab, cy0, wb, (float)cy)) return false;
       }

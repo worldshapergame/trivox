@@ -343,6 +343,105 @@ bool Exec::blocks(const NodeP& n, double& v) { return num(n, v); }
 bool Exec::seconds(const NodeP& n, double& v) { return num(n, v); }
 bool Exec::degrees(const NodeP& n, double& v) { return num(n, v); }
 
+// ---- axes, directions, sizes, distances
+ivec3 Exec::lookAxis(bool level) {
+  PlayerInfo p;
+  vec3 f(0, 0, -1);
+  if (runner(p)) f = p.look;
+  if (!level && std::fabs(f.y) > std::max(std::fabs(f.x), std::fabs(f.z))) return ivec3(0, f.y > 0 ? 1 : -1, 0);
+  if (std::fabs(f.x) < 1e-4f && std::fabs(f.z) < 1e-4f && runner(p)) f = vec3(std::sin(p.yaw), 0, -std::cos(p.yaw));
+  return PlacePad::forwardAxis(f);
+}
+namespace {
+// yours (x right, y up, z forward, level) in the world, snapped to its axes
+ivec3 viewToWorld(ivec3 v, ivec3 fwd) {
+  ivec3 right(-fwd.z, 0, fwd.x);
+  return right * v.x + ivec3(0, v.y, 0) + fwd * v.z;
+}
+}  // namespace
+bool Exec::axis(const NodeP& n, ivec3& out, bool* sense) {
+  if (!n) return fail("which axis? x, y, z, up, north, left-right..."), false;
+  if (n->k == N::Word && n->s == "axis") {
+    out = n->a == 1 ? viewToWorld(n->v, lookAxis()) : n->v;
+    if (!n->b) out = ivec3(std::abs(out.x), std::abs(out.y), std::abs(out.z));
+    if (sense) *sense = n->b != 0;
+    return true;
+  }
+  if (n->k == N::Word && n->s == "dir") {
+    out = n->a == 1 ? viewToWorld(n->v, lookAxis()) : n->v;
+    if (sense) *sense = true;
+    return true;
+  }
+  std::string w = n->k == N::Word ? n->s : "that";
+  return fail("`" + w + "` is not an axis (x, y, z, up, north, left-right, vertically...)"), false;
+}
+bool Exec::dir(const NodeP& n, ivec3& out) {
+  if (n && n->k == N::Word && (n->s == "dir" || n->s == "axis")) {
+    out = n->a == 1 ? viewToWorld(n->v, lookAxis()) : n->v;
+    return true;
+  }
+  if (n && n->k == N::Word && (n->s == "me" || n->s == "away" || n->s == "forward")) {
+    out = lookAxis(false);
+    if (n->s == "me") out = ivec3(0, 0, 0) - out;
+    return true;
+  }
+  std::string w = n && n->k == N::Word ? n->s : "that";
+  return fail("`" + w + "` is not a direction (north, up, left, forward...)"), false;
+}
+bool Exec::size(const NodeP& n, double out[3], int& count) {
+  count = 0;
+  if (!n) return fail("how big?"), false;
+  if (n->k == N::Word && n->s == "size") {
+    for (auto& k : n->kids) {
+      if (count == 3) break;
+      if (!blocks(k, out[count])) return false;
+      count++;
+    }
+    if (!count) return fail("how big?"), false;
+    for (int i = count; i < 3; i++) out[i] = out[count - 1];
+    return true;
+  }
+  double v;
+  if (!blocks(n, v)) return false;
+  out[0] = out[1] = out[2] = v;
+  count = 1;
+  return true;
+}
+bool Exec::offset(const NodeP& n, ivec3& out) {
+  out = ivec3(0, 0, 0);
+  if (!n) return fail("how far, which way? (5 up, 3 north, 2 0 5)"), false;
+  switch (n->k) {
+    case N::Offset: {
+      if (n->b) return fail("that is a place, not a distance: say how far and which way (3 north, 5 up)"), false;
+      if (n->kid(0) && !offset(n->kid(0), out)) return false;
+      double amt = 1;
+      if (n->kid(1) && !blocks(n->kid(1), amt)) return false;
+      ivec3 d = n->a == 1 ? viewToWorld(n->v, lookAxis()) : n->v;
+      out = out + ivec3((int)std::lround(d.x * amt), (int)std::lround(d.y * amt), (int)std::lround(d.z * amt));
+      return true;
+    }
+    case N::Coords: {
+      for (auto& k : n->kids)
+        if (k->a == 2) return fail("^ does not go in a distance: say 2 0 5, or 5 forward"), false;
+      for (int ax = 0; ax < 3; ax++) {
+        double v = 0;
+        NodeP k = n->kid((size_t)ax);
+        if (k && k->kid(0) && !blocks(k->kid(0), v)) return false;
+        out[ax] = (int)std::lround(v);
+      }
+      return true;
+    }
+    case N::Word:
+      if (n->s == "dir" || n->s == "axis") {
+        out = n->a == 1 ? viewToWorld(n->v, lookAxis()) : n->v;
+        return true;
+      }
+      break;
+    default: break;
+  }
+  return fail("say how far and which way: 5 up, 3 north, 10 forward, 2 0 5"), false;
+}
+
 // ---- places
 bool Exec::pos1(const NodeP& n, Anchor& out) {
   std::vector<Anchor> v;
@@ -1323,6 +1422,13 @@ void CommandHost::preview(const Script& sc, const Ctx& ctx, std::vector<PreviewS
     visit(st.object, st.cmd->object);
     for (auto& ph : st.phrases)
       if (ph.first >= 0 && ph.first < (int)st.cmd->phrases.size()) visit(ph.second, st.cmd->phrases[(size_t)ph.first].kind);
+    if (st.cmd->preview) {  // where it puts things
+      Exec ex(*this, t, st);
+      ex.preview = true;
+      std::vector<PreviewShape> more;
+      st.cmd->preview(ex, st, more);
+      for (auto& m : more) add(m.area, m.lines);
+    }
   }
 }
 
@@ -1483,25 +1589,35 @@ int CommandHost::startOp(std::unique_ptr<EditOp> op, Task& t, double budgetMs) {
   bool idle = ops_.empty();
   if (idle && work(*op, env.wall() + budgetMs / 1000.0)) {
     finishOp(*op);
+    if (ops_.empty() && !wanted_.empty()) {  // (reading pinned chunks it no longer needs)
+      wanted_.clear();
+      wantedVersion_++;
+      env.world().setPinned(wanted_);
+    }
     return op->error.empty() ? RES_OK : RES_STOP;  // (finishOp said what went wrong)
   }
   t.waitOp = op->id;
   ops_.push_back(std::move(op));
+  repin(*ops_.front());
+  return RES_WAIT;
+}
+
+// the chunks the edit going on now needs next (the world loads them whatever the distance)
+void CommandHost::repin(const EditOp& head) {
   std::vector<ivec3> want;
-  EditOp& head = *ops_.front();
-  if (head.area) {
+  if (head.area && !head.planned) {
     for (size_t k = head.next; k < head.chunks.size() && want.size() < 1024; k++) want.push_back(head.chunks[k]);
   } else {
     for (size_t k = head.next; k < head.list.size() && want.size() < 1024; k++) {
       ivec3 p = head.list[k].first;
       ivec3 c(p.x >> CS_BITS, p.y >> CS_BITS, p.z >> CS_BITS);
-      if (want.empty() || want.back() != c) want.push_back(c);
+      if (std::find(want.begin(), want.end(), c) == want.end()) want.push_back(c);
     }
   }
+  if (want == wanted_) return;
   wanted_ = want;
   wantedVersion_++;
   env.world().setPinned(wanted_);
-  return RES_WAIT;
 }
 
 void CommandHost::applyEdits(EditOp& op, std::vector<std::pair<ivec3, uint32_t>>& edits) {
@@ -1547,7 +1663,7 @@ bool CommandHost::work(EditOp& op, double deadline) {
     }
     return false;
   };
-  if (op.area) {
+  if (op.area && !op.planned) {
     std::unique_ptr<Reader> rd;
     if (op.area->readsWorld) rd = std::make_unique<Reader>(w);
     std::vector<uint32_t> cells((size_t)CS3);
@@ -1571,14 +1687,26 @@ bool CommandHost::work(EditOp& op, double deadline) {
             ivec3 p(x, y, z);
             if (!op.area->contains(p, rd.get())) continue;
             uint32_t cur = cells[(size_t)cidx(x - base.x, y - base.y, z - base.z)], nw = cur;
+            if (op.plan) {  // (read first)
+              if (cur || op.readAir) op.read.push_back({p, cur});
+              continue;
+            }
             if (!op.fn(p, cur, nw) || nw == cur || nw == BlockVal::KEEP) continue;
             edits.push_back({p, nw});
           }
-      applyEdits(op, edits);
+      if (!op.plan) applyEdits(op, edits);
       op.next++;
-      if (env.wall() > deadline) return op.next >= op.chunks.size();
+      if (env.wall() > deadline && op.next < op.chunks.size()) return false;
     }
-    return true;
+    if (!op.plan) return true;
+    // everything read: what it becomes
+    op.plan(op);
+    op.planned = true;
+    std::vector<std::pair<ivec3, uint32_t>>().swap(op.read);
+    op.next = 0;
+    if (!op.error.empty() || op.list.empty()) return true;
+    repin(op);
+    if (env.wall() > deadline) return false;
   }
   while (op.next < op.list.size()) {
     if (op.cancelled) return true;
@@ -1618,6 +1746,7 @@ void CommandHost::finishOp(EditOp& op) {
     if (op.player >= 0) env.output(op.player, "Cancelled after " + fmtCount(op.changed) + " blocks", 3);
     return;
   }
+  if (op.applied) op.applied(op);
   if (op.done) op.done(op);
 }
 
@@ -1636,21 +1765,10 @@ void CommandHost::update(double budgetMs) {
     if (env.wall() > deadline) break;
   }
   if (changed) {
-    std::vector<ivec3> want;
     if (!ops_.empty()) {
-      EditOp& head = *ops_.front();
-      if (head.area) {
-        for (size_t k = head.next; k < head.chunks.size() && want.size() < 1024; k++) want.push_back(head.chunks[k]);
-      } else {
-        for (size_t k = head.next; k < head.list.size() && want.size() < 1024; k++) {
-          ivec3 p = head.list[k].first;
-          ivec3 c(p.x >> CS_BITS, p.y >> CS_BITS, p.z >> CS_BITS);
-          if (want.empty() || want.back() != c) want.push_back(c);
-        }
-      }
-    }
-    if (want != wanted_) {
-      wanted_ = want;
+      repin(*ops_.front());
+    } else if (!wanted_.empty()) {
+      wanted_.clear();
       wantedVersion_++;
       env.world().setPinned(wanted_);
     }

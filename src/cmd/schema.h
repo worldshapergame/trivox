@@ -9,9 +9,13 @@
 namespace cmd {
 
 class Exec;
+struct PreviewShape;
 // what running a statement did
 enum Res : int { RES_OK = 0, RES_ERR, RES_WAIT, RES_PUSH, RES_STOP };
 using RunFn = int (*)(Exec& ex, const Stmt& st);
+// what a statement would make, shown while it is typed (where a move, copy or turn puts things): nothing that has to
+// read the world
+using PreviewFn = void (*)(Exec& ex, const Stmt& st, std::vector<PreviewShape>& out);
 
 struct PhraseDef {
   std::string keys;          // "with|using|made of" (empty: no keyword, the value alone)
@@ -36,6 +40,7 @@ struct CmdDef {
   std::vector<std::string> examples;
   std::string more;                   // longer help (the docs)
   RunFn run = nullptr;
+  PreviewFn preview = nullptr;
   // (filled in)
   std::vector<std::string> nameList;
   std::vector<std::vector<std::string>> flagList;

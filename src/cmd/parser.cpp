@@ -18,6 +18,7 @@ const char* kindName(uint32_t k) {
   if (k & K_PLAYERS) return "who";
   if (k & K_DURATION) return "how long";
   if (k & K_ANGLE) return "an angle";
+  if (k & K_SIZE) return "a size";
   if (k & K_NUM) return "a number";
   if (k & K_GROUP) return "{ commands }";
   if (k & K_COND) return "a condition";
@@ -291,6 +292,8 @@ struct Parser {
   bool unitWord(size_t k) const {
     if (!isWord(k)) return false;
     std::string u = canonicalUnit(t[k].text);
+    // (a phrase of the command followed by its value is not a unit: "height 20 turns 3")
+    if (keywordAt(k) && k + 1 < end && (t[k + 1].t == T::Number || t[k + 1].t == T::Var)) return false;
     return !u.empty() && u != "x";
   }
   // "5 north", "2 m above", "$n up": an offset (a number and a direction)
@@ -376,11 +379,12 @@ struct Parser {
     if (k >= end) return false;
     if ((kind & K_TARGET) && (startsFilter(k) || startsArea(k))) return true;
     if ((kind & K_AREA) && startsArea(k)) return true;
+    if ((kind & K_AXIS) && axisAt(k)) return true;
     if ((kind & K_POS) && startsPos(k)) return true;
     if ((kind & K_FILTER) && startsFilter(k)) return true;
     if ((kind & K_BLOCK) && startsBlock(k)) return true;
     if ((kind & K_PLAYERS) && startsPlayers(k)) return true;
-    if ((kind & (K_NUM | K_DURATION | K_ANGLE)) && startsNum(k)) return true;
+    if ((kind & (K_NUM | K_DURATION | K_ANGLE | K_SIZE)) && startsNum(k)) return true;
     if ((kind & K_GROUP) && t[k].t == T::Group) return true;
     if ((kind & K_VAR) && t[k].t == T::Var) return true;
     if ((kind & K_BOOL) && isWord(k) && inList(w[k], {"on", "off", "yes", "no", "true", "false", "toggle"})) return true;
@@ -396,6 +400,12 @@ struct Parser {
   // ------------------------------------------------------------------ values
   NodeP value(uint32_t kind) {
     if (kind != K_TEXT) fillers();  // (text is taken as written: "say a word")
+    if ((kind & K_AXIS) && axisAt(i)) return axisNode();
+    if (kind & K_DIR) {
+      Dir d;
+      if (dirAt(i, d)) return dirNode();
+    }
+    if (kind & K_SIZE) return dims();
     if (kind & K_TARGET) return target();
     if (kind & K_AREA) return area();
     if (kind & K_POS) return pos();
@@ -412,6 +422,104 @@ struct Parser {
     return nullptr;
   }
 
+  // an axis: x, y, z (the x axis), vertical(ly), horizontal(ly) or sideways (your left-right), a direction (north,
+  // up, left...: it has a sense, which a turn follows), or two directions of one axis (left-right, north-south).
+  // v: the axis; a: 0 the world's, 1 yours (x right, y up, z forward); b: 1 when it has a sense
+  static bool axisOf(const std::string& x, ivec3& v, int& kind, bool& sense) {
+    sense = false;
+    kind = 0;
+    if (x == "x") { v = ivec3(1, 0, 0); return true; }
+    if (x == "y" || x == "vertical" || x == "vertically" || x == "upright") { v = ivec3(0, 1, 0); return true; }
+    if (x == "z") { v = ivec3(0, 0, 1); return true; }
+    if (x == "horizontal" || x == "horizontally" || x == "sideways") { v = ivec3(1, 0, 0); kind = 1; return true; }
+    auto single = [](ivec3 d) { return std::abs(d.x) + std::abs(d.y) + std::abs(d.z) == 1; };
+    Dir d;
+    if (direction(x, d)) {
+      if (!single(d.d)) return false;  // (not north-east)
+      v = d.d;
+      kind = d.kind;
+      sense = true;
+      return true;
+    }
+    size_t sp = x.find(' ');
+    if (sp != std::string::npos) {  // left-right, north-south, up-down
+      Dir a, b;
+      std::string second = x.substr(sp + 1);
+      if (second.compare(0, 3, "to ") == 0) second = second.substr(3);  // left to right
+      if (direction(x.substr(0, sp), a) && direction(second, b) && a.kind == b.kind && single(a.d) &&
+          a.d + b.d == ivec3(0, 0, 0)) {
+        v = ivec3(std::abs(a.d.x), std::abs(a.d.y), std::abs(a.d.z));
+        kind = a.kind;
+        return true;
+      }
+    }
+    return false;
+  }
+  bool axisAt(size_t k) const {
+    if (!isWord(k)) return false;
+    ivec3 v;
+    int kind;
+    bool sense;
+    return axisOf(w[k], v, kind, sense);
+  }
+  NodeP axisNode() {
+    auto n = mk(N::Word, i);
+    int kind;
+    bool sense;
+    axisOf(w[i], n->v, kind, sense);
+    n->s = "axis";
+    n->a = kind;
+    n->b = sense ? 1 : 0;
+    uint8_t ax = w[i] == "x" ? 1 : w[i] == "y" ? 2 : w[i] == "z" ? 3 : 0;
+    mark(i, Cat::Direction, O_NONE, 0, -1, ax);
+    i++;
+    if (is("axis")) {
+      mark(i, Cat::Keyword);
+      i++;
+    }
+    return fin(n);
+  }
+  NodeP dirNode() {
+    Dir d;
+    dirAt(i, d);
+    auto n = mk(N::Word, i);
+    n->s = "dir";
+    n->v = d.d;
+    n->a = d.kind;
+    mark(i, Cat::Direction);
+    i++;
+    return fin(n);
+  }
+  // a size: 10, 10 by 6 by 8, 10 x 6 x 8, 10x6x8, 10 6 8 (width, height, depth); each a plain number, a $variable or
+  // a ( calculation )
+  NodeP dims() {
+    auto n = mk(N::Word, i);
+    n->s = "size";
+    for (int k = 0; k < 3; k++) {
+      if (!startsNum(i) || (isWord(i) && inList(w[i], {"x", "y", "z"}))) {
+        if (k == 0) {
+          expect(K_SIZE);
+          error(i, "a size should be here (10, or 10 by 6 by 8)");
+          return nullptr;
+        }
+        break;
+      }
+      NodeP v = unary();
+      if (!v) return nullptr;
+      if (v->k == N::Num && v->unit == "x") v->unit.clear();  // 10x6x8
+      n->kids.push_back(v);
+      if (k == 2) break;
+      if (is("by") || is("x") || isSym("*") || isSym("\xC3\x97")) {
+        size_t sep = i;
+        if (!startsNum(i + 1)) break;
+        mark(sep, isTok(T::Word) ? Cat::Keyword : Cat::Operator);
+        i++;
+        continue;
+      }
+      if (!(i < end && t[i].t == T::Number)) break;  // 10 6 8
+    }
+    return fin(n);
+  }
   NodeP var() {
     if (!isTok(T::Var)) {
       expect(K_VAR);
@@ -452,7 +560,7 @@ struct Parser {
       return nullptr;
     }
     auto n = mk(N::Str, i);
-    if (t[i].t == T::String && i + 1 == end) {
+    if (t[i].t == T::String && (i + 1 == end || keywordAt(i + 1) || flagAt(i + 1))) {
       n->s = t[i].text;
       mark(i, Cat::String);
       i++;
@@ -1655,6 +1763,8 @@ struct Parser {
   // facing, upside down, turned, tilted, rolled, mirrored, sized, offset: how the block is placed
   bool modifier(LayerAst& L) {
     if (done()) return false;
+    // (a phrase of the command comes first: "sphere of glass turned 30" turns the sphere, not each block)
+    if (keywordAt(i)) return false;
     size_t s = i;
     if (is("facing") || is("toward") || is("towards") || is("pointing")) {
       mark(i, Cat::Keyword);
@@ -2402,9 +2512,19 @@ struct Parser {
         continue;
       }
       bool took = false;
+      // a bare number where both a place and a number could go ("clone selection 5 times 10 east"): a place only
+      // when a direction or two more numbers follow it
+      bool numberToo = false;
+      for (size_t p = 0; p < c.phrases.size(); p++)
+        if (c.phrases[p].implicit && !used[p] && (c.phrases[p].kind & (K_NUM | K_ANGLE | K_DURATION | K_SIZE)) &&
+            canStart(c.phrases[p].kind, i))
+          numberToo = true;
       for (size_t p = 0; p < c.phrases.size() && !took; p++) {
         const PhraseDef& ph = c.phrases[p];
         if (!ph.implicit || used[p] || !canStart(ph.kind, i)) continue;
+        if ((ph.kind & K_POS) && numberToo && (isTok(T::Number) || isTok(T::Var)) && !offsetAt(i) &&
+            !(startsCoord(i + 1) && startsCoord(i + 2)))
+          continue;
         NodeP v = value(ph.kind);
         if (v) {
           st.phrases.push_back({(int)p, v});

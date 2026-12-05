@@ -41,4 +41,21 @@ uikey Tab
 uikey Return
 waitcmds 30
 check game.get(6, 40, 6) ~= 0 and game.get(7, 41, 7) ~= 0
+# copying and turning: quarter turns and mirrors stay on the grid, any other angle makes the build one body turned as
+# a grabbed one turns (undo takes the body away and puts the blocks back); shapes; letters
+cmd /fill from 10 40 10 to 12 41 12 with stone; place oak stairs facing north at 10 42 10; select from 10 40 10 to 12 42 12
+waitcmds 30
+cmd /rotate selection 90 then mirror selection along x then move selection 3 up
+waitcmds 30
+check game.get(11, 43, 11) ~= 0 and game.get(11, 40, 11) == 0
+cmd /rotate selection 30
+waitcmds 30
+waitturned 1 30
+check game.get(11, 43, 11) == 0
+cmd /undo
+waitcmds 30
+check game.get(11, 43, 11) ~= 0
+cmd /sphere of glass radius 3 at 20 50 20 then write "Hi" with stone at 30 40 30 then scale selection 2
+waitcmds 30
+check game.get(20, 50, 20) ~= 0 and game.get(20, 53, 20) ~= 0 and game.get(20, 54, 20) == 0
 quit
