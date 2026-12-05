@@ -31,12 +31,13 @@ const struct { const char* w; const char* is; } kParamSyn[] = {
     {"line", "line width"}, {"lines", "line width"}, {"thickness", "width"}, {"spread", "span"},
 };
 
-void add(std::unordered_map<std::string, int>& m, std::vector<Name>& names, const std::string& phrase, int id, bool primary) {
+void add(std::unordered_map<std::string, int>& m, std::vector<Name>& names, const std::string& phrase, int id, bool primary,
+         bool plural = false) {
   std::string k = normName(phrase);
   if (k.empty()) return;
   if (m.count(k)) return;  // (the first one keeps it: a texture's own name before another's alias)
   m[k] = id;
-  names.push_back({k, id, primary});
+  names.push_back({k, id, primary, plural});
 }
 int words(const std::string& k) { return (int)std::count(k.begin(), k.end(), ' ') + 1; }
 }  // namespace
@@ -73,14 +74,14 @@ void Vocab::build(const Registry& reg) {
   for (size_t i = 0; i < nm; i++) {
     const std::string k = modelNames[i].text;
     int id = modelNames[i].id;
-    if (k.back() == 's' && k.size() > 3 && k[k.size() - 2] != 's' && k[k.size() - 2] != 'u') add(model, modelNames, k.substr(0, k.size() - 1), id, false);
-    else add(model, modelNames, plural(k), id, false);
+    if (k.back() == 's' && k.size() > 3 && k[k.size() - 2] != 's' && k[k.size() - 2] != 'u') add(model, modelNames, k.substr(0, k.size() - 1), id, false, true);
+    else add(model, modelNames, plural(k), id, false, true);
   }
   size_t nt = texNames.size();
   for (size_t i = 0; i < nt; i++) {
     const std::string k = texNames[i].text;
-    if (k.back() != 's') add(tex, texNames, plural(k), texNames[i].id, false);
-    else if (k.size() > 3 && k[k.size() - 2] != 's' && k[k.size() - 2] != 'u') add(tex, texNames, k.substr(0, k.size() - 1), texNames[i].id, false);
+    if (k.back() != 's') add(tex, texNames, plural(k), texNames[i].id, false, true);
+    else if (k.size() > 3 && k[k.size() - 2] != 's' && k[k.size() - 2] != 'u') add(tex, texNames, k.substr(0, k.size() - 1), texNames[i].id, false, true);
   }
   for (int i = 0; i < MIX_COUNT; i++) add(mix, mixNames, kMixWords[i], i, true);
   for (auto& s : kMixSyn) add(mix, mixNames, s.w, s.mode, false);
@@ -146,8 +147,9 @@ std::vector<std::string> Vocab::near(const std::vector<Name>& names, const std::
   std::string k = normName(w);
   std::vector<std::pair<int, std::string>> c;
   for (auto& nm : names) {
+    const int cap = maxTypos(k.size());
     int d = editDistance(k, nm.text, 2);
-    if (d > 2 && !(k.size() >= 3 && nm.text.compare(0, k.size(), k) == 0)) continue;
+    if (d > cap && !(k.size() >= 3 && nm.text.compare(0, k.size(), k) == 0)) continue;
     if (d > 2) d = 2;
     c.push_back({d * 2 + (nm.primary ? 0 : 1), nm.text});
   }

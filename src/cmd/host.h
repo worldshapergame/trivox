@@ -107,6 +107,8 @@ struct Region {
   int64_t volume() const;                   // of the bounds
   bool empty() const { return hi.x < lo.x || hi.y < lo.y || hi.z < lo.z; }
   virtual std::string describe() const;
+  // lines that show it in the world (pairs of points, in voxels): its own shape where it has one, else its bounds
+  virtual void outline(std::vector<vec3>& lines) const;
 };
 RegionP boxRegion(ivec3 a, ivec3 b);
 RegionP sphereRegion(vec3 centre, float r);
@@ -258,6 +260,7 @@ class Exec {
   // the default area for "delete ice": the selection, or around you
   RegionP defaultArea(std::string& what);
   Reader& reader();
+  bool preview = false;  // only working out what it would touch, as it is typed: nothing that has to search the world
  private:
   std::string err_;
   std::unique_ptr<Reader> reader_;
@@ -291,6 +294,12 @@ struct Task {
   double startedAt = 0;
 };
 
+// what a line being written would touch, to draw in the world while it is typed
+struct PreviewShape {
+  int area = -1;              // the area's number in the line (-1: a place it names)
+  std::vector<vec3> lines;    // pairs of points, in voxels
+};
+
 class CommandHost {
  public:
   explicit CommandHost(CmdEnv& env);
@@ -303,6 +312,9 @@ class CommandHost {
   void update(double budgetMs);
   bool busy() const { return !tasks_.empty() || !ops_.empty(); }
   void cancel(int session);
+  // the areas and places a parsed line names, worked out as if it ran now (nothing runs and nothing changes; areas
+  // that would have to search the world, such as connected stone, are left out)
+  void preview(const Script& sc, const Ctx& ctx, std::vector<PreviewShape>& out);
   Session& session(int player) {
     Session& s = sessions_[player];
     s.player = player;

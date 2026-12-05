@@ -47,8 +47,11 @@ std::string CmdDef::usage() const {
     std::string v = (p.name().empty() ? "" : p.name() + " ") + "<" + (p.help.empty() ? std::string(kindName(p.kind)) : p.help) + ">";
     s += " " + (p.required ? v : "[" + v + "]");
   }
+  // the flags as one choice: [hollow|walls|floor]
+  std::string fl;
   for (auto& f : flagList)
-    if (!f.empty()) s += " [" + f[0] + "]";
+    if (!f.empty()) fl += (fl.empty() ? "" : "|") + f[0];
+  if (!fl.empty()) s += " [" + fl + "]";
   return s;
 }
 

@@ -1688,7 +1688,7 @@ void Renderer::drawLinesVP(const mat4& vp, const std::vector<vec3>& pts, Color c
   glBindVertexArray(0);
 }
 
-void Renderer::drawLines(const Camera& cam, const std::vector<vec3>& pts, Color c) {
+void Renderer::drawLines(const Camera& cam, const std::vector<vec3>& pts, Color c, bool xray) {
   if (pts.empty()) return;
   std::vector<vec3> rel(pts.size());
   for (size_t i = 0; i < pts.size(); i++) rel[i] = pts[i] - cam.pos;
@@ -1700,8 +1700,10 @@ void Renderer::drawLines(const Camera& cam, const std::vector<vec3>& pts, Color 
   glBufferData(GL_ARRAY_BUFFER, (GLsizeiptr)(rel.size() * sizeof(vec3)), rel.data(), GL_STREAM_DRAW);
   glEnable(GL_BLEND);
   glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
-  glEnable(GL_DEPTH_TEST);
+  if (xray) glDisable(GL_DEPTH_TEST);
+  else glEnable(GL_DEPTH_TEST);
   glDrawArrays(GL_LINES, 0, (GLsizei)rel.size());
+  if (xray) glEnable(GL_DEPTH_TEST);
   glBindVertexArray(0);
 }
 

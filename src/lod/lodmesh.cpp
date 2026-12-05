@@ -122,6 +122,9 @@ void meshLodTile(const Registry& reg, const CoarseGrid& g, int ty, LodMesh& out)
               uint8_t dp = depth[((size_t)c[1] * N + c[2]) * N + c[0]];
               if (dp <= 2) { hidden = false; seam = (uint8_t)(1 + dp); }
             }
+            // the sides of the sea's top cells: the water fills only the bottom of such a cell (its sides are cut at
+            // the sea's surface when drawn, else they stand as walls up to the top of a cell much taller than that)
+            if (!hidden && frac[i] && f != 2 && f != 3) fr = frac[i];
             if (!hidden) { val = st; anyFace = true; }
           }
           mask[(size_t)v * N + u] = val;
@@ -159,7 +162,8 @@ void meshLodTile(const Registry& reg, const CoarseGrid& g, int ty, LodMesh& out)
           QuadInst q;
           q.a = (uint32_t)o[0] | ((uint32_t)o[1] << 10) | ((uint32_t)o[2] << 20);
           q.b = (uint32_t)(w * 8) | ((uint32_t)(h * 8) << 10) | ((uint32_t)f << 20) | (oct << 23) | (1u << 28) |
-                ((fr && f == 2) ? 1u << 29 : 0u);  // the sea's surface: drawn at its exact height (see kQuadVS)
+                ((fr && f == 2) ? 1u << 29 : 0u) |  // the sea's surface: drawn at its exact height (see kLodVS)
+                ((fr && f != 2 && f != 3) ? 1u << 31 : 0u);  // a side of the sea's top cell: cut at the surface
           q.c = (bs.mat[0] & 0xffffffu) | ((uint32_t)alpha << 24);
           q.d = lightCount;
           const int pass = alpha == 0 ? 0 : alpha == 1 ? 1 : 2;

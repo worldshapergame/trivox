@@ -130,6 +130,36 @@ std::string Region::describe() const {
 }
 
 namespace {
+// the 12 edges of the box from a to b (corners, in voxels)
+void boxLines(vec3 a, vec3 b, std::vector<vec3>& L) {
+  const vec3 c[8] = {{a.x, a.y, a.z}, {b.x, a.y, a.z}, {b.x, a.y, b.z}, {a.x, a.y, b.z},
+                     {a.x, b.y, a.z}, {b.x, b.y, a.z}, {b.x, b.y, b.z}, {a.x, b.y, b.z}};
+  static const int e[24] = {0, 1, 1, 2, 2, 3, 3, 0, 4, 5, 5, 6, 6, 7, 7, 4, 0, 4, 1, 5, 2, 6, 3, 7};
+  for (int i : e) L.push_back(c[i]);
+}
+// a circle of radius r around c, in the plane of axes u and v (0 x, 1 y, 2 z)
+void circleLines(vec3 c, float r, int u, int v, std::vector<vec3>& L) {
+  const int n = std::clamp((int)(r * 6.0f), 24, 96);
+  vec3 prev = c;
+  prev[u] += r;
+  for (int k = 1; k <= n; k++) {
+    float t = 6.2831853f * (float)k / (float)n;
+    vec3 p = c;
+    p[u] += r * std::cos(t);
+    p[v] += r * std::sin(t);
+    L.push_back(prev);
+    L.push_back(p);
+    prev = p;
+  }
+}
+}  // namespace
+
+void Region::outline(std::vector<vec3>& L) const {
+  if (empty()) return;
+  boxLines(lo.f(), (hi + ivec3(1, 1, 1)).f(), L);
+}
+
+namespace {
 ivec3 vmin(ivec3 a, ivec3 b) { return {std::min(a.x, b.x), std::min(a.y, b.y), std::min(a.z, b.z)}; }
 ivec3 vmax(ivec3 a, ivec3 b) { return {std::max(a.x, b.x), std::max(a.y, b.y), std::max(a.z, b.z)}; }
 bool inBox(ivec3 p, ivec3 lo, ivec3 hi) {
@@ -148,6 +178,12 @@ struct SphereR : Region {
     vec3 d = vec3((float)p.x + 0.5f, (float)p.y + 0.5f, (float)p.z + 0.5f) - c;
     return dot(d, d) <= r2;
   }
+  void outline(std::vector<vec3>& L) const override {  // three rings through its centre
+    float r = std::sqrt(r2);
+    circleLines(c, r, 0, 2, L);
+    circleLines(c, r, 0, 1, L);
+    circleLines(c, r, 2, 1, L);
+  }
 };
 struct CylR : Region {
   vec3 c;
@@ -157,19 +193,41 @@ struct CylR : Region {
     float dx = (float)p.x + 0.5f - c.x, dz = (float)p.z + 0.5f - c.z;
     return dx * dx + dz * dz <= r2;
   }
+  void outline(std::vector<vec3>& L) const override {  // its bottom and top rings, and four sides
+    float r = std::sqrt(r2), y0 = (float)lo.y, y1 = (float)hi.y + 1;
+    circleLines(vec3(c.x, y0, c.z), r, 0, 2, L);
+    circleLines(vec3(c.x, y1, c.z), r, 0, 2, L);
+    const float dx[4] = {r, -r, 0, 0}, dz[4] = {0, 0, r, -r};
+    for (int k = 0; k < 4; k++) {
+      L.push_back(vec3(c.x + dx[k], y0, c.z + dz[k]));
+      L.push_back(vec3(c.x + dx[k], y1, c.z + dz[k]));
+    }
+  }
 };
 struct CellsR : Region {
   std::unordered_set<ivec3, IVec3Hash> cells;
   bool contains(ivec3 p, Reader*) const override { return cells.count(p) > 0; }
   int64_t count(Reader*) const override { return (int64_t)cells.size(); }
+  void outline(std::vector<vec3>& L) const override {  // each cell while they are few, else their bounds
+    if (cells.size() > 64) return Region::outline(L);
+    for (ivec3 p : cells) boxLines(p.f(), (p + ivec3(1, 1, 1)).f(), L);
+  }
 };
 struct UnionR : Region {
   RegionP a, b;
   bool contains(ivec3 p, Reader* rd) const override { return a->contains(p, rd) || b->contains(p, rd); }
+  void outline(std::vector<vec3>& L) const override {
+    a->outline(L);
+    b->outline(L);
+  }
 };
 struct ExceptR : Region {
   RegionP a, b;
   bool contains(ivec3 p, Reader* rd) const override { return a->contains(p, rd) && !b->contains(p, rd); }
+  void outline(std::vector<vec3>& L) const override {  // (the part taken out shows too)
+    a->outline(L);
+    b->outline(L);
+  }
 };
 struct InterR : Region {
   RegionP a, b;
@@ -185,6 +243,7 @@ struct FilterR : Region {
     if (!rd) return keep;
     return f->matches(*reg, rd->get(p)) == keep;
   }
+  void outline(std::vector<vec3>& L) const override { a->outline(L); }  // (where it looks)
 };
 }  // namespace
 

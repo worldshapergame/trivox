@@ -36,7 +36,7 @@ Every push to `main` is built for all three platforms. The files are on the [Lat
     - middle left and right: roll to the left or right;
     - bottom corners: turn left or right about the vertical.
     Each press turns by the step (15 degrees at first). The middle shows the block as it will be placed on the ground, seen from where you look and as big as the box takes, with a thin arrow pointing the way you face. Tap it to straighten the block (turn and mirrors back). Hold it for the settings: the step (typed, or one degree at a time with - and +), the size (a quarter of a voxel to 8 voxels) and an offset (to your right, up, toward you), all shown live on a bigger preview with the one-voxel cube drawn around it so you see what sticks out. After each turn or mirror the block shows see-through for a moment where it would go.
-    On PC: Up and Down tilt, Left and Right roll, Ctrl + Left and Right turn about the vertical, `/` mirrors sideways, `.` mirrors upside down, Backspace straightens, and R opens the settings (which also list these keys).
+    On PC: Up and Down tilt, Left and Right roll, Ctrl + Left and Right turn about the vertical, `,` mirrors sideways, `.` mirrors upside down, Backspace straightens, and R opens the settings (which also list these keys).
   - Turned, mirrored, scaled and moved blocks are real blocks: they collide, carry weight, cast shadows and are saved and shared in multiplayer like any other. A block bigger than a voxel, or one that sticks out of its cell, is stored in pieces, one per cell it reaches. A tap (or click) breaks it like voxels: only the piece in that cell goes. Holding breaks the whole block. Where a piece is gone, the pieces left are closed with flat cut faces, so a block missing pieces (broken, fallen, or placed into another block) never shows holes into its inside.
   - **Blocks behave like their texture.** A block made with the sand texture falls like sand whatever its shape; water flows, wood burns, lamps glow. A mix behaves like the texture that covers most of the block. At exactly half each (as the sliders show it, to 1%), the simpler, more static texture wins: solid before powder, liquid, gas and fire.
 - **Rigid voxel physics.**
@@ -150,11 +150,11 @@ switches to the touch controls, and clicking the mouse switches back.
 | Place inside a block (layers) | Inside mode, tap the block | hold Z and right click |
 | Carry | Grab mode, tap to pick up, tap again to drop | hold the middle button; let go to drop |
 | Turn what you carry | turn yourself (15° steps), or the rotation pad | turn yourself, or the pad's keys below |
-| Turn / mirror the next block | the rotation pad above the mode button | Up/Down tilt, Left/Right roll, Ctrl + Left/Right turn, `/` mirror sideways, `.` mirror upside down |
+| Turn / mirror the next block | the rotation pad above the mode button | Up/Down tilt, Left/Right roll, Ctrl + Left/Right turn, `,` mirror sideways, `.` mirror upside down |
 | Straighten it / pad settings | tap / hold the pad's middle | Backspace / R |
 | Hotbar | tap a slot | 1-9 or the mouse wheel |
 | Creative menu | + at the end of the hotbar | E |
-| Pause / chat | buttons at the top left | Esc / T |
+| Pause / chat / a command | buttons at the top left | Esc / T / `/` |
 
 With touch, a tap acts exactly where you tap. On a PC everything acts at the crosshair, and the block it points at is
 outlined. Grabbing something loose carries all of it; grabbing something attached lifts just that block, and whatever
@@ -162,8 +162,8 @@ rested only on it falls.
 
 ## Commands
 
-Type `/` and a command in the chat (T, or the chat button). Commands read like plain English, and several can share
-one line, separated by `;` or `then`:
+Type `/` and a command in the chat (`/` on a PC opens it with the `/` typed; T, or the chat button, opens it empty).
+Commands read like plain English, and several can share one line, separated by `;` or `then`:
 
 ```
 /fill from 0 40 0 to 10 45 10 with stone and moss veins 30% hollow
@@ -194,6 +194,29 @@ one line, separated by `;` or `then`:
   stalls, and areas far away load while they are built.
 - `/help` lists the commands and `/help fill` explains one. In a shared game the host runs every command; visitors
   can use them unless the host turns **Visitors can use commands** off (Play together screen or Settings > Other).
+
+**While you type**, the line helps:
+
+- **Every word is coloured by what it is**, and its outline adds a second meaning: commands are gold (outlined red
+  when they destroy or replace blocks, green when they make them, blue when they only look), a texture is written in
+  its own colour (outlined green where it is what gets made, amber where it is what is matched), shapes are cyan, a
+  mix fades from one texture's colour to the other's, numbers are green (coordinates outlined red, green and blue for
+  x, y and z), places are violet, players pink (outlined plum for the person, red-orange for where they stand),
+  keywords grey and logic orange. Each area gets a line over its words in its own colour, a wavy red line marks a
+  mistake and a dotted yellow one something assumed (no shape given: a cube).
+- **The world shows what the line will touch:** each area is outlined in the colour of the line over its words (faint
+  where something is in front of it) and every place it names is marked with a cross, as you type. The selection
+  stays outlined, with its size over it.
+- **Suggestions** follow what the sentence needs next (commands, keywords, textures and shapes with their block icons,
+  mixes, places, players, variables), forgiving typos, and favour what you use and what you hold or look at. The grey
+  text after the caret shows the rest of the word and what the command still needs; the line under the input says
+  what is wrong, or how the command goes.
+- **PC:** Up/Down pick a suggestion and Enter takes it (with none picked Enter sends the line), Tab completes the word
+  (again for the next suggestion, Shift+Tab back), Esc closes the list and then the chat. Up/Down on an empty line (or
+  PageUp/PageDown) bring back lines sent before. Left/Right, Home/End, Ctrl+arrows (a word at a time), Shift to
+  select, Backspace/Delete (with Ctrl: a word), Ctrl+A/C/X/V.
+- **Phone:** tap a suggestion chip to take it; the **⇥** button beside the input completes the word and **➤** sends.
+  Tap in the text to move the caret.
 
 ## World time
 

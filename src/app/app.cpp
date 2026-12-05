@@ -413,21 +413,7 @@ bool App::event(const SDL_Event& e) {
       break;
     }
     case SDL_EVENT_TEXT_INPUT: ui.textInput(e.text.text); break;
-    case SDL_EVENT_KEY_DOWN: {
-      ui.keyPressed((int)e.key.key);
-      bool typing = ui.textEntryActive();
-      if (e.key.key == SDLK_ESCAPE || e.key.key == SDLK_AC_BACK) {
-        if (typing) { ui.unfocus(); if (game) game->chatOpen = false; }
-        else if (game && screen == Screen::Playing) {
-          if (game->padMenu) game->padMenu = false;
-          else if (game->creative->open) game->creative->open = false;
-          else game->paused = !game->paused;
-        } else if (screen != Screen::Title && screen != Screen::Playing) screen = game ? Screen::Playing : Screen::Title;
-        break;
-      }
-      if (!typing && game && screen == Screen::Playing && !game->paused) game->keyDown((int)e.key.key, e.key.repeat);
-      break;
-    }
+    case SDL_EVENT_KEY_DOWN: keyEvent((int)e.key.key, (int)e.key.mod, e.key.repeat); break;
     case SDL_EVENT_KEY_UP:
       if (game) game->keyUp((int)e.key.key);
       break;
@@ -437,6 +423,26 @@ bool App::event(const SDL_Event& e) {
     default: break;
   }
   return true;
+}
+
+// a key pressed: to what is being typed in (Esc: the suggestions close first, then the chat), else to the game
+void App::keyEvent(int key, int mods, bool repeat) {
+  ui.keyPressed(key, mods, repeat);
+  bool typing = ui.textEntryActive();
+  if (key == SDLK_ESCAPE || key == SDLK_AC_BACK) {
+    if (typing) {
+      if (!(game && game->chatEscape())) {
+        ui.unfocus();
+        if (game) game->chatOpen = false;
+      }
+    } else if (game && screen == Screen::Playing) {
+      if (game->padMenu) game->padMenu = false;
+      else if (game->creative->open) game->creative->open = false;
+      else game->paused = !game->paused;
+    } else if (screen != Screen::Title && screen != Screen::Playing) screen = game ? Screen::Playing : Screen::Title;
+    return;
+  }
+  if (!typing && game && screen == Screen::Playing && !game->paused) game->keyDown(key, repeat);
 }
 
 // ------------------------------------------------------------------ frame
@@ -1615,6 +1621,21 @@ void App::testStep() {
       continue;
     }
     if (c == "say" && game) { game->sendChat(line.substr(4)); continue; }
+    // typing as a player would: "chattype TEXT" types into what has the keyboard (the chat once it is open),
+    // "uikey KEY [ctrl|shift|ctrl+shift]" presses a key as the keyboard does (to the text being typed, else the game)
+    if (c == "chattype") { ui.textInput(line.size() > 9 ? line.substr(9).c_str() : ""); waitFrames_ = 2; return; }
+    if (c == "uikey") {
+      std::string kn = a.size() > 1 ? a[1] : "";
+      std::replace(kn.begin(), kn.end(), '_', ' ');
+      SDL_Keycode k = SDL_GetKeyFromName(kn.c_str());
+      if (k == SDLK_UNKNOWN) logInfo("[test] unknown key %s", kn.c_str());
+      std::string m = a.size() > 2 ? a[2] : "";
+      int mods = (m.find("ctrl") != std::string::npos ? SDL_KMOD_LCTRL : 0) | (m.find("shift") != std::string::npos ? SDL_KMOD_LSHIFT : 0);
+      keyEvent((int)k, mods, false);
+      if (game && !ui.textEntryActive()) game->keyUp((int)k);
+      waitFrames_ = 2;
+      return;
+    }
     if (c == "cmd" && game) { game->runCommand(line.substr(4)); continue; }  // cmd LINE: a command, as typed in the chat
     if (c == "waitcmds" || c == "waitchat") {
       // waitcmds SECS: until the commands running here are done; waitchat SECS TEXT: until a chat line has TEXT

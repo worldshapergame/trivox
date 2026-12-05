@@ -294,6 +294,7 @@ bool Exec::num(const NodeP& n, double& v) {
       return true;
     }
     case N::Count: {
+      if (preview) return false;  // (counting searches the world)
       FilterP f;
       if (!filter(n->kid(0), f)) return false;
       RegionP r;
@@ -501,6 +502,7 @@ bool Exec::pos(const NodeP& n, std::vector<Anchor>& out) {
       return true;
     }
     case N::FilterPos: {
+      if (preview) return false;  // (finding the nearest ice searches the world)
       FilterP f;
       if (!filter(n->kid(0), f)) return false;
       RegionP r;
@@ -620,6 +622,7 @@ bool Exec::area(const NodeP& n, RegionP& out) {
       return true;
     }
     case N::Connected: case N::Structure: {
+      if (preview) return false;  // (following blocks searches the world)
       Anchor s;
       if (n->k == N::Connected ? n->kid(1) != nullptr : n->kid(0) != nullptr) {
         if (!pos1(n->k == N::Connected ? n->kid(1) : n->kid(0), s)) return false;
@@ -1267,6 +1270,60 @@ int Exec::edit(std::unique_ptr<EditOp> op) {
 CommandHost::CommandHost(CmdEnv& e) : env(e) {}
 CommandHost::~CommandHost() {
   if (!wanted_.empty()) env.world().setPinned({});
+}
+
+void CommandHost::preview(const Script& sc, const Ctx& ctx, std::vector<PreviewShape>& out) {
+  out.clear();
+  Task t;
+  t.ctx = ctx;
+  t.quiet = true;
+  size_t total = 0;  // line points (enough to show a lot, never so many that drawing them costs)
+  const size_t maxPoints = 60000;
+  auto add = [&](int area, const std::vector<vec3>& L) {
+    if (L.empty() || total + L.size() > maxPoints) return;
+    total += L.size();
+    PreviewShape ps;
+    ps.area = area;
+    ps.lines = L;
+    out.push_back(std::move(ps));
+  };
+  for (const StmtP& sp : sc.stmts) {
+    if (!sp || !sp->cmd) continue;
+    const Stmt& st = *sp;
+    auto visit = [&](const NodeP& n, uint32_t kind) {
+      if (!n) return;
+      Exec ex(*this, t, st);
+      ex.preview = true;
+      std::vector<vec3> L;
+      if (n->area >= 0) {
+        RegionP r;
+        if (!ex.area(n, r) || !r || r->empty() || r->volume() > 64ll * 1024 * 1024) return;
+        r->outline(L);
+        add(n->area, L);
+      } else if (kind & K_POS) {
+        std::vector<Anchor> p;
+        if (!ex.pos(n, p)) return;
+        for (size_t k = 0; k < p.size() && k < 64; k++) {
+          // the cell, and a cross through it that reaches out of it (a cell alone is small from afar)
+          std::vector<vec3> c;
+          RegionP one = boxRegion(p[k].cell, p[k].cell);
+          one->outline(c);
+          L.insert(L.end(), c.begin(), c.end());
+          vec3 m = p[k].cell.f() + vec3(0.5f, 0.5f, 0.5f);
+          for (int ax = 0; ax < 3; ax++) {
+            vec3 d(0, 0, 0);
+            d[ax] = 1.6f;
+            L.push_back(m - d);
+            L.push_back(m + d);
+          }
+        }
+        add(-1, L);
+      }
+    };
+    visit(st.object, st.cmd->object);
+    for (auto& ph : st.phrases)
+      if (ph.first >= 0 && ph.first < (int)st.cmd->phrases.size()) visit(ph.second, st.cmd->phrases[(size_t)ph.first].kind);
+  }
 }
 
 void CommandHost::run(const std::string& line, int player, bool chat) {

@@ -33,8 +33,10 @@ void UI::pointerUp(int64_t pid, float x, float y) {
     }
 }
 void UI::textInput(const char* t) { if (focus_) textBuf_ += t; }
-void UI::keyPressed(int key) {
+void UI::keyPressed(int key, int mods, bool repeat) {
   if (!focus_) return;
+  keys_.push_back({key, mods, repeat});
+  if (keys_.size() > 64) keys_.erase(keys_.begin());
   if (key == SDLK_BACKSPACE) pendingBackspace_++;
   if (key == SDLK_RETURN || key == SDLK_KP_ENTER) pendingEnter_ = true;
 }
@@ -70,6 +72,7 @@ void UI::endFrame() {
   ptrs_.erase(std::remove_if(ptrs_.begin(), ptrs_.end(), [&](const Pointer& p) { return p.released && p.capturedFrame < frame; }),
               ptrs_.end());
   tapped_.clear();
+  keys_.clear();  // (keys nobody took this frame)
   if (drag.dropped) drag = Drag();
   wheelDelta_ = 0;
 }
@@ -92,7 +95,7 @@ bool UI::anyPress(Rect r) const {
     if (p.justPressed && r.contains(p.sx, p.sy)) return true;
   return false;
 }
-void UI::unfocus() { focus_ = kNoWidget; textBuf_.clear(); pendingBackspace_ = 0; pendingEnter_ = false; }
+void UI::unfocus() { focus_ = kNoWidget; textBuf_.clear(); keys_.clear(); pendingBackspace_ = 0; pendingEnter_ = false; }
 
 void UI::panel(Rect r, Color c) {
   d.rect(r, c);

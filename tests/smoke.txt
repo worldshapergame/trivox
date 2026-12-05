@@ -33,4 +33,12 @@ waitchat 20 27 blocks
 check game.get(3, 41, 3) ~= 0
 cmd /give apple to me
 waitchat 10 unknown block `apple`
+# the command editor: typed, the texture's name finished by Tab (a suggestion), sent with Enter
+controls pc
+uikey /
+chattype fill from 6 40 6 to 7 41 7 with stone bri
+uikey Tab
+uikey Return
+waitcmds 30
+check game.get(6, 40, 6) ~= 0 and game.get(7, 41, 7) ~= 0
 quit

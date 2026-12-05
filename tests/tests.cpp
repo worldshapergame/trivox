@@ -32,6 +32,9 @@
 #include "cmd/host.h"
 #include "cmd/parser.h"
 #include "cmd/lexer.h"
+#include "cmd/complete.h"
+#include "cmd/highlight.h"
+#include "core/utf8.h"
 #include <map>
 
 static int g_pass = 0, g_fail = 0;
@@ -1955,13 +1958,115 @@ static void testCommands(Content& c, const std::string& tmp) {
     ScriptP b = P("fill with stone from 0 40 0 to 2 42 2");  // phrases in any order, no /
     CHECK(b->ok() && b->stmts.size() == 1 && b->stmts[0]->object && b->stmts[0]->object->k == N::Box);
   }
+  // ---- suggestions while typing
   {
-    // there is no apple: an unknown block, with names that are near
+    CompleteCtx cx;
+    cx.players = {"bob"};
+    auto C = [&](const std::string& line) {
+      ScriptP sc = P(line);
+      return complete(*sc, reg, (int)line.size(), cx, 30);
+    };
+    auto has = [](const Completion& c, const std::string& t) {
+      for (auto& it : c.items)
+        if (it.text == t) return true;
+      return false;
+    };
+    Completion a = C("/fi");
+    CHECK(!a.items.empty() && a.items[0].text == "fill" && a.items[0].kind == SK_VERB && a.ghost == "ll");
+    CHECK(has(C("/plcae"), "place"));  // a typo
+    Completion b = C("/fill from 0 0 0 to 5 5 5 w");
+    CHECK(!b.items.empty() && b.items[0].text == "with" && b.ghost == "ith <block>");
+    Completion d = C("/fill from 0 0 0 to 5 5 5 with sto");
+    CHECK(!d.items.empty() && d.items[0].text == "stone" && d.items[0].kind == SK_TEXTURE && d.items[0].tex == reg.textureId("stone"));
+    if (!d.items.empty()) {
+      int caret = 0;
+      std::string t = applySuggestion("/fill from 0 0 0 to 5 5 5 with sto", d, d.items[0], caret);
+      CHECK(t == "/fill from 0 0 0 to 5 5 5 with stone " && caret == (int)t.size());
+      CHECK(P(t)->ok());
+    }
+    Completion e = C("/place stone ");  // a model can follow a texture
+    bool model = false;
+    for (auto& it : e.items) model |= it.kind == SK_MODEL;
+    CHECK(model && has(e, "and"));
+    CHECK(has(C("/place stone and moss "), "veins"));  // and how two textures mix
+    Completion v = C("/place stone and moss vei");      // (its own name before a shorter other name for it)
+    CHECK(!v.items.empty() && v.items[0].text == "veins");
+    Completion f = C("/tp @b");
+    CHECK(!f.items.empty() && f.items[0].text == "@bob");
+    Completion g = C("/give apple to me");  // (no apple in the game)
+    CHECK(g.hintError && g.hint.find("apple") != std::string::npos);
+    Completion h = C("/fill ");
+    CHECK(h.ghost == "<area> with <block>" && has(h, "from") && has(h, "selection") && !h.hintError);
+    CHECK(C("/fill selection with ").ghost == "<block>" && !C("/fill selection with ").hintError);
+    Completion k = C("/place oak pl");  // the rest of a name of two words
+    CHECK(!k.items.empty() && k.items[0].text == "oak planks" && k.items[0].from == 7);
+    if (!k.items.empty()) {
+      int caret = 0;
+      CHECK(applySuggestion("/place oak pl", k, k.items[0], caret) == "/place oak planks " && caret == 18);
+    }
+    CHECK(!has(C("/place stone and moss "), "mossy cobble"));  // (a space ends a word)
+    // in the middle of a line: the word at the caret is replaced whole
+    {
+      std::string line = "/fill from 0 0 0 to 5 5 5 with stoXne";
+      ScriptP sc = P(line);
+      Completion m = complete(*sc, reg, 34, cx, 30);
+      CHECK(m.from == 31 && m.to == 37 && m.typed == "sto");
+    }
+  }
+  // ---- colours
+  {
+    ScriptP sc = P("/fill from 0 0 0 to 5 5 5 with stone");
+    std::vector<TextRun> runs;
+    highlight(*sc, reg, runs);
+    auto at = [&](int pos) -> const TextRun* {
+      const TextRun* r = nullptr;
+      for (auto& x : runs)
+        if (x.start <= pos && pos < x.start + x.len) r = &x;  // (the last one wins, as when drawn)
+      return r;
+    };
+    const TextRun* verb = at(1);
+    CHECK(verb && verb->style.fill.r == 255 && verb->style.fill.g == 200 && verb->style.outline.a > 0);
+    const TextRun* x0 = at(11);  // the first coordinate: x, outlined red
+    CHECK(x0 && x0->style.outline.r > 150 && x0->style.outline.g < 80);
+    const TextRun* from = at(6);
+    CHECK(from && from->style.overKind == LINE_SOLID);
+    const TextRun* gap = at(10);  // the space after "from": the area's overline runs on
+    CHECK(gap && gap->style.overKind == LINE_SOLID);
+    const TextRun* stone = at(33);
+    Color sc0 = texColor(reg, reg.textureId("stone"));
+    CHECK(stone && stone->style.fill.r == sc0.r && stone->style.fill.g == sc0.g && stone->style.outline.a > 0 &&
+          stone->style.overKind == LINE_NONE);
+    ScriptP bad = P("/fill from 0 0 0 to 5 5 5 with stnoee");
+    highlight(*bad, reg, runs);
+    const TextRun* wrong = at(33);
+    CHECK(wrong && wrong->style.underKind == LINE_WAVY);
+    ScriptP del = P("/delete selection");
+    highlight(*del, reg, runs);
+    const TextRun* dv = at(2);
+    CHECK(dv && dv->style.underKind == LINE_DOUBLE);
+  }
+  {
+    std::string u = "a\xC3\x97" "b";  // a×b
+    size_t i = 1;
+    CHECK(utf8Next(u, 1) == 3 && utf8Prev(u, 3) == 1 && utf8Prev(u, 4) == 3 && utf8Decode(u, i) == 0xD7 && i == 3);
+    std::string v;
+    utf8Append(v, 0x2192);
+    CHECK(v == "\xE2\x86\x92");
+  }
+  {
+    // there is no apple: an unknown block (no names that only share a few letters with it)
     ScriptP a = P("/give apple to me");
     const Diag* d = a->firstError();
     CHECK(d && d->msg.find("apple") != std::string::npos && d->msg.find("unknown") != std::string::npos);
-    CHECK(d && !d->fixes.empty());
     if (d) std::printf("/give apple to me: %s (did you mean %s?)\n", d->msg.c_str(), d->fixes.empty() ? "-" : d->fixes[0].c_str());
+    // a typo: the name it was meant to be
+    ScriptP b = P("/give stne to me");
+    const Diag* e = b->firstError();
+    CHECK(e && std::find(e->fixes.begin(), e->fixes.end(), "stone") != e->fixes.end());
+    // two letters are too few to guess from
+    ScriptP c = P("/fill from 0 0 0 to 2 2 2 with stone st");
+    const Diag* f = c->firstError();
+    CHECK(f && f->fixes.empty());
   }
   {
     // ice under player: ice (a cube: no model was given) in the cell under the player's feet
@@ -2226,6 +2331,35 @@ static void testCommands(Content& c, const std::string& tmp) {
   CHECK(loadAround(w, centreAt));
   CHECK(countIn(ivec3(300, y1, 300), ivec3(301, y1, 301), stone) == 4);
   centreAt = vec3(0, 12, 0);
+  {
+    // the preview while typing: each area's outline with its number in the line, a cross on each place, nothing
+    // changed in the world
+    ParseOpts po;
+    ScriptP pv = parse(reg, "fill from 2 " + Y(0) + " 2 to 4 " + Y(2) + " 4 with stone; place ice at 9 " + Y(0) +
+                                " 9; delete sphere of radius 3 at 20 " + Y(0) + " 20", po);
+    CHECK(pv->ok());
+    uint32_t before = w.get(3, y1, 3);
+    Ctx c;
+    c.player = 0;
+    c.session = 0;
+    std::vector<PreviewShape> shapes;
+    host.preview(*pv, c, shapes);
+    int boxes = 0, places = 0, spheres = 0;
+    for (auto& ps : shapes) {
+      vec3 lo(1e9f, 1e9f, 1e9f), hi(-1e9f, -1e9f, -1e9f);
+      for (vec3 q : ps.lines)
+        for (int a = 0; a < 3; a++) { lo[a] = std::min(lo[a], q[a]); hi[a] = std::max(hi[a], q[a]); }
+      if (ps.area == 0 && lo.x == 2 && hi.x == 5 && lo.y == (float)y1 && hi.y == (float)(y1 + 3) && ps.lines.size() == 24) boxes++;
+      if (ps.area == -1 && lo.x < 9 && hi.x > 10 && lo.z < 9 && hi.z > 10) places++;
+      if (ps.area == 1 && ps.lines.size() > 72 && std::fabs((lo.x + hi.x) * 0.5f - 20.5f) < 0.01f) spheres++;
+    }
+    CHECK(boxes == 1 && places == 1 && spheres == 1 && shapes.size() == 3);
+    CHECK(w.get(3, y1, 3) == before);
+    // what would search the world (the nearest ice, connected stone) is left out, without errors
+    ScriptP pv2 = parse(reg, "place stone under ice; delete connected stone at 0 " + Y(-1) + " 0", po);
+    host.preview(*pv2, c, shapes);
+    CHECK(shapes.empty());
+  }
   run("history");
   CHECK(env.said("Undo history"));
   run("help fill");
@@ -2270,6 +2404,18 @@ int main() {
       }
     }
     for (auto& d : sc->diags) std::printf("diag %s at %d: %s\n", d.error ? "error" : "note", d.pos, d.msg.c_str());
+  } else if (c.ok && only && std::string(only) == "complete") {  // (debugging: suggestions at the end of a line)
+    const char* line = std::getenv("TRIVOX_PARSE");
+    std::string src = line ? line : "";
+    cmd::ScriptP sc = cmd::parse(c.reg, src);
+    cmd::CompleteCtx cx;
+    cx.players = {"bob"};
+    cx.variables = {"h"};
+    cmd::Completion co = cmd::complete(*sc, c.reg, (int)src.size(), cx, 12);
+    std::printf("word [%d,%d) typed '%s'\nghost '%s'\nhint%s '%s'\n", co.from, co.to, co.typed.c_str(), co.ghost.c_str(),
+                co.hintError ? " (error)" : "", co.hint.c_str());
+    for (auto& it : co.items) std::printf("  %5d %-24s %s\n", it.score, it.text.c_str(), it.desc.c_str());
+    for (auto& e : sc->expects) std::printf("expect at %d kinds %x words %zu\n", e.pos, e.kinds, e.words.size());
   } else if (c.ok && only && std::string(only) == "commands") {
     testCommands(c, tmp);
   } else if (c.ok) {

@@ -12,7 +12,9 @@ class Registry;
 
 namespace cmd {
 
-struct Name { std::string text; int id; bool primary; };  // a name and what it names (primary: its own name)
+// a name and what it names (primary: its own name; plural: a plural or singular made from another name, which
+// commands understand but suggestions do not offer)
+struct Name { std::string text; int id; bool primary; bool plural = false; };
 
 struct Vocab {
   uint32_t version = 0;
@@ -45,5 +47,7 @@ bool direction(const std::string& w, Dir& out);
 const char* dirName(ivec3 d);  // "north", "up"... ("" when it is not one of the six)
 
 int editDistance(const std::string& a, const std::string& b, int cap = 3);
+// how many typos a word of this length may hold and still suggest a name ("st": none, "stne": 1, "cobblestnoe": 2)
+inline int maxTypos(size_t len) { return len <= 2 ? 0 : len <= 5 ? 1 : 2; }
 
 }  // namespace cmd

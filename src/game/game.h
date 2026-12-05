@@ -3,6 +3,7 @@
 #include <memory>
 #include <string>
 #include <deque>
+#include <unordered_map>
 #include <functional>
 #include "world/world.h"
 #include "phys/bodies.h"
@@ -16,17 +17,23 @@
 #include "game/blast.h"
 #include "game/effects.h"
 #include "build/place.h"
+#include "ui/cmdedit.h"
 
 class Sim;
 class CreativeMenu;
 class GameCmdEnv;
-namespace cmd { class CommandHost; }
+namespace cmd { class CommandHost; struct PreviewShape; }
 
 enum class ToolMode : int { Place = 0, Break = 1, Inside = 2, Grab = 3 };
 
 struct Toast { std::string text; double until; };
 // kind: -1 chat, 0 a command's information, 1 done, 2 error, 3 warning, 4 a command as typed
-struct ChatLine { std::string text; double time; int kind = -1; };
+struct ChatLine {
+  std::string text;
+  double time;
+  int kind = -1;
+  std::vector<TextRun> runs;  // a command as typed (kind 4): its words in their colours
+};
 
 class Game {
  public:
@@ -75,7 +82,12 @@ class Game {
   bool paused = false;
   bool wantsPause = false;      // HUD pause button pressed (the app shows its pause menu)
   bool chatOpen = false;
-  std::string chatInput;
+  CmdEditor chatEd;
+  std::vector<cmd::PreviewShape> cmdPreview_;  // what the command being typed would touch (drawn in the world)                       // the chat's input: commands coloured as they are typed, suggestions
+  std::vector<std::string> chatHistory;   // lines sent (Up/Down, PageUp/PageDown)
+  std::unordered_map<std::string, int> cmdRecent;  // words used in commands, and how often (suggestions)
+  void openChat(const std::string& with = "");  // T: empty; /: a command started
+  bool chatEscape();  // Esc while typing: closes the suggestions (true); false: the chat closes
   std::string name, dir;
   Registry& reg;
   Renderer& ren;
@@ -215,6 +227,8 @@ class Game {
   double lmbNext_ = 0, rmbNext_ = 0;   // held buttons repeat
   bool mouseGrab_ = false;             // carrying with the middle button: dropped when it is let go
   bool aimHit_ = false;                // the cell under the crosshair (outlined)
+  bool aimWorld_ = false;              // ...a cell of the world (not a body's)
+  ivec3 aimCell_{0, 0, 0};
   vec3 aimC_[8];  // the corners of the cell under the crosshair (a turned body's cells are turned)
   // keyboard state mirrored onto the on-screen controls
   bool keyW_ = false, keyA_ = false, keyS_ = false, keyD_ = false, keyUp_ = false, keyDown_ = false;

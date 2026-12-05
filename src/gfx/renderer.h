@@ -214,7 +214,8 @@ class Renderer {
     return k;
   }
   GLuint lineProg = 0;
-  void drawLines(const Camera& cam, const std::vector<vec3>& pts, Color c);  // world-space line list
+  // world-space line list (xray: seen through what is in front of it too)
+  void drawLines(const Camera& cam, const std::vector<vec3>& pts, Color c, bool xray = false);
   // simple shaded triangles (other players): position, normal, colour; lit by the sun and the sky
   struct SolidVert { vec3 p, n; uint32_t rgba; };
   void drawSolid(const Camera& cam, const SkyState& sky, const std::vector<SolidVert>& tris);

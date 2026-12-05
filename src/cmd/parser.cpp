@@ -29,6 +29,8 @@ const char* kindName(uint32_t k) {
   if (k & (K_WORD | K_NAME)) return "a word";
   if (k & K_ANY) return "a value";
   if (k & K_VERB) return "a command";
+  if (k & K_MODEL) return "a model";
+  if (k & K_MIX) return "how they mix";
   return "something";
 }
 
@@ -1032,7 +1034,20 @@ struct Parser {
     }
     return area();
   }
+  // an area phrase: every word of it is part of the same numbered area (drawn with that area's colour)
   NodeP area() {
+    size_t sp0 = sc.spans.size();
+    int no = sc.areas++;
+    NodeP a = areaOf();
+    if (a) a->area = no;
+    for (size_t q = sp0; q < sc.spans.size(); q++)
+      if (sc.spans[q].area < 0 && sc.spans[q].cat != Cat::Comment) {
+        sc.spans[q].area = no;
+        sc.spans[q].deco |= D_AREA;
+      }
+    return a;
+  }
+  NodeP areaOf() {
     fillers();
     NodeP a = areaTerm();
     if (!a) return nullptr;
@@ -1553,6 +1568,7 @@ struct Parser {
           markMat(i, m, O_MADE);
           i += (size_t)m.n;
           any = true;
+          if (L.texA >= 0 && L.model < 0) expect(K_MODEL, {"and", "mixed with"});
           continue;
         }
         break;
@@ -1575,6 +1591,7 @@ struct Parser {
           markMat(i, m2, O_MADE);
           i += (size_t)m2.n;
           any = true;
+          expect(L.model < 0 ? K_MIX | K_MODEL : K_MIX);
           continue;
         }
       }
@@ -1587,6 +1604,10 @@ struct Parser {
         if (mode >= 0 && i + lead + (size_t)nm <= end) {
           if (lead) mark(i, Cat::Keyword);
           markN(i + lead, nm, Cat::Mix);
+          for (size_t q = sc.spans.size() - (size_t)nm; q < sc.spans.size(); q++) {
+            sc.spans[q].id = L.texA;
+            sc.spans[q].id2 = L.texB;
+          }
           i += lead + (size_t)nm;
           L.mix = mode;
           any = true;
@@ -2185,7 +2206,8 @@ struct Parser {
     for (auto& d : commands())
       for (auto& nm : d.nameList) {
         int e = editDistance(x, nm, 2);
-        if (e <= 2 || (x.size() >= 3 && nm.compare(0, x.size(), x) == 0)) c.push_back({std::min(e, 2), d.name()});
+        if (e <= maxTypos(x.size()) || (x.size() >= 3 && nm.compare(0, x.size(), x) == 0))
+          c.push_back({std::min(e, 2), d.name()});
       }
     std::sort(c.begin(), c.end());
     std::vector<std::string> out;
@@ -2412,7 +2434,7 @@ struct Parser {
       const PhraseDef& ph = c.phrases[p];
       if (!ph.required || used[p]) continue;
       if ((ph.kind & K_GROUP) && thenAfter) continue;
-      expect(ph.kind, ph.keyList);
+      expect(ph.implicit || ph.keyList.empty() ? ph.kind : 0, ph.keyList);  // (its keyword comes first)
       std::string what = ph.name().empty() ? std::string(kindName(ph.kind)) : "`" + ph.name() + " <" + std::string(kindName(ph.kind)) + ">`";
       error(i, c.name() + " needs " + what);
     }
@@ -2429,7 +2451,7 @@ struct Parser {
         for (auto& sp : f) cand.push_back({editDistance(x, sp, 2), sp});
       std::sort(cand.begin(), cand.end());
       for (auto& cc : cand)
-        if (cc.first <= 2 && fixes.size() < 3) fixes.push_back(cc.second);
+        if (cc.first <= maxTypos(x.size()) && fixes.size() < 3) fixes.push_back(cc.second);
       if (fixes.empty()) fixes = nearNames(x);
     }
     std::string msg = "`" + x + "` does not fit here";

@@ -514,14 +514,20 @@ void main(){
   vec3 V = face < 2u ? vec3(0,1,0) : (face < 4u ? vec3(0,0,1) : vec3(0,1,0));
   vec3 pos = (p + U * (w * cu) + V * (h * cv)) * uScale.x;
   vec3 vp = pos * uScale.y + uChunkOffset;
+  vCells = vec2(w * cu, h * cv) * uScale.x;
   if (((b >> 29u) & 1u) == 1u) {
     // the sea's surface: at exactly the same height in every level (and as in chunks), whatever the size of the
     // voxels, so no step opens where two levels meet
     vp.y = uSeaRel;
     pos.y = (uSeaRel - uChunkOffset.y) / uScale.y;
+  } else if (((b >> 31u) & 1u) == 1u && vp.y > uSeaRel) {
+    // a side of the sea's top cell: the water stands only up to the sea's surface, not to the top of the cell
+    float drop = (vp.y - uSeaRel) / uScale.y;
+    vp.y = uSeaRel;
+    pos.y -= drop;
+    vCells.y = max(0.0, vCells.y - drop);
   }
   vLocal = pos;
-  vCells = vec2(w * cu, h * cv) * uScale.x;
   vMat = q.z; vLight = q.w;
   vPack = packFace(uint(max(1.0, w * uScale.x)), uint(max(1.0, h * uScale.x)), face, (b >> 28u) & 1u, 0u);
   gl_Position = uViewProj * vec4(vp, 1.0);

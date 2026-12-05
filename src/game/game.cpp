@@ -1,4 +1,8 @@
 #include "game/game.h"
+#include "cmd/highlight.h"
+#include "cmd/parser.h"
+#include "cmd/lexer.h"
+#include "core/utf8.h"
 #include "build/place.h"
 #include "game/gamecmd.h"
 #include "cmd/host.h"
@@ -396,15 +400,55 @@ void Game::toast(const std::string& s, double secs) {
   while (toasts.size() > 4) toasts.pop_front();
 }
 void Game::addChat(const std::string& s, int kind) {
-  size_t a = 0;
-  while (a <= s.size()) {  // a line each
-    size_t b = s.find('\n', a);
-    if (b == std::string::npos) b = s.size();
-    chat.push_back({s.substr(a, b - a), sessionTime, kind});
-    a = b + 1;
+  if (kind == 4) {  // a command as typed: one line, its words in their colours
+    ChatLine l{s, sessionTime, kind, {}};
+    cmd::ParseOpts o;
+    cmd::ScriptP sc = cmd::parse(reg, s, o);
+    cmd::highlight(*sc, reg, l.runs);
+    chat.push_back(std::move(l));
+  } else {
+    size_t a = 0;
+    while (a <= s.size()) {  // a line each
+      size_t b = s.find('\n', a);
+      if (b == std::string::npos) b = s.size();
+      chat.push_back({s.substr(a, b - a), sessionTime, kind, {}});
+      a = b + 1;
+    }
   }
   while (chat.size() > 200) chat.pop_front();
 }
+
+void Game::openChat(const std::string& with) {
+  chatOpen = true;
+  chatEd.history = &chatHistory;
+  // what suggestions know: the players, your variables, what you hold and look at, the words you use
+  cmd::CompleteCtx& cx = chatEd.ctx;
+  cx = cmd::CompleteCtx();
+  for (auto& a : avatars) cx.players.push_back(a.name);
+  if (cmds && simulate) {
+    auto addVar = [&](const std::string& n) { cx.variables.push_back(!n.empty() && n[0] == '$' ? n.substr(1) : n); };
+    for (auto& v : cmds->session(0).vars) addVar(v.first);
+    for (auto& v : cmds->globals()) addVar(v.first);
+  }
+  cx.recent = cmdRecent;
+  if (uint32_t h = hotbar[selected]) {
+    const BlockState& bs = reg.state(h);
+    if (bs.n) {
+      cx.heldTex = bs.l[0].texA;
+      cx.heldModel = bs.l[0].model;
+    }
+  }
+  if (aimHit_ && aimWorld_ && world) {
+    const BlockState& bs = reg.state(world->get(aimCell_));
+    if (bs.n) {
+      cx.lookTex = bs.l[0].texA;
+      cx.lookModel = bs.l[0].model;
+    }
+  }
+  chatEd.setText(with, reg);
+}
+
+bool Game::chatEscape() { return chatOpen && chatEd.escape(); }
 
 // ------------------------------------------------------------------ commands
 void Game::runCommand(const std::string& line) {
@@ -809,17 +853,18 @@ void Game::keyDown(int key, bool repeat) {
     case SDLK_LSHIFT: case SDLK_RSHIFT: if (!repeat) keyDownTap_ = true; keyDown_ = true; break;
     case SDLK_E: if (!repeat) creative->toggle(); break;
     case SDLK_Q: if (!repeat) mode = (ToolMode)(((int)mode + 1) % 4); break;
-    case SDLK_T: if (!repeat) { chatOpen = true; chatInput.clear(); } break;
+    case SDLK_T: if (!repeat) openChat(""); break;
     case SDLK_Z: keyZ_ = true; break;
     case SDLK_F3: if (!repeat) g_settings.showStats = !g_settings.showStats; break;
     // the rotation pad: up and down tilt, left and right roll (with Ctrl held: turn about the upright axis),
-    // / mirrors left-right, . mirrors up-down, Backspace straightens, R opens its settings
+    // , mirrors left-right, . mirrors up-down, Backspace straightens, R opens its settings; / starts a command
     case SDLK_LCTRL: case SDLK_RCTRL: keyCtrl_ = true; break;
     case SDLK_UP: padPress(1); break;
     case SDLK_DOWN: padPress(7); break;
     case SDLK_LEFT: padPress(keyCtrl_ ? 6 : 3); break;
     case SDLK_RIGHT: padPress(keyCtrl_ ? 8 : 5); break;
-    case SDLK_SLASH: case SDLK_KP_DIVIDE: if (!repeat) padPress(0); break;
+    case SDLK_SLASH: if (!repeat) openChat("/"); break;
+    case SDLK_COMMA: case SDLK_KP_DIVIDE: if (!repeat) padPress(0); break;
     case SDLK_PERIOD: case SDLK_KP_PERIOD: if (!repeat) padPress(2); break;
     case SDLK_BACKSPACE: if (!repeat) padPress(4); break;
     case SDLK_R: if (!repeat) padMenu = !padMenu; break;
@@ -899,6 +944,7 @@ void Game::mouseActions() {
   lmbClick_ = rmbClick_ = mmbClick_ = false;
   // the outline of what the crosshair points at
   aimHit_ = false;
+  aimWorld_ = false;
   if (active) {
     vec3 o = player.eye(), d = cam.forward();
     RayHit wh = world->raycast(o, d, REACH);
@@ -914,6 +960,8 @@ void Game::mouseActions() {
       }
     } else if (wh.hit) {
       aimHit_ = true;
+      aimWorld_ = true;
+      aimCell_ = wh.cell;
       for (int k = 0; k < 8; k++) aimC_[k] = wh.cell.f() + vec3((k & 1) ? 1 + g : -g, (k & 2) ? 1 + g : -g, (k & 4) ? 1 + g : -g);
     }
   }
@@ -1355,7 +1403,7 @@ void Game::drawPadMenu(UI& ui, Rect avoid) {
   float pw = std::min(std::max(ui.u(200), avoid.x - ui.u(16)), ui.u(380));
   // PC: the keys, under everything else (there are no buttons to show them)
   static const char* kKeys[8][2] = {{"Up/Down", "tilt"},          {"Left/Right", "roll"},
-                                    {"Ctrl+Left/Right", "turn"},  {"/", "mirror sideways"},
+                                    {"Ctrl+Left/Right", "turn"},  {",", "mirror sideways"},
                                     {".", "mirror upside down"},  {"Backspace", "straighten"},
                                     {"R", "these settings"},      {"Esc", "close"}};
   const int kRows = 4;
@@ -1722,6 +1770,29 @@ void Game::frame(float dt, UI& ui) {
         if (!(i & bit)) { L.push_back(aimC_[i]); L.push_back(aimC_[i | bit]); }  // the 12 edges
     ren.drawLines(cam, L, Color(20, 20, 20));
   }
+  // the selection, and what the command being typed would touch: its areas in their overlines' colours, the places
+  // it names in violet (faint where something is in front of them)
+  if (cmds) {
+    cmdPreview_.clear();
+    if (chatOpen && chatEd.isCommand() && chatEd.script) {
+      cmd::Ctx c;
+      c.player = 0;
+      c.session = 0;
+      cmds->preview(*chatEd.script, c, cmdPreview_);
+    }
+    const cmd::Session& ses = cmds->session(0);
+    if (ses.hasSel()) {
+      cmd::PreviewShape ps;
+      ps.area = -2;
+      cmd::boxRegion(ses.a, ses.b)->outline(ps.lines);
+      cmdPreview_.push_back(std::move(ps));
+    }
+    for (auto& ps : cmdPreview_) {
+      Color col = ps.area >= 0 ? cmd::areaColor(ps.area) : ps.area == -2 ? Color(255, 255, 255) : Color(206, 120, 255);
+      ren.drawLines(cam, ps.lines, col.alpha(ps.area == -1 ? 150 : 80), true);
+      ren.drawLines(cam, ps.lines, col.alpha(ps.area == -2 ? 170 : 255));
+    }
+  }
   drawGhost();
   if (nearRange) ren.setDepthRange(0.0f, 1.0f);
   scene_.end();
@@ -1947,8 +2018,8 @@ void Game::drawHUD(UI& ui) {
           d.rect({r.x + ui.u(5), r.y + ui.u(6), r.w - ui.u(10), r.h - ui.u(13)}, Color(255, 255, 255));
           d.triangle(vec2(r.x + ui.u(7), r.b() - ui.u(7)), vec2(r.x + ui.u(12), r.b() - ui.u(7)), vec2(r.x + ui.u(7), r.b() - ui.u(4)), Color(255, 255, 255));
         }, chatOpen)) {
-      chatOpen = !chatOpen;
-      chatInput.clear();
+      if (chatOpen) chatOpen = false;
+      else openChat("");
     }
   }
 
@@ -1968,12 +2039,105 @@ void Game::drawHUD(UI& ui) {
     ui.labelCentered(r, a.name, Color(255, 255, 255), 0.75f);
   }
 
+  // ---------------------------------------------------------- the selection's size, over its top
+  if (cmds) {
+    const cmd::Session& ses = cmds->session(0);
+    if (ses.hasSel()) {
+      ivec3 lo(std::min(ses.a.x, ses.b.x), std::min(ses.a.y, ses.b.y), std::min(ses.a.z, ses.b.z));
+      ivec3 hi(std::max(ses.a.x, ses.b.x), std::max(ses.a.y, ses.b.y), std::max(ses.a.z, ses.b.z));
+      ivec3 sz = hi - lo + ivec3(1, 1, 1);
+      vec3 top((lo.x + hi.x + 1) * 0.5f, (float)hi.y + 1.4f, (lo.z + hi.z + 1) * 0.5f);
+      vec3 rel = top - cam.pos;
+      vec4 c = cam.viewProj * vec4(rel.x, rel.y, rel.z, 1);
+      if (c.w > 0.1f && length(rel) < 600) {
+        float x = (c.x / c.w * 0.5f + 0.5f) * (float)ui.fw - ui.ox, y = (0.5f - c.y / c.w * 0.5f) * (float)ui.fh - ui.oy;
+        std::string t = std::to_string(sz.x) + "\xC3\x97" + std::to_string(sz.y) + "\xC3\x97" + std::to_string(sz.z) + " = " +
+                        cmd::fmtCount((int64_t)sz.x * sz.y * sz.z) + " blocks";
+        float px = ui.textPx(0.75f), tw = d.textWidth(t, px);
+        Rect r{x - tw * 0.5f - ui.u(3), y - ui.u(12), tw + ui.u(6), ui.u(11)};
+        if (r.r() > 0 && r.x < W && r.b() > 0 && r.y < H) {
+          d.rect(r, Color(0, 0, 0, 130));
+          d.text(r.x + ui.u(3), std::floor(r.cy() - 4 * px), t, px, Color(255, 255, 255), true);
+        }
+      }
+    }
+  }
+
   // ---------------------------------------------------------- chat
   {
-    // the last lines (more while the chat is open), wrapped; what commands said in their colours
+    // the input at the top (what is wrong or how the command goes under it; on a phone the suggestions as chips,
+    // on a PC as a list over the chat), then the last lines (more while the chat is open), wrapped: what commands
+    // said in their colours, and commands as typed with their words coloured
     float px = ui.textPx(0.75f), lineH = 10 * px, wrapW = std::max(ui.u(120), std::min(W * 0.6f, W - ui.u(16)));
+    const float epx = ui.textPx(1);
+    float y = ui.u(36);
+    Rect tf{}, listAt{};
+    auto icon = [&](Rect r, const cmd::Suggestion& sg) {
+      int tex = sg.tex >= 0 ? sg.tex : chatEd.ctx.heldTex >= 0 ? chatEd.ctx.heldTex : std::max(0, reg.textureId("stone"));
+      int model = sg.model >= 0 ? sg.model : reg.modelFull;
+      ren.drawStateIcon(d, r, reg.simple(model, tex), (float)ui.time * 0.6f, 0.5f);
+    };
+    const WidgetId cid = ui.id("chat_field");
+    if (chatOpen && chatFocused_ && ui.focused() != cid) chatOpen = false;  // (something else took the keyboard)
+    if (chatOpen) {
+      if (!chatFocused_) {
+        ui.setFocus(cid);
+        chatFocused_ = true;
+      }
+      const bool touch = !pcControls;
+      const float bw = ui.u(28);
+      float fw = std::min(W - ui.u(140) - (touch ? 2 * bw + ui.u(4) : 0), ui.u(touch ? 280 : 380));
+      tf = {ui.u(62), ui.u(6), fw, ui.u(24)};
+      int sent = chatEd.input(ui, reg);
+      if (touch) {
+        Rect cb{tf.r() + ui.u(2), tf.y, bw, tf.h}, sb{cb.r() + ui.u(2), tf.y, bw, tf.h};
+        if (ui.button(ui.id("chat_complete"), cb, "\xE2\x87\xA5", chatEd.isCommand())) chatEd.completeWord(reg);  // tab arrow
+        if (ui.button(ui.id("chat_send"), sb, "\xE2\x9E\xA4")) sent = 1;                                       // send arrow
+      }
+      chatEd.draw(ui, cid, tf, epx, true);
+      float hy = tf.b() + ui.u(2);
+      hy += chatEd.drawHint(ui, tf.x, hy, std::max(tf.w, W - tf.x - ui.u(8)), px);
+      listAt = {tf.x, tf.y, std::max(tf.w, std::min(W - tf.x - ui.u(8), ui.u(320))), hy - tf.y};
+      if (touch) {
+        float used = 0;
+        Rect area{ui.u(8), hy + ui.u(3), W - ui.u(16), std::max(0.0f, H * 0.45f - hy)};
+        chatEd.drawChips(ui, ui.id("chat_chips"), area, epx, reg, icon, used);
+        if (used > 0) hy += used + ui.u(3);
+      }
+      y = std::max(y, hy + ui.u(4));
+      if (sent) {
+        std::string msg = chatEd.text;
+        while (!msg.empty() && msg.back() == ' ') msg.pop_back();
+        cmd::ScriptP sc = chatEd.script;
+        chatEd.setText("", reg);
+        chatOpen = false;
+        chatFocused_ = false;
+        ui.unfocus();
+        if (!msg.empty()) {
+          if (chatHistory.empty() || chatHistory.back() != msg) chatHistory.push_back(msg);
+          if (chatHistory.size() > 100) chatHistory.erase(chatHistory.begin());
+          if (msg[0] == '/' && sc)  // the words a command used come first in suggestions next time
+            for (const cmd::Span& sp : sc->spans) {
+              if (sp.cat == cmd::Cat::Texture) cmdRecent["tex:" + std::to_string(sp.id)]++;
+              else if (sp.cat == cmd::Cat::Model) cmdRecent["model:" + std::to_string(sp.id)]++;
+              else if (sp.cat != cmd::Cat::Number && sp.cat != cmd::Cat::Comment && sp.cat != cmd::Cat::String && sp.pos + sp.len <= (int)msg.size())
+                cmdRecent[cmd::normName(msg.substr((size_t)sp.pos, (size_t)sp.len))]++;
+            }
+        }
+        if (!msg.empty() && (!g_mods || g_mods->lua.chat(g_settings.playerName, msg))) {
+          if (msg[0] == '/') runCommand(msg);  // a command: the rest of the line says what
+          else sendChat(msg);
+        }
+      }
+    } else if (chatFocused_) {
+      chatFocused_ = false;
+      ui.unfocus();
+    }
+
     int maxLines = chatOpen ? 14 : 8;
-    std::vector<std::pair<std::string, Color>> lines;
+    struct Piece { const ChatLine* line; size_t start, len; Color c; };
+    std::vector<Piece> lines;
+    std::vector<float> xs;
     for (size_t i = chat.size(); i-- > 0 && (int)lines.size() < maxLines;) {
       if (!chatOpen && sessionTime - chat[i].time > (chat[i].kind == 2 ? 15 : 10)) continue;
       Color c = ui.theme.text;
@@ -1985,34 +2149,51 @@ void Game::drawHUD(UI& ui) {
         case 4: c = Color(150, 156, 172); break;   // a command as typed
         default: break;
       }
-      auto w = ui.wrap(chat[i].text, wrapW, px);
-      for (size_t k = w.size(); k-- > 0 && (int)lines.size() < maxLines;) lines.push_back({w[k], c});
+      // cut at spaces into pieces no wider than the chat
+      const std::string& t = chat[i].text;
+      d.textOffsets(t, px, xs);
+      std::vector<std::pair<size_t, size_t>> pieces;
+      for (size_t a = 0; a < t.size();) {
+        size_t b = a, brk = std::string::npos;
+        while (b < t.size()) {
+          size_t nb = utf8Next(t, b);
+          if (xs[nb] - xs[a] - px > wrapW && b > a) break;
+          b = nb;
+          if (t[b - 1] == ' ') brk = b;
+        }
+        size_t cut = b >= t.size() ? t.size() : (brk != std::string::npos && brk > a ? brk : b);
+        pieces.push_back({a, cut - a});
+        a = cut;
+      }
+      if (pieces.empty()) pieces.push_back({0, 0});
+      for (size_t k = pieces.size(); k-- > 0 && (int)lines.size() < maxLines;) lines.push_back({&chat[i], pieces[k].first, pieces[k].second, c});
     }
-    float y = ui.u(36);
+    std::vector<TextRun> pr;
     for (size_t k = lines.size(); k-- > 0;) {
-      float tw = d.textWidth(lines[k].first, px);
+      const Piece& p = lines[k];
+      std::string part = p.line->text.substr(p.start, p.len);
+      float tw = d.textWidth(part, px);
       d.rect({ui.u(8) - px * 2, y - px, tw + px * 4, lineH}, Color(0, 0, 0, 110));
-      d.text(ui.u(8), y, lines[k].first, px, lines[k].second);
+      if (p.line->kind == 4 && !p.line->runs.empty()) {
+        pr.clear();
+        for (const TextRun& r : p.line->runs) {
+          int a = std::max(r.start, (int)p.start), b = std::min(r.start + r.len, (int)(p.start + p.len));
+          if (b <= a) continue;
+          TextRun q = r;
+          q.start = a - (int)p.start;
+          q.len = b - a;
+          q.style.overKind = LINE_NONE;  // (no lines over the chat's small text)
+          pr.push_back(q);
+        }
+        TextStyle base = cmd::textBase();
+        base.fill = p.c;
+        d.styledText(ui.u(8), y, part, px, base, pr);
+      } else {
+        d.text(ui.u(8), y, part, px, p.c);
+      }
       y += lineH;
     }
-    if (chatOpen) {
-      Rect tf{ui.u(62), ui.u(6), std::min(W - ui.u(140), ui.u(300)), ui.u(24)};
-      WidgetId cid = ui.id("chat_field");
-      if (!chatFocused_) { ui.setFocus(cid); chatFocused_ = true; }
-      ui.textField(cid, tf, chatInput, "Say something, or /help", 8000);
-      if (ui.focused() != cid) {  // enter pressed
-        std::string msg = chatInput;
-        chatInput.clear();
-        chatOpen = false;
-        if (!msg.empty() && (!g_mods || g_mods->lua.chat(g_settings.playerName, msg))) {
-          if (msg[0] == '/') runCommand(msg);  // a command: the rest of the line says what
-          else sendChat(msg);
-        }
-      }
-    } else if (chatFocused_) {
-      chatFocused_ = false;
-      ui.unfocus();
-    }
+    if (chatOpen && pcControls) chatEd.drawList(ui, ui.id("chat_list"), listAt, epx, false, reg, icon, 8);
   }
 
   // ---------------------------------------------------------- toasts, stats

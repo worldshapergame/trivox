@@ -27,7 +27,9 @@ struct Span {
   Cat cat = Cat::None;
   uint8_t outline = O_NONE, deco = 0;
   uint8_t axis = 0;   // coordinates: 1 x, 2 y, 3 z
-  int id = -1;        // texture id (its colour), area number (its overline)
+  int id = -1;        // texture id (its colour); mixes: texture A
+  int id2 = -1;       // mixes: texture B (the word fades from A's colour to B's)
+  int area = -1;      // part of the n-th area of the line (its overline, the same colour as its outline in the world)
   int depth = 0;      // braces: how deep
 };
 struct Diag {
@@ -43,6 +45,7 @@ enum Kind : uint32_t {
   K_PLAYERS = 1u << 5, K_DURATION = 1u << 6, K_ANGLE = 1u << 7, K_AXIS = 1u << 8, K_DIR = 1u << 9, K_TEXT = 1u << 10,
   K_BOOL = 1u << 11, K_GROUP = 1u << 12, K_COND = 1u << 13, K_VAR = 1u << 14, K_NAME = 1u << 15, K_WORD = 1u << 16,
   K_TARGET = 1u << 17, K_ANY = 1u << 18, K_VERB = 1u << 19,
+  K_MODEL = 1u << 20, K_MIX = 1u << 21,  // (suggestions only: a model after a texture, a mix after two textures)
 };
 const char* kindName(uint32_t k);  // "a block", "a place"...
 
@@ -88,6 +91,7 @@ struct Node {
   std::vector<NodeP> kids;
   std::shared_ptr<BlockAst> blk;
   std::shared_ptr<Script> script;
+  int area = -1;        // an area phrase: its number in the line (its overline's colour, its outline's in the world)
   NodeP kid(size_t i) const { return i < kids.size() ? kids[i] : nullptr; }
 };
 
@@ -148,6 +152,7 @@ struct Script {
   std::vector<Span> spans;
   std::vector<Diag> diags;
   std::vector<Expect> expects;
+  int areas = 0;  // how many area phrases it has (numbered in order)
   bool ok() const {
     for (auto& d : diags)
       if (d.error) return false;

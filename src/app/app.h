@@ -70,6 +70,7 @@ class App {
   void drawMods();
   void drawMultiplayer();
   void drawPause();
+  void keyEvent(int key, int mods, bool repeat);  // a key pressed (SDL keycode and modifiers)
   void drawWorldTab(Rect area);  // the pause menu's World tab: the world's clock
   int pauseTab_ = 0;
   TimeDial timeDial_;

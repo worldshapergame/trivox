@@ -24,6 +24,8 @@ struct Pointer {
   float totalDist() const { float ax = x - sx, ay = y - sy; return std::sqrt(ax * ax + ay * ay); }
 };
 
+struct KeyEv { int key = 0; int mods = 0; bool repeat = false; };  // SDL keycode and modifiers
+
 struct Theme {
   Color panel = Color(30, 30, 36, 235);
   Color panelLight = Color(58, 58, 68, 240);
@@ -61,7 +63,10 @@ class UI {
   void pointerMove(int64_t id, float x, float y);
   void pointerUp(int64_t id, float x, float y);
   void textInput(const char* utf8);
-  void keyPressed(int key);  // SDL keycode for editing keys
+  void keyPressed(int key, int mods = 0, bool repeat = false);  // SDL keycode and modifiers (while a widget has the focus)
+  // the focused widget's keys and typed text since it last took them (a widget that edits text itself)
+  std::vector<KeyEv> takeKeys() { std::vector<KeyEv> k; k.swap(keys_); return k; }
+  std::string takeText() { std::string t; t.swap(textBuf_); return t; }
   void wheel(float x, float y, float dy) { wheelDelta_ += dy; wheelX_ = x - ox; wheelY_ = y - oy; }
 
   // pointer and wheel positions are framebuffer pixels; UI coordinates start at the safe area's corner
@@ -107,7 +112,7 @@ class UI {
 
   WidgetId focused() const { return focus_; }
   void unfocus();
-  void setFocus(WidgetId w) { focus_ = w; textBuf_.clear(); pendingBackspace_ = 0; pendingEnter_ = false; }
+  void setFocus(WidgetId w) { focus_ = w; textBuf_.clear(); keys_.clear(); pendingBackspace_ = 0; pendingEnter_ = false; }
   bool textEntryActive() const { return focus_ != kNoWidget; }
   float u(float units) const { return units * s; }
 
@@ -120,6 +125,7 @@ class UI {
   std::vector<std::pair<WidgetId, Rect>> tapped_;
   WidgetId focus_ = kNoWidget;
   std::string textBuf_;
+  std::vector<KeyEv> keys_;
   int pendingBackspace_ = 0;
   bool pendingEnter_ = false;
   float wheelDelta_ = 0, wheelX_ = 0, wheelY_ = 0;

@@ -42,7 +42,7 @@ struct CmdDef {
   const std::string& name() const { return nameList[0]; }
   int phraseIndex(const std::string& key) const;  // by any of its keys
   int flagIndex(const std::string& word) const;   // by any of its words (-1: none)
-  std::string usage() const;                      // "fill <area> with <block> [replacing <what>] [hollow]"
+  std::string usage() const;  // "fill <area> with <block> [replacing <what>] [hollow|walls|floor]"
 };
 
 const std::vector<CmdDef>& commands();
