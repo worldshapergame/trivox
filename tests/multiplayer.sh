@@ -38,8 +38,7 @@ cmd /place command block at 8 13 -8 running { place glass above self } every 1 s
 waitcblock 120 8 13 -8 planks_oak
 lua game.set(-2, 13, 6, game.state({model="full", tex="planks_oak"}))
 lua game.set(4, 22, 6, game.state({model="full", tex="stone_bricks"})); game.set(5, 22, 6, game.state({model="full", tex="stone_bricks"}))
-wait 90
-turnbodies 45
+turnbodies 45 120
 lua function top(x, z) for y = 40, -40, -1 do if game.get(x, y, z) ~= 0 then return y end end return -99 end
 lua function crater() local ref, n = top(56, 20), 0; for x = 17, 24 do for z = 17, 24 do if top(x, z) < ref - 1 then n = n + 1 end end end; return n end
 lua local g = top(20, 20); for x = 20, 21 do for z = 20, 21 do for y = g + 1, g + 2 do game.set(x, y, z, game.state({model="full", tex="tnt"})) end end end; game.set(22, g + 1, 20, game.state({model="full", tex="fire"}))

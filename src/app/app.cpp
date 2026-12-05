@@ -1521,8 +1521,17 @@ void App::testStep() {
               g_settings.lightQuality, (int)g_settings.lod, (int)game->lod.active(), game->lod.stats().tiles);
       continue;
     }
-    if (c == "turnbodies" && game) {  // turnbodies DEG: every body turned DEG about the vertical (host; tests)
-      for (auto& b : game->bodies.list()) game->bodies.turnBody(*b, qmul(qaxis(vec3(0, 1, 0), f(1) * PI / 180), b->q), true);
+    if (c == "turnbodies" && game) {  // turnbodies DEG [SECS]: once there is a body (fails after SECS), every body
+      if (game->bodies.list().empty()) {  // turned DEG about the vertical (host; tests)
+        if (realWaitUntil_ == 0) realWaitUntil_ = SDL_GetTicks() / 1000.0 + f(2, 60);
+        if (SDL_GetTicks() / 1000.0 < realWaitUntil_) { scriptPos_--; return; }
+        logError("[test] FAILED: %s (no bodies)", line.c_str());
+        testFailed_ = true;
+      }
+      realWaitUntil_ = 0;
+      int n = 0;
+      for (auto& b : game->bodies.list()) { game->bodies.turnBody(*b, qmul(qaxis(vec3(0, 1, 0), f(1) * PI / 180), b->q), true); n++; }
+      logInfo("[test] turned %d bodies", n);
       continue;
     }
     if (c == "waitturned" && game) {  // waitturned N SECS: until at least N bodies are turned (fails after SECS)
