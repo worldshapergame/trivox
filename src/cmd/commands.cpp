@@ -51,9 +51,10 @@ std::string compassOf(ivec3 d) {
   return compass(std::atan2((float)d.x, (float)-d.z));
 }
 std::string who(Exec& ex) {
+  if (ex.ctx().hasSelf) return "Command block";
   PlayerInfo p;
   if (ex.ctx().player >= 0 && ex.playerInfo(ex.ctx().player, p)) return p.name;
-  return ex.ctx().hasSelf ? "Command block" : "Server";
+  return "Server";
 }
 std::string playerName(Exec& ex, int id) {
   PlayerInfo p;
@@ -81,6 +82,8 @@ std::string layerWords(const Registry& reg, const Layer& l) {
   if (l.rot) s += " rot " + std::to_string(l.rot);
   return s;
 }
+}  // namespace
+
 std::string stateWords(const Registry& reg, uint32_t s) {
   if (!s) return "air";
   const BlockState& b = reg.state(s);
@@ -88,8 +91,6 @@ std::string stateWords(const Registry& reg, uint32_t s) {
   for (int i = 0; i < b.n; i++) out += (i ? " + " : "") + layerWords(reg, b.l[i]);
   return out;
 }
-
-}  // namespace
 
 // the area a target names: what blocks in which area ("ice in the selection"), or an area
 bool targetArea(Exec& ex, const Stmt& st, RegionP& area, FilterP& f, std::string& where) {
@@ -121,14 +122,17 @@ bool withinLimit(Exec& ex, int64_t n) {
 }
 // the line a finished edit reports
 std::function<void(EditOp&)> reporter(Exec& ex, const std::string& verb, const std::string& what) {
-  CmdEnv* env = &ex.env;
-  int player = ex.ctx().player;
-  return [env, player, verb, what](EditOp& op) {
-    if (player < 0 || op.quiet) return;
+  Teller tell = ex.teller();
+  return [tell, verb, what](EditOp& op) {
+    if (!tell.any() || op.quiet) return;
     std::string s = op.changed ? verb + " " + plural(op.changed, "block", "blocks") + what : "Nothing to change" + what;
     if (op.undoDropped) s += " (too big to undo)";
-    env->output(player, s, 1);
+    tell(s, 1);
   };
+}
+std::shared_ptr<const CmdBlock> commandsAt(Exec& ex, ivec3 p) {
+  const CmdBlock* b = ex.host.blocks.get(p);
+  return b ? std::make_shared<CmdBlock>(*b) : nullptr;
 }
 int startArea(Exec& ex, RegionP area, std::function<bool(ivec3, uint32_t, uint32_t&)> fn, std::function<void(EditOp&)> done) {
   if (area->empty()) return ex.fail("that area is empty"), RES_ERR;
@@ -139,11 +143,12 @@ int startArea(Exec& ex, RegionP area, std::function<bool(ivec3, uint32_t, uint32
   op->done = std::move(done);
   return ex.edit(std::move(op));
 }
-int startList(Exec& ex, Edits list, std::function<void(EditOp&)> done, bool record) {
+int startList(Exec& ex, Edits list, std::function<void(EditOp&)> done, bool record, Carry carry) {
   if (!withinLimit(ex, (int64_t)list.size())) return RES_ERR;
   auto op = std::make_unique<EditOp>();
   op->list = std::move(list);
   op->record = record;
+  op->carry = std::move(carry);
   op->done = std::move(done);
   return ex.edit(std::move(op));
 }
@@ -338,16 +343,15 @@ int runPlace(Exec& ex, const Stmt& st) {
   }
   std::string where = at.size() == 1 ? " at " + fmtPos(at[0].cell) : "";
   std::string what = blk->describe(ex.reg);
-  CmdEnv* env = &ex.env;
-  int player = ex.ctx().player;
+  Teller tell = ex.teller();
   size_t n = at.size();
-  return startList(ex, std::move(list), [env, player, what, where, n](EditOp& op) {
-    if (player < 0 || op.quiet) return;
+  return startList(ex, std::move(list), [tell, what, where, n](EditOp& op) {
+    if (!tell.any() || op.quiet) return;
     if (!op.changed) {
-      env->output(player, "Nothing to change: " + what + " is already there", 1);
+      tell("Nothing to change: " + what + " is already there", 1);
       return;
     }
-    env->output(player, "Placed " + (n == 1 ? what : plural((int64_t)n, what, what)) + where, 1);
+    tell("Placed " + (n == 1 ? what : plural((int64_t)n, what, what)) + where, 1);
   });
 }
 
@@ -434,7 +438,19 @@ int runInspect(Exec& ex, const Stmt& st) {
       }
       ex.out(l, 0);
     }
-  ex.out("To make it: /place " + stateWords(reg, s) + " at " + fmtPos(a.cell), 0);
+  std::string extra;
+  if (const CmdBlock* cb = ex.host.blocks.get(a.cell)) {
+    std::string first = cb->text.substr(0, cb->text.find('\n'));
+    if (first.size() > 60) first = first.substr(0, 57) + "...";
+    std::string when = cb->trigger == TR_MANUAL ? "when something runs it" : cb->triggerWords();
+    ex.out("  a command block: runs " + when + (cb->enabled ? "" : " (disabled)") +
+           (cb->text.empty() ? ", no commands yet" : ": " + first + (first.size() < cb->text.size() ? " ..." : "")), 0);
+    extra = " " + cb->words();
+    if (extra == " ") extra.clear();
+  } else if (ex.host.blocks.isBlock(s)) {
+    ex.out("  a command block with no commands yet (set commands of " + fmtPos(a.cell) + " to { ... })", 0);
+  }
+  ex.out("To make it: /place " + stateWords(reg, s) + " at " + fmtPos(a.cell) + extra, 0);
   return RES_OK;
 }
 
@@ -913,6 +929,7 @@ int runSay(Exec& ex, const Stmt& st) {
   std::string t;
   if (!ex.text(st.object, t)) return RES_ERR;
   ex.env.say(who(ex), t);
+  if (ex.ctx().hasSelf) ex.host.blockLog(ex.ctx().self, "said: " + t, 0);  // (its log keeps what it said)
   return RES_OK;
 }
 int runPrint(Exec& ex, const Stmt& st) {
@@ -968,17 +985,21 @@ int runUndo(Exec& ex, const Stmt& st, bool redo) {
   }
   CommandHost* host = &ex.host;
   CmdEnv* env = &ex.env;
-  int session = ex.ctx().session, player = ex.ctx().player;
+  int session = ex.ctx().session;
+  Teller tell = ex.teller();
   auto op = std::make_unique<EditOp>();
   op->list = std::move(list);
   op->record = false;
   op->verb = redo ? "redo" : "undo";
+  // command blocks get back the commands they had (the oldest record's, when several are undone at once)
+  for (auto& r : recs)
+    for (auto& c : redo ? r->cbNow : r->cbWas) op->carry[c.first] = c.second;
   if (redo)  // (a turned build becomes its body again once its blocks are gone)
     op->applied = [env, recs](EditOp&) {
       for (auto it = recs.rbegin(); it != recs.rend(); ++it)
         if (auto& b = (*it)->body) b->id = env->turnCells(b->cells, b->q, b->pivot, b->lift);
     };
-  op->done = [host, env, session, player, recs, redo](EditOp& o) {
+  op->done = [host, tell, session, recs, redo](EditOp& o) {
     Session& ss = host->session(session);
     for (auto& r : recs) {
       if (r->selMoved) {  // (the selection goes back where it was, or with it again)
@@ -993,9 +1014,9 @@ int runUndo(Exec& ex, const Stmt& st, bool redo) {
         ss.redo.push_back(r);
       }
     }
-    if (player < 0 || o.quiet) return;
+    if (!tell.any() || o.quiet) return;
     std::string label = recs.size() == 1 ? recs[0]->label : plural((int64_t)recs.size(), "command", "commands");
-    env->output(player, std::string(redo ? "Redid " : "Undid ") + label + " (" + plural(o.changed, "block", "blocks") + ")", 1);
+    tell(std::string(redo ? "Redid " : "Undid ") + label + " (" + plural(o.changed, "block", "blocks") + ")", 1);
   };
   return ex.edit(std::move(op));
 }
@@ -1299,6 +1320,7 @@ void addCommands(std::vector<CmdDef>& out) {
   }
   addShapeCommands(out);
   addTransformCommands(out);
+  addBlockCommands(out);
   // ---------------------------------------------------------------- Selection
   {
     CmdDef c;

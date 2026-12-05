@@ -1955,6 +1955,220 @@ struct TestCmdEnv : cmd::CmdEnv {
   bool removeBody(uint32_t id) override { return bodies.erase(id) > 0; }
 };
 
+// command blocks: what they hold and when they run, chains, clocks, signals, players setting them off, carrying their
+// commands when copied or moved, undo, saving (on the command test world)
+template <class RunFn, class PumpFn>
+static void testCommandBlocks(Content& c, World& w, TestCmdEnv& env, cmd::CommandHost& host, RunFn& run, PumpFn& pump, int gy) {
+  using namespace cmd;
+  Registry& reg = c.reg;
+  const int y1 = gy + 1;
+  auto S = [](int v) { return std::to_string(v); };
+  auto at = [&](ivec3 p) { return S(p.x) + " " + S(p.y) + " " + S(p.z); };
+  uint32_t stone = reg.simple(reg.modelFull, reg.textureId("stone"));
+  uint32_t lamp = reg.simple(reg.modelFull, reg.textureId("lamp_warm"));
+  uint32_t cube = reg.simple(reg.modelFull, reg.textureId("command"));
+  CHECK(cube && isCommandBlock(reg, cube) && !isCommandBlock(reg, stone));
+  auto ticks = [&](int n) {
+    for (int k = 0; k < n; k++) {
+      host.update(50);
+      pump();
+    }
+  };
+  auto logSays = [&](ivec3 p, const std::string& t) {
+    const CmdBlock* b = host.blocks.get(p);
+    if (!b) return false;
+    for (auto& l : b->log)
+      if (l.text.find(t) != std::string::npos) return true;
+    return false;
+  };
+  // ---- the words
+  {
+    ScriptP a = parse(reg, "place command block at 1 2 3 running { say hi; place stone above self } every 2 s");
+    CHECK(a->ok() && a->stmts.size() == 1);
+    if (a->ok() && a->stmts.size() == 1) {
+      auto& b = *a->stmts[0]->object->blk;
+      CHECK(b.hasCommands && b.commands == " say hi; place stone above self " && b.trigger == "every" && b.triggerArg);
+      int verbs = 0;  // (the commands inside are coloured as commands)
+      for (auto& sp : a->spans) verbs += sp.cat == Cat::Verb;
+      CHECK(verbs == 3);
+    }
+    ScriptP n = parse(reg, "place command at 1 2 3 running { place command at 2 2 3 running { say \"}\" } } on signal door");
+    CHECK(n->ok() && n->stmts.size() == 1 && n->stmts[0]->object->blk->trigger == "signal" &&
+          n->stmts[0]->object->blk->signal == "door");
+    const char* trig[][2] = {{"when a player is near 5", "near"}, {"while a player is near 3 every 0.5 s", "while near"},
+                             {"when stepped on", "step"}, {"when touched", "touch"}, {"on load", "load"},
+                             {"when a neighbour changes", "change"}, {"on signal bell", "signal"}, {"manually", "manual"},
+                             {"every 1 min", "every"}};
+    for (auto& t : trig) {
+      ScriptP p = parse(reg, std::string("place command block at 0 0 0 running { say hi } ") + t[0]);
+      bool ok = p->ok() && p->stmts.size() == 1 && p->stmts[0]->object->blk->trigger == t[1];
+      if (!ok) std::printf("  trigger `%s` did not parse\n", t[0]);
+      CHECK(ok);
+    }
+    ScriptP f = parse(reg, "fill from 0 0 0 to 1 0 0 with command stairs running { say hi } when touched");
+    CHECK(f->ok() && f->stmts.size() == 1);
+    ScriptP st = parse(reg, "set trigger of there to when a player is near 4");
+    CHECK(st->ok() && st->stmts.size() == 1 && st->stmts[0]->cmd->name() == "set trigger");
+    ScriptP sc = parse(reg, "set commands of 1 2 3 to { say a; say b }");
+    CHECK(sc->ok() && sc->stmts.size() == 1 && sc->stmts[0]->cmd->name() == "set commands");
+    ScriptP rb = parse(reg, "run command blocks within 10");
+    CHECK(rb->ok() && rb->stmts.size() == 1 && rb->stmts[0]->cmd->name() == "run block");
+  }
+  // ---- placed with commands, run by a command; what it says goes to its log
+  ivec3 A(-30, y1, -30);
+  run("place command block at " + at(A) + " running { place stone above self }");
+  CHECK(w.get(A.x, A.y, A.z) == cube);
+  const CmdBlock* ab = host.blocks.get(A);
+  CHECK(ab && ab->text == " place stone above self " && ab->trigger == TR_MANUAL);
+  CHECK(w.get(A.x, A.y + 1, A.z) == 0);  // (manual: not run yet)
+  run("run block at " + at(A));
+  CHECK(w.get(A.x, A.y + 1, A.z) == stone);
+  CHECK(logSays(A, "Placed stone"));
+  CHECK(env.said("Placed stone"));  // (run by hand: who ran it hears it too)
+  run("place stone at " + at(A));  // no longer a command block: its commands are gone
+  CHECK(!host.blocks.get(A));
+  run("undo");  // ...and come back with it
+  CHECK(w.get(A.x, A.y, A.z) == cube && host.blocks.get(A) && host.blocks.get(A)->text == " place stone above self ");
+  run("place stone running { say hi } at " + at(A + ivec3(0, 3, 0)));
+  CHECK(env.failed() && env.said("only a command block"));
+  // ---- a chain: B runs C, C runs D, D places a lamp
+  ivec3 B(-30, y1, -27), C(-28, y1, -27), D(-26, y1, -27);
+  run("place command at " + at(D) + " running { place lamp above self }");
+  run("place command at " + at(C) + " running { run block at " + at(D) + " }");
+  run("place command at " + at(B) + " running { run block at " + at(C) + " }");
+  run("run block at " + at(B));
+  CHECK(w.get(D.x, D.y + 1, D.z) == lamp);
+  // ---- a block placing a command block with commands, which then runs
+  ivec3 E(-30, y1, -24), E2(-28, y1, -24);
+  run("place command at " + at(E) + " running { place command at " + at(E2) + " running { place stone above self } }");
+  run("run block at " + at(E));
+  CHECK(w.get(E2.x, E2.y, E2.z) == cube && host.blocks.get(E2) && host.blocks.get(E2)->text == " place stone above self ");
+  run("trigger " + at(E2));
+  CHECK(w.get(E2.x, E2.y + 1, E2.z) == stone);
+  // ---- a block that runs itself is a clock: once a tick, never a freeze; disable stops it
+  ivec3 F(-30, y1, -21);
+  run("place command at " + at(F) + " running { run self }");
+  uint32_t r0 = host.blocks.get(F) ? host.blocks.get(F)->runs : 0;
+  host.runBlock(F, -1);
+  ticks(10);
+  uint32_t r1 = host.blocks.get(F) ? host.blocks.get(F)->runs : 0;
+  CHECK(r1 - r0 >= 9 && r1 - r0 <= 11);
+  run("disable " + at(F));
+  CHECK(host.blocks.get(F) && !host.blocks.get(F)->enabled);
+  ticks(3);
+  uint32_t r2 = host.blocks.get(F)->runs;
+  ticks(3);
+  CHECK(host.blocks.get(F)->runs == r2);
+  run("enable " + at(F));
+  CHECK(host.blocks.get(F)->enabled);
+  run("set commands of " + at(F) + " to { say tick }");
+  ticks(2);
+  // ---- a long chain: deeper than 64 goes on in the next tick (every block still runs, once)
+  {
+    const int N = 80;
+    for (int k = N - 1; k >= 0; k--) {
+      ivec3 p(-60 + k % 20, y1 + 6 + k / 20, -10);
+      ivec3 q(-60 + (k + 1) % 20, y1 + 6 + (k + 1) / 20, -10);
+      std::string body = k == N - 1 ? "place lamp above self" : "run block at " + at(q);
+      run("place command at " + at(p) + " running { " + body + " }");
+    }
+    int before = host.blockRuns;
+    run("run block at " + at(ivec3(-60, y1 + 6, -10)));
+    ticks(4);
+    ivec3 last(-60 + (N - 1) % 20, y1 + 6 + (N - 1) / 20, -10);
+    CHECK(w.get(last.x, last.y + 1, last.z) == lamp);
+    CHECK(host.blockRuns - before == N);
+  }
+  // ---- every 1 s (the clock: env.clock goes up 0.25 s a tick)
+  ivec3 G(-30, y1, -18);
+  run("place command at " + at(G) + " running { say beep } every 1 s");
+  CHECK(host.blocks.get(G) && host.blocks.get(G)->trigger == TR_EVERY && host.blocks.get(G)->param == 1);
+  uint32_t g0 = host.blocks.get(G)->runs;
+  ticks(17);
+  uint32_t g1 = host.blocks.get(G)->runs - g0;
+  CHECK(g1 >= 3 && g1 <= 5);
+  CHECK(logSays(G, "beep"));
+  // ---- a signal
+  ivec3 H(-30, y1, -15);
+  run("place command at " + at(H) + " running { place lamp above self } on signal door");
+  run("signal door");
+  ticks(1);
+  CHECK(w.get(H.x, H.y + 1, H.z) == lamp);
+  // ---- a player coming near (once, until they leave and come back), stepping on, touching
+  ivec3 I(-40, y1, -40);
+  run("place command at " + at(I) + " running { say hello } when a player is near 4");
+  uint32_t i0 = host.blocks.get(I)->runs;
+  env.ps[0].feet = vec3(-40.5f, (float)y1, -41.5f);
+  ticks(3);
+  CHECK(host.blocks.get(I)->runs == i0 + 1);
+  env.ps[0].feet = vec3(0.5f, (float)y1, 0.5f);
+  ticks(2);
+  env.ps[0].feet = vec3(-39.5f, (float)y1, -38.5f);
+  ticks(2);
+  CHECK(host.blocks.get(I)->runs == i0 + 2);
+  ivec3 J(-44, y1, -40);
+  run("place command at " + at(J) + " running { say ouch } when stepped on");
+  env.ps[0].feet = vec3(-43.5f, (float)y1 + 1, -39.5f);
+  ticks(2);
+  CHECK(host.blocks.get(J)->runs == 1 && logSays(J, "ouch"));
+  env.ps[0].feet = vec3(0.5f, (float)y1, 0.5f);
+  ticks(1);
+  // ---- a block next to it changing
+  ivec3 K(-48, y1, -40);
+  run("place command at " + at(K) + " running { say changed } when a neighbour changes");
+  run("place stone at " + at(K + ivec3(1, 0, 0)));
+  ticks(2);
+  CHECK(host.blocks.get(K)->runs == 1 && logSays(K, "changed"));
+  // ---- set commands and trigger, undo puts the old commands back; output
+  run("set commands of " + at(A) + " to { say one }");
+  CHECK(host.blocks.get(A)->text == " say one ");
+  run("set trigger of " + at(A) + " to every 3 s");
+  CHECK(host.blocks.get(A)->trigger == TR_EVERY && host.blocks.get(A)->param == 3);
+  run("undo");
+  CHECK(host.blocks.get(A)->trigger == TR_MANUAL);
+  run("undo");
+  CHECK(host.blocks.get(A)->text == " place stone above self ");
+  run("output of " + at(A));
+  CHECK(env.said("place stone above self") && env.said("runs when something runs it"));
+  run("inspect " + at(A));
+  CHECK(env.said("running {") && env.said("a command block"));
+  run("set commands of " + at(ivec3(-30, y1 - 1, -30)) + " to { say x }");  // (the ground is not a command block)
+  CHECK(env.failed());
+  // ---- copying and moving take commands along; undo of a move puts them back
+  run("select from " + at(B) + " to " + at(D));
+  run("copy selection");
+  run("paste at " + at(C + ivec3(0, 0, -6)));  // (the middle of what was copied goes there: C)
+  CHECK(host.blocks.get(B + ivec3(0, 0, -6)) && host.blocks.get(B + ivec3(0, 0, -6))->text == host.blocks.get(B)->text);
+  run("move selection 4 up");
+  CHECK(!host.blocks.get(B) && host.blocks.get(B + ivec3(0, 4, 0)) && host.blocks.get(D + ivec3(0, 4, 0)));
+  run("undo");
+  CHECK(host.blocks.get(B) && host.blocks.get(D) && !host.blocks.get(B + ivec3(0, 4, 0)));
+  run("rotate selection 180");
+  CHECK(host.blocks.get(B) && host.blocks.get(D));  // (B and D swap places: both still hold commands)
+  CHECK(host.blocks.get(B)->text.find("place lamp") != std::string::npos);
+  run("undo");
+  CHECK(host.blocks.get(D)->text.find("place lamp") != std::string::npos);
+  // ---- saved and loaded
+  {
+    Json j = host.blocks.toJson();
+    CmdBlocks other(reg);
+    bool ok = false;
+    other.fromJson(Json::parse(j.dump(), &ok));
+    CHECK(ok && other.size() >= 10);
+    const CmdBlock* g = other.get(G);
+    CHECK(g && g->trigger == TR_EVERY && g->param == 1 && g->text == " say beep ");
+    const CmdBlock* h = other.get(H);
+    CHECK(h && h->trigger == TR_SIGNAL && h->signal == "door");
+    CHECK(other.get(F) && other.get(F)->text == " say tick ");
+  }
+  // ---- deleting the blocks takes their commands; the clocks stop
+  run("delete command blocks within 80 of " + at(ivec3(-30, y1, -30)) + " force");
+  ticks(2);
+  CHECK(host.blocks.size() == 0);
+  run("fill from " + at(ivec3(-64, y1, -64)) + " to " + at(ivec3(-1, y1 + 12, -1)) + " with air");
+  env.out.clear();
+}
+
 // copy, paste, move, clone, stack, rotate, mirror, resize and shapes (on the command test world)
 template <class RunFn>
 static void testTransformCommands(Content& c, World& w, TestCmdEnv& env, cmd::CommandHost& host, RunFn& run, int gy) {
@@ -2674,6 +2888,7 @@ static void testCommands(Content& c, const std::string& tmp) {
   run("help fill");
   CHECK(env.said("fill from"));
   testTransformCommands(c, w, env, host, run, gy);
+  testCommandBlocks(c, w, env, host, run, pump, gy);
 }
 
 int main() {

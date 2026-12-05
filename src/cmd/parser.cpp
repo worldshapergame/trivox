@@ -32,6 +32,7 @@ const char* kindName(uint32_t k) {
   if (k & K_VERB) return "a command";
   if (k & K_MODEL) return "a model";
   if (k & K_MIX) return "how they mix";
+  if (k & K_TRIGGER) return "when it runs";
   return "something";
 }
 
@@ -82,6 +83,7 @@ struct Parser {
   size_t i = 0, end = 0;
   const CmdDef* cmd = nullptr;
   int noAnd = 0;     // "checker of A and B": and is not a mix there
+  std::shared_ptr<BlockAst> lastBlk;  // the block the statement named last (running {...} after a phrase goes to it)
   int depth = 0;
 
   Parser(const Registry& r, Script& s, const ParseOpts& op, const std::string& src, int base, int d)
@@ -386,6 +388,7 @@ struct Parser {
     if ((kind & K_PLAYERS) && startsPlayers(k)) return true;
     if ((kind & (K_NUM | K_DURATION | K_ANGLE | K_SIZE)) && startsNum(k)) return true;
     if ((kind & K_GROUP) && t[k].t == T::Group) return true;
+    if ((kind & K_TRIGGER) && extraAt(k)) return true;
     if ((kind & K_VAR) && t[k].t == T::Var) return true;
     if ((kind & K_BOOL) && isWord(k) && inList(w[k], {"on", "off", "yes", "no", "true", "false", "toggle"})) return true;
     if ((kind & K_DIR)) {
@@ -406,6 +409,7 @@ struct Parser {
       if (dirAt(i, d)) return dirNode();
     }
     if (kind & K_SIZE) return dims();
+    if (kind & K_TRIGGER) return trigger();
     if (kind & K_TARGET) return target();
     if (kind & K_AREA) return area();
     if (kind & K_POS) return pos();
@@ -581,6 +585,7 @@ struct Parser {
     }
     const Token g = t[i];
     auto n = mk(N::Group, i);
+    n->s = g.text;  // (as written: what a command block made with it holds)
     Span open;
     open.pos = g.pos;
     open.len = 1;
@@ -1454,7 +1459,213 @@ struct Parser {
   }
 
   // ---- blocks
+  // a block, and what a command block made of it holds and when it runs (running { ... } every 2 s)
   NodeP block() {
+    NodeP n = blockCore();
+    if (n && n->blk && !n->blk->air) {
+      while (takeExtra(*n->blk)) {}
+      fin(n);
+      lastBlk = n->blk;
+    }
+    return n;
+  }
+  // ---- command blocks
+  bool triggerWordAt(size_t k) const {
+    return isWord(k) && inList(w[k], {"near", "nearby", "close", "within", "stepped", "walked", "stood", "steps", "walks",
+                                      "stands", "touched", "bumped", "touches", "bumps", "loaded", "opened", "loads",
+                                      "neighbour", "neighbor", "neighbours", "neighbors", "something", "signal",
+                                      "signalled", "signaled", "a", "someone", "anyone", "somebody", "player", "players",
+                                      "the", "it", "world", "block"});
+  }
+  // the words a command block's commands or trigger start with here: how many (0: none)
+  int extraAt(size_t k) const {
+    if (!isWord(k)) return 0;
+    const std::string& x = w[k];
+    if (x == "running" || x == "runs" || x == "executing") return 1;
+    if ((x == "that" || x == "which") && wd(k + 1, "runs")) return 2;
+    if (x == "with" && (wd(k + 1, "commands") || wd(k + 1, "command")) && k + 2 < end &&
+        (t[k + 2].t == T::Group || t[k + 2].t == T::String))
+      return 2;
+    if (x == "every" && startsNum(k + 1)) return 1;
+    if ((x == "when" || x == "while" || x == "whenever") && triggerWordAt(k + 1)) return 1;
+    if (x == "on" && isWord(k + 1) &&
+        inList(w[k + 1], {"signal", "load", "loading", "start", "step", "touch", "change", "neighbour", "neighbor"}))
+      return 2;
+    if (x == "listening" && (wd(k + 1, "for") || wd(k + 1, "to"))) return 2;
+    if (x == "manually" || x == "disabled" || x == "enabled") return 1;
+    return 0;
+  }
+  // takes one if it is here and no phrase of the command takes as many words
+  bool takeExtra(BlockAst& b) {
+    int n = extraAt(i);
+    if (!n) return false;
+    if (cmd)
+      for (auto& p : cmd->phrases)
+        for (auto& key : p.keyList)
+          if (phrase(i, key) > n) return false;
+    cmdExtra(b);
+    return true;
+  }
+  void signalName(BlockAst& b) {
+    b.trigger = "signal";
+    if (isWord(i) || isTok(T::String)) {
+      b.signal = isWord(i) ? w[i] : t[i].text;
+      mark(i, Cat::String);
+      i++;
+    } else {
+      expect(K_WORD);
+      error(i, "which signal? (on signal <name>)");
+    }
+  }
+  void cmdExtra(BlockAst& b) {
+    int n = extraAt(i);
+    const std::string x = w[i];
+    if (x == "running" || x == "runs" || x == "executing" || x == "that" || x == "which" || x == "with") {
+      markN(i, n, Cat::Logic);
+      i += (size_t)n;
+      if (isTok(T::Group)) {
+        b.commands = t[i].text;
+        b.commandsPos = t[i].inner;
+        b.hasCommands = true;
+        group();  // (the commands in it are coloured and checked as they are written)
+      } else if (isTok(T::String)) {
+        b.commands = t[i].text;
+        b.commandsPos = t[i].pos + 1;
+        b.hasCommands = true;
+        mark(i, Cat::String);
+        i++;
+      } else {
+        expect(K_GROUP, {"{"});
+        error(i, "running { commands }");
+      }
+      return;
+    }
+    if (x == "every") {
+      mark(i, Cat::Logic);
+      i++;
+      if (b.trigger == "while near") {
+        b.triggerPeriod = num();
+      } else {
+        b.trigger = "every";
+        b.triggerArg = num();
+      }
+      return;
+    }
+    if (x == "disabled" || x == "enabled") {
+      mark(i, Cat::Logic);
+      i++;
+      b.enabled = x == "enabled" ? 1 : 0;
+      return;
+    }
+    if (x == "manually") {
+      mark(i, Cat::Logic);
+      i++;
+      b.trigger = "manual";
+      return;
+    }
+    if (x == "listening") {
+      markN(i, 2, Cat::Logic);
+      i += 2;
+      if (is("signal")) { mark(i, Cat::Logic); i++; }
+      signalName(b);
+      return;
+    }
+    if (x == "on") {
+      std::string y = w[i + 1];
+      markN(i, 2, Cat::Logic);
+      i += 2;
+      if (y == "signal") signalName(b);
+      else if (y == "load" || y == "loading" || y == "start") b.trigger = "load";
+      else if (y == "step") b.trigger = "step";
+      else if (y == "touch") b.trigger = "touch";
+      else {
+        if (is("change") || is("changes")) { mark(i, Cat::Logic); i++; }
+        b.trigger = "change";
+      }
+      return;
+    }
+    // when / while / whenever ...
+    bool whileNear = x == "while";
+    mark(i, Cat::Logic);
+    i++;
+    while (isWord(i) && inList(w[i], {"a", "someone", "anyone", "somebody", "player", "players", "the", "is", "are", "comes",
+                                      "come", "gets", "get", "it", "goes", "go", "walks"}) &&
+           !(w[i] == "walks" && (wd(i + 1, "on") || wd(i + 1, "onto")))) {
+      mark(i, inList(w[i], {"someone", "anyone", "somebody", "player", "players"}) ? Cat::Player : Cat::Filler, O_POSITION);
+      i++;
+    }
+    if (is("near") || is("nearby") || is("close") || is("within")) {
+      mark(i, Cat::Logic);
+      i++;
+      if (is("to") || is("of")) { mark(i, Cat::Keyword); i++; }
+      b.trigger = whileNear ? "while near" : "near";
+      if (startsNum(i)) b.triggerArg = num();
+      if (is("blocks") || is("block")) { mark(i, Cat::Unit); i++; }
+      if (whileNear && is("every") && startsNum(i + 1)) {
+        mark(i, Cat::Logic);
+        i++;
+        b.triggerPeriod = num();
+      }
+      return;
+    }
+    if (isWord(i) && inList(w[i], {"stepped", "walked", "stood", "steps", "walks", "stands"})) {
+      mark(i, Cat::Logic);
+      i++;
+      if (is("on") || is("onto") || is("upon")) { mark(i, Cat::Keyword); i++; }
+      if (is("it")) { mark(i, Cat::Filler); i++; }
+      b.trigger = "step";
+      return;
+    }
+    if (isWord(i) && inList(w[i], {"touched", "bumped", "touches", "bumps"})) {
+      mark(i, Cat::Logic);
+      i++;
+      if (is("into")) { mark(i, Cat::Keyword); i++; }
+      if (is("it")) { mark(i, Cat::Filler); i++; }
+      b.trigger = "touch";
+      return;
+    }
+    if (isWord(i) && inList(w[i], {"loaded", "opened", "world", "loads"})) {
+      while (isWord(i) && inList(w[i], {"loaded", "opened", "world", "loads", "opens", "is"})) { mark(i, Cat::Logic); i++; }
+      b.trigger = "load";
+      return;
+    }
+    if (isWord(i) && inList(w[i], {"neighbour", "neighbor", "neighbours", "neighbors", "something", "block"})) {
+      while (isWord(i) && inList(w[i], {"neighbour", "neighbor", "neighbours", "neighbors", "something", "block", "next",
+                                        "to", "beside", "it", "changes", "changed", "change", "is"})) {
+        mark(i, Cat::Logic);
+        i++;
+      }
+      b.trigger = "change";
+      return;
+    }
+    if (is("signal") || is("signalled") || is("signaled")) {
+      mark(i, Cat::Logic);
+      i++;
+      signalName(b);
+      return;
+    }
+    expect(0, {"near", "stepped on", "touched", "loaded", "a neighbour changes", "signal"});
+    error(i, "when what? (when a player is near 5, when stepped on, when touched, when loaded, when a neighbour changes, on signal <name>)");
+  }
+  // a trigger alone (set trigger of there to every 2 s)
+  NodeP trigger() {
+    auto n = mk(N::Block, i);
+    n->blk = std::make_shared<BlockAst>();
+    expect(K_TRIGGER, {"every", "when a player is near", "while a player is near", "when stepped on", "when touched",
+                       "on load", "when a neighbour changes", "on signal", "manually", "disabled", "enabled"});
+    bool any = false;
+    while (extraAt(i)) {
+      cmdExtra(*n->blk);
+      any = true;
+    }
+    if (!any) {
+      error(i, "when it runs: every 2 s, when a player is near 5, when stepped on, when touched, on load, when a "
+               "neighbour changes, on signal <name>, or manually");
+      return nullptr;
+    }
+    return fin(n);
+  }
+  NodeP blockCore() {
     fillers();
     expect(K_BLOCK, {"air", "random", "checker of", "stripes of", "gradient from"});
     if (done()) {
@@ -2328,6 +2539,7 @@ struct Parser {
   StmtP statement(size_t k, size_t e, bool thenAfter) {
     i = k;
     end = e;
+    lastBlk.reset();
     auto st = std::make_shared<Stmt>();
     st->pos = t[k].pos;
     st->len = t[e - 1].pos + t[e - 1].len - st->pos;
@@ -2470,6 +2682,15 @@ struct Parser {
       if (pk >= 0 && !objDone && c.phrases[(size_t)pk].kind != c.object && (c.object & (K_AREA | K_TARGET)) &&
           areaWord(i) && !used[(size_t)pk] && (c.phrases[(size_t)pk].kind & (K_AREA | K_TARGET)) == 0 && w[i] == "from") {
         pk = -1;
+      }
+      // a command block's commands or trigger after the command's phrases ("place command block at there running {
+      // ... } every 2 s"): they go with the block named last
+      if (lastBlk) {
+        int xn = extraAt(i);
+        if (xn > 0 && xn >= pn && xn >= fn) {
+          cmdExtra(*lastBlk);
+          continue;
+        }
       }
       if (fl >= 0 && fn >= pn) {
         markN(i, fn, Cat::Flag);

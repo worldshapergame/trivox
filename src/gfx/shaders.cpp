@@ -67,10 +67,13 @@ void faceUV(uvec3 p, ivec3 n, out uint u, out uint v, out uint d){
   else { u = p.x; v = p.y; d = p.z; }
 }
 const uint OFS = 67108864u; // keeps texel coordinates positive
+// how much of its texture's glow a texel shows (1: all; a pattern may lower it, e.g. to light only part of a face)
+float gGlow;
 
 @MODPATTERNS@
 // Evaluate texture t at model-space texel p (offset positive), axis normal n.
 vec4 texColor(int t, uvec3 p, ivec3 n, vec3 lp){
+  gGlow = 1.0;
   vec4 h0 = tdef(t, 0); vec4 prm = tdef(t, 1);
   int pat = int(h0.r * 255.0 + 0.5);
   uint s = uint(t) * 7919u + 13u;
@@ -393,7 +396,7 @@ vec4 materialColor(uint matId, uvec3 pm, ivec3 mn, uvec3 wt, ivec3 wn, vec3 lp, 
   bool useB = mode == 12u || (soft ? hf(wt, seed * 31u + 0x2c1b3c6du) < w : w >= 0.5);
   int t = useB ? tb : ta, o = useB ? ta : tb;
   vec4 c = texColor(t, pm, mn, lp);
-  emis = tdef(mode == 12u ? ta : t, 6).rgb * 16.0;  // glow: the texel's own colour, brighter
+  emis = tdef(mode == 12u ? ta : t, 6).rgb * (16.0 * (mode == 12u ? 1.0 : gGlow));  // glow: the texel's own colour, brighter
   if (soft) {
     float k = useB ? 1.0 - w : w;  // the other texture's weight
     c.rgb = mix(c.rgb, (tdef(o, 3).rgb + tdef(o, 4).rgb) * 0.5, k);

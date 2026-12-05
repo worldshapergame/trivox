@@ -83,9 +83,23 @@ int Exec::fail(const NodeP& at, const std::string& msg) {
   (void)at;
   return fail(msg);
 }
+void Teller::operator()(const std::string& s, int kind) const {
+  if (!host) return;
+  if (hasSelf) host->blockLog(self, s, kind);
+  if (player >= 0) host->env.output(player, s, kind);
+}
+static Teller tellerOf(CommandHost* h, const Ctx& c) {
+  Teller t;
+  t.host = h;
+  t.hasSelf = c.hasSelf;
+  t.self = c.self;
+  t.player = c.hasSelf ? c.reportTo : c.player;
+  return t;
+}
+Teller Exec::teller() { return tellerOf(&host, ctx()); }
 void Exec::out(const std::string& s, int kind) {
   if (task.quiet && kind == 1) return;  // (a task in the background: no "done" lines)
-  if (ctx().player >= 0) env.output(ctx().player, s, kind);
+  teller()(s, kind);
 }
 NodeP Exec::ph(const char* key) const {
   if (!st.cmd) return nullptr;
@@ -1083,13 +1097,55 @@ bool Exec::blockAst(const BlockAst& b, BlockVal& out, const NodeP& at) {
       out.yawStates[k] = reg.internLayers(&l, 1);
     }
   }
-  if (b.hasCommands) {
-    out.hasCommands = true;
-    out.commands = b.commands;
-    out.trigger = b.trigger;
-    if (b.triggerArg && !num(b.triggerArg, out.triggerArg)) return false;
-  }
   return true;
+}
+// what a block written with running {...}, a trigger or disabled gives the command blocks it makes
+bool Exec::cmdSpec(const BlockAst& b, std::shared_ptr<const CmdSpec>& out) {
+  out.reset();
+  if (!b.hasCommands && b.trigger.empty() && b.enabled < 0) return true;
+  auto sp = std::make_shared<CmdSpec>();
+  if (b.hasCommands) {
+    if (b.commands.size() > CMD_TEXT_MAX) return fail("a command block holds at most 64 KB of commands"), false;
+    sp->text = true;
+    sp->b.text = b.commands;
+  }
+  if (!b.trigger.empty()) {
+    int t = triggerFromName(b.trigger);
+    if (t < 0) return fail("unknown trigger `" + b.trigger + "`"), false;
+    sp->trigger = true;
+    sp->b.trigger = (uint8_t)t;
+    double v = 0;
+    if (t == TR_EVERY) {
+      if (!seconds(b.triggerArg, v)) return false;
+      if (v < 0.05 || v > 86400) return fail("every 0.05 s to a day"), false;
+      sp->b.param = v;
+    } else if (t == TR_NEAR || t == TR_WHILE_NEAR) {
+      v = 5;
+      if (b.triggerArg && !blocks(b.triggerArg, v)) return false;
+      if (v <= 0 || v > 256) return fail("near: 0 to 256 blocks"), false;
+      sp->b.param = v;
+      if (b.triggerPeriod) {
+        if (!seconds(b.triggerPeriod, v)) return false;
+        if (v < 0.05 || v > 86400) return fail("every 0.05 s to a day"), false;
+        sp->b.period = v;
+      }
+    } else if (t == TR_SIGNAL) {
+      sp->b.signal = normName(b.signal);
+      if (sp->b.signal.empty()) return fail("on signal <name>"), false;
+    }
+  }
+  if (b.enabled >= 0) {
+    sp->enabled = true;
+    sp->b.enabled = b.enabled != 0;
+  }
+  out = sp;
+  return true;
+}
+static bool hasCommandBlock(CmdBlocks& cb, const BlockVal& v) {
+  if (cb.isBlock(v.state)) return true;
+  for (auto& c : v.choices)
+    if (c.second && hasCommandBlock(cb, *c.second)) return true;
+  return false;
 }
 bool Exec::block(const NodeP& n, BlockP& out) {
   if (!n) return fail("what block?"), false;
@@ -1104,6 +1160,16 @@ bool Exec::block(const NodeP& n, BlockP& out) {
   if ((n->k != N::Block && n->k != N::Air) || !n->blk) return fail("a block should be there"), false;
   auto v = std::make_shared<BlockVal>();
   if (!blockAst(*n->blk, *v, n)) return false;
+  std::shared_ptr<const CmdSpec> sp;
+  if (!cmdSpec(*n->blk, sp)) return false;
+  if (sp) {
+    if (!hasCommandBlock(host.blocks, *v))
+      return fail("only a command block runs commands: make it of command (place command block running { ... })"), false;
+    v->cmd = sp;
+    spec = sp;
+  } else if (v->cmd) {
+    spec = v->cmd;
+  }
   out = v;
   return true;
 }
@@ -1362,11 +1428,13 @@ int Exec::edit(std::unique_ptr<EditOp> op) {
   op->task = task.id;
   if (op->verb.empty()) op->verb = src.size() > 80 ? src.substr(0, 77) + "..." : src;
   op->quiet = task.quiet;
+  op->tell = teller();
+  if (!op->cmdSpec && spec) op->cmdSpec = spec;
   return host.startOp(std::move(op), task, 6.0);
 }
 
 // ------------------------------------------------------------------ CommandHost
-CommandHost::CommandHost(CmdEnv& e) : env(e) {}
+CommandHost::CommandHost(CmdEnv& e) : env(e), blocks(e.world().reg()) {}
 CommandHost::~CommandHost() {
   if (!wanted_.empty()) env.world().setPinned({});
 }
@@ -1450,7 +1518,7 @@ void CommandHost::run(const std::string& line, const Ctx& ctx, bool chat) {
       for (size_t i = 0; i < d->fixes.size(); i++) msg += (i ? i + 1 == d->fixes.size() ? " or " : ", " : "") + d->fixes[i];
       msg += "?)";
     }
-    if (ctx.player >= 0) env.output(ctx.player, msg, 2);
+    tellerOf(this, ctx)(msg, 2);
     return;
   }
   if (sc->stmts.empty()) return;
@@ -1489,9 +1557,7 @@ void CommandHost::push(Task& t, const NodeP& group, Task::Frame::Kind kind, int6
   t.stack.push_back(f);
 }
 
-void CommandHost::report(Task& t, const std::string& msg, int kind) {
-  if (t.ctx.player >= 0) env.output(t.ctx.player, msg, kind);
-}
+void CommandHost::report(Task& t, const std::string& msg, int kind) { tellerOf(this, t.ctx)(msg, kind); }
 
 int CommandHost::runStmt(Task& t, const Stmt& st) {
   if (!st.cmd || !st.cmd->run) {
@@ -1620,14 +1686,58 @@ void CommandHost::repin(const EditOp& head) {
   env.world().setPinned(wanted_);
 }
 
+// Command blocks among cells an edit set: what was a command block and is not any more loses its commands, what it
+// makes gets the commands it gives (running {...}) or carries (moved, copied, undone), and the undo record keeps
+// both (entryChanged: a cell whose commands changed although its block did not).
+void CommandHost::blockChange(EditOp& op, const std::vector<std::pair<ivec3, uint32_t>>& edits, const std::vector<uint32_t>& old,
+                              const std::vector<uint8_t>& applied, std::vector<char>& entryChanged) {
+  bool any = op.cmdSpec || !op.carry.empty() || blocks.size() > 0;
+  entryChanged.assign(edits.size(), 0);
+  if (!any) return;
+  for (size_t i = 0; i < edits.size(); i++) {
+    if (!applied[i]) continue;
+    ivec3 p = edits[i].first;
+    uint32_t nw = edits[i].second;
+    bool isCmd = blocks.isBlock(nw);
+    auto c = op.carry.empty() ? op.carry.end() : op.carry.find(p);
+    bool carried = c != op.carry.end();
+    if (!carried && !(isCmd && op.cmdSpec) && !blocks.near(p)) continue;
+    const CmdBlock* before = blocks.get(p);
+    std::shared_ptr<const CmdBlock> was = before ? std::make_shared<CmdBlock>(*before) : nullptr;
+    if (!isCmd) {
+      if (before) blocks.erase(p);
+    } else if (carried) {
+      if (c->second) blocks.set(p, *c->second);
+      else if (before) blocks.erase(p);
+    } else if (op.cmdSpec) {
+      CmdBlock b = before ? *before : CmdBlock();
+      op.cmdSpec->apply(b);
+      blocks.set(p, b);
+    }
+    const CmdBlock* after = blocks.get(p);
+    bool changed = (was != nullptr) != (after != nullptr) || (was && after && !was->sameData(*after));
+    if (old[i] != nw) blocks.cellChanged(p, nw);  // (blocks next to it that run when it changes)
+    if (!changed) continue;
+    entryChanged[i] = 1;
+    if (op.undo) {
+      op.undo->cbWas.push_back({p, was});
+      op.undo->cbNow.push_back({p, after ? std::make_shared<CmdBlock>(*after) : nullptr});
+    }
+  }
+}
+
 void CommandHost::applyEdits(EditOp& op, std::vector<std::pair<ivec3, uint32_t>>& edits) {
   if (edits.empty()) return;
   std::vector<uint32_t> old;
   std::vector<uint8_t> applied;
   env.world().setBulk(edits, nullptr, &applied, &old);
+  std::vector<char> entryChanged;
+  blockChange(op, edits, old, applied, entryChanged);
   size_t k = 0;
+  int64_t entriesOnly = 0;
   for (size_t i = 0; i < edits.size(); i++) {
-    if (!applied[i] || old[i] == edits[i].second) continue;
+    if (!applied[i] || (old[i] == edits[i].second && !entryChanged[i])) continue;
+    if (old[i] == edits[i].second) entriesOnly++;
     edits[k] = edits[i];
     old[k] = old[i];
     k++;
@@ -1648,6 +1758,18 @@ void CommandHost::applyEdits(EditOp& op, std::vector<std::pair<ivec3, uint32_t>>
     }
   }
   op.changed += (int64_t)k;
+  if (entriesOnly) {  // (only commands changed there: nothing for light, sand or the other players' blocks)
+    size_t j = 0;
+    for (size_t i = 0; i < k; i++)
+      if (old[i] != edits[i].second) {
+        edits[j] = edits[i];
+        old[j] = old[i];
+        j++;
+      }
+    edits.resize(j);
+    old.resize(j);
+    if (!j) return;
+  }
   env.edited(edits, old);
 }
 
@@ -1738,21 +1860,185 @@ void CommandHost::finishOp(EditOp& op) {
     }
   }
   if (!op.error.empty()) {
-    if (op.player >= 0)
-      env.output(op.player, op.error + (op.changed ? " (" + fmtCount(op.changed) + " blocks changed; /undo takes them back)" : ""), 2);
+    op.tell(op.error + (op.changed ? " (" + fmtCount(op.changed) + " blocks changed; /undo takes them back)" : ""), 2);
     return;
   }
   if (op.cancelled) {
-    if (op.player >= 0) env.output(op.player, "Cancelled after " + fmtCount(op.changed) + " blocks", 3);
+    op.tell("Cancelled after " + fmtCount(op.changed) + " blocks", 3);
     return;
   }
   if (op.applied) op.applied(op);
   if (op.done) op.done(op);
 }
 
+// ------------------------------------------------------------------ command blocks
+bool CommandHost::runBlock(ivec3 p, int player, int depth, int reportTo) {
+  if (!blocks.isBlock(env.world().get(p))) return false;
+  BlockRun r;
+  r.cell = p;
+  r.player = player;
+  r.depth = depth;
+  r.reportTo = reportTo;
+  runs_.push_back(r);
+  return true;
+}
+
+int CommandHost::signal(const std::string& name, int player, int depth) {
+  std::string n = normName(name);
+  int count = 0;
+  std::vector<ivec3> cells;
+  for (auto& e : blocks.all())
+    if (e.second.trigger == TR_SIGNAL && e.second.signal == n) cells.push_back(e.first);
+  std::sort(cells.begin(), cells.end(), [](ivec3 a, ivec3 b) { return a.y != b.y ? a.y < b.y : a.z != b.z ? a.z < b.z : a.x < b.x; });
+  for (ivec3 p : cells)
+    if (runBlock(p, player, depth)) count++;
+  return count;
+}
+
+void CommandHost::blockLog(ivec3 p, const std::string& text, int kind) {
+  // (only while it is still a command block: what a block says after it was broken is not kept)
+  if (blocks.isBlock(env.world().get(p))) blocks.log(p, text, kind);
+}
+
+void CommandHost::worldOpened() {
+  for (auto& e : blocks.all())
+    if (e.second.trigger == TR_LOAD) runBlock(e.first, -1, 0);
+}
+
+// a block's commands start running (as a task of their own: what they wait for does not hold up the others)
+void CommandHost::startBlock(const BlockRun& r) {
+  CmdBlock* b = blocks.get(r.cell);
+  if (!b || !b->enabled || b->text.empty()) return;
+  uint32_t s = env.world().get(r.cell);
+  if (!blocks.isBlock(s)) {  // (it is not a command block any more)
+    blocks.erase(r.cell);
+    return;
+  }
+  if (b->ranTick == tick_) {  // once a tick: it runs again in the next one (requests meanwhile are one run)
+    for (auto& l : later_)
+      if (l.cell == r.cell) return;
+    BlockRun n = r;
+    n.depth = 0;
+    later_.push_back(n);
+    return;
+  }
+  if (r.depth > 64 || runsThisTick_ >= maxBlockRunsPerTick) {  // a long chain goes on next tick
+    BlockRun n = r;
+    n.depth = 0;
+    later_.push_back(n);
+    return;
+  }
+  b->ranTick = tick_;
+  b->runs++;
+  runsThisTick_++;
+  blockRuns++;
+  auto& pc = parsed_[r.cell];
+  if (!pc.second || pc.first != b->text) {
+    ParseOpts o;
+    o.chat = false;
+    o.isDefinition = isDefinition;
+    pc.first = b->text;
+    pc.second = parse(env.world().reg(), b->text, o);
+  }
+  ScriptP sc = pc.second;
+  Ctx c;
+  c.player = r.player;
+  c.session = r.player >= 0 ? r.player : -1;  // (whoever set it off can undo what it did)
+  c.hasSelf = true;
+  c.self = r.cell;
+  c.depth = r.depth;
+  c.reportTo = r.reportTo;
+  if (const Diag* d = sc->firstError()) {
+    tellerOf(this, c)(d->msg, 2);
+    return;
+  }
+  if (sc->stmts.empty()) return;
+  Task& t = spawn(c, sc, &sc->stmts, 0, false);
+  t.label = "command block at " + fmtPos(r.cell);
+}
+
+void CommandHost::drainRuns() {
+  // (runs a block asks for while it runs join the queue: the loop goes on until it is empty)
+  while (!runs_.empty()) {
+    BlockRun r = runs_.front();
+    runs_.pop_front();
+    startBlock(r);
+  }
+}
+
+// what sets blocks off: time, players near them, on them or touching them, a block next to them changing
+void CommandHost::blockTriggers() {
+  for (ivec3 p : blocks.takeChanged()) runBlock(p, -1, 0);
+  if (blocks.size() == 0) return;
+  double now = env.now();
+  std::vector<PlayerInfo> ps;
+  bool havePlayers = false;
+  World& w = env.world();
+  for (auto& e : blocks.all()) {
+    const CmdBlock& b = e.second;
+    if (!b.enabled || b.trigger == TR_MANUAL || b.trigger == TR_LOAD || b.trigger == TR_CHANGE || b.trigger == TR_SIGNAL) continue;
+    ivec3 p = e.first;
+    if (!w.chunkReady(ivec3(p.x >> CS_BITS, p.y >> CS_BITS, p.z >> CS_BITS))) continue;  // (only where the world is loaded)
+    CmdBlock& m = const_cast<CmdBlock&>(b);
+    if (b.trigger == TR_EVERY) {
+      if (m.nextAt < 0) m.nextAt = now + b.param;
+      if (now >= m.nextAt) {
+        m.nextAt = std::max(m.nextAt + b.param, now);  // (behind: catches up once, never in a burst)
+        runBlock(p, -1, 0);
+      }
+      continue;
+    }
+    if (!havePlayers) {
+      ps = env.players();
+      havePlayers = true;
+    }
+    // who is near, on or touching it (the first one sets it off)
+    int who = -1;
+    vec3 c = vec3((float)p.x + 0.5f, (float)p.y + 0.5f, (float)p.z + 0.5f);
+    for (auto& pl : ps) {
+      bool hit = false;
+      if (b.trigger == TR_NEAR || b.trigger == TR_WHILE_NEAR) {
+        vec3 mid = pl.feet + vec3(0, pl.height * 0.5f, 0);
+        vec3 d = mid - c;
+        hit = dot(d, d) <= (float)(b.param * b.param);
+      } else {
+        vec3 lo = pl.feet - vec3(pl.halfWidth, 0, pl.halfWidth), hi = pl.feet + vec3(pl.halfWidth, pl.height, pl.halfWidth);
+        if (b.trigger == TR_STEP) {  // standing on its top
+          hit = lo.x < (float)p.x + 1 && hi.x > (float)p.x && lo.z < (float)p.z + 1 && hi.z > (float)p.z &&
+                pl.feet.y >= (float)p.y + 0.5f && pl.feet.y <= (float)p.y + 1.15f && !pl.flying;
+        } else {  // touching any side
+          const float e = 0.08f;
+          hit = lo.x < (float)p.x + 1 + e && hi.x > (float)p.x - e && lo.y < (float)p.y + 1 + e && hi.y > (float)p.y - e &&
+                lo.z < (float)p.z + 1 + e && hi.z > (float)p.z - e;
+        }
+      }
+      if (hit) {
+        who = pl.id;
+        break;
+      }
+    }
+    bool in = who >= 0;
+    if (b.trigger == TR_WHILE_NEAR) {
+      if (in && (m.nextAt < 0 || now >= m.nextAt || !m.inside)) {
+        m.nextAt = now + b.period;
+        runBlock(p, who, 0);
+      }
+    } else if (in && !m.inside) {
+      runBlock(p, who, 0);
+    }
+    m.inside = in;
+  }
+}
+
 void CommandHost::update(double budgetMs) {
   double deadline = env.wall() + budgetMs / 1000.0;
   bool changed = false;
+  tick_++;
+  runsThisTick_ = 0;
+  for (auto& r : later_) runs_.push_back(r);
+  later_.clear();
+  blockTriggers();
+  drainRuns();
   while (!ops_.empty()) {
     EditOp& op = *ops_.front();
     if (!work(op, deadline)) break;
@@ -1773,8 +2059,13 @@ void CommandHost::update(double budgetMs) {
       env.world().setPinned(wanted_);
     }
   }
-  for (size_t k = 0; k < tasks_.size(); k++) stepTask(*tasks_[k], deadline);
+  for (size_t k = 0; k < tasks_.size(); k++) {
+    stepTask(*tasks_[k], deadline);
+    drainRuns();  // (blocks it ran start now and run in this tick too, after it)
+  }
   tasks_.erase(std::remove_if(tasks_.begin(), tasks_.end(), [](const std::unique_ptr<Task>& x) { return x->dead; }), tasks_.end());
+  if (parsed_.size() > blocks.size() + 256)  // (texts of blocks that are gone)
+    for (auto it = parsed_.begin(); it != parsed_.end();) it = blocks.get(it->first) ? std::next(it) : parsed_.erase(it);
 }
 
 void CommandHost::cancel(int s) {

@@ -47,6 +47,7 @@ enum Kind : uint32_t {
   K_TARGET = 1u << 17, K_ANY = 1u << 18, K_VERB = 1u << 19,
   K_MODEL = 1u << 20, K_MIX = 1u << 21,  // (suggestions only: a model after a texture, a mix after two textures)
   K_SIZE = 1u << 22,                     // one to three numbers: 10, 10 by 6 by 8, 10x6x8 (width, height, depth)
+  K_TRIGGER = 1u << 23,                  // when a command block runs: every 2 s, when a player is near 5, on signal door
 };
 const char* kindName(uint32_t k);  // "a block", "a place"...
 
@@ -117,12 +118,16 @@ struct BlockAst {
   ivec3 axis{0, 1, 0};
   NodeP size;
   NodeP var;  // a block kept in a variable
-  // a command block's commands (running {...}) and when they run (P4)
+  // a command block's commands (running {...}) and when they run (every 2 s, when a player is near 5, on signal
+  // door...; see cmdblocks.h), or disabled / enabled
   bool hasCommands = false;
   std::string commands;
   int commandsPos = -1;
-  std::string trigger;
-  NodeP triggerArg;
+  std::string trigger;       // a trigger's name (triggerName), empty: not given
+  NodeP triggerArg;          // every: seconds; near: blocks
+  NodeP triggerPeriod;       // while near ... every: seconds
+  std::string signal;        // on signal: its name
+  int8_t enabled = -1;       // -1 not given, 0 disabled, 1 enabled
 };
 
 struct CmdDef;

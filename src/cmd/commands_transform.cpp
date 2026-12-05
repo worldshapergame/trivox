@@ -97,12 +97,20 @@ int startMapped(Exec& ex, RegionP area, std::vector<CellMap> maps, bool keep, bo
   op->readAir = !skipAir;
   Registry* reg = &ex.reg;
   World* w = &ex.world;
-  op->plan = [reg, w, area, maps, keep, skipAir](EditOp& o) {
+  CmdBlocks* cb = &ex.host.blocks;
+  op->plan = [reg, w, cb, area, maps, keep, skipAir](EditOp& o) {
     o.list.reserve(o.read.size() * (maps.size() + 1));
     for (const CellMap& m : maps) {
       StateMap sm(*reg, m.M);
       for (auto& c : o.read) o.list.push_back({m(c.first), sm(c.second)});
     }
+    // command blocks take their commands with them (each copy its own)
+    if (cb->size())
+      for (auto& c : o.read)
+        if (const CmdBlock* b = cb->get(c.first)) {
+          auto keepIt = std::make_shared<CmdBlock>(*b);
+          for (const CellMap& m : maps) o.carry[m(c.first)] = keepIt;
+        }
     if (keep) return;
     Reader rd(*w);  // (the world as it still is)
     std::vector<std::pair<ivec3, uint32_t>> left;
@@ -126,13 +134,12 @@ int startMapped(Exec& ex, RegionP area, std::vector<CellMap> maps, bool keep, bo
 }
 
 std::function<void(EditOp&)> movedReport(Exec& ex, const std::string& verb, const std::string& what) {
-  CmdEnv* env = &ex.env;
-  int player = ex.ctx().player;
-  return [env, player, verb, what](EditOp& op) {
-    if (player < 0 || op.quiet) return;
+  Teller tell = ex.teller();
+  return [tell, verb, what](EditOp& op) {
+    if (!tell.any() || op.quiet) return;
     std::string s = op.changed ? verb + " " + what + " (" + plural(op.changed, "block", "blocks") + " changed)" : "Nothing to change";
     if (op.undoDropped) s += " (too big to undo)";
-    env->output(player, s, 1);
+    tell(s, 1);
   };
 }
 
@@ -145,8 +152,8 @@ int copyOrCut(Exec& ex, const Stmt& st, bool cut) {
   bool skipAir = ex.flag("skip air") || area->readsWorld;
   ivec3 anchor = bottomMiddle(area->lo, area->hi);
   CommandHost* host = &ex.host;
-  CmdEnv* env = &ex.env;
-  int session = ex.ctx().session, player = ex.ctx().player;
+  int session = ex.ctx().session;
+  Teller tell = ex.teller();
   auto op = std::make_unique<EditOp>();
   op->area = area;
   op->readAir = !skipAir;
@@ -166,6 +173,7 @@ int copyOrCut(Exec& ex, const Stmt& st, bool cut) {
       if (c.second) {
         clip->blocks++;
         if (cut) o.list.push_back({c.first, 0});
+        if (const CmdBlock* b = host->blocks.get(c.first)) clip->cmds.push_back({r, std::make_shared<CmdBlock>(*b)});
       }
     }
     if (clip->cells.empty()) {
@@ -174,14 +182,14 @@ int copyOrCut(Exec& ex, const Stmt& st, bool cut) {
     }
     host->session(session).clip = clip;
   };
-  op->done = [host, env, session, player, cut](EditOp& o) {
-    if (player < 0 || o.quiet) return;
+  op->done = [host, tell, session, cut](EditOp& o) {
+    if (!tell.any() || o.quiet) return;
     auto clip = host->session(session).clip;
     if (!clip) return;
     std::string s = std::string(cut ? "Cut " : "Copied ") + plural(clip->blocks, "block", "blocks") + " (" +
                     sizeWords(clip->lo, clip->hi) + "): paste puts them where you look";
     if (o.undoDropped) s += " (too big to undo)";
-    env->output(player, s, 1);
+    tell(s, 1);
   };
   return ex.edit(std::move(op));
 }
@@ -234,9 +242,11 @@ int runPaste(Exec& ex, const Stmt& st) {
     if (!c.second && skipAir) continue;
     list.push_back({at.cell + M.apply(c.first), sm(c.second)});
   }
+  Carry carry;
+  for (auto& c : clip->cmds) carry[at.cell + M.apply(c.first)] = c.second;
   std::string where = " at " + fmtPos(at.cell);
   int64_t n = clip->blocks;
-  return startList(ex, std::move(list), movedReport(ex, "Pasted", plural(n, "block", "blocks") + where));
+  return startList(ex, std::move(list), movedReport(ex, "Pasted", plural(n, "block", "blocks") + where), true, std::move(carry));
 }
 void previewPaste(Exec& ex, const Stmt& st, std::vector<PreviewShape>& out) {
   (void)st;
@@ -499,7 +509,7 @@ int runRotate(Exec& ex, const Stmt& st) {
   World* w = &ex.world;
   bool force = ex.force();
   double deg = p.deg;
-  int player = ex.ctx().player;
+  Teller tell = ex.teller();
   auto op = std::make_unique<EditOp>();
   op->area = p.area;
   op->readAir = false;
@@ -525,7 +535,7 @@ int runRotate(Exec& ex, const Stmt& st) {
   };
   CommandHost* host = &ex.host;
   int session = ex.ctx().session;
-  op->applied = [env, w, bt, player, host, session](EditOp& o) {
+  op->applied = [env, w, bt, tell, host, session](EditOp& o) {
     bt->id = env->turnCells(bt->cells, bt->q, bt->pivot, bt->lift);
     if (!bt->id) {  // (it could not be made: the blocks go back, and there is nothing to undo)
       std::vector<uint32_t> old;
@@ -540,7 +550,7 @@ int runRotate(Exec& ex, const Stmt& st) {
           break;
         }
       o.quiet = true;
-      if (player >= 0) env->output(player, "it could not be turned", 2);
+      tell("it could not be turned", 2);
       return;
     }
     if (o.undo) {
@@ -549,13 +559,13 @@ int runRotate(Exec& ex, const Stmt& st) {
       o.undo->body = bt;
     }
   };
-  op->done = [env, player, deg, bt](EditOp& o) {
-    if (player < 0 || o.quiet || !bt->id) return;
+  op->done = [tell, deg, bt](EditOp& o) {
+    if (!tell.any() || o.quiet || !bt->id) return;
     std::string s = "Turned " + plural((int64_t)bt->cells.size(), "block", "blocks") + " " + degWords(deg) +
                     ": they are one body now (grab it to turn it more)";
     if (bt->lift > 0) s += ", lifted " + num1(bt->lift) + " to fit";
     if (o.undoDropped) s += " (too big to undo)";
-    env->output(player, s, 1);
+    tell(s, 1);
   };
   return ex.edit(std::move(op));
 }

@@ -1,7 +1,7 @@
 -- Procedural textures: game.texture{ name, pattern, colors = "c0 c1 c2 c3", params = {0..1,...}, ... }
 -- Patterns: solid noise stone speckle strata dirt grass sand gravel planks bark rings leaves bricks cobble
 -- tiles metal glass ore lamp crystal water lava fire smoke fabric ice marble moss plant flower image
--- (mods can add more with game.pattern{ name=, glsl= }).
+-- (mods can add more with game.pattern{ name=, glsl= }; a pattern can set gGlow, 0..1, to make a texel glow less).
 -- emission = N: the texture glows, showing its own colours N times brighter than lit; the light it gives
 -- is its average colour (as drawn) times N, so a red lamp lights red and a pale one nearly white.
 -- Behaviour (physics, density, flammability, ...) belongs to the texture: anything built from it behaves
@@ -140,6 +140,70 @@ for _, n in ipairs(order) do
   T("paint_" .. n, "solid", colours[n], {category = 5, params = {0.15}})
 end
 
+-- the command block: a dark brushed-metal panel with engraved circuit traces and a small screen showing an amber
+-- `>_` prompt. It is alive: the prompt pulses and its cursor blinks, a faint scanline rolls down the screen, pulses of
+-- signal run along the traces and the pads blink like LEDs, each face at its own pace. Only what is lit glows (gGlow
+-- masks a texel's glow: 1 glows fully, 0 not at all). (uTime wraps every hour: every rate here repeats within it.)
+game.pattern{name = "command", glsl = [[
+    uint lx = fu & 15u, ly = fv & 15u;
+    // read the same way from every side: faces whose u runs right-to-left as seen from outside are flipped
+    if (n.z < 0 || n.x > 0) lx = 15u - lx;
+    if (n.y > 0) ly = 15u - ly;
+    uvec3 face = uvec3(fu >> 4, fv >> 4, fd * 6u + uint(n.x + 2 * n.y + 3 * n.z + 3));
+    float ph = float(hsh3(face, s + 11u) & 1023u) / 1024.0;  // this face's own pace
+    // brushed metal: fine streaks along the face
+    float streak = hf(uvec3(fv, fd, fu >> 3), s) * 0.5 + hf(uvec3(fv, fd, 7u), s + 3u) * 0.3 + r * 0.2;
+    c = mix(tdef(t, 2), tdef(t, 3), streak * 0.7);
+    gGlow = 0.0;
+    if (lx == 0u || ly == 15u) c *= 1.28;                 // bevel: lit edge
+    else if (lx == 15u || ly == 0u) c = mix(c, tdef(t, 4), 0.7);  // shaded edge
+    else if ((lx == 1u || lx == 14u) && (ly == 1u || ly == 14u)) c = mix(tdef(t, 3), vec4(0.8, 0.8, 0.82, 1.0), 0.35);  // rivets
+    else if (lx >= 2u && lx <= 13u && ly >= 2u && ly <= 8u) {
+      // the screen, set into the panel: a dark glass, its frame lit from above
+      if (lx == 2u || lx == 13u || ly == 2u || ly == 8u) c = ly == 8u ? tdef(t, 3) * 1.15 : tdef(t, 4);
+      else {
+        c = mix(tdef(t, 4) * 0.55, tdef(t, 5), 0.06 + r * 0.03);
+        gGlow = 0.06;
+        // a scanline rolls down the screen every 4 s
+        float scan = 7.0 - fract(uTime * 0.25 + ph) * 6.0;
+        float sd = abs(float(ly) - scan);
+        if (sd < 1.0) { c = mix(c, tdef(t, 5), 0.1 * (1.0 - sd)); gGlow = 0.06 + 0.2 * (1.0 - sd); }
+        int x = int(lx) - 4, y = int(ly) - 5;  // the chevron's tip at (6, 5)
+        bool chevron = x >= 0 && x <= 2 && abs(y) == 2 - x;
+        bool cursor = ly == 3u && lx >= 8u && lx <= 11u && fract(uTime * 0.9 + ph) < 0.6;
+        if (chevron || cursor) {
+          float pulse = chevron ? 0.8 + 0.2 * (0.5 + 0.5 * sin((uTime + ph * 2.0) * 3.14159265)) : 1.0;
+          c = tdef(t, 5) * (0.92 + r * 0.08) * pulse;
+          gGlow = pulse;
+        }
+      }
+    } else if (lx >= 2u && lx <= 13u && ly >= 10u && ly <= 13u) {
+      // circuit traces between nodes two texels apart, different on every face; a trace's lone end is a pad
+      uint i = (lx - 2u) / 2u, j = (ly - 10u) / 2u;
+      bool nx = ((lx - 2u) & 1u) == 0u, ny = ((ly - 10u) & 1u) == 0u;
+      #define EDGE_R(a, b) (a < 5u && hsh3(uvec3(a, b, 1u) + face * 16u, s) % 3u != 0u)
+      #define EDGE_U(a, b) (b < 1u && hsh3(uvec3(a, b, 2u) + face * 16u, s) % 4u == 0u)
+      bool on = false, pad = false;
+      if (nx && ny) {
+        int k = int(EDGE_R(i, j)) + int(EDGE_U(i, j)) + int(i > 0u && EDGE_R(i - 1u, j)) + int(j > 0u && EDGE_U(i, j - 1u));
+        on = k > 0; pad = k == 1;
+      } else if (ny) on = EDGE_R(i, j);
+      else if (nx) on = EDGE_U(i, j);
+      #undef EDGE_R
+      #undef EDGE_U
+      if (pad) {  // an LED: dim, lit now and then (each at its own pace)
+        c = mix(tdef(t, 3), tdef(t, 5), 0.3) * 1.2;
+        if (fract(uTime * 0.25 + hf(uvec3(lx, ly, 9u) + face, s)) < 0.15) { c = tdef(t, 5) * 1.1; gGlow = 1.0; }
+      } else if (on) {
+        c = mix(tdef(t, 4), c, 0.25);
+      }
+      if (on) {  // signal running along the traces, left to right
+        float q = fract(uTime * 0.5 - (float(lx) + float(ly - 10u) * 3.0) / 16.0 + ph);
+        if (q < 0.12) { float k = 1.0 - q / 0.12; c = mix(c, tdef(t, 5), 0.8 * k); gGlow = max(gGlow, 0.7 * k); }
+      }
+    }
+    c.a = 1.0;
+]]}
 -- ---------------------------------------------------------------- metal & glass (category 6)
 local M = {category = 6, resist = 3.0}
 T("iron", "metal", "b8bcc0 c8ccd0 8a8e92 7a7e82", M)
@@ -147,6 +211,7 @@ T("steel", "metal", "6a7078 7a8088 4a5058 3a4048", M)
 T("copper", "metal", "c06a3a d07a48 8a4a28 7a3e20", M)
 T("copper_aged", "metal", "4f9e86 5aae94 3a7a66 2e6a58", M)
 T("gold", "metal", "e8c030 f8d848 b89020 a88018", M)
+T("command", "command", "2a2d33 3a3e46 15171b ffb020", C(M, {emission = 3.0}))
 T("glass", "glass", "c8e0ec e8f4fa", C(M, {params = {0.18}, alpha = "translucent", resist = 0.2}))
 T("glass_blue", "glass", "3a6ad0 5a8ae8", C(M, {params = {0.45}, alpha = "translucent", resist = 0.2}))
 T("glass_green", "glass", "3aa04a 5ac06a", C(M, {params = {0.45}, alpha = "translucent", resist = 0.2}))

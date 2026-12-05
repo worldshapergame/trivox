@@ -12,6 +12,7 @@
 #include <functional>
 #include <unordered_map>
 #include "cmd/ast.h"
+#include "cmd/cmdblocks.h"
 #include "cmd/schema.h"
 #include "core/math.h"
 #include "world/registry.h"
@@ -28,6 +29,7 @@ struct PlayerInfo {
   vec3 feet{0, 0, 0}, eye{0, 0, 0}, look{0, 0, -1};
   float yaw = 0, pitch = 0;
   float height = 6;         // voxels
+  float halfWidth = 0.9f;   // voxels (0.6 m wide)
   bool flying = false, crouching = false;
 };
 
@@ -150,10 +152,8 @@ struct BlockVal {
   std::vector<std::pair<double, BlockP>> choices;
   ivec3 axis{0, 1, 0};
   int size = 1;
-  // a command block's commands and trigger (P4)
-  bool hasCommands = false;
-  std::string commands, trigger;
-  double triggerArg = 0;
+  // a command block's commands and trigger (running {...}, every 2 s...): what the blocks it makes hold
+  std::shared_ptr<const CmdSpec> cmd;
   // what one cell of a fill gets (lo..hi: the area filled)
   uint32_t stateAt(Registry& reg, ivec3 cell, ivec3 lo, ivec3 hi) const;
   std::string describe(const Registry& reg) const;
@@ -177,7 +177,19 @@ struct Ctx {
   int session = 0;      // whose selection, undo and variables
   bool hasSelf = false; // a command block: its cell
   ivec3 self{0, 0, 0};
-  int depth = 0;
+  int depth = 0;        // blocks run by blocks: how deep
+  int reportTo = -1;    // a command block run by someone's hand (its Run button, run block at...): they hear it too
+};
+
+class CommandHost;
+// where what a command says goes: the player who ran it, or a command block's log (and whoever set it off by hand)
+struct Teller {
+  CommandHost* host = nullptr;
+  int player = -1;
+  bool hasSelf = false;
+  ivec3 self{0, 0, 0};
+  bool any() const { return player >= 0 || hasSelf; }
+  void operator()(const std::string& s, int kind) const;
 };
 
 // a build turned by any angle: the body its cells became (undo takes the body away; redo makes it again)
@@ -193,16 +205,24 @@ struct UndoRec {
   std::string label;
   std::vector<ivec3> cells;
   std::vector<uint32_t> was, now;
+  // command blocks' commands before and after (null: none)
+  std::vector<std::pair<ivec3, std::shared_ptr<const CmdBlock>>> cbWas, cbNow;
   std::shared_ptr<BodyTurn> body;
   // the selection went with what it held (move, turn, resize): undo puts it back too
   bool selMoved = false;
   ivec3 selA0{0, 0, 0}, selB0{0, 0, 0}, selA1{0, 0, 0}, selB1{0, 0, 0};
-  size_t bytes() const { return cells.size() * (sizeof(ivec3) + 8) + (body ? body->cells.size() * 16 : 0) + 64; }
+  size_t bytes() const {
+    size_t n = cells.size() * (sizeof(ivec3) + 8) + (body ? body->cells.size() * 16 : 0) + 64;
+    for (auto& c : cbWas) n += 64 + (c.second ? c.second->text.size() : 0);
+    for (auto& c : cbNow) n += 64 + (c.second ? c.second->text.size() : 0);
+    return n;
+  }
 };
 
 // what copy and cut keep: cells relative to an anchor (the bottom middle of what was copied)
 struct Clipboard {
   std::vector<std::pair<ivec3, uint32_t>> cells;  // (relative to the anchor; air too unless skipped)
+  std::vector<std::pair<ivec3, std::shared_ptr<const CmdBlock>>> cmds;  // command blocks' commands (relative)
   ivec3 lo{0, 0, 0}, hi{0, 0, 0};                 // their bounds (relative)
   int64_t blocks = 0;                             // not air
   std::string what;
@@ -224,6 +244,8 @@ struct Session {
   bool hasSel() const { return hasA && hasB; }
 };
 
+using Carry = std::unordered_map<ivec3, std::shared_ptr<const CmdBlock>, IVec3Hash>;
+
 struct EditOp {
   int id = 0, session = 0, player = -1;
   int task = 0;          // the task waiting for it
@@ -231,6 +253,11 @@ struct EditOp {
   RegionP area;          // the cells it visits (chunk by chunk)...
   std::function<bool(ivec3 p, uint32_t cur, uint32_t& out)> fn;  // ...and what each becomes (false: as it is)
   std::vector<std::pair<ivec3, uint32_t>> list;                  // or just these cells
+  // command blocks: what every command block it makes holds (running {...}), and the commands that go with cells
+  // it moves or copies (by cell where they end up; null: none)
+  std::shared_ptr<const CmdSpec> cmdSpec;
+  Carry carry;
+  Teller tell;           // where it reports
   // or read first, then edit: the cells of `area` are read (chunk by chunk, as they load; air only with readAir),
   // then plan makes `list` from them (copy, move, rotate...: what they become depends on all of them)
   std::function<void(EditOp&)> plan;
@@ -252,7 +279,6 @@ struct EditOp {
   std::string error;
 };
 
-class CommandHost;
 struct Task;
 
 // one statement being run: its command, the values of its phrases, what it can do
@@ -304,6 +330,7 @@ class Exec {
   bool there(Anchor& out, bool quiet = false);  // the block you look at
   bool playerInfo(int id, PlayerInfo& out) const;
   Session& session();
+  Teller teller();
   // a variable (task, then session, then world)
   Val* var(const std::string& name);
   void setVar(const std::string& name, const Val& v, bool global = false);
@@ -315,6 +342,8 @@ class Exec {
   RegionP defaultArea(std::string& what);
   Reader& reader();
   bool preview = false;  // only working out what it would touch, as it is typed: nothing that has to search the world
+  std::shared_ptr<const CmdSpec> spec;  // the commands the block it makes holds (running {...}): its edits give them
+  bool cmdSpec(const BlockAst& b, std::shared_ptr<const CmdSpec>& out);
  private:
   std::string err_;
   std::unique_ptr<Reader> reader_;
@@ -365,7 +394,7 @@ class CommandHost {
   void run(const std::string& line, const Ctx& ctx, bool chat);
   // carry on with running commands and edits for up to budgetMs (every frame, where the world is simulated)
   void update(double budgetMs);
-  bool busy() const { return !tasks_.empty() || !ops_.empty(); }
+  bool busy() const { return !tasks_.empty() || !ops_.empty() || !runs_.empty() || !later_.empty(); }
   void cancel(int session);
   // the areas and places a parsed line names, worked out as if it ran now (nothing runs and nothing changes; areas
   // that would have to search the world, such as connected stone, are left out)
@@ -395,6 +424,22 @@ class CommandHost {
   void push(Task& t, const NodeP& group, Task::Frame::Kind kind, int64_t count, NodeP cond, bool until);
   std::function<bool(const std::string&)> isDefinition;  // (P5)
 
+  // ---- command blocks
+  CmdBlocks blocks;
+  // run the commands of the command block at p (soon: each block runs at most once a tick, and a chain of blocks
+  // running blocks deeper than 64 goes on the next tick). player: who set it off (-1: no one); reportTo: who hears
+  // what it says besides its log. False when there is no command block there.
+  bool runBlock(ivec3 p, int player, int depth = 0, int reportTo = -1);
+  // a line a command block said (into its log, while it is still a command block)
+  void blockLog(ivec3 p, const std::string& text, int kind);
+  // a signal: every command block listening for it runs; how many do
+  int signal(const std::string& name, int player, int depth = 0);
+  // the world was opened: blocks that run on load do
+  void worldOpened();
+  uint64_t tick() const { return tick_; }
+  int blockRuns = 0;          // (tests) blocks started so far
+  int maxBlockRunsPerTick = 512;
+
  private:
   friend class Exec;
   bool work(EditOp& op, double deadline);
@@ -404,6 +449,19 @@ class CommandHost {
   void stepTask(Task& t, double deadline);
   int runStmt(Task& t, const Stmt& st);
   void report(Task& t, const std::string& msg, int kind);
+  struct BlockRun {
+    ivec3 cell{0, 0, 0};
+    int player = -1, depth = 0, reportTo = -1;
+  };
+  std::deque<BlockRun> runs_, later_;
+  uint64_t tick_ = 0;
+  int runsThisTick_ = 0;
+  std::unordered_map<ivec3, std::pair<std::string, ScriptP>, IVec3Hash> parsed_;  // each block's text, parsed
+  void drainRuns();
+  void startBlock(const BlockRun& r);
+  void blockTriggers();
+  void blockChange(EditOp& op, const std::vector<std::pair<ivec3, uint32_t>>& edits, const std::vector<uint32_t>& old,
+                   const std::vector<uint8_t>& applied, std::vector<char>& entryChanged);
   std::vector<std::unique_ptr<Task>> tasks_;
   std::deque<std::unique_ptr<EditOp>> ops_;
   std::map<int, Session> sessions_;
