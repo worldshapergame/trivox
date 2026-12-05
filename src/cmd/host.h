@@ -70,6 +70,13 @@ class CmdEnv {
     return 0;
   }
   virtual bool removeBody(uint32_t id) { (void)id; return false; }
+  // a rule of the world changed (rule fire burns off): the game makes it so (see CommandHost::rules)
+  virtual void ruleChanged(const std::string& name, bool on) { (void)name; (void)on; }
+  // explosives at these cells go off after `fuse` seconds (< 0: their own fuse), with every explosive joined to them
+  virtual void ignite(const std::vector<ivec3>& cells, float fuse) { (void)cells; (void)fuse; }
+  // cells already gone from the world fly off as one loose body at vel (voxels a second; 0: it just falls)
+  virtual bool throwCells(const std::vector<std::pair<ivec3, uint32_t>>& cells, vec3 vel) { (void)cells; (void)vel; return false; }
+  virtual void setSpawn(vec3 feet) { (void)feet; }
 };
 
 // ------------------------------------------------------------------ values
@@ -119,6 +126,7 @@ using RegionP = std::shared_ptr<const Region>;
 struct Region {
   ivec3 lo{0, 0, 0}, hi{-1, -1, -1};  // bounds (inclusive)
   bool readsWorld = false;            // contains() looks at the blocks
+  bool chunksOnly = false;            // only the chunks it reaches matter (a generator reads them whole)
   virtual ~Region() = default;
   virtual bool contains(ivec3 p, Reader* rd) const = 0;
   virtual int64_t count(Reader* rd) const;  // (scans the bounds)
@@ -362,12 +370,19 @@ struct Task {
     ScriptP keep;                    // (keeps the statements alive)
     const std::vector<StmtP>* list = nullptr;
     size_t pc = 0;
-    enum Kind : uint8_t { SEQ, REPEAT, WHILE, FOREVER } kind = SEQ;
+    enum Kind : uint8_t { SEQ, REPEAT, WHILE, FOREVER, EACH } kind = SEQ;
     int64_t left = 0;
     NodeP cond;
     bool until = false;
     double every = 0;   // a repeating task: seconds between rounds
     double endAt = 0;   // ...and when it stops (0: never)
+    // for each: the values its $variable takes, one a round
+    std::shared_ptr<std::vector<Val>> items;
+    size_t item = 0;
+    std::string var;
+    // $variables it set (a definition's arguments, a for each's variable): what they were before (null: none),
+    // put back when it ends
+    std::vector<std::pair<std::string, std::shared_ptr<Val>>> saved;
   };
   std::vector<Frame> stack;
   std::map<std::string, Val> locals;
@@ -385,6 +400,26 @@ struct PreviewShape {
   int area = -1;              // the area's number in the line (-1: a place it names; -3: where a move, copy or turn puts it)
   std::vector<vec3> lines;    // pairs of points, in voxels
 };
+
+// a command the world was taught: define tower $h { ... } (its $arguments, then its commands), or an alias (alias
+// ss = sphere of stone: the name stands for the words, and what follows it is added)
+struct Definition {
+  std::string name;
+  std::vector<std::string> params;
+  std::string body;
+  bool alias = false;
+  ScriptP parsed;  // (the body, parsed the first time it runs)
+};
+
+// a rule of the world (rule fire burns off): its name, the other ways to say it, what it does
+struct RuleDef {
+  std::string names;  // "fire burns|fire spreads|fire" (the first is its name)
+  std::string help;
+  bool def = true;
+  std::vector<std::string> nameList;
+};
+const std::vector<RuleDef>& ruleList();
+const RuleDef* ruleNamed(const std::string& words);  // by any of its names
 
 class CommandHost {
  public:
@@ -424,7 +459,17 @@ class CommandHost {
   int startOp(std::unique_ptr<EditOp> op, Task& t, double budgetMs);
   Task& spawn(const Ctx& ctx, ScriptP script, const std::vector<StmtP>* list, double wakeAt, bool quiet);
   void push(Task& t, const NodeP& group, Task::Frame::Kind kind, int64_t count, NodeP cond, bool until);
-  std::function<bool(const std::string&)> isDefinition;  // (P5)
+  std::function<bool(const std::string&)> isDefinition;  // (the parser: a word that is a definition's name)
+
+  // ---- what the world keeps besides its blocks (commands.json): definitions, aliases, rules, shared $variables
+  std::map<std::string, Definition> defs;
+  std::function<void()> onDefsChanged;  // (the game: the other players learn the names, for colours)
+  bool rule(const std::string& name) const;  // by its name (ruleList)
+  void setRule(const std::string& name, bool on);
+  const std::map<std::string, bool>& rules() const { return rules_; }
+  Json stateJson() const;
+  void loadState(const Json& j);
+  void clearState();
 
   // ---- command blocks
   CmdBlocks blocks;
@@ -468,10 +513,14 @@ class CommandHost {
   std::deque<std::unique_ptr<EditOp>> ops_;
   std::map<int, Session> sessions_;
   std::map<std::string, Val> globals_;
+  std::map<std::string, bool> rules_;
   int nextId_ = 1;
   uint32_t wantedVersion_ = 0;
   std::vector<ivec3> wanted_;
 };
+
+// a command the world was taught (define, alias), run (commands_script.cpp)
+int runDefinition(Exec& ex, const Stmt& st);
 
 // numbers as people read them: 4,096
 std::string fmtCount(int64_t n);

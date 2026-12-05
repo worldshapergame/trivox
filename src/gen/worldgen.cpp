@@ -1127,7 +1127,40 @@ struct Writer {
     if (replaceable(c)) c = s;
   }
 };
+// the same, over any box (a feature a command grows: written once, whatever chunks it reaches)
+struct BoxWriter {
+  const WorldGen* g;
+  Registry* reg;
+  uint32_t* out;
+  int bx, by, bz, sx, sy, sz;
+  bool in(int x, int y, int z) const { return x >= bx && y >= by && z >= bz && x < bx + sx && y < by + sy && z < bz + sz; }
+  size_t idx(int x, int y, int z) const { return ((size_t)(y - by) * (size_t)sz + (size_t)(z - bz)) * (size_t)sx + (size_t)(x - bx); }
+  uint32_t get(int x, int y, int z) const { return in(x, y, z) ? out[idx(x, y, z)] : 0; }
+  bool replaceable(uint32_t s) const {
+    Writer w{g, reg, nullptr, 0, 0, 0};
+    return w.replaceable(s);
+  }
+  void set(int x, int y, int z, uint32_t s, bool force = false) {
+    if (!in(x, y, z)) return;
+    uint32_t& c = out[idx(x, y, z)];
+    if (force || replaceable(c)) c = s;
+  }
+  void soft(int x, int y, int z, uint32_t s) {
+    if (!in(x, y, z)) return;
+    uint32_t& c = out[idx(x, y, z)];
+    if (replaceable(c)) c = s;
+  }
+};
 }  // namespace
+
+void WorldGen::featureInto(const ForcedFeature& f, ivec3 cpos, uint32_t* out) const {
+  Writer W{this, reg_, out, cpos.x * CS, cpos.y * CS, cpos.z * CS};
+  featuresT(W, &f);
+}
+void WorldGen::featureInBox(const ForcedFeature& f, ivec3 lo, ivec3 size, uint32_t* out) const {
+  BoxWriter W{this, reg_, out, lo.x, lo.y, lo.z, size.x, size.y, size.z};
+  featuresT(W, &f);
+}
 
 void WorldGen::placeFeatures(ivec3 cpos, uint32_t* out) const {
   if (p_.structures > 0) placeStructures(cpos, out);
@@ -1144,7 +1177,7 @@ void WorldGen::coarseFeatures(CoarseVotes& v) const {
 // Trees, boulders and logs, written voxel by voxel through W (a chunk, or the vote counter of coarse LOD voxels:
 // the same code places the same trees in both)
 template <class WR>
-void WorldGen::featuresT(WR& W) const {
+void WorldGen::featuresT(WR& W, const ForcedFeature* F) const {
   Registry& reg = *reg_;
   const uint32_t seed32 = (uint32_t)p_.seed;
   const int CELL = 10, REACH = 22;
@@ -1445,17 +1478,29 @@ void WorldGen::featuresT(WR& W) const {
     }
   };
 
-  for (int gz = cz0; gz <= cz1; gz++)
-    for (int gx = cx0; gx <= cx1; gx++) {
-      uint32_t h0 = hash3i(gx, 0, gz, seed32 + 1000);
+  // (a feature asked for: just that one, where it was asked for)
+  const int gz0 = F ? 0 : cz0, gz1 = F ? 0 : cz1, gx0 = F ? 0 : cx0, gx1 = F ? 0 : cx1;
+  for (int gz = gz0; gz <= gz1; gz++)
+    for (int gx = gx0; gx <= gx1; gx++) {
+      uint32_t h0 = F ? F->seed : hash3i(gx, 0, gz, seed32 + 1000);
       Rng r(h0);
       int x = gx * CELL + 2 + (int)(r.nextu() % (CELL - 4));
       int z = gz * CELL + 2 + (int)(r.nextu() % (CELL - 4));
-      ColumnInfo c = column(x, z);
-      int hEst = (int)std::floor(c.height);
-      if (hEst <= seaY_) continue;
+      if (F) {
+        x = F->x;
+        z = F->z;
+      }
+      ColumnInfo c;
+      if (F) {
+        c.biome = F->biome;
+        c.temp = F->biome == B_SNOWY ? -1.0f : 0.0f;
+      } else {
+        c = column(x, z);
+      }
+      int hEst = F ? F->y : (int)std::floor(c.height);
+      if (!F && hEst <= seaY_) continue;
       if (hEst + 110 < W.by || hEst - 40 > W.by + W.sy) continue;
-      if (p_.structures > 0 && nearStructure(x, z, 9)) continue;
+      if (!F && p_.structures > 0 && nearStructure(x, z, 9)) continue;
       float roll = r.nextf();
       Biome b = c.biome;
       float dens = 0;
@@ -1478,6 +1523,10 @@ void WorldGen::featuresT(WR& W) const {
       }
       float rollB = r.nextf();
       bool tree = rollB < dens * p_.trees;
+      if (F) {
+        kind = F->kind;
+        tree = true;
+      }
       if (!tree) {
         // boulders & fallen logs
         float rb = r.nextf();
@@ -1495,9 +1544,9 @@ void WorldGen::featuresT(WR& W) const {
           else continue;
         }
       }
-      int y = surfaceY(x, z) + 1;
-      if (y <= seaY_ + 1 && kind != 9) continue;
-      if (cave(x, y - 1, z, c.height)) continue;
+      int y = F ? F->y : surfaceY(x, z) + 1;
+      if (!F && y <= seaY_ + 1 && kind != 9) continue;
+      if (!F && cave(x, y - 1, z, c.height)) continue;
       int maxH = kind == 4 ? 105 : 60;
       if (y + maxH < W.by || y - 12 > W.by + W.sy) continue;
 

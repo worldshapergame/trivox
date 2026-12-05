@@ -92,6 +92,7 @@ bool isCommandBlock(const Registry& reg, uint32_t s);
 
 class CmdBlocks {
  public:
+  bool paused = false;  // (rule command blocks off: they run only when something runs them)
   explicit CmdBlocks(const Registry& reg) : reg_(reg) {}
   const CmdBlock* get(ivec3 p) const;
   CmdBlock* get(ivec3 p);

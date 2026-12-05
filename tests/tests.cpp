@@ -20,6 +20,7 @@
 #include "game/placepad.h"
 #include "phys/bodies.h"
 #include "cmd/cmdblocks.h"
+#include "cmd/cmdutil.h"
 #include "game/blast.h"
 #include "audio/audio.h"
 #include "phys/support.h"
@@ -1989,6 +1990,17 @@ struct TestCmdEnv : cmd::CmdEnv {
     return nextBody++;
   }
   bool removeBody(uint32_t id) override { return bodies.erase(id) > 0; }
+  std::map<std::string, bool> rulesSet;
+  void ruleChanged(const std::string& name, bool on) override { rulesSet[name] = on; }
+  std::vector<ivec3> ignited;
+  void ignite(const std::vector<ivec3>& cells, float) override { ignited.insert(ignited.end(), cells.begin(), cells.end()); }
+  std::vector<std::pair<ivec3, uint32_t>> thrown;
+  bool throwCells(const std::vector<std::pair<ivec3, uint32_t>>& cells, vec3) override {
+    thrown.insert(thrown.end(), cells.begin(), cells.end());
+    return true;
+  }
+  vec3 spawnSet{0, 0, 0};
+  void setSpawn(vec3 p) override { spawnSet = p; }
 };
 
 // command blocks: what they hold and when they run, chains, clocks, signals, players setting them off, carrying their
@@ -2514,6 +2526,277 @@ static void testTransformCommands(Content& c, World& w, TestCmdEnv& env, cmd::Co
   run("delete " + box(ivec3(40, y1, 40), ivec3(70, y1 + 12, 70)) + " force");
 }
 
+// for each, define, alias, undefine, rules, and saving them with the world (commands.json)
+template <class RunFn>
+static void testScriptCommands(Content& c, World& w, TestCmdEnv& env, cmd::CommandHost& host, RunFn& run, int gy) {
+  using namespace cmd;
+  Registry& reg = c.reg;
+  const int y1 = gy + 1;
+  auto Y = [&](int d) { return std::to_string(y1 + d); };
+  uint32_t stone = reg.simple(reg.modelFull, reg.textureId("stone")), glass = reg.simple(reg.modelFull, reg.textureId("glass")),
+           ice = reg.simple(reg.modelFull, reg.textureId("ice"));
+  // for each: numbers (up, down, in steps), the variable as it was afterwards
+  run("let $sum = 0; for each $i from 1 to 10 { $sum += $i }; print sum $sum");
+  CHECK(env.said("sum 55"));
+  run("let $s = 0; for each $i from 10 to 1 step 3 { $s += $i }; print s $s");  // 10 + 7 + 4 + 1
+  CHECK(env.said("s 22"));
+  run("let $i = 7; for each $i from 1 to 3 { let $z = $i }; print i $i z $z");
+  CHECK(env.said("i 7 z 3"));
+  // ...the cells of an area that are stone (from and to belong to the area here), and players
+  run("fill from -40 " + Y(0) + " -40 to -38 " + Y(0) + " -40 with stone");
+  run("for each $c in stone from -41 " + Y(0) + " -40 to -36 " + Y(0) + " -40 { place glass above $c }");
+  int gl = 0;
+  for (int x = -41; x <= -36; x++) gl += w.get(x, y1 + 1, -40) == glass;
+  CHECK(gl == 3 && w.get(-38, y1 + 1, -40) == glass && w.get(-37, y1 + 1, -40) == 0);
+  run("for each $p in everyone { print saw $p }");
+  CHECK(env.said("saw"));
+  // define: a command of your own with values; it runs like any other (and again, and inside another)
+  run("define mytower $h $what { fill from -44 " + Y(0) + " -44 to -44 " + Y(0) + " -44 + $h up with $what }");
+  CHECK(env.said("Defined mytower"));
+  CHECK(host.defs.count("mytower") == 1);
+  run("mytower 4 stone");
+  int col = 0;
+  for (int y = y1; y <= y1 + 6; y++) col += w.get(-44, y, -44) == stone;
+  CHECK(col == 5);
+  run("mytower 1 ice");
+  CHECK(w.get(-44, y1, -44) == ice && w.get(-44, y1 + 1, -44) == ice && w.get(-44, y1 + 2, -44) == stone);
+  run("define two($n) { mytower $n glass; print done $n }");
+  run("two 2");
+  CHECK(w.get(-44, y1 + 2, -44) == glass && env.said("done 2"));
+  {
+    ParseOpts po;
+    po.isDefinition = host.isDefinition;
+    ScriptP sc = parse(reg, "mytower 3 stone", po);
+    CHECK(sc->ok() && !sc->stmts.empty() && sc->stmts[0]->def == "mytower");
+    bool defColour = false;
+    for (auto& sp : sc->spans) defColour |= sp.cat == Cat::Definition && sp.pos == 0;
+    CHECK(defColour);
+  }
+  run("define fill { say no }");
+  CHECK(env.failed() && env.said("is a command already"));
+  run("mytower 1 2 3");
+  CHECK(env.failed());
+  // alias: its words, and what follows the name
+  run("alias gl = place glass at");
+  run("gl -46 " + Y(0) + " -46");
+  CHECK(w.get(-46, y1, -46) == glass);
+  run("alias twice { print one; print two }");
+  run("twice");
+  CHECK(env.said("one") && env.said("two"));
+  run("definitions");
+  CHECK(env.said("mytower") && env.said("gl = place glass at"));
+  // saved with the world, then forgotten
+  {
+    Json j = host.stateJson();
+    bool ok = false;
+    Json back = Json::parse(j.dump(2), &ok);
+    CHECK(ok);
+    CommandHost h2(env);
+    h2.loadState(back);
+    CHECK(h2.defs.count("mytower") == 1 && h2.defs.count("gl") == 1 && h2.defs["gl"].alias && h2.defs["mytower"].params.size() == 2);
+  }
+  run("undefine gl");
+  CHECK(host.defs.count("gl") == 0 && env.said("Forgot /gl"));
+  run("gl 0 0 0");
+  CHECK(env.failed());
+  // rules: on and off, said and listed, saved; time passes is the world's clock
+  run("rule fire burns off");
+  CHECK(!host.rule("fire burns") && env.rulesSet.count("fire burns") && !env.rulesSet["fire burns"]);
+  run("rules");
+  CHECK(env.said("fire burns: off (changed)"));
+  run("rule fire");
+  CHECK(env.said("Rule fire burns: off"));
+  {
+    Json j = host.stateJson();
+    CHECK(j["rules"]["fire burns"].boolean(true) == false);
+  }
+  run("rule fire spreads on");
+  CHECK(host.rule("fire burns") && host.rules().empty());
+  run("rule command blocks off");
+  CHECK(host.blocks.paused);
+  run("rule command blocks on");
+  CHECK(!host.blocks.paused);
+  run("rule time passes off");
+  CHECK(!w.timeCycle && !host.rule("time passes"));
+  run("rule time passes on");
+  CHECK(w.timeCycle);
+  run("rule flying pigs off");
+  CHECK(env.failed());
+  run("global $score = 12");
+  CHECK(host.stateJson()["globals"]["score"]["num"].num() == 12);
+}
+
+// the land and what grows and is built on it: terrain (hill, crater, flatten, raise, lower, smooth), cover, scatter,
+// flood and drain, fire and blasts, loose blocks, hollow, line, reshape, selection, spawn; trees, forests and buildings
+// grown by the world generator's own code (on a clean patch of the command test world)
+template <class RunFn>
+static void testNatureCommands(Content& c, World& w, TestCmdEnv& env, cmd::CommandHost& host, RunFn& run, int gy) {
+  using namespace cmd;
+  Registry& reg = c.reg;
+  const int y1 = gy + 1;
+  auto Y = [&](int d) { return std::to_string(y1 + d); };
+  auto S = [&](const char* tex) { return reg.simple(reg.modelFull, reg.textureId(tex)); };
+  uint32_t stone = S("stone"), glass = S("glass"), water = S("water"), snow = S("snow");
+  auto top = [&](int x, int z) {
+    for (int y = y1 + 40; y > y1 - 30; y--)
+      if (isGround(reg, w.get(x, y, z))) return y;
+    return -1000;
+  };
+  auto countIn = [&](ivec3 a, ivec3 b, std::function<bool(uint32_t)> f) {
+    int n = 0;
+    for (int y = a.y; y <= b.y; y++)
+      for (int z = a.z; z <= b.z; z++)
+        for (int x = a.x; x <= b.x; x++) n += f(w.get(x, y, z));
+    return n;
+  };
+  auto texNamed = [&](uint32_t s, const char* prefix) {
+    if (!s) return false;
+    const BlockState& b = reg.state(s);
+    for (int i = 0; i < b.n; i++)
+      if (reg.tex(b.l[i].texA).name.rfind(prefix, 0) == 0) return true;
+    return false;
+  };
+  // a clean patch of land: dirt under grass, air above
+  run("fill from 20 " + Y(-8) + " -62 to 62 " + Y(-2) + " -20 with dirt");
+  run("fill from 20 " + Y(-1) + " -62 to 62 " + Y(-1) + " -20 with grass");
+  run("fill from 20 " + Y(0) + " -62 to 62 " + Y(62) + " -20 with air");
+  CHECK(top(40, -40) == y1 - 1);
+  // ---- the ground
+  run("hill at 32 " + Y(-1) + " -52 radius 5 height 4");
+  CHECK(env.said("Made a hill"));
+  CHECK(top(32, -52) == y1 + 3 && top(38, -52) == y1 - 1);
+  CHECK(texNamed(w.get(32, y1 + 3, -52), "grass"));  // (it keeps grass on top)
+  run("crater at 50 " + Y(-1) + " -52 radius 5 depth 3");
+  CHECK(top(50, -52) == y1 - 4);
+  run("flatten from 26 " + Y(-10) + " -58 to 38 " + Y(10) + " -46");
+  CHECK(top(32, -52) == y1 - 1 && top(30, -50) == y1 - 1);
+  run("raise from 40 " + Y(-8) + " -40 to 44 " + Y(10) + " -36 by 2");
+  CHECK(top(42, -38) == y1 + 1 && top(45, -38) == y1 - 1);
+  run("lower from 40 " + Y(-8) + " -40 to 44 " + Y(10) + " -36 by 3");
+  CHECK(top(42, -38) == y1 - 2);
+  run("raise from 27 " + Y(-8) + " -32 to 29 " + Y(10) + " -28 by 4");
+  CHECK(top(28, -30) == y1 + 3);
+  int slopesBefore = countIn(ivec3(22, y1 - 4, -36), ivec3(34, y1 + 6, -24), [&](uint32_t s) { return s && !isGround(reg, s) && reg.state(s).n && (reg.state(s).flags & SF_COLLIDE); });
+  run("smooth from 22 " + Y(-8) + " -36 to 34 " + Y(10) + " -24");
+  CHECK(env.said("Smoothed"));
+  CHECK(top(28, -30) < y1 + 3 && top(28, -30) >= y1 - 1);
+  int slopes = countIn(ivec3(22, y1 - 4, -36), ivec3(34, y1 + 6, -24), [&](uint32_t s) { return s && !isGround(reg, s) && reg.state(s).n && (reg.state(s).flags & SF_COLLIDE); });
+  CHECK(slopes > slopesBefore);
+  // ---- what lies on it
+  run("cover from 46 " + Y(-4) + " -30 to 50 " + Y(4) + " -26 with snow");
+  CHECK(countIn(ivec3(46, y1, -30), ivec3(50, y1, -26), [&](uint32_t s) { return s == snow; }) == 25);
+  run("scatter glass on grass in from 52 " + Y(-4) + " -30 to 56 " + Y(4) + " -26 chance 100%");
+  CHECK(countIn(ivec3(52, y1, -30), ivec3(56, y1, -26), [&](uint32_t s) { return s == glass; }) == 25);
+  // ---- water: a pit filled, then drained
+  run("fill from 50 " + Y(-3) + " -40 to 54 " + Y(-1) + " -36 with air");
+  run("flood at 52 " + Y(-1) + " -38");
+  CHECK(env.said("Flooded"));
+  CHECK(countIn(ivec3(50, y1 - 3, -40), ivec3(54, y1 - 1, -36), [&](uint32_t s) { return s == water; }) == 75);
+  CHECK(w.get(52, y1, -38) == 0);
+  run("flood at 40 " + Y(0) + " -24");  // (open ground: the water would run away)
+  CHECK(env.failed());
+  run("drain from 48 " + Y(-5) + " -42 to 56 " + Y(2) + " -34");
+  CHECK(countIn(ivec3(50, y1 - 3, -40), ivec3(54, y1 - 1, -36), [&](uint32_t s) { return s == water; }) == 0);
+  // ---- fire and blasts, loose blocks
+  run("ignite at 24 " + Y(-1) + " -24");
+  CHECK(texNamed(w.get(24, y1, -24), "fire"));
+  run("extinguish from 22 " + Y(-2) + " -26 to 26 " + Y(2) + " -22");
+  CHECK(w.get(24, y1, -24) == 0);
+  env.ignited.clear();
+  run("explode at 36 " + Y(6) + " -24 power 4");
+  CHECK(env.ignited.size() == 4 && env.said("Blast at"));
+  run("place stone at 36 " + Y(20) + " -60");
+  env.thrown.clear();
+  run("drop from 36 " + Y(20) + " -60 to 36 " + Y(20) + " -60");
+  CHECK(env.thrown.size() == 1 && w.get(36, y1 + 20, -60) == 0);
+  // ---- the shape of what is built
+  run("fill from 40 " + Y(30) + " -30 to 44 " + Y(34) + " -26 with stone");
+  run("hollow from 40 " + Y(30) + " -30 to 44 " + Y(34) + " -26");
+  CHECK(countIn(ivec3(40, y1 + 30, -30), ivec3(44, y1 + 34, -26), [&](uint32_t s) { return s == stone; }) == 98);
+  CHECK(w.get(42, y1 + 32, -28) == 0);
+  run("reshape stone from 40 " + Y(30) + " -30 to 44 " + Y(34) + " -26 into slab");
+  CHECK(countIn(ivec3(40, y1 + 30, -30), ivec3(44, y1 + 34, -26), [&](uint32_t s) { return s && reg.state(s).l[0].model == reg.modelId("slab"); }) == 98);
+  run("undo");
+  run("line from 24 " + Y(40) + " -24 to 34 " + Y(40) + " -24 with glass");
+  CHECK(countIn(ivec3(24, y1 + 40, -24), ivec3(34, y1 + 40, -24), [&](uint32_t s) { return s == glass; }) == 11);
+  // ---- the selection, the biome, where players start
+  run("select from 30 " + Y(0) + " -40 to 32 " + Y(2) + " -38");
+  run("expand selection by 2");
+  CHECK(host.session(0).a == ivec3(28, y1 - 2, -42) || host.session(0).b == ivec3(28, y1 - 2, -42));
+  run("contract selection by 2");
+  run("biome at 0 " + Y(0) + " 0");
+  CHECK(env.said("Biome at"));
+  run("spawnpoint at 40 " + Y(0) + " -40");
+  CHECK(std::fabs(env.spawnSet.x - 40.5f) < 0.01f && std::fabs(env.spawnSet.y - (float)y1) < 0.01f);
+  // ---- trees: the world generator's own, standing on the ground; the same seed grows the same tree
+  auto wood = [&](uint32_t s) { return texNamed(s, "bark"); };
+  auto leaves = [&](uint32_t s) { return texNamed(s, "leaves"); };
+  ivec3 tlo(24, y1 - 12, -60), thi(56, y1 + 60, -28);
+  run("grow oak at 40 " + Y(-1) + " -44 seed 7");
+  CHECK(env.said("Grew an oak at 40 " + Y(0) + " -44"));
+  int w1 = countIn(tlo, thi, wood), l1 = countIn(tlo, thi, leaves);
+  CHECK(w1 > 10 && l1 > 20);
+  CHECK(wood(w.get(40, y1, -44)));  // (its trunk rises from the ground)
+  std::vector<uint32_t> snap;
+  for (int y = tlo.y; y <= thi.y; y++)
+    for (int z = tlo.z; z <= thi.z; z++)
+      for (int x = tlo.x; x <= thi.x; x++) snap.push_back(w.get(x, y, z));
+  run("undo");
+  CHECK(countIn(tlo, thi, wood) == 0);
+  run("grow oak at 40 " + Y(-1) + " -44 seed 7");
+  size_t k = 0, diff = 0;
+  for (int y = tlo.y; y <= thi.y; y++)
+    for (int z = tlo.z; z <= thi.z; z++)
+      for (int x = tlo.x; x <= thi.x; x++) diff += snap[k++] != w.get(x, y, z);
+  CHECK(diff == 0);
+  run("undo");
+  run("grow pine at 40 " + Y(5) + " -44 seed 3");  // (in the air above: it stands on the ground under it)
+  CHECK(wood(w.get(40, y1, -44)) && env.said("Grew a pine"));
+  run("undo");
+  run("grow cactus at 40 " + Y(-1) + " -44");
+  CHECK(env.said("Grew a cactus"));
+  run("undo");
+  // ---- a forest: only on soil, spaced apart
+  run("forest from 22 " + Y(-1) + " -62 to 60 " + Y(0) + " -22 pine birch density 100% seed 5");
+  CHECK(env.said("Grew a forest of"));
+  int trunks = 0;
+  for (int z = -62; z <= -22; z++)
+    for (int x = 22; x <= 60; x++) trunks += wood(w.get(x, y1, z)) && !wood(w.get(x - 1, y1, z)) && !wood(w.get(x, y1, z - 1));
+  CHECK(trunks >= 8);
+  CHECK(countIn(ivec3(52, y1, -30), ivec3(56, y1, -26), [&](uint32_t s) { return s == glass; }) == 25);  // (nothing grew on glass)
+  run("undo");
+  CHECK(countIn(ivec3(22, y1, -62), ivec3(60, y1, -22), wood) == 0);
+  // ---- buildings: the world's houses, towers and wells where asked, doors facing the way asked
+  int64_t before = env.editedCells;
+  std::vector<uint32_t> was;
+  ivec3 hlo(26, y1 - 20, -58), hhi(54, y1 + 40, -30);
+  for (int y = hlo.y; y <= hhi.y; y++)
+    for (int z = hlo.z; z <= hhi.z; z++)
+      for (int x = hlo.x; x <= hhi.x; x++) was.push_back(w.get(x, y, z));
+  auto same = [&] {
+    size_t i = 0, d = 0;
+    for (int y = hlo.y; y <= hhi.y; y++)
+      for (int z = hlo.z; z <= hhi.z; z++)
+        for (int x = hlo.x; x <= hhi.x; x++) d += was[i++] != w.get(x, y, z);
+    return d;
+  };
+  run("build house at 40 " + Y(-1) + " -44 facing north seed 3");
+  CHECK(env.said("Built a") && env.said("house") && env.said("its door facing north"));
+  CHECK(env.editedCells - before > 300);
+  CHECK(same() > 300);
+  run("undo");
+  CHECK(same() == 0);
+  run("build tower at 40 " + Y(-1) + " -44 stories 3 nordic");
+  CHECK(env.said("Built a nordic tower of 3 stories"));
+  run("undo");
+  run("build well at 40 " + Y(-1) + " -44");
+  CHECK(env.said("Built a") && env.said("well"));
+  CHECK(countIn(ivec3(36, y1 - 20, -48), ivec3(44, y1 - 1, -40), [&](uint32_t s) { return s == water; }) > 0);
+  run("undo");
+  run("build house at 40 " + Y(-1) + " -44 size 4");
+  CHECK(env.failed());
+}
+
 static void testCommands(Content& c, const std::string& tmp) {
   using namespace cmd;
   Registry& reg = c.reg;
@@ -2941,6 +3224,8 @@ static void testCommands(Content& c, const std::string& tmp) {
   CHECK(env.said("fill from"));
   testTransformCommands(c, w, env, host, run, gy);
   testCommandBlocks(c, w, env, host, run, pump, gy);
+  testScriptCommands(c, w, env, host, run, gy);
+  testNatureCommands(c, w, env, host, run, gy);
 }
 
 int main() {

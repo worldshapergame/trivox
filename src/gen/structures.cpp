@@ -99,6 +99,10 @@ bool WorldGen::structurePlan(int rx, int rz, StructPlan& P) const {
   return done(true);
 }
 
+void WorldGen::structureInto(const StructPlan& p, ivec3 cpos, uint32_t* out) const {
+  buildStructure(p, cpos.x * CS, cpos.y * CS, cpos.z * CS, out);
+}
+
 bool WorldGen::nearStructure(int x, int z, int margin) const {
   const int CELL = STRUCT_CELL;
   int rx0 = floordiv(x - margin, CELL), rx1 = floordiv(x + margin, CELL);

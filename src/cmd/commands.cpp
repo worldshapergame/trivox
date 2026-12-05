@@ -94,7 +94,9 @@ std::string stateWords(const Registry& reg, uint32_t s) {
 
 // the area a target names: what blocks in which area ("ice in the selection"), or an area
 bool targetArea(Exec& ex, const Stmt& st, RegionP& area, FilterP& f, std::string& where) {
-  NodeP obj = st.object, in = ex.ph("in");
+  // (its `in` phrase, when that is an area: cover selection in snow has a block there)
+  int ii = st.cmd ? st.cmd->phraseIndex("in") : -1;
+  NodeP obj = st.object, in = ii >= 0 && (st.cmd->phrases[(size_t)ii].kind & (K_AREA | K_TARGET)) ? st.phrase(ii) : nullptr;
   if (obj && obj->k == N::Matching) {
     if (!ex.filter(obj->kid(0), f)) return false;
     NodeP an = obj->kid(1) ? obj->kid(1) : in;
@@ -1325,6 +1327,8 @@ void addCommands(std::vector<CmdDef>& out) {
   addShapeCommands(out);
   addTransformCommands(out);
   addBlockCommands(out);
+  addScriptCommands(out);
+  addNatureCommands(out);
   // ---------------------------------------------------------------- Selection
   {
     CmdDef c;

@@ -76,6 +76,8 @@ enum class N : uint8_t {
   Group,
   // conditions
   Cmp, Is, ThereIs, And, Or, Not, TimeIs, PlayerIs, Bool,
+  // places written one after another (curve through A, B, C)
+  PosList,
 };
 
 struct Script;

@@ -410,6 +410,7 @@ struct Parser {
     }
     if (kind & K_SIZE) return dims();
     if (kind & K_TRIGGER) return trigger();
+    if ((kind & K_TARGET) && (kind & K_PLAYERS) && startsPlayers(i) && !startsFilter(i) && !startsArea(i)) return players();
     if (kind & K_TARGET) return target();
     if (kind & K_AREA) return area();
     if (kind & K_POS) return pos();
@@ -814,6 +815,25 @@ struct Parser {
 
   // ---- places
   NodeP pos() {
+    NodeP p = pos1();
+    // places one after another: 0 40 0, 10 45 5, there
+    if (p && isSym(",") && startsPos(i + 1) && !startsBlock(i + 1)) {
+      auto l = std::make_shared<Node>();
+      l->k = N::PosList;
+      l->pos = p->pos;
+      l->kids = {p};
+      while (isSym(",") && startsPos(i + 1) && !startsBlock(i + 1)) {
+        mark(i, Cat::Operator);
+        i++;
+        NodeP q = pos1();
+        if (!q) break;
+        l->kids.push_back(q);
+      }
+      return fin(l);
+    }
+    return p;
+  }
+  NodeP pos1() {
     fillers();
     NodeP p = posTerm();
     if (!p) return nullptr;
@@ -938,11 +958,16 @@ struct Parser {
   // a phrase keyword of the command being read starts here (a value stops before it)
   bool keywordAt(size_t k) const {
     if (!cmd) return false;
-    for (auto& p : cmd->phrases)
+    // (for each $c in stone from A to B: from and to are the area's, not the numbers')
+    bool eachIn = inPhrase && cmd->name() == "for each" && inPhrase->name() == "in";
+    for (auto& p : cmd->phrases) {
+      if (eachIn && (p.kind & K_NUM)) continue;
       for (auto& key : p.keyList)
         if (phrase(k, key)) return true;
+    }
     return false;
   }
+  const PhraseDef* inPhrase = nullptr;  // the phrase whose value is being read
   NodeP posTerm() {
     fillers();
     expect(K_POS, {"here", "there", "me", "under", "above", "on", "north of", "~ ~ ~"});
@@ -2416,6 +2441,40 @@ struct Parser {
     return fin(c);
   }
 
+  // ---- one value given to a command of your own (mytower 4 stone): x y z, a number, a block, a place, players,
+  // what blocks or an area (the first that reads without errors), else one word as text
+  NodeP argValue() {
+    fillers();
+    if (done()) return nullptr;
+    if (isTok(T::String)) {
+      auto n = mk(N::Str, i);
+      n->s = t[i].text;
+      mark(i, Cat::String);
+      i++;
+      return fin(n);
+    }
+    Mark m = save();
+    if (startsCoord(i) && startsCoord(i + 1) && startsCoord(i + 2)) {
+      NodeP v = pos();
+      if (v && !errorsSince(m)) return v;
+      restore(m);
+    }
+    const uint32_t order[] = {K_NUM, K_BLOCK, K_POS, K_PLAYERS, K_FILTER, K_AREA};
+    for (uint32_t k : order) {
+      restore(m);
+      if (!canStart(k, i)) continue;
+      if (k == K_AREA && !areaWord(i)) continue;
+      NodeP v = value(k);
+      if (v && i > m.i && !errorsSince(m)) return v;
+    }
+    restore(m);
+    auto n = mk(N::Str, i);
+    n->s = isWord(i) ? t[i].raw : t[i].raw;
+    mark(i, t[i].t == T::Var ? Cat::Variable : Cat::String);
+    i++;
+    return fin(n);
+  }
+
   // ---- anything (let): the first kind that reads all of it
   NodeP any() {
     fillers();
@@ -2612,11 +2671,14 @@ struct Parser {
     if (!c) {
       if (isWord(i) && o.isDefinition && o.isDefinition(w[i])) {
         st->def = w[i];
+        st->verbPos = t[i].pos;
+        st->verbLen = t[i].len;
         mark(i, Cat::Definition);
         i++;
         while (!done()) {
-          NodeP a = any();
-          if (!a) { i++; continue; }
+          size_t at = i;
+          NodeP a = argValue();
+          if (!a) { if (i == at) i++; continue; }
           st->args.push_back(a);
         }
         return st;
@@ -2636,11 +2698,109 @@ struct Parser {
       mark(i + (size_t)j, Cat::Verb, c->effect, c->effect == O_DESTROYS ? D_DESTROYS : 0);
     }
     i += (size_t)n;
+    if (c->name() == "define" || c->name() == "alias") {
+      cmd = c;
+      teach(*st, c->name() == "alias");
+      cmd = nullptr;
+      return st;
+    }
     if (c->name() == "let" && is("set")) { mark(i, Cat::Verb); i++; }
     cmd = c;
     body(*st, thenAfter);
     cmd = nullptr;
     return st;
+  }
+  // define <name> [$a $b | ($a, $b) | with $a and $b] { commands }; alias <name> [= | as | means] <words> | { commands }
+  void teach(Stmt& st, bool alias) {
+    Expect e;
+    e.pos = posAt();
+    e.kinds = K_NAME;
+    sc.expects.push_back(e);
+    if (done() || !(isWord(i) || isTok(T::String))) {
+      error(i, alias ? "alias what? (alias ss = sphere of stone)" : "define what? (define tower $h { ... })");
+      return;
+    }
+    auto nm = mk(N::Word, i);
+    nm->s = isWord(i) ? w[i] : t[i].text;
+    mark(i, Cat::Definition);
+    i++;
+    st.object = fin(nm);
+    const int doIx = st.cmd->phraseIndex(alias ? "as" : "do");
+    if (alias) {
+      if (isSym("=") || is("as") || is("means") || is("for") || is("is")) {
+        mark(i, isSym("=") ? Cat::Operator : Cat::Keyword);
+        i++;
+      }
+      if (done()) {
+        Expect x;
+        x.pos = posAt();
+        x.kinds = K_VERB;
+        sc.expects.push_back(x);
+        error(i, "alias " + nm->s + " = what? (the words it stands for)");
+        return;
+      }
+      NodeP v;
+      if (isTok(T::Group) && i + 1 == end) v = group();
+      else {
+        // the words as written (coloured as the command they start)
+        int a = t[i].pos, b = t[end - 1].pos + t[end - 1].len;
+        auto n = mk(N::Str, i);
+        n->s = sc.src.substr((size_t)a, (size_t)(b - a));
+        size_t from = i;
+        int vn = 0;
+        const CmdDef* vc = matchVerb(i, vn);
+        for (; i < end; i++) {
+          bool verb = vc && i < from + (size_t)vn;
+          mark(i, verb ? Cat::Verb : t[i].t == T::Var ? Cat::Variable : t[i].t == T::Number ? Cat::Number : Cat::String,
+               verb ? vc->effect : O_NONE);
+        }
+        v = fin(n);
+      }
+      if (v) st.phrases.push_back({doIx, v});
+      return;
+    }
+    // its $values
+    bool paren = false;
+    while (!done() && !isTok(T::Group)) {
+      if (isSym("(") || isSym(")") || isSym(",")) {
+        if (isSym("(")) paren = true;
+        mark(i, Cat::Operator);
+        i++;
+        continue;
+      }
+      if (is("with") || is("taking") || is("and") || is("of")) {
+        mark(i, Cat::Keyword);
+        i++;
+        continue;
+      }
+      if (isTok(T::Var)) {
+        auto v = mk(N::Var, i);
+        v->s = t[i].text;
+        mark(i, Cat::Variable);
+        i++;
+        st.args.push_back(fin(v));
+        continue;
+      }
+      Expect x;
+      x.pos = posAt();
+      x.kinds = K_VAR | K_GROUP;
+      sc.expects.push_back(x);
+      error(i, "the values it takes are $names (define " + nm->s + " $h $w { ... })");
+      i++;
+    }
+    (void)paren;
+    if (done()) {
+      Expect x;
+      x.pos = posAt();
+      x.kinds = K_VAR | K_GROUP;
+      x.words = {"{"};
+      sc.expects.push_back(x);
+      error(i, "what it does goes in { } (define " + nm->s + " { place stone at there })");
+      return;
+    }
+    NodeP g = group();
+    if (g) st.phrases.push_back({doIx, g});
+    if (!done()) error(i, "this does not fit after the { }");
   }
   void body(Stmt& st, bool thenAfter) {
     const CmdDef& c = *st.cmd;
@@ -2715,7 +2875,9 @@ struct Parser {
         if (used[(size_t)pk]) error(i, "`" + ph.name() + "` is given twice");
         markN(i, pn, Cat::Keyword);
         i += (size_t)pn;
+        inPhrase = &ph;
         NodeP v = value(ph.kind);
+        inPhrase = nullptr;
         used[(size_t)pk] = 1;  // (when it failed, it said why: not "needs" as well)
         if (v) st.phrases.push_back({pk, v});
         else if (i == before + (size_t)pn && !done()) i++;

@@ -144,6 +144,19 @@ class WorldGen {
     uint32_t seed = 0;
   };
   bool structurePlan(int rx, int rz, StructPlan& out) const;
+  // Commands growing a tree or building a structure where they are asked to (the same code the world grows them
+  // with). A feature: 1 oak 2 birch 3 pine 4 jungle giant 5 acacia 6 blossom 7 palm 8 cactus 9 boulder 10 fallen log
+  // 11 giant mushroom 12 rock, standing at x y z (the cell above the ground), as it grows in that biome. Each writes
+  // what lands in the chunk at cpos into out (the chunk's cells as they are: changed in place).
+  struct ForcedFeature {
+    int kind = 1, x = 0, y = 0, z = 0;
+    uint32_t seed = 0;
+    Biome biome = B_FOREST;
+  };
+  void featureInto(const ForcedFeature& f, ivec3 cpos, uint32_t* out) const;
+  // ...or into a box (lo, size; out: its cells, x fastest, then z, then y)
+  void featureInBox(const ForcedFeature& f, ivec3 lo, ivec3 size, uint32_t* out) const;
+  void structureInto(const StructPlan& p, ivec3 cpos, uint32_t* out) const;
   bool nearStructure(int x, int z, int margin) const;
   static constexpr int STRUCT_CELL = 144;
 
@@ -154,7 +167,7 @@ class WorldGen {
   void placeFeatures(ivec3 cpos, uint32_t* out) const;
   void generateCells(ivec3 cpos, uint32_t* out) const;
   void settle(ivec3 cpos, uint32_t* out, std::vector<LooseCheck>* loose) const;
-  template <class WR> void featuresT(WR& W) const;
+  template <class WR> void featuresT(WR& W, const ForcedFeature* F = nullptr) const;
   // surface materials: the top voxel (steep: height change per voxel), the layer under it, and deeper ground
   uint32_t topMaterial(const ColumnInfo& c, int x, int y, int z, float steep) const;
   uint32_t subMaterial(const ColumnInfo& c, int y) const;

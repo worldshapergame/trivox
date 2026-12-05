@@ -31,7 +31,7 @@ bool numKind(N k) {
 }
 bool posKind(N k) {
   return k == N::Coords || k == N::Named || k == N::PlayerPos || k == N::Offset || k == N::Side || k == N::AreaPoint ||
-         k == N::FilterPos;
+         k == N::FilterPos || k == N::PosList;
 }
 bool areaKind(N k) {
   return k == N::Box || k == N::Sel || k == N::Sphere || k == N::Cube || k == N::Cyl || k == N::Chunk || k == N::Column ||
@@ -472,6 +472,15 @@ bool Exec::pos(const NodeP& n, std::vector<Anchor>& out) {
   out.clear();
   if (!n) return fail("a place is missing"), false;
   switch (n->k) {
+    case N::PosList: {
+      std::vector<Anchor> all, one;
+      for (auto& k : n->kids) {
+        if (!pos(k, one)) return false;
+        all.insert(all.end(), one.begin(), one.end());
+      }
+      out = std::move(all);
+      return true;
+    }
     case N::Coords: {
       int views = 0;
       for (auto& k : n->kids) views += k->a == 2 ? 1 : 0;
@@ -1438,7 +1447,9 @@ int Exec::edit(std::unique_ptr<EditOp> op) {
 }
 
 // ------------------------------------------------------------------ CommandHost
-CommandHost::CommandHost(CmdEnv& e) : env(e), blocks(e.world().reg()) {}
+CommandHost::CommandHost(CmdEnv& e) : env(e), blocks(e.world().reg()) {
+  isDefinition = [this](const std::string& n) { return defs.count(n) > 0; };
+}
 CommandHost::~CommandHost() {
   if (!wanted_.empty()) env.world().setPinned({});
 }
@@ -1564,6 +1575,14 @@ void CommandHost::push(Task& t, const NodeP& group, Task::Frame::Kind kind, int6
 void CommandHost::report(Task& t, const std::string& msg, int kind) { tellerOf(this, t.ctx)(msg, kind); }
 
 int CommandHost::runStmt(Task& t, const Stmt& st) {
+  if (!st.def.empty() && defs.count(st.def)) {  // a command the world was taught (define, alias)
+    Exec ex(*this, t, st);
+    if (!t.stack.empty() && t.stack.back().keep && st.pos >= 0 && (size_t)st.pos < t.stack.back().keep->src.size())
+      ex.src = t.stack.back().keep->src.substr((size_t)st.pos, (size_t)st.len);
+    int r = runDefinition(ex, st);
+    if (r == RES_ERR) report(t, ex.error().empty() ? st.def + " failed" : ex.error(), 2);
+    return r;
+  }
   if (!st.cmd || !st.cmd->run) {
     report(t, st.def.empty() ? "that command cannot run" : "`" + st.def + "` is not defined", 2);
     return RES_ERR;
@@ -1608,6 +1627,10 @@ void CommandHost::stepTask(Task& t, double deadline) {
         again = c != f.until;
       }
       if (again && f.endAt > 0 && env.now() + f.every > f.endAt) again = false;
+      if (f.kind == Task::Frame::EACH && f.items) {  // the next value
+        again = ++f.item < f.items->size();
+        if (again) t.locals[f.var] = (*f.items)[f.item];
+      }
       if (again) {
         f.pc = 0;
         if (++t.steps > maxSteps) {
@@ -1621,6 +1644,10 @@ void CommandHost::stepTask(Task& t, double deadline) {
           return;
         }
         continue;
+      }
+      for (auto it = f.saved.rbegin(); it != f.saved.rend(); ++it) {  // its $variables as they were
+        if (it->second) t.locals[it->first] = *it->second;
+        else t.locals.erase(it->first);
       }
       t.stack.pop_back();
       continue;
@@ -1804,6 +1831,10 @@ bool CommandHost::work(EditOp& op, double deadline) {
         std::lock_guard<std::mutex> l(ch->mu);
         ch->blocks.decode(cells.data());
       }
+      if (op.area->chunksOnly) {  // (a generator: it reads whole chunks itself once they are all there)
+        op.next++;
+        continue;
+      }
       ivec3 base = c * CS;
       ivec3 a = vmax3(op.area->lo, base), b = vmin3(op.area->hi, base + ivec3(CS - 1, CS - 1, CS - 1));
       edits.clear();
@@ -1972,6 +2003,10 @@ void CommandHost::drainRuns() {
 
 // what sets blocks off: time, players near them, on them or touching them, a block next to them changing
 void CommandHost::blockTriggers() {
+  if (blocks.paused) {  // (rule command blocks off)
+    blocks.takeChanged();
+    return;
+  }
   for (ivec3 p : blocks.takeChanged()) runBlock(p, -1, 0);
   if (blocks.size() == 0) return;
   double now = env.now();
