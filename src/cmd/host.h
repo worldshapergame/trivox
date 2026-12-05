@@ -1,0 +1,353 @@
+#pragma once
+// Trivox commands: running them. The side that simulates the world (alone: you; in a shared game: the host) runs
+// every command: a CommandHost keeps each player's selection, undo history and variables, runs statements in order
+// (each one sees what the one before did), and puts block edits into the world a slice per frame through the same
+// paths explosions use (light, bodies, falling sand, the other players). Nothing a command does can stall the game:
+// edits wait for their chunks to load, big ones go in over frames, and loops have a budget.
+#include <map>
+#include <deque>
+#include <memory>
+#include <string>
+#include <vector>
+#include <functional>
+#include <unordered_map>
+#include "cmd/ast.h"
+#include "cmd/schema.h"
+#include "core/math.h"
+#include "world/registry.h"
+#include "build/place.h"
+
+class World;
+
+namespace cmd {
+
+// ------------------------------------------------------------------ the game, as commands see it
+struct PlayerInfo {
+  int id = 0;               // 0: the host (or the only player)
+  std::string name;
+  vec3 feet{0, 0, 0}, eye{0, 0, 0}, look{0, 0, -1};
+  float yaw = 0, pitch = 0;
+  float height = 6;         // voxels
+  bool flying = false, crouching = false;
+};
+
+class CmdEnv {
+ public:
+  virtual ~CmdEnv() = default;
+  virtual World& world() = 0;
+  virtual std::vector<PlayerInfo> players() = 0;
+  // a line for one player (-1: everyone): kind 0 info, 1 done, 2 error, 3 warning
+  virtual void output(int player, const std::string& text, int kind) = 0;
+  virtual void say(const std::string& from, const std::string& text) { output(-1, "[" + from + "] " + text, 0); }
+  virtual void teleport(int player, vec3 feet) = 0;
+  virtual void setFlying(int player, bool on) = 0;
+  virtual void look(int player, float yaw, float pitch) = 0;
+  virtual bool give(int player, uint32_t state, int slot) = 0;  // slot -1: the selected one
+  virtual uint32_t held(int player) = 0;                      // the selected hotbar block (0: none)
+  // cells commands changed (after World::setBulk): light, bodies, falling sand, the other players
+  virtual void edited(const std::vector<std::pair<ivec3, uint32_t>>& edits, const std::vector<uint32_t>& old) = 0;
+  virtual void clockChanged() {}
+  virtual void toast(int player, const std::string& text) { output(player, text, 0); }
+  virtual vec3 spawn() { return vec3(0, 0, 0); }
+  virtual void save() {}
+  virtual double now() = 0;  // seconds of game time (waits, repeats, timeouts: it stops while the game is paused)
+  virtual double wall();     // seconds of real time (how long a frame's share of work may take)
+};
+
+// ------------------------------------------------------------------ values
+// a place: a cell, and the cells of what is there (a player is taller than a cell: "above player" is over the head)
+struct Anchor {
+  ivec3 cell{0, 0, 0}, lo{0, 0, 0}, hi{0, 0, 0};
+  int player = -1;          // a player's place: who
+  int face = -1;            // "there": the face looked at
+  vec3 exact{0, 0, 0};      // a player's feet exactly
+  bool hasExact = false;
+  static Anchor at(ivec3 c) {
+    Anchor a;
+    a.cell = a.lo = a.hi = c;
+    return a;
+  }
+};
+
+// cached snapshots of chunks: fast reads of many cells (main thread)
+class Reader {
+ public:
+  explicit Reader(World& w) : w_(w) {}
+  uint32_t get(ivec3 p);
+  bool ready(ivec3 p);      // its chunk is loaded
+  bool missing = false;     // a read found its chunk not loaded
+  World& world() { return w_; }
+ private:
+  World& w_;
+  std::unordered_map<ivec3, std::shared_ptr<std::vector<uint32_t>>, IVec3Hash> chunks_;
+  ivec3 lastC_{INT32_MIN, 0, 0};
+  std::vector<uint32_t>* last_ = nullptr;
+};
+
+struct FilterVal;
+using FilterP = std::shared_ptr<const FilterVal>;
+struct FilterVal {
+  enum T : uint8_t { TEX, MODEL, BOTH, PROP, NOT, OR } t = TEX;
+  int tex = -1, model = -1;
+  std::string prop;
+  std::vector<FilterP> kids;
+  bool matches(const Registry& reg, uint32_t s) const;
+  bool layerMatches(const Registry& reg, const Layer& l) const;  // (properties of the whole cell: every layer)
+  std::string describe(const Registry& reg) const;
+};
+
+struct Region;
+using RegionP = std::shared_ptr<const Region>;
+struct Region {
+  ivec3 lo{0, 0, 0}, hi{-1, -1, -1};  // bounds (inclusive)
+  bool readsWorld = false;            // contains() looks at the blocks
+  virtual ~Region() = default;
+  virtual bool contains(ivec3 p, Reader* rd) const = 0;
+  virtual int64_t count(Reader* rd) const;  // (scans the bounds)
+  int64_t volume() const;                   // of the bounds
+  bool empty() const { return hi.x < lo.x || hi.y < lo.y || hi.z < lo.z; }
+  virtual std::string describe() const;
+};
+RegionP boxRegion(ivec3 a, ivec3 b);
+RegionP sphereRegion(vec3 centre, float r);
+RegionP cylinderRegion(vec3 base, float r, int h);
+RegionP cellsRegion(const std::vector<ivec3>& cells);
+RegionP unionRegion(RegionP a, RegionP b);
+RegionP exceptRegion(RegionP a, RegionP b);
+RegionP intersectRegion(RegionP a, RegionP b);
+RegionP filterRegion(RegionP a, FilterP f, bool keep);  // keep: only cells that match; else all but them
+// cells connected to a start (6 neighbours) that pass a test, up to max cells (false: more than max)
+bool floodFill(Reader& rd, ivec3 start, const std::function<bool(ivec3, uint32_t)>& pass, int64_t max, std::vector<ivec3>& out);
+
+using BlockPiece = BuildPiece;
+struct BlockVal;
+using BlockP = std::shared_ptr<const BlockVal>;
+struct BlockVal {
+  static constexpr uint32_t KEEP = 0xFFFFFFFFu;  // stateAt: leave the cell as it is
+  bool air = false;
+  uint8_t variety = 0;               // BlockAst::SINGLE...
+  // one block: piece 0 (its own cell) first, and the cells a bigger block reaches (relative)
+  std::vector<BlockPiece> pieces;
+  uint32_t state = 0;                // piece 0 as a state
+  uint32_t yawStates[4] = {0, 0, 0, 0};  // plants: a random turn per cell (all 0: none)
+  ivec3 pmin{0, 0, 0}, pmax{0, 0, 0};    // the pieces' extent
+  std::vector<std::pair<double, BlockP>> choices;
+  ivec3 axis{0, 1, 0};
+  int size = 1;
+  // a command block's commands and trigger (P4)
+  bool hasCommands = false;
+  std::string commands, trigger;
+  double triggerArg = 0;
+  // what one cell of a fill gets (lo..hi: the area filled)
+  uint32_t stateAt(Registry& reg, ivec3 cell, ivec3 lo, ivec3 hi) const;
+  std::string describe(const Registry& reg) const;
+};
+
+struct Val {
+  enum T : uint8_t { NONE, NUM, TEXT, BOOL, POS, AREA, BLOCK, FILTER, PLAYERS } t = NONE;
+  double num = 0;
+  std::string text;
+  std::vector<Anchor> pos;
+  RegionP area;
+  BlockP block;
+  FilterP filter;
+  std::vector<int> players;
+  std::string show(const Registry& reg) const;
+};
+
+// ------------------------------------------------------------------ running
+struct Ctx {
+  int player = -1;      // who runs it (-1: no one: a command block with nobody about)
+  int session = 0;      // whose selection, undo and variables
+  bool hasSelf = false; // a command block: its cell
+  ivec3 self{0, 0, 0};
+  int depth = 0;
+};
+
+struct UndoRec {
+  std::string label;
+  std::vector<ivec3> cells;
+  std::vector<uint32_t> was, now;
+  size_t bytes() const { return cells.size() * (sizeof(ivec3) + 8) + 64; }
+};
+
+struct Session {
+  int player = 0;
+  bool hasA = false, hasB = false;
+  ivec3 a{0, 0, 0}, b{0, 0, 0};  // the selection's corners
+  std::deque<std::shared_ptr<UndoRec>> undo, redo;
+  size_t undoBytes = 0;
+  std::vector<std::string> history;
+  std::map<std::string, Val> vars;
+  bool hasSel() const { return hasA && hasB; }
+};
+
+struct EditOp {
+  int id = 0, session = 0, player = -1;
+  int task = 0;          // the task waiting for it
+  std::string verb;      // what the undo history calls it
+  RegionP area;          // the cells it visits (chunk by chunk)...
+  std::function<bool(ivec3 p, uint32_t cur, uint32_t& out)> fn;  // ...and what each becomes (false: as it is)
+  std::vector<std::pair<ivec3, uint32_t>> list;                  // or just these cells
+  bool record = true;                     // keep it for undo
+  std::shared_ptr<UndoRec> undo;
+  std::function<void(EditOp&)> done;      // the report
+  // progress
+  std::vector<ivec3> chunks;
+  size_t next = 0;
+  int64_t changed = 0;
+  double waitingSince = -1;
+  bool finished = false, cancelled = false;
+  bool undoDropped = false;  // too big to keep for undo
+  bool quiet = false;        // (a background task's: no report)
+  std::string error;
+};
+
+class CommandHost;
+struct Task;
+
+// one statement being run: its command, the values of its phrases, what it can do
+class Exec {
+ public:
+  Exec(CommandHost& h, Task& t, const Stmt& s);
+  CommandHost& host;
+  CmdEnv& env;
+  Task& task;
+  const Stmt& st;
+  Registry& reg;
+  World& world;
+  std::string src;  // the statement as written (undo history, reports)
+  const Ctx& ctx() const;
+  // errors (return RES_ERR)
+  int fail(const std::string& msg);
+  int fail(const NodeP& at, const std::string& msg);
+  bool failed() const { return !err_.empty(); }
+  const std::string& error() const { return err_; }
+  void out(const std::string& s, int kind = 0);
+  // a phrase's value by any of its keywords (null: not given)
+  NodeP ph(const char* key) const;
+  bool flag(const char* name) const;
+  // values
+  bool num(const NodeP& n, double& v);
+  bool blocks(const NodeP& n, double& v);    // a length (units: m, c)
+  bool seconds(const NodeP& n, double& v);
+  bool degrees(const NodeP& n, double& v);
+  bool pos(const NodeP& n, std::vector<Anchor>& out);
+  bool pos1(const NodeP& n, Anchor& out);    // exactly one place
+  bool area(const NodeP& n, RegionP& out);
+  bool target(const NodeP& n, RegionP& out, FilterP* filter = nullptr);  // what blocks or an area (default: around you)
+  bool filter(const NodeP& n, FilterP& out);
+  bool block(const NodeP& n, BlockP& out);
+  bool players(const NodeP& n, std::vector<int>& out);
+  bool text(const NodeP& n, std::string& out);
+  bool cond(const NodeP& n, bool& out);
+  bool any(const NodeP& n, Val& out);
+  // who and where
+  bool runner(PlayerInfo& out) const;        // the player running it (in a command block: the one who set it off)
+  Anchor here();                             // your feet (a command block: itself)
+  bool there(Anchor& out, bool quiet = false);  // the block you look at
+  bool playerInfo(int id, PlayerInfo& out) const;
+  Session& session();
+  // a variable (task, then session, then world)
+  Val* var(const std::string& name);
+  void setVar(const std::string& name, const Val& v, bool global = false);
+  // edits: run one (now when small); RES_OK when done, RES_WAIT while it goes on, RES_ERR
+  int edit(std::unique_ptr<EditOp> op);
+  int64_t limit() const;
+  bool force() const { return flag("force"); }
+  // the default area for "delete ice": the selection, or around you
+  RegionP defaultArea(std::string& what);
+  Reader& reader();
+ private:
+  std::string err_;
+  std::unique_ptr<Reader> reader_;
+  bool blockAst(const BlockAst& b, BlockVal& out, const NodeP& at);
+  bool layerOf(const LayerAst& L, Layer& out, Xform& xf, bool& hasXf, bool& randomYaw, const NodeP& at);
+  int faceToward(bool away);
+};
+
+struct Task {
+  int id = 0;
+  Ctx ctx;
+  std::string label;
+  struct Frame {
+    ScriptP keep;                    // (keeps the statements alive)
+    const std::vector<StmtP>* list = nullptr;
+    size_t pc = 0;
+    enum Kind : uint8_t { SEQ, REPEAT, WHILE, FOREVER } kind = SEQ;
+    int64_t left = 0;
+    NodeP cond;
+    bool until = false;
+    double every = 0;   // a repeating task: seconds between rounds
+    double endAt = 0;   // ...and when it stops (0: never)
+  };
+  std::vector<Frame> stack;
+  std::map<std::string, Val> locals;
+  int waitOp = 0;
+  double wakeAt = 0;
+  int64_t steps = 0;
+  bool dead = false;
+  bool quiet = false;   // (background: no "done" lines)
+  double startedAt = 0;
+};
+
+class CommandHost {
+ public:
+  explicit CommandHost(CmdEnv& env);
+  ~CommandHost();
+  CmdEnv& env;
+  // run a line (chat: it may start with /); what it says goes to the player who typed it
+  void run(const std::string& line, int player, bool chat = true);
+  void run(const std::string& line, const Ctx& ctx, bool chat);
+  // carry on with running commands and edits for up to budgetMs (every frame, where the world is simulated)
+  void update(double budgetMs);
+  bool busy() const { return !tasks_.empty() || !ops_.empty(); }
+  void cancel(int session);
+  Session& session(int player) {
+    Session& s = sessions_[player];
+    s.player = player;
+    return s;
+  }
+  std::map<std::string, Val>& globals() { return globals_; }
+  // chunks running edits wait for (the world loads them whatever the distance)
+  std::vector<ivec3> wantedChunks() const;
+  uint32_t wantedVersion() const { return wantedVersion_; }
+  int64_t limit = 2000000;          // blocks one command may change (force goes past it)
+  size_t undoBytesMax = 64u << 20;  // per player
+  size_t undoMax = 100;
+  int64_t maxSteps = 1000000;       // statements one run may take
+  double timeoutSec = 30;           // waiting for chunks to load
+  bool parseOnlyErrors = false;
+  // (tests) everything at once, however long it takes; pump: what keeps the world loading meanwhile
+  void finishAll(double maxSeconds = 60, const std::function<void()>& pump = nullptr);
+  const std::vector<std::unique_ptr<Task>>& tasks() const { return tasks_; }
+  bool kill(int taskId);
+  // (exec)
+  int startOp(std::unique_ptr<EditOp> op, Task& t, double budgetMs);
+  Task& spawn(const Ctx& ctx, ScriptP script, const std::vector<StmtP>* list, double wakeAt, bool quiet);
+  void push(Task& t, const NodeP& group, Task::Frame::Kind kind, int64_t count, NodeP cond, bool until);
+  std::function<bool(const std::string&)> isDefinition;  // (P5)
+
+ private:
+  friend class Exec;
+  bool work(EditOp& op, double deadline);
+  void finishOp(EditOp& op);
+  void applyEdits(EditOp& op, std::vector<std::pair<ivec3, uint32_t>>& edits);
+  void stepTask(Task& t, double deadline);
+  int runStmt(Task& t, const Stmt& st);
+  void report(Task& t, const std::string& msg, int kind);
+  std::vector<std::unique_ptr<Task>> tasks_;
+  std::deque<std::unique_ptr<EditOp>> ops_;
+  std::map<int, Session> sessions_;
+  std::map<std::string, Val> globals_;
+  int nextId_ = 1;
+  uint32_t wantedVersion_ = 0;
+  std::vector<ivec3> wanted_;
+};
+
+// numbers as people read them: 4,096
+std::string fmtCount(int64_t n);
+std::string fmtNum(double v);
+std::string fmtPos(ivec3 p);
+
+}  // namespace cmd

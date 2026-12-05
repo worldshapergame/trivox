@@ -33,6 +33,8 @@ void Settings::resetTab(int tab) {
     turnServer = d.turnServer;
     turnUser = d.turnUser;
     turnPass = d.turnPass;
+    commandLimit = d.commandLimit;
+    visitorCommands = d.visitorCommands;
   }
 }
 
@@ -66,6 +68,8 @@ void Settings::load(const std::string& path) {
   turnServer = j["turnServer"].str(turnServer);
   turnUser = j["turnUser"].str(turnUser);
   turnPass = j["turnPass"].str(turnPass);
+  commandLimit = std::clamp(j["commandLimit"].i(commandLimit), 1000, 1000000000);
+  visitorCommands = j["visitorCommands"].boolean(visitorCommands);
 }
 
 void Settings::save(const std::string& path) const {
@@ -93,5 +97,7 @@ void Settings::save(const std::string& path) const {
   j["turnServer"] = turnServer;
   j["turnUser"] = turnUser;
   j["turnPass"] = turnPass;
+  j["commandLimit"] = commandLimit;
+  j["visitorCommands"] = visitorCommands;
   writeTextFile(path, j.dump());
 }

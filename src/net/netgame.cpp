@@ -12,11 +12,11 @@
 
 namespace {
 // reliable messages: client -> host
-enum : uint8_t { C_HELLO = 1, C_MODREQ, C_READY, C_CHUNKREQ, C_SETS, C_CHAT, C_BODYREQ, C_MODMSG, C_BYE, C_TIME };
+enum : uint8_t { C_HELLO = 1, C_MODREQ, C_READY, C_CHUNKREQ, C_SETS, C_CHAT, C_BODYREQ, C_MODMSG, C_BYE, C_TIME, C_CMD };
 // reliable messages: host -> client
 enum : uint8_t {
   H_WELCOME = 101, H_REJECT, H_MODDATA, H_START, H_CHUNK, H_SETS, H_CHAT, H_JOIN, H_LEAVE, H_TIME,
-  H_BODY, H_BODYPOS, H_BODYDEL, H_HELD, H_TOAST, H_MODMSG, H_BYE, H_FX
+  H_BODY, H_BODYPOS, H_BODYDEL, H_HELD, H_TOAST, H_MODMSG, H_BYE, H_FX, H_CMDOUT, H_PLAYERDO
 };
 // datagrams
 enum : uint8_t { U_PLAYER = 201, U_PLAYERS = 202 };
@@ -188,6 +188,9 @@ void NetGame::detachGame() {
   g->onClockChanged = nullptr;
   g->onBlastFx = nullptr;
   g->onRemoteToast = nullptr;
+  g->onCommandSend = nullptr;
+  g->onCommandOutput = nullptr;
+  g->onPlayerDo = nullptr;
   g->extraCenters.clear();
   g->avatars.clear();
   g->bodies.onNetRequest = nullptr;
@@ -300,6 +303,53 @@ void NetGame::attachHost() {
         w.str(s);
         sendTo(*c, w.buf);
       }
+  };
+  // commands (they run here): what they say to a visitor (-1: everyone), and what they do to one
+  g->onCommandOutput = [this](int id, const std::string& text, int kind) {
+    ByteWriter w;
+    w.u8(H_CMDOUT);
+    w.u8((uint8_t)(kind + 1));
+    w.str(text);
+    if (id < 0) broadcast(w.buf);
+    else
+      for (auto& c : clients_)
+        if (c->id == id && c->st == Client::Ready) sendTo(*c, w.buf);
+  };
+  g->onPlayerDo = [this](int id, const Game::PlayerDo& d) {
+    Game* gg = game();
+    if (!gg) return;
+    for (auto& c : clients_) {
+      if (c->id != id || c->st != Client::Ready) continue;
+      ByteWriter w;
+      w.u8(H_PLAYERDO);
+      w.u8(d.what);
+      Remote& o = c->r;
+      switch (d.what) {
+        case Game::PlayerDo::TP:
+          putVec(w, d.pos);
+          o.eye += d.pos - o.pos;  // (until their game says where they are)
+          o.pos = o.shown = d.pos;
+          break;
+        case Game::PlayerDo::FLY:
+          w.u8(d.on ? 1 : 0);
+          o.flags = (uint8_t)((o.flags & ~2) | (d.on ? 2 : 0));
+          break;
+        case Game::PlayerDo::LOOK:
+          w.f32(d.yaw);
+          w.f32(d.pitch);
+          o.yaw = d.yaw;
+          o.pitch = d.pitch;
+          o.dir = vec3(std::cos(d.pitch) * std::sin(d.yaw), std::sin(d.pitch), -std::cos(d.pitch) * std::cos(d.yaw));
+          break;
+        case Game::PlayerDo::GIVE:
+          w.u8((uint8_t)(d.slot + 1));
+          gg->world->writeState(w, d.state);
+          if (d.slot < 0) o.held = d.state;
+          break;
+        default: break;
+      }
+      sendTo(*c, w.buf);
+    }
   };
   g_modHooks.netSend = [this](const std::string& ch, const std::string& data) {
     ByteWriter w;
@@ -533,6 +583,39 @@ void NetGame::hostMessage(Client& c, const std::vector<uint8_t>& m) {
       w.u8(H_CHAT);
       w.str(line);
       broadcast(w.buf, c.id);
+      break;
+    }
+    case C_CMD: {
+      // a visitor's command: where they are and what they hold come with it (it runs here, as them)
+      std::string line = r.str();
+      vec3 p = getVec(r);
+      float yaw = r.f32(), pitch = r.f32();
+      uint8_t flags = r.u8();
+      vec3 eye = getVec(r), dir = getVec(r);
+      uint32_t held = g->world->readState(r);
+      if (r.err || line.empty() || line.size() > 65536 || !finite3(p) || !finite3(eye) || !finite3(dir) || !std::isfinite(yaw) ||
+          !std::isfinite(pitch))
+        return;
+      if (!g_settings.visitorCommands) {
+        ByteWriter w;
+        w.u8(H_CMDOUT);
+        w.u8(2 + 1);
+        w.str("The host has turned commands off for visitors");
+        sendTo(c, w.buf);
+        return;
+      }
+      if (g_mods && !g_mods->lua.chat(c.r.name, line)) return;
+      c.r.pos = p;
+      if (!c.r.hasState) c.r.shown = p;
+      c.r.hasState = true;
+      c.r.yaw = yaw;
+      c.r.pitch = pitch;
+      c.r.flags = flags;
+      c.r.eye = eye;
+      c.r.dir = dir;
+      c.r.held = held;
+      setAvatars(0);
+      g->runVisitorCommand(c.id, line);
       break;
     }
     case C_BODYREQ: {
@@ -804,6 +887,10 @@ void NetGame::setAvatars(float dt) {
     a.flying = (o.flags & 2) != 0;
     a.name = o.name;
     a.color = toColor(o.color);
+    a.feet = o.pos;
+    a.eye = role == Role::Host ? o.eye : o.pos + vec3(0, a.crouching ? 2.5f : 5.4f, 0);
+    a.look = o.dir;
+    a.held = o.held;
     g->avatars.push_back(a);
   };
   if (role == Role::Host)
@@ -937,6 +1024,22 @@ void NetGame::attachClient() {
     ByteWriter w;
     w.u8(C_TIME);
     putClock(w, *gg->world);
+    sendHost(w.buf);
+  };
+  g->onCommandSend = [this](const std::string& line) {
+    Game* gg = game();
+    if (!gg) return;
+    const Player& pl = gg->player;
+    ByteWriter w;
+    w.u8(C_CMD);
+    w.str(line);
+    putVec(w, pl.pos);
+    w.f32(pl.yaw);
+    w.f32(pl.pitch);
+    w.u8((uint8_t)((pl.crouching ? 1 : 0) | (pl.flying ? 2 : 0)));
+    putVec(w, pl.eye());
+    putVec(w, pl.forward());
+    gg->world->writeState(w, gg->hotbar[gg->selected]);
     sendHost(w.buf);
   };
   g->bodies.onNetRequest = [this](const Bodies::NetRequest& q) {
@@ -1205,6 +1308,38 @@ void NetGame::clientMessage(const std::vector<uint8_t>& m) {
     }
     case H_HELD: g->bodies.netSetHeld(r.u32()); break;
     case H_TOAST: g->toast(r.str()); break;
+    case H_CMDOUT: {
+      int kind = (int)r.u8() - 1;
+      std::string text = r.str();
+      if (!r.err) g->addChat(text, std::clamp(kind, -1, 4));
+      break;
+    }
+    case H_PLAYERDO: {
+      // what a command on the host did to this player
+      Game::PlayerDo d;
+      uint8_t what = r.u8();
+      bool ok = true;
+      switch (what) {
+        case Game::PlayerDo::TP: d.pos = getVec(r); ok = finite3(d.pos); break;
+        case Game::PlayerDo::FLY: d.on = r.u8() != 0; break;
+        case Game::PlayerDo::LOOK:
+          d.yaw = r.f32();
+          d.pitch = r.f32();
+          ok = std::isfinite(d.yaw) && std::isfinite(d.pitch);
+          break;
+        case Game::PlayerDo::GIVE:
+          d.slot = (int)r.u8() - 1;
+          d.state = g->world->readState(r);
+          ok = d.slot < 9;
+          break;
+        default: ok = false; break;
+      }
+      if (ok && !r.err) {
+        d.what = (decltype(d.what))what;
+        g->applyPlayerDo(d);
+      }
+      break;
+    }
     case H_MODMSG: {
       std::string from = r.str(), ch = r.str(), data = r.str();
       if (g_mods) g_mods->lua.netMessage(from, ch, data);

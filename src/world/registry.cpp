@@ -141,6 +141,7 @@ Registry::Registry() {
 }
 
 void Registry::clearContent() {
+  contentVersion_++;
   textures_.clear();
   models_.clear();
   texByName_.clear();
@@ -166,6 +167,7 @@ void Registry::setAlbedo(int id, vec3 albedo, float opacity) {
 }
 
 int Registry::addTexture(TextureDef t) {
+  contentVersion_++;
   // albedo from weighted palette
   const float w[4] = {0.4f, 0.3f, 0.2f, 0.1f};
   vec3 a(0, 0, 0);
@@ -288,6 +290,7 @@ void Registry::finalizeModel(ModelDef& m) {
 }
 
 int Registry::addModel(ModelDef m) {
+  contentVersion_++;
   finalizeModel(m);
   auto it = modelByName_.find(m.name);
   if (it != modelByName_.end()) { models_[(size_t)it->second] = m; return it->second; }

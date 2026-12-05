@@ -70,6 +70,7 @@ class NetGame {
     uint8_t flags = 0;
     vec3 eye, dir{0, 0, -1};
     double lastState = 0;
+    uint32_t held = 0;  // (host) the block they held when they last ran a command
   };
   struct Client {  // (host) a connected or connecting friend
     int id = 0;

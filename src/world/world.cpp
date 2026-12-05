@@ -303,8 +303,12 @@ uint32_t World::readState(ByteReader& r) const {
 }
 
 std::vector<ivec3> World::setBulk(const std::vector<std::pair<ivec3, uint32_t>>& edits, const std::vector<uint32_t>* expect,
-                                  std::vector<uint8_t>* applied) {
+                                  std::vector<uint8_t>* applied, std::vector<uint32_t>* oldOut) {
   if (applied) applied->assign(edits.size(), 0);
+  if (oldOut) {
+    oldOut->resize(edits.size());
+    for (size_t i = 0; i < edits.size(); i++) (*oldOut)[i] = edits[i].second;
+  }
   std::unordered_map<ivec3, std::vector<size_t>, IVec3Hash> by;
   for (size_t i = 0; i < edits.size(); i++) {
     ivec3 p = edits[i].first;
@@ -325,7 +329,11 @@ std::vector<ivec3> World::setBulk(const std::vector<std::pair<ivec3, uint32_t>>&
         int lx = p.x & (CS - 1), ly = p.y & (CS - 1), lz = p.z & (CS - 1);
         int ci = cidx(lx, ly, lz);
         uint32_t old = ch->blocks.get(ci);
-        if (expect && (*expect)[i] != old) continue;
+        if (expect && (*expect)[i] != old) {
+          if (oldOut) (*oldOut)[i] = old;
+          continue;
+        }
+        if (oldOut) (*oldOut)[i] = old;
         if (old == s) { if (applied) (*applied)[i] = 1; continue; }
         ch->blocks.set(ci, s);
         if (applied) (*applied)[i] = 1;
@@ -440,7 +448,9 @@ void World::update(vec3 center, int radius, int vRadius, const std::vector<vec3>
   for (vec3 e : extra) ec.push_back(chunkOf(e));
   // The wanted chunks only change when a centre chunk or the radius does: build the list (nearest first) then,
   // and unload what is now too far, instead of every frame
-  if (pc != wantCenter_ || radius != wantR_ || vRadius != wantVR_ || ec != wantExtra_ || extraR != wantExtraR_) {
+  if (pc != wantCenter_ || radius != wantR_ || vRadius != wantVR_ || ec != wantExtra_ || extraR != wantExtraR_ ||
+      pinVersion_ != wantPinVersion_) {
+    wantPinVersion_ = pinVersion_;
     wantCenter_ = pc;
     wantR_ = radius;
     wantVR_ = vRadius;
@@ -475,6 +485,8 @@ void World::update(vec3 center, int radius, int vRadius, const std::vector<vec3>
           }
         }
     };
+    for (ivec3 c : pinned_)
+      if (added.insert(c).second) want_.push_back({c, -1});
     around(pc, radius, vRadius);
     for (ivec3 c : ec) around(c, extraR, 2);
     std::sort(want_.begin(), want_.end(), [](const Want& a, const Want& b) { return a.d < b.d; });
@@ -489,6 +501,7 @@ void World::update(vec3 center, int radius, int vRadius, const std::vector<vec3>
         ivec3 e = kv.first - ec[i];
         far = e.x * e.x + e.z * e.z > er * er || e.y < -2 - 8 || e.y > 2 + 12;
       }
+      if (far && pinnedSet_.count(kv.first)) far = false;
       if (far) {
         if (kv.second->stage.load() != ChunkStage::Ready) continue;
         drop.push_back(kv.first);
@@ -525,6 +538,14 @@ void World::update(vec3 center, int radius, int vRadius, const std::vector<vec3>
     genPending_++;
     g_jobs.submit([this, c] { generateJob(c); }, 10 + w.d);
   }
+}
+
+void World::setPinned(const std::vector<ivec3>& chunks) {
+  if (chunks == pinned_) return;
+  pinned_ = chunks;
+  pinnedSet_.clear();
+  pinnedSet_.insert(chunks.begin(), chunks.end());
+  pinVersion_++;
 }
 
 void World::setChangeFeed(bool on) {

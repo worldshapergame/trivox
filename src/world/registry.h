@@ -57,6 +57,9 @@ struct TextureDef {
   float explosive = 0;
   bool blastFire = false;
   float resist = -1;
+  // other names commands know it by ("oak" for planks_oak); the name itself with spaces for _ and its two words the
+  // other way round ("oak planks") come on their own (see cmd/vocab.h)
+  std::vector<std::string> aliases;
 };
 
 struct ModelBox { float a[3], b[3]; };  // 0..16 units
@@ -86,6 +89,7 @@ struct ModelDef {
   float thickness = 0;            // 1/16 voxel
   uint8_t growFaces = 0;          // bit f: tapping model face f (unturned) grows it
   bool fills = false;             // the family ends in the full cube (16 thick)
+  std::vector<std::string> aliases;  // other names commands know it by ("cube" for full)
 };
 
 // A layer's free transform, on top of its orientation (rot): any turn, a mirror, a size and an offset. Blocks
@@ -261,6 +265,9 @@ class Registry {
   int thickerModel(int model, int added) const;
   int modelCount() const { return (int)models_.size(); }
   std::vector<TextureDef>& texturesMut() { return textures_; }
+  // content changes (mods loaded again): what is derived from names (the command vocabulary) is built again
+  uint32_t contentVersion() const { return contentVersion_; }
+  void contentChanged() { contentVersion_++; }  // (names added: game.alias)
   std::vector<ModelDef>& modelsMut() { return models_; }
   void clearContent();
 
@@ -330,6 +337,7 @@ class Registry {
   void finishTexture(TextureDef& t) const;
   std::vector<TextureDef> textures_;
   std::vector<ModelDef> models_;
+  uint32_t contentVersion_ = 1;
   std::unordered_map<std::string, int> texByName_, modelByName_;
 
   static constexpr int PAGE_BITS = 12, PAGE = 1 << PAGE_BITS, MAX_PAGES = 4096;

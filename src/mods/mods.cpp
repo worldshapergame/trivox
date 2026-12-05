@@ -53,6 +53,20 @@ static bool optBool(lua_State* L, int t, const char* k, bool def) {
   lua_pop(L, 1);
   return r;
 }
+// a list of names: {"a", "b"} or one "a"
+static void readStrings(lua_State* L, int t, const char* k, std::vector<std::string>& out) {
+  lua_getfield(L, t, k);
+  if (lua_isstring(L, -1)) out.push_back(lua_tostring(L, -1));
+  else if (lua_istable(L, -1)) {
+    int n = (int)luaL_len(L, -1);
+    for (int i = 1; i <= n; i++) {
+      lua_rawgeti(L, -1, i);
+      if (lua_isstring(L, -1)) out.push_back(lua_tostring(L, -1));
+      lua_pop(L, 1);
+    }
+  }
+  lua_pop(L, 1);
+}
 
 static int resolveTex(lua_State* L, int idx, Registry* reg) {
   if (lua_isinteger(L, idx)) return (int)lua_tointeger(L, idx);
@@ -170,6 +184,7 @@ static int l_texture(lua_State* L) {
       if (holes) t.alpha = AlphaMode::Cutout;
     }
   }
+  readStrings(L, 1, "aliases", t.aliases);
   lua_pushinteger(L, h->reg->addTexture(t));
   return 1;
 }
@@ -267,6 +282,7 @@ static int l_model(lua_State* L) {
       if (sg != '+') m.growFaces |= (uint8_t)(1u << (ax * 2 + 1));  // -axis
     }
   }
+  readStrings(L, 1, "aliases", m.aliases);
   lua_pushinteger(L, h->reg->addModel(m));
   return 1;
 }
@@ -294,6 +310,36 @@ static int l_reaction(lua_State* L) {
   return 0;
 }
 
+// game.alias("texture" | "model", name, {"other name", ...}): more names commands know it by
+static int l_alias(lua_State* L) {
+  LuaHost* h = host(L);
+  std::string kind = luaL_checkstring(L, 1), name = luaL_checkstring(L, 2);
+  std::vector<std::string> names;
+  if (lua_isstring(L, 3)) names.push_back(lua_tostring(L, 3));
+  else if (lua_istable(L, 3)) {
+    int n = (int)luaL_len(L, 3);
+    for (int i = 1; i <= n; i++) {
+      lua_rawgeti(L, 3, i);
+      if (lua_isstring(L, -1)) names.push_back(lua_tostring(L, -1));
+      lua_pop(L, 1);
+    }
+  }
+  if (kind == "texture") {
+    int id = h->reg->textureId(name);
+    if (id < 0) return luaL_error(L, "unknown texture '%s'", name.c_str());
+    auto& a = h->reg->texturesMut()[(size_t)id].aliases;
+    a.insert(a.end(), names.begin(), names.end());
+  } else if (kind == "model") {
+    int id = h->reg->modelId(name);
+    if (id < 0) return luaL_error(L, "unknown model '%s'", name.c_str());
+    auto& a = h->reg->modelsMut()[(size_t)id].aliases;
+    a.insert(a.end(), names.begin(), names.end());
+  } else {
+    return luaL_error(L, "game.alias: kind must be \"texture\" or \"model\"");
+  }
+  h->reg->contentChanged();
+  return 0;
+}
 static int l_texId(lua_State* L) { lua_pushinteger(L, host(L)->reg->textureId(luaL_checkstring(L, 1))); return 1; }
 static int l_modelId(lua_State* L) { lua_pushinteger(L, host(L)->reg->modelId(luaL_checkstring(L, 1))); return 1; }
 
@@ -502,7 +548,7 @@ static int l_on(lua_State* L) {
 }
 
 static const luaL_Reg kGameFns[] = {
-    {"texture", l_texture}, {"model", l_model}, {"pattern", l_pattern}, {"reaction", l_reaction},
+    {"texture", l_texture}, {"model", l_model}, {"pattern", l_pattern}, {"reaction", l_reaction}, {"alias", l_alias},
     {"tex_id", l_texId}, {"model_id", l_modelId}, {"state", l_state}, {"layers", l_layers},
     {"get", l_get}, {"set", l_set}, {"cget", l_cget}, {"cset", l_cset},
     {"player", l_player}, {"teleport", l_teleport}, {"fly", l_fly}, {"hotbar", l_hotbar},

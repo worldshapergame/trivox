@@ -1,0 +1,29 @@
+#pragma once
+// The game as commands see it (cmd::CmdEnv): who plays and where, the chat, the hotbar, and where the cells a command
+// changed go next (light, rigid bodies, falling sand and flowing water, the other players).
+#include "cmd/host.h"
+
+class Game;
+
+class GameCmdEnv : public cmd::CmdEnv {
+ public:
+  explicit GameCmdEnv(Game& g) : g_(g) {}
+  World& world() override;
+  std::vector<cmd::PlayerInfo> players() override;
+  void output(int player, const std::string& text, int kind) override;
+  void say(const std::string& from, const std::string& text) override;
+  void teleport(int player, vec3 feet) override;
+  void setFlying(int player, bool on) override;
+  void look(int player, float yaw, float pitch) override;
+  bool give(int player, uint32_t state, int slot) override;
+  uint32_t held(int player) override;
+  void edited(const std::vector<std::pair<ivec3, uint32_t>>& edits, const std::vector<uint32_t>& old) override;
+  void clockChanged() override;
+  void toast(int player, const std::string& text) override;
+  vec3 spawn() override;
+  void save() override;
+  double now() override;
+
+ private:
+  Game& g_;
+};

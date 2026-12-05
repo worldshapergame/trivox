@@ -1,4 +1,7 @@
 #include "game/game.h"
+#include "build/place.h"
+#include "game/gamecmd.h"
+#include "cmd/host.h"
 #include "audio/audio.h"
 #include <SDL3/SDL.h>
 #include <algorithm>
@@ -184,6 +187,10 @@ bool Game::start(const std::string& d, const std::string& n, const GenParams& pa
     bodies.addSeeds(r.around);  // (what may hang on nothing now falls)
     sim->wakeOnly(r.wake);       // sand falls back, water flows in, fire burns
   };
+  // commands: run here when this game simulates the world (alone, or as the host)
+  cmdEnv_ = std::make_unique<GameCmdEnv>(*this);
+  cmds = std::make_unique<cmd::CommandHost>(*cmdEnv_);
+  cmdClock = 0;
   defaultHotbar();
   player = Player();
   player.crouchToggle = g_settings.crouchToggle;
@@ -262,6 +269,8 @@ void Game::meterExposure(float dt) {
 void Game::stop() {
   if (!world) return;
   save();
+  cmds.reset();  // (what it was still doing stops where it got to)
+  cmdEnv_.reset();
   sim->onIgnite = nullptr;
   blasts.clear();
   blasts.onFx = nullptr;
@@ -360,7 +369,7 @@ void Game::defaultHotbar() {
   if (g >= 0 && s >= 0 && reg.modelId("full") >= 0) hotbar[8] = hotbar[8] ? hotbar[8] : reg.mixed(reg.modelId("full"), s, g, MIX_TOP, p);
 }
 
-void Game::findSpawn() {
+vec3 Game::spawnPoint() const {
   const WorldGen& gen = world->gen();
   int sea = gen.seaLevelVox();
   int bx = 0, bz = 0, by = gen.surfaceY(0, 0);
@@ -373,7 +382,11 @@ void Game::findSpawn() {
       if (y > sea + 2) { bx = x; bz = z; by = y; found = true; }
     }
   }
-  player.pos = vec3(bx + 0.5f, (float)std::max(by, sea) + 2.0f, bz + 0.5f);
+  return vec3(bx + 0.5f, (float)std::max(by, sea) + 2.0f, bz + 0.5f);
+}
+
+void Game::findSpawn() {
+  player.pos = spawnPoint();
   player.vel = vec3(0, 0, 0);
   ready = false;
 }
@@ -382,9 +395,60 @@ void Game::toast(const std::string& s, double secs) {
   toasts.push_back({s, sessionTime + secs});
   while (toasts.size() > 4) toasts.pop_front();
 }
-void Game::addChat(const std::string& s) {
-  chat.push_back({s, sessionTime});
-  while (chat.size() > 50) chat.pop_front();
+void Game::addChat(const std::string& s, int kind) {
+  size_t a = 0;
+  while (a <= s.size()) {  // a line each
+    size_t b = s.find('\n', a);
+    if (b == std::string::npos) b = s.size();
+    chat.push_back({s.substr(a, b - a), sessionTime, kind});
+    a = b + 1;
+  }
+  while (chat.size() > 200) chat.pop_front();
+}
+
+// ------------------------------------------------------------------ commands
+void Game::runCommand(const std::string& line) {
+  addChat(line, 4);
+  if (!simulate) {  // a visitor: the host runs it
+    if (onCommandSend) onCommandSend(line);
+    else addChat("Commands run where the world is simulated, and that is not here", 2);
+    return;
+  }
+  if (cmds) cmds->run(line, 0);
+}
+
+void Game::runVisitorCommand(int id, const std::string& line) {
+  if (cmds) cmds->run(line, id);
+}
+
+void Game::applyPlayerDo(const PlayerDo& d) {
+  switch (d.what) {
+    case PlayerDo::TP: {
+      player.pos = d.pos;
+      player.vel = vec3(0, 0, 0);
+      player.eyeSmooth = 0;
+      ivec3 c(ifloor(d.pos.x) >> CS_BITS, ifloor(d.pos.y) >> CS_BITS, ifloor(d.pos.z) >> CS_BITS);
+      if (!world->chunkReady(c)) ready = false;
+      break;
+    }
+    case PlayerDo::FLY:
+      player.flying = d.on;
+      if (d.on) player.vel = vec3(0, 0, 0);
+      break;
+    case PlayerDo::LOOK:
+      player.yaw = d.yaw;
+      player.pitch = std::clamp(d.pitch, -1.55f, 1.55f);
+      break;
+    case PlayerDo::GIVE:
+      if (d.slot >= 0 && d.slot < 9) {
+        hotbar[d.slot] = d.state;
+        selected = d.slot;
+      } else {
+        hotbar[selected] = d.state;
+      }
+      break;
+    default: break;
+  }
 }
 void Game::sendChat(const std::string& msg) {
   if (msg.empty()) return;
@@ -496,70 +560,7 @@ std::vector<Game::Piece> Game::placement(uint32_t item, const RayHit& h, ivec3 t
     return out;
   }
   // the cells the block reaches, one piece each (the tapped cell's first, even if the block left it)
-  ivec3 lo, hi;
-  reg.blockCells(probe, lo, hi);
-  if (st.n == 1 && st.physics != Physics::None && lo != hi) return fallingCells(ls[0], x, probe, target, lo, hi);
-  for (int i = 0; i < 3; i++) { lo[i] = std::min(lo[i], 0); hi[i] = std::max(hi[i], 0); }
-  for (int pz = lo.z; pz <= hi.z; pz++)
-    for (int py = lo.y; py <= hi.y; py++)
-      for (int px = lo.x; px <= hi.x; px++) {
-        ivec3 P(px, py, pz);
-        Xform xp = x;
-        xp.piece[0] = (int8_t)px; xp.piece[1] = (int8_t)py; xp.piece[2] = (int8_t)pz;
-        Piece pc;
-        pc.cell = target + P;
-        for (int i = 0; i < st.n; i++) {
-          Layer l = ls[i];
-          l.xf = reg.internXform(xp);
-          if (reg.shapeOf(l).empty) continue;
-          pc.l[pc.n++] = l;
-        }
-        if (pc.n || P == ivec3(0, 0, 0)) {
-          if (P == ivec3(0, 0, 0)) out.insert(out.begin(), pc);
-          else out.push_back(pc);
-        }
-      }
-  return out;
-}
-
-// Sand, water and everything else the simulation moves go in whole cells (it moves cells, not shapes: the pieces of
-// a bigger block would fall and flow apart). A turned or resized block of them bigger than a cell fills the cells
-// whose centre it covers, each with a whole block of the material; one too thin to cover any is one cell of it, its
-// model turned the nearest of the 24 ways. (Within one cell a turned block keeps its shape: it moves as it is.)
-std::vector<Game::Piece> Game::fallingCells(const Layer& base, const Xform& x, const Layer& probe, ivec3 target, ivec3 lo, ivec3 hi) const {
-  std::vector<Piece> out;
-  Layer whole = base;
-  whole.model = (uint16_t)reg.modelFull;
-  whole.rot = 0;
-  whole.xf = 0;
-  Piece first;
-  first.cell = target;
-  std::vector<Piece> rest;
-  for (int pz = lo.z; pz <= hi.z; pz++)
-    for (int py = lo.y; py <= hi.y; py++)
-      for (int px = lo.x; px <= hi.x; px++) {
-        Xform xp = x;
-        xp.piece[0] = (int8_t)px; xp.piece[1] = (int8_t)py; xp.piece[2] = (int8_t)pz;
-        Layer l = base;
-        l.xf = reg.internXform(xp);
-        const LayerShape& S = reg.shapeOf(l);
-        if (S.empty || !S.transformed || !S.solidAt(8, 8, 8)) continue;
-        Piece pc;
-        pc.cell = target + ivec3(px, py, pz);
-        pc.n = 1;
-        pc.l[0] = whole;
-        if (px == 0 && py == 0 && pz == 0) first = pc;
-        else rest.push_back(pc);
-      }
-  if (!first.n && rest.empty()) {
-    first.n = 1;
-    first.l[0] = base;
-    first.l[0].rot = (uint8_t)reg.shapeOf(probe).texRot;
-    first.l[0].xf = 0;
-  }
-  out.push_back(first);
-  out.insert(out.end(), rest.begin(), rest.end());
-  return out;
+  return blockPieces(reg, ls, st.n, x, target);
 }
 
 uint32_t Game::orientedState(uint32_t item, const RayHit& h, vec3, ivec3 target) const {
@@ -1582,6 +1583,11 @@ void Game::frame(float dt, UI& ui) {
     blastClock_ += dt;
     double bt0 = nowSeconds();
     if (simulate) blasts.update(blastClock_);
+    cmdClock += dt;
+    if (simulate && cmds) {
+      cmds->limit = g_settings.commandLimit;
+      cmds->update(1.5);  // (a slice of a frame: big edits go in over frames)
+    }
     fx_.update(dt);
     double bms = (nowSeconds() - bt0) * 1000.0;
     if (!blasts.idle() || fx_.count() > 0) {
@@ -1964,23 +1970,44 @@ void Game::drawHUD(UI& ui) {
 
   // ---------------------------------------------------------- chat
   {
+    // the last lines (more while the chat is open), wrapped; what commands said in their colours
+    float px = ui.textPx(0.75f), lineH = 10 * px, wrapW = std::max(ui.u(120), std::min(W * 0.6f, W - ui.u(16)));
+    int maxLines = chatOpen ? 14 : 8;
+    std::vector<std::pair<std::string, Color>> lines;
+    for (size_t i = chat.size(); i-- > 0 && (int)lines.size() < maxLines;) {
+      if (!chatOpen && sessionTime - chat[i].time > (chat[i].kind == 2 ? 15 : 10)) continue;
+      Color c = ui.theme.text;
+      switch (chat[i].kind) {
+        case 0: c = Color(196, 200, 212); break;   // what a command found out
+        case 1: c = Color(140, 226, 140); break;   // done
+        case 2: c = Color(255, 118, 104); break;   // error
+        case 3: c = Color(255, 204, 96); break;    // warning
+        case 4: c = Color(150, 156, 172); break;   // a command as typed
+        default: break;
+      }
+      auto w = ui.wrap(chat[i].text, wrapW, px);
+      for (size_t k = w.size(); k-- > 0 && (int)lines.size() < maxLines;) lines.push_back({w[k], c});
+    }
     float y = ui.u(36);
-    size_t start = chat.size() > 8 ? chat.size() - 8 : 0;
-    for (size_t i = start; i < chat.size(); i++) {
-      if (!chatOpen && sessionTime - chat[i].time > 10) continue;
-      ui.label(ui.u(8), y, chat[i].text, ui.theme.text, 0.75f);
-      y += 10 * ui.fontScale * 0.75f;
+    for (size_t k = lines.size(); k-- > 0;) {
+      float tw = d.textWidth(lines[k].first, px);
+      d.rect({ui.u(8) - px * 2, y - px, tw + px * 4, lineH}, Color(0, 0, 0, 110));
+      d.text(ui.u(8), y, lines[k].first, px, lines[k].second);
+      y += lineH;
     }
     if (chatOpen) {
       Rect tf{ui.u(62), ui.u(6), std::min(W - ui.u(140), ui.u(300)), ui.u(24)};
       WidgetId cid = ui.id("chat_field");
       if (!chatFocused_) { ui.setFocus(cid); chatFocused_ = true; }
-      ui.textField(cid, tf, chatInput, "Say something...", 200);
+      ui.textField(cid, tf, chatInput, "Say something, or /help", 8000);
       if (ui.focused() != cid) {  // enter pressed
         std::string msg = chatInput;
         chatInput.clear();
         chatOpen = false;
-        if (!msg.empty() && (!g_mods || g_mods->lua.chat(g_settings.playerName, msg))) sendChat(msg);
+        if (!msg.empty() && (!g_mods || g_mods->lua.chat(g_settings.playerName, msg))) {
+          if (msg[0] == '/') runCommand(msg);  // a command: the rest of the line says what
+          else sendChat(msg);
+        }
       }
     } else if (chatFocused_) {
       chatFocused_ = false;

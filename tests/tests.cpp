@@ -29,6 +29,10 @@
 #include "gen/coarse.h"
 #include "lod/lodmesh.h"
 #include "lod/lod.h"
+#include "cmd/host.h"
+#include "cmd/parser.h"
+#include "cmd/lexer.h"
+#include <map>
 
 static int g_pass = 0, g_fail = 0;
 #define CHECK(c)                                                         \
@@ -1886,6 +1890,348 @@ static void testLod(Content& c, const std::string& tmp) {
   }
 }
 
+// ---------------------------------------------------------------- commands
+struct TestCmdEnv : cmd::CmdEnv {
+  World& w;
+  std::vector<cmd::PlayerInfo> ps;
+  std::vector<std::pair<int, std::string>> out;  // (kind, text)
+  std::map<int, uint32_t> given;
+  uint32_t heldState = 0;
+  double clock = 1000;
+  int64_t editedCells = 0;
+  explicit TestCmdEnv(World& w_) : w(w_) {}
+  World& world() override { return w; }
+  std::vector<cmd::PlayerInfo> players() override { return ps; }
+  void output(int, const std::string& text, int kind) override { out.push_back({kind, text}); }
+  void teleport(int id, vec3 feet) override {
+    for (auto& p : ps)
+      if (p.id == id) { p.feet = feet; p.eye = feet + vec3(0, 5.4f, 0); }
+  }
+  void setFlying(int id, bool on) override {
+    for (auto& p : ps)
+      if (p.id == id) p.flying = on;
+  }
+  void look(int id, float yaw, float pitch) override {
+    for (auto& p : ps)
+      if (p.id == id) {
+        p.yaw = yaw;
+        p.pitch = pitch;
+        p.look = vec3(std::cos(pitch) * std::sin(yaw), std::sin(pitch), -std::cos(pitch) * std::cos(yaw));
+      }
+  }
+  bool give(int id, uint32_t s, int) override { given[id] = s; return true; }
+  uint32_t held(int) override { return heldState; }
+  void edited(const std::vector<std::pair<ivec3, uint32_t>>& e, const std::vector<uint32_t>&) override { editedCells += (int64_t)e.size(); }
+  double now() override { return clock; }
+  std::string last() const { return out.empty() ? std::string() : out.back().second; }
+  bool said(const std::string& s) const {
+    for (auto& o : out)
+      if (o.second.find(s) != std::string::npos) return true;
+    return false;
+  }
+  bool failed() const {
+    for (auto& o : out)
+      if (o.first == 2) return true;
+    return false;
+  }
+};
+
+static void testCommands(Content& c, const std::string& tmp) {
+  using namespace cmd;
+  Registry& reg = c.reg;
+  auto P = [&](const std::string& s) { return parse(reg, s); };
+  // ---- the words and what they mean
+  {
+    ScriptP a = P("/fill from 0 40 0 to 2 42 2 with stone");
+    CHECK(a->ok() && a->stmts.size() == 1);
+    if (a->ok() && a->stmts.size() == 1) {
+      const Stmt& s = *a->stmts[0];
+      CHECK(s.cmd && s.cmd->name() == "fill");
+      CHECK(s.object && s.object->k == N::Box);
+      NodeP wv = s.phrase(s.cmd->phraseIndex("with"));
+      CHECK(wv && wv->blk && wv->blk->layers.size() == 1 && wv->blk->layers[0].texA == reg.textureId("stone") &&
+            wv->blk->layers[0].model < 0);
+    }
+    ScriptP b = P("fill with stone from 0 40 0 to 2 42 2");  // phrases in any order, no /
+    CHECK(b->ok() && b->stmts.size() == 1 && b->stmts[0]->object && b->stmts[0]->object->k == N::Box);
+  }
+  {
+    // there is no apple: an unknown block, with names that are near
+    ScriptP a = P("/give apple to me");
+    const Diag* d = a->firstError();
+    CHECK(d && d->msg.find("apple") != std::string::npos && d->msg.find("unknown") != std::string::npos);
+    CHECK(d && !d->fixes.empty());
+    if (d) std::printf("/give apple to me: %s (did you mean %s?)\n", d->msg.c_str(), d->fixes.empty() ? "-" : d->fixes[0].c_str());
+  }
+  {
+    // ice under player: ice (a cube: no model was given) in the cell under the player's feet
+    ScriptP a = P("place ice under player");
+    CHECK(a->ok() && a->stmts.size() == 1);
+    if (a->ok() && a->stmts.size() == 1) {
+      const Stmt& s = *a->stmts[0];
+      CHECK(s.object && s.object->blk && s.object->blk->layers.size() == 1 &&
+            s.object->blk->layers[0].texA == reg.textureId("ice") && s.object->blk->layers[0].model < 0);
+      bool assumed = false;
+      for (auto& d : a->diags) assumed |= !d.error;
+      CHECK(assumed);  // "no model given: a cube"
+      NodeP at = s.phrase(s.cmd->phraseIndex("at"));
+      CHECK(at && at->k == N::Side && at->s == "under" && at->kid(0) && at->kid(0)->k == N::PlayerPos);
+    }
+  }
+  {
+    // "3 above here", "2 behind me": a place, then its base without "of"; a shape's "with" leaves the block alone;
+    // relative coordinates with units
+    ScriptP a = P("place lantern 3 above here");
+    CHECK(a->ok() && a->stmts.size() == 1);
+    if (a->ok() && a->stmts.size() == 1) {
+      NodeP at = a->stmts[0]->phrase(a->stmts[0]->cmd->phraseIndex("at"));
+      CHECK(at && at->k == N::Offset && at->b == 1 && at->kid(0) && at->kid(0)->k == N::Named && at->kid(0)->s == "here");
+    }
+    ScriptP b = P("fill sphere of radius 5 at there with glass");
+    CHECK(b->ok() && b->stmts.size() == 1 && b->stmts[0]->object && b->stmts[0]->object->k == N::Sphere &&
+          b->stmts[0]->phrase(b->stmts[0]->cmd->phraseIndex("with")));
+    CHECK(P("fill cylinder of radius 4 height 6 at here with stone")->ok());
+    CHECK(P("fill sphere with radius 4 with glass")->ok());
+    ScriptP d = P("fill from ~ ~ ~ to ~5m ~2c ~5 with oak");
+    CHECK(d->ok());
+    if (d->ok() && d->stmts.size() == 1 && d->stmts[0]->object && d->stmts[0]->object->kid(1)) {
+      NodeP x = d->stmts[0]->object->kid(1)->kid(0);
+      CHECK(x && x->kid(0) && x->kid(0)->unit == "m" && x->kid(0)->num == 5);
+    }
+    CHECK(P("repeat 5 times { place lantern 3 above here; wait 1 s }")->ok());
+    CHECK(P("place stone 2 under me; place glass 2 behind me")->ok());
+    ScriptP e = P("fill the walls of the selection with stone");
+    CHECK(e->ok() && e->stmts.size() == 1 && e->stmts[0]->object && e->stmts[0]->object->k == N::Sel &&
+          e->stmts[0]->flag(e->stmts[0]->cmd->flagIndex("walls")));
+  }
+  {
+    // ice: anything made of ice; icecube and ice cubes: only cubes of it; slabs: any slab
+    ScriptP a = P("delete ice"), b = P("delete icecube"), d = P("delete slabs"), e = P("delete ice cubes");
+    auto filt = [](const ScriptP& s) -> NodeP {
+      if (!s->ok() || s->stmts.empty() || !s->stmts[0]->object || s->stmts[0]->object->k != N::Matching) return nullptr;
+      return s->stmts[0]->object->kid(0);
+    };
+    NodeP fa = filt(a), fb = filt(b), fd = filt(d), fe = filt(e);
+    CHECK(fa && fa->k == N::FTex && fa->a == reg.textureId("ice"));
+    CHECK(fb && fb->k == N::FBoth && fb->a == reg.textureId("ice") && fb->b == reg.modelFull);
+    CHECK(fd && fd->k == N::FModel && fd->b == reg.modelId("slab"));
+    CHECK(fe && fe->k == N::FBoth && fe->b == reg.modelFull);
+  }
+  {
+    ScriptP a = P("tp player to there");  // the person, not the place
+    CHECK(a->ok() && a->stmts.size() == 1 && a->stmts[0]->object && a->stmts[0]->object->k == N::PMe);
+    ScriptP o = P("place cobblestone stairs at 0 40 0; place oak log at 1 40 0");  // other names
+    CHECK(o->ok());
+    if (o->ok() && o->stmts.size() == 2) {
+      CHECK(o->stmts[0]->object->blk->layers[0].texA == reg.textureId("cobble"));
+      CHECK(o->stmts[0]->object->blk->layers[0].model == reg.modelId("stairs"));
+      CHECK(o->stmts[1]->object->blk->layers[0].texA == reg.textureId("bark_oak"));
+    }
+  }
+  {
+    ScriptP a = P("fil from 0 0 0 to 1 1 1 with stone");
+    const Diag* d = a->firstError();
+    CHECK(d && std::find(d->fixes.begin(), d->fixes.end(), "fill") != d->fixes.end());
+    ScriptP b = P("fill selection with stone hollow");  // hollow: the flag here, not the model
+    CHECK(b->ok() && b->stmts.size() == 1 && b->stmts[0]->flags != 0);
+  }
+  {
+    ScriptP a = P("say a; say b then say c\nsay d");
+    CHECK(a->ok() && a->stmts.size() == 4);
+    ScriptP b = P("if $x > 3 then say big else say small");
+    CHECK(b->ok() && b->stmts.size() == 1);
+    if (b->ok() && b->stmts.size() == 1) {
+      const Stmt& s = *b->stmts[0];
+      CHECK(s.phrase(s.cmd->phraseIndex("do")) && s.phrase(s.cmd->phraseIndex("else")));
+    }
+    ScriptP l = P("let $x = 5; $x += 2; set $y to $x * 2; global $g = 1");
+    CHECK(l->ok() && l->stmts.size() == 4);
+    for (auto& s : l->stmts) CHECK(s->cmd && (s->cmd->name() == "let" || s->cmd->name() == "global"));
+    ScriptP g = P("{ say a; say b }");
+    CHECK(g->ok() && g->stmts.size() == 1 && g->stmts[0]->cmd && g->stmts[0]->cmd->name() == "do");
+  }
+  {
+    // every example in the help parses
+    int bad = 0, n = 0;
+    for (auto& cd : commands())
+      for (auto& ex : cd.examples) {
+        n++;
+        ScriptP s = P(ex);
+        if (!s->ok()) {
+          bad++;
+          std::printf("example does not parse: %s: %s\n", ex.c_str(), s->firstError()->msg.c_str());
+        }
+      }
+    CHECK(n > 80 && bad == 0);
+  }
+
+  // ---- running them in a flat world
+  GenParams gp;
+  gp.applyPreset(4);
+  gp.vegetation = 0;
+  gp.trees = 0;
+  World w(reg);
+  w.init(gp, pathJoin(tmp, "cmdworld"));
+  CHECK(loadAround(w, vec3(0, 12, 0)));
+  const int gy = groundY(w, 0, 0), y1 = gy + 1;
+  CHECK(gy > -100);
+  TestCmdEnv env(w);
+  PlayerInfo me;
+  me.id = 0;
+  me.name = "Tester";
+  me.feet = vec3(0.5f, (float)y1, 0.5f);
+  me.eye = me.feet + vec3(0, 5.4f, 0);
+  me.look = normalize(vec3(0, -1, -1));  // down at the ground to the north
+  me.pitch = -0.785f;
+  env.ps.push_back(me);
+  CommandHost host(env);
+  vec3 centreAt(0, 12, 0);
+  auto pump = [&] {
+    w.update(centreAt, 2, 2);
+    g_jobs.runMainQueue(0.01);
+    env.clock += 0.25;
+    std::this_thread::sleep_for(std::chrono::milliseconds(1));
+  };
+  auto run = [&](const std::string& line) {
+    env.out.clear();
+    host.run(line, 0);
+    host.finishAll(120, pump);
+    for (auto& o : env.out)
+      if (o.first == 2) std::printf("  %s -> %s\n", line.c_str(), o.second.c_str());
+  };
+  auto Y = [&](int d) { return std::to_string(y1 + d); };
+  auto countIn = [&](ivec3 a, ivec3 b, uint32_t s) {
+    int n = 0;
+    for (int y = a.y; y <= b.y; y++)
+      for (int z = a.z; z <= b.z; z++)
+        for (int x = a.x; x <= b.x; x++) n += w.get(x, y, z) == s;
+    return n;
+  };
+  uint32_t stone = reg.simple(reg.modelFull, reg.textureId("stone")), ice = reg.simple(reg.modelFull, reg.textureId("ice")),
+           dirt = reg.simple(reg.modelFull, reg.textureId("dirt"));
+  // fill, undo, redo
+  run("/fill from 0 " + Y(0) + " 0 to 2 " + Y(2) + " 2 with stone");
+  CHECK(countIn(ivec3(0, y1, 0), ivec3(2, y1 + 2, 2), stone) == 27);
+  CHECK(env.said("Filled 27 blocks"));
+  run("/undo");
+  CHECK(countIn(ivec3(0, y1, 0), ivec3(2, y1 + 2, 2), 0) == 27);
+  CHECK(env.said("Undid"));
+  run("/redo");
+  CHECK(countIn(ivec3(0, y1, 0), ivec3(2, y1 + 2, 2), stone) == 27);
+  run("count stone in from 0 " + Y(0) + " 0 to 2 " + Y(2) + " 2");
+  CHECK(env.said("27 blocks of stone"));
+  run("undo");
+  // hollow: the shell, and air inside
+  run("fill from 10 " + Y(0) + " 10 to 14 " + Y(4) + " 14 with stone hollow");
+  CHECK(countIn(ivec3(10, y1, 10), ivec3(14, y1 + 4, 14), stone) == 98);
+  CHECK(countIn(ivec3(11, y1 + 1, 11), ivec3(13, y1 + 3, 13), 0) == 27);
+  // replace, delete
+  run("replace stone with ice in from 10 " + Y(0) + " 10 to 14 " + Y(4) + " 14");
+  CHECK(countIn(ivec3(10, y1, 10), ivec3(14, y1 + 4, 14), ice) == 98);
+  run("delete ice in from 10 " + Y(0) + " 10 to 14 " + Y(4) + " 14");
+  CHECK(countIn(ivec3(10, y1, 10), ivec3(14, y1 + 4, 14), 0) == 125);
+  // ice under the player: the ground under their feet
+  run("place ice under player");
+  CHECK(w.get(0, gy, 0) == ice);
+  // a number of blocks above a place, without "of"
+  {
+    uint32_t glass = reg.simple(reg.modelFull, reg.textureId("glass"));
+    run("place glass 4 above here");
+    CHECK(w.get(0, y1 + 4, 0) == glass);
+    run("delete glass 4 above here");
+    CHECK(w.get(0, y1 + 4, 0) == 0);
+    run("place glass 2 above me");  // a person: over their head (6 blocks tall)
+    CHECK(w.get(0, y1 + 5 + 2, 0) == glass);
+    run("delete glass 2 above me");
+    CHECK(w.get(0, y1 + 7, 0) == 0);
+  }
+  // a block with its orientation and mix, made again from what inspect says
+  run("place oak stairs facing north at 5 " + Y(0) + " 5");
+  uint32_t st = w.get(5, y1, 5);
+  CHECK(st && reg.state(st).l[0].model == reg.modelId("stairs") && reg.state(st).l[0].texA == reg.textureId("planks_oak"));
+  run("place stone and moss veins 30% at 6 " + Y(0) + " 5");
+  uint32_t mx = w.get(6, y1, 5);
+  CHECK(mx && reg.state(mx).l[0].mix == MIX_VEINS && reg.state(mx).l[0].texB == reg.textureId("moss") && reg.state(mx).l[0].p[1] == 77);
+  for (int k = 0; k < 2; k++) {
+    int x = 5 + k;
+    run("inspect " + std::to_string(x) + " " + Y(0) + " 5");
+    std::string line;
+    for (auto& o : env.out)
+      if (o.second.rfind("To make it: /", 0) == 0) line = o.second.substr(13);
+    size_t atp = line.rfind(" at ");
+    CHECK(!line.empty() && atp != std::string::npos);
+    if (atp == std::string::npos) continue;
+    run(line.substr(0, atp) + " at " + std::to_string(x) + " " + Y(0) + " 9");
+    CHECK(w.get(x, y1, 9) == w.get(x, y1, 5));
+  }
+  // layers: a lantern inside glass; deleting the lantern leaves the glass
+  run("place glass at 7 " + Y(0) + " 5; place lantern inside 7 " + Y(0) + " 5");
+  CHECK(reg.state(w.get(7, y1, 5)).n == 2);
+  run("delete lantern in from 7 " + Y(0) + " 5 to 7 " + Y(0) + " 5");
+  CHECK(w.get(7, y1, 5) && reg.state(w.get(7, y1, 5)).n == 1 && reg.state(w.get(7, y1, 5)).l[0].texA == reg.textureId("glass"));
+  // a mix of blocks
+  run("fill from 30 " + Y(0) + " 30 to 39 " + Y(0) + " 39 with 50% stone, 50% dirt");
+  int ns = countIn(ivec3(30, y1, 30), ivec3(39, y1, 39), stone), nd = countIn(ivec3(30, y1, 30), ivec3(39, y1, 39), dirt);
+  CHECK(ns + nd == 100 && ns > 25 && nd > 25);
+  // a block bigger than one cell fills the area with its pieces
+  run("fill from 40 " + Y(0) + " 40 to 43 " + Y(1) + " 43 with stone sized 2");
+  CHECK(countIn(ivec3(40, y1, 40), ivec3(43, y1 + 1, 43), 0) == 0);
+  // variables, logic, loops
+  run("let $x = 2; let $y = $x * 3 + 1; print y is $y");
+  CHECK(env.said("y is 7"));
+  run("let $i = 0; repeat 5 times { $i += 1 }; print i is $i");
+  CHECK(env.said("i is 5"));
+  run("if $i == 5 then print alpha else print beta");
+  CHECK(env.said("alpha") && !env.said("beta"));
+  run("if $i > 9 { print big } else { print small }");
+  CHECK(env.said("small") && !env.said("big"));
+  run("unless there is stone under me then print standing on something else");
+  run("let $k = 0; repeat while $k < 7 { $k += 1 }; print k is $k");
+  CHECK(env.said("k is 7"));
+  run("calc 2 + 3 * 4");
+  CHECK(env.said("= 14"));
+  // no apple
+  run("/give apple to me");
+  CHECK(env.failed() && env.last().find("apple") != std::string::npos);
+  run("/give ice to me");
+  CHECK(env.given[0] == ice);
+  // tp, time
+  run("tp to 20 " + Y(0) + " 20");
+  CHECK(std::fabs(env.ps[0].feet.x - 20.5f) < 0.01f && std::fabs(env.ps[0].feet.y - (float)y1) < 0.01f);
+  run("tp me to 0 " + Y(0) + " 0");
+  run("time noon");
+  CHECK(std::fabs(w.time - 0.5) < 1e-9);
+  run("set time to 6:30");
+  CHECK(std::fabs(w.time - 6.5 / 24) < 1e-9);
+  // waiting, and tasks in the background
+  run("say one; wait 2 s; say two");
+  CHECK(env.said("two"));
+  run("let $n = 0; every 1 s for 5 s { $n += 1 }");
+  run("print n is $n");
+  CHECK(env.said("n is 5") || env.said("n is 4") || env.said("n is 6"));
+  env.out.clear();
+  host.run("every 1 s { let $tick = 1 }", 0);
+  host.update(5);
+  CHECK(host.busy());
+  host.run("stop all tasks", 0);
+  host.update(5);
+  CHECK(!host.busy());
+  // too big without force
+  run("fill from 0 0 0 to 299 29 299 with stone");
+  CHECK(env.failed() && env.last().find("limit") != std::string::npos);
+  // far away: the edit waits for its chunks, the world loads them (pinned), and the blocks are kept
+  run("fill from 300 " + Y(0) + " 300 to 301 " + Y(0) + " 301 with stone");
+  CHECK(env.said("Filled 4 blocks"));
+  centreAt = vec3(300, 12, 300);
+  CHECK(loadAround(w, centreAt));
+  CHECK(countIn(ivec3(300, y1, 300), ivec3(301, y1, 301), stone) == 4);
+  centreAt = vec3(0, 12, 0);
+  run("history");
+  CHECK(env.said("Undo history"));
+  run("help fill");
+  CHECK(env.said("fill from"));
+}
+
 int main() {
   testResolutionAuto();
   std::string tmp = "trivox_test_data";
@@ -1897,7 +2243,36 @@ int main() {
   testJson();
   Content c;
   testContent(c, tmp);
-  if (c.ok) {
+  const char* only = std::getenv("TRIVOX_TEST_ONLY");  // (one group while working on it: commands)
+  if (c.ok && only && std::string(only) == "parse") {  // (debugging: how a line parses)
+    const char* line = std::getenv("TRIVOX_PARSE");
+    cmd::ScriptP sc = cmd::parse(c.reg, line ? line : "");
+    static const char* kNames[] = {"Num", "Var", "Bin", "Neg", "Call", "Prop", "Count", "Dist", "Word", "Str", "Coords", "Coord",
+                                   "Named", "PlayerPos", "Offset", "Side", "AreaPoint", "FilterPos", "Box", "Sel", "Sphere", "Cube",
+                                   "Cyl", "Chunk", "Column", "Connected", "Structure", "Matching", "Union", "Except", "ExceptFilter",
+                                   "Intersect", "PosArea", "FTex", "FModel", "FBoth", "FProp", "FNot", "FOr", "Block", "Air", "PMe",
+                                   "PName", "PAll", "POthers", "PNearest", "PWithin", "Group", "Cmp", "Is", "ThereIs", "And", "Or",
+                                   "Not", "TimeIs", "PlayerIs", "Bool"};
+    std::function<void(const cmd::NodeP&, int)> dump = [&](const cmd::NodeP& n, int depth) {
+      if (!n) return;
+      std::printf("%*s%s pos=%d len=%d num=%g s='%s' unit='%s' a=%d b=%d v=(%d %d %d)\n", depth * 2 + 4, "",
+                  (size_t)n->k < sizeof(kNames) / sizeof(kNames[0]) ? kNames[(size_t)n->k] : "?", n->pos, n->len, n->num, n->s.c_str(),
+                  n->unit.c_str(), n->a, n->b, n->v.x, n->v.y, n->v.z);
+      for (auto& k : n->kids) dump(k, depth + 1);
+    };
+    for (auto& st : sc->stmts) {
+      std::printf("stmt [%s] verb=%s sep=%s pos=%d len=%d phrases=%zu obj=%d\n", st->cmd ? st->cmd->name().c_str() : "-",
+                  st->verb.c_str(), st->sep.c_str(), st->pos, st->len, st->phrases.size(), st->object ? (int)st->object->k : -1);
+      if (st->object) { std::printf("  object:\n"); dump(st->object, 1); }
+      for (auto& ph : st->phrases) {
+        std::printf("  phrase %d (%s):\n", ph.first, st->cmd && ph.first < (int)st->cmd->phrases.size() ? st->cmd->phrases[(size_t)ph.first].name().c_str() : "?");
+        dump(ph.second, 1);
+      }
+    }
+    for (auto& d : sc->diags) std::printf("diag %s at %d: %s\n", d.error ? "error" : "note", d.pos, d.msg.c_str());
+  } else if (c.ok && only && std::string(only) == "commands") {
+    testCommands(c, tmp);
+  } else if (c.ok) {
     testWorldgen(c);
   testGenSettings(c);
   testDecoVariants(c);
@@ -1912,6 +2287,7 @@ int main() {
     testOcclusion(c);
     testLod(c, tmp);
     testTransforms(c, tmp);
+    testCommands(c, tmp);
   }
   g_jobs.stop();
   removeTree(tmp);

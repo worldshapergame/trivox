@@ -11,6 +11,7 @@
 #include "core/util.h"
 #include "game/creative.h"
 #include "game/game.h"
+#include "cmd/host.h"
 #include "light/gputrace.h"
 #include "gfx/shaders.h"
 #include "stb_image_write.h"
@@ -858,6 +859,19 @@ void App::drawSettings() {
     ui.textField(ui.id("s_turnu"), {list.x, y, w * 0.5f - gap, rowH}, s.turnUser, "user", 64);
     ui.textField(ui.id("s_turnp"), {list.x + w * 0.5f, y, w * 0.5f, rowH}, s.turnPass, "password", 64);
     y += rowH + gap;
+    {
+      // commands: the most blocks one command may change (adding "force" goes past it)
+      static const int kLimits[] = {100000, 500000, 2000000, 10000000, 50000000};
+      int li = 0;
+      for (int k = 0; k < 5; k++)
+        if (std::abs((double)kLimits[k] - s.commandLimit) < std::abs((double)kLimits[li] - s.commandLimit)) li = k;
+      if (ui.cycle(ui.id("s_cmdlim"), {list.x, y, w, rowH}, "Command size limit (blocks)", li,
+                   {"100,000", "500,000", "2,000,000", "10,000,000", "50,000,000"}))
+        s.commandLimit = kLimits[std::clamp(li, 0, 4)];
+      y += rowH + gap;
+      ui.toggle(ui.id("s_vcmd"), {list.x, y, w, rowH}, "Visitors can use commands (when you host)", s.visitorCommands);
+      y += rowH + gap;
+    }
   }
   ui.scrollEnd(list, settingsScroll_, y + off - list.y);
   if (ui.button(ui.id("s_back"), {panel.x + ui.u(6), panel.b() - ui.u(32), ui.u(120), ui.u(26)}, "Done")) {
@@ -1060,6 +1074,10 @@ void App::drawMultiplayer() {
   if (N.role == NetGame::Role::Host) {
     codeBox("Your world is open to friends. They choose Play together and type this code (any of them can pass it on):");
     players();
+    y += ui.u(4);
+    if (ui.toggle(ui.id("mp_vcmd"), {x, y, std::min(w, ui.u(260)), ui.u(22)}, "Visitors can use commands", g_settings.visitorCommands))
+      g_settings.save(pathJoin(dataDir, "settings.json"));
+    y += ui.u(26);
     if (ui.button(ui.id("mp_stop"), {panel.r() - ui.u(12) - bw, panel.b() - ui.u(32), bw, bh}, "Close to friends")) N.leave("");
   } else if (N.role == NetGame::Role::Client) {
     switch (N.step) {
@@ -1597,6 +1615,31 @@ void App::testStep() {
       continue;
     }
     if (c == "say" && game) { game->sendChat(line.substr(4)); continue; }
+    if (c == "cmd" && game) { game->runCommand(line.substr(4)); continue; }  // cmd LINE: a command, as typed in the chat
+    if (c == "waitcmds" || c == "waitchat") {
+      // waitcmds SECS: until the commands running here are done; waitchat SECS TEXT: until a chat line has TEXT
+      bool ok = true;
+      if (c == "waitcmds") ok = !game || !game->cmds || !game->cmds->busy();
+      else {
+        size_t at = line.find(' ');
+        if (at != std::string::npos) at = line.find(' ', at + 1);
+        std::string want = at == std::string::npos ? "" : line.substr(at + 1);
+        ok = false;
+        if (game)
+          for (auto& l : game->chat) ok = ok || l.text.find(want) != std::string::npos;
+      }
+      if (!ok) {
+        if (realWaitUntil_ == 0) realWaitUntil_ = SDL_GetTicks() / 1000.0 + f(1, 60);
+        if (SDL_GetTicks() / 1000.0 < realWaitUntil_) { scriptPos_--; return; }
+        logError("[test] FAILED: %s", line.c_str());
+        if (game)
+          for (size_t k = game->chat.size() > 12 ? game->chat.size() - 12 : 0; k < game->chat.size(); k++)
+            logInfo("[test]   chat: %s", game->chat[k].text.c_str());
+        testFailed_ = true;
+      }
+      realWaitUntil_ = 0;
+      continue;
+    }
     if (c == "netlog") {
       logInfo("[test] net role %d step %d status '%s' code %s", (int)netGame->role, (int)netGame->step, netGame->status.c_str(), netGame->code.c_str());
       for (auto& p : netGame->playerList()) logInfo("[test]   player %d %s", p.id, p.name.c_str());

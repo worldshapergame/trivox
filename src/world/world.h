@@ -78,8 +78,9 @@ class World {
   std::function<void(ivec3 pos, uint32_t oldS, uint32_t newS, int flags)> onChange;
   // many edits at once (rigid bodies detaching/landing): one lock per chunk, no per-cell onChange.
   // `expect` (optional, same length) skips cells whose current state differs. Returns touched chunks.
+  // oldOut (optional): what each cell held before (a cell in a chunk that is not loaded: its new state, unchanged)
   std::vector<ivec3> setBulk(const std::vector<std::pair<ivec3, uint32_t>>& edits, const std::vector<uint32_t>* expect = nullptr,
-                             std::vector<uint8_t>* applied = nullptr);
+                             std::vector<uint8_t>* applied = nullptr, std::vector<uint32_t>* oldOut = nullptr);
   // state <-> bytes using the world's saved id tables (bodies, network)
   void writeState(ByteWriter& w, uint32_t s) const;
   void writeLayer(ByteWriter& w, const Layer& l) const;
@@ -91,6 +92,8 @@ class World {
   // extra: more places to keep loaded (the host of a multiplayer game loads the chunks around every player, so
   // their edits, falling sand and bodies work there), within extraRadius chunks of each
   void update(vec3 center, int radiusChunks, int vRadiusChunks, const std::vector<vec3>& extra = {}, int extraRadius = 0);
+  // chunks something needs whatever the distance (commands editing far away): loaded first, and kept while pinned
+  void setPinned(const std::vector<ivec3>& chunks);
   bool chunkReady(ivec3 c) const;
   bool neighborsReady(ivec3 c) const;
   void snapshot(ivec3 c, uint32_t* padded) const;  // PAD^3
@@ -190,6 +193,9 @@ class World {
   ivec3 wantCenter_{INT32_MIN, 0, 0};
   int wantR_ = -1, wantVR_ = -1, wantExtraR_ = 0;
   std::vector<ivec3> wantExtra_;
+  std::vector<ivec3> pinned_;
+  std::unordered_set<ivec3, IVec3Hash> pinnedSet_;
+  uint32_t pinVersion_ = 0, wantPinVersion_ = ~0u;
   std::unordered_map<uint64_t, int> surfaceChunk_;  // column -> chunk y of its terrain surface
   std::mutex looseMu_;
   std::vector<LooseCheck> loose_;

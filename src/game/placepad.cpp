@@ -74,7 +74,7 @@ void PlacePad::flip(ivec3 axis) {
   mirror = !mirror;
 }
 
-static Xform makeXform(const float R[3][3], bool mirror, int size, const int off[3]) {
+Xform PlacePad::build(const float R[3][3], bool mirror, int size, const int off[3], int maxSize, int maxOff) {
   float m00 = R[0][0], m11 = R[1][1], m22 = R[2][2];
   float w, x, y, z;
   float tr = m00 + m11 + m22;
@@ -100,12 +100,13 @@ static Xform makeXform(const float R[3][3], bool mirror, int size, const int off
   Xform X;
   for (int i = 0; i < 4; i++) X.q[i] = (int16_t)std::clamp((int)std::lround(v[i] * 32767.0f), -32767, 32767);
   X.mirror = mirror ? 1 : 0;
-  X.size = (uint8_t)std::clamp(size, PlacePad::kMinSize, PlacePad::kMaxSize);
-  for (int i = 0; i < 3; i++) X.off[i] = (int8_t)std::clamp(off[i], -PlacePad::kMaxOff, PlacePad::kMaxOff);
+  X.size = (uint8_t)std::clamp(size, 1, std::min(maxSize, 255));
+  if (maxSize <= kMaxSize) X.size = (uint8_t)std::max<int>(X.size, PlacePad::kMinSize);
+  for (int i = 0; i < 3; i++) X.off[i] = (int8_t)std::clamp(off[i], -std::min(maxOff, 127), std::min(maxOff, 127));
   return X;
 }
 
-Xform PlacePad::xform() const { return makeXform(R, mirror, size, off); }
+Xform PlacePad::xform() const { return build(R, mirror, size, off); }
 
 // The whole linear map in your frame is L = R Mx (Mx: the model's x mirrored, when mirror is on). In the block's frame
 // it is C L C^T with C = block^T you (both integer turns), written again as R' Mx; offsets go the same way, C off.
@@ -126,7 +127,7 @@ Xform PlacePad::xformIn(const Orientation& block, const Orientation& you) const 
     }
   int o[3];
   for (int i = 0; i < 3; i++) o[i] = (int)std::lround(C[i][0] * off[0] + C[i][1] * off[1] + C[i][2] * off[2]);
-  return makeXform(Rb, mirror, size, o);
+  return build(Rb, mirror, size, o);
 }
 
 ivec3 PlacePad::forwardAxis(vec3 f) {

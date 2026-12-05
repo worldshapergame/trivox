@@ -29,6 +29,9 @@ struct PlacePad {
   // for a block placed with orientation `block` while your frame is `you` (both turning the world's axes): the same
   // turn, mirror and offset as you see them, in the block's own frame
   Xform xformIn(const Orientation& block, const Orientation& you) const;
+  // a turn matrix (a proper rotation), a mirror of the model's x, a size and an offset as an Xform (commands allow
+  // bigger sizes and offsets than the pad: up to 255/16 voxels and +-127/16)
+  static Xform build(const float R[3][3], bool mirror, int size, const int off[3], int maxSize = kMaxSize, int maxOff = kMaxOff);
   // the camera's forward and right, snapped to the nearest horizontal world axis
   static ivec3 forwardAxis(vec3 camForward);
   static ivec3 rightAxis(vec3 camForward);

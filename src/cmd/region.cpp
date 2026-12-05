@@ -1,0 +1,413 @@
+// Trivox commands: areas, what-block tests, and the cells a block fills.
+#include "cmd/host.h"
+#include "cmd/lexer.h"
+#include "cmd/vocab.h"
+#include "world/world.h"
+#include "world/chunk.h"
+#include "core/util.h"
+#include <algorithm>
+#include <cmath>
+#include <unordered_set>
+
+namespace cmd {
+
+// ------------------------------------------------------------------ reading the world
+uint32_t Reader::get(ivec3 p) {
+  ivec3 c(p.x >> CS_BITS, p.y >> CS_BITS, p.z >> CS_BITS);
+  if (c != lastC_ || !last_) {
+    auto it = chunks_.find(c);
+    if (it == chunks_.end()) {
+      std::shared_ptr<std::vector<uint32_t>> cells;
+      auto ch = w_.chunk(c);
+      if (ch && ch->stage.load(std::memory_order_acquire) == ChunkStage::Ready) {
+        cells = std::make_shared<std::vector<uint32_t>>(CS3);
+        std::lock_guard<std::mutex> l(ch->mu);
+        ch->blocks.decode(cells->data());
+      }
+      if (chunks_.size() > 4096) chunks_.clear();  // (a long flood: keep memory in check)
+      it = chunks_.emplace(c, cells).first;
+    }
+    lastC_ = c;
+    last_ = it->second.get();
+    if (!last_) {
+      missing = true;
+      lastC_ = ivec3(INT32_MIN, 0, 0);
+      return 0;
+    }
+  }
+  return (*last_)[(size_t)cidx(p.x & (CS - 1), p.y & (CS - 1), p.z & (CS - 1))];
+}
+bool Reader::ready(ivec3 p) { return w_.chunkReady(ivec3(p.x >> CS_BITS, p.y >> CS_BITS, p.z >> CS_BITS)); }
+
+// ------------------------------------------------------------------ what blocks
+bool FilterVal::layerMatches(const Registry& reg, const Layer& l) const {
+  switch (t) {
+    case TEX: return l.texA == tex || (l.mix != MIX_NONE && l.texB == tex) || (model >= 0 && l.model == model);
+    case MODEL: return l.model == model;
+    case BOTH: return l.model == model && (l.texA == tex || (l.mix != MIX_NONE && l.texB == tex));
+    case NOT: return !kids[0]->layerMatches(reg, l);
+    case OR:
+      for (auto& k : kids)
+        if (k->layerMatches(reg, l)) return true;
+      return false;
+    case PROP: {
+      const TextureDef& a = reg.tex(l.texA);
+      if (prop == "anything") return true;
+      if (prop == "turned") return l.xf != 0 || l.rot != 0;
+      if (prop == "mixed") return l.mix != MIX_NONE;
+      if (prop == "glowing") return a.glow > 0 || (l.mix != MIX_NONE && reg.tex(l.texB).glow > 0);
+      if (prop == "explosive") return a.explosive > 0 || (l.mix != MIX_NONE && reg.tex(l.texB).explosive > 0);
+      if (prop == "command") return a.name == "command" || (l.mix != MIX_NONE && reg.tex(l.texB).name == "command");
+      if (prop == "liquid") return a.physics == Physics::Liquid;
+      if (prop == "gas") return a.physics == Physics::Gas;
+      if (prop == "powder") return a.physics == Physics::Powder;
+      if (prop == "transparent") return a.alpha != AlphaMode::Opaque;
+      if (prop == "opaque") return a.alpha == AlphaMode::Opaque;
+      if (prop == "solid") return a.physics == Physics::None || a.physics == Physics::Powder;
+      return false;
+    }
+  }
+  return false;
+}
+bool FilterVal::matches(const Registry& reg, uint32_t s) const {
+  if (t == NOT) return !kids[0]->matches(reg, s);
+  if (t == OR) {
+    for (auto& k : kids)
+      if (k->matches(reg, s)) return true;
+    return false;
+  }
+  if (t == PROP) {
+    if (prop == "air") return s == 0;
+    if (!s) return false;
+    const BlockState& st = reg.state(s);
+    if (prop == "anything") return true;
+    if (prop == "layered") return st.n > 1;
+    if (prop == "glowing" && (st.flags & SF_EMISSIVE)) return true;
+    if (prop == "solid") return (st.flags & SF_COLLIDE) != 0;
+    if (prop == "liquid") return st.physics == Physics::Liquid;
+    if (prop == "gas") return st.physics == Physics::Gas;
+    if (prop == "powder") return st.physics == Physics::Powder;
+  }
+  if (!s) return false;
+  const BlockState& st = reg.state(s);
+  for (int i = 0; i < st.n; i++)
+    if (layerMatches(reg, st.l[i])) return true;
+  return false;
+}
+std::string FilterVal::describe(const Registry& reg) const {
+  auto texName = [&](int id) { return normName(reg.tex(id).name); };
+  auto modelName = [&](int id) { return normName(reg.model(id).name); };
+  switch (t) {
+    case TEX: return texName(tex);
+    case MODEL: return modelName(model);
+    case BOTH: return texName(tex) + " " + modelName(model);
+    case PROP: return prop == "command" ? "command blocks" : prop;
+    case NOT: return "not " + kids[0]->describe(reg);
+    case OR: {
+      std::string s;
+      for (size_t i = 0; i < kids.size(); i++) s += (i ? (i + 1 == kids.size() ? " or " : ", ") : "") + kids[i]->describe(reg);
+      return s;
+    }
+  }
+  return "?";
+}
+
+// ------------------------------------------------------------------ areas
+int64_t Region::volume() const {
+  if (empty()) return 0;
+  return (int64_t)(hi.x - lo.x + 1) * (hi.y - lo.y + 1) * (hi.z - lo.z + 1);
+}
+int64_t Region::count(Reader* rd) const {
+  int64_t n = 0;
+  for (int y = lo.y; y <= hi.y; y++)
+    for (int z = lo.z; z <= hi.z; z++)
+      for (int x = lo.x; x <= hi.x; x++) n += contains(ivec3(x, y, z), rd) ? 1 : 0;
+  return n;
+}
+std::string Region::describe() const {
+  if (empty()) return "nothing";
+  return std::to_string(hi.x - lo.x + 1) + "\xC3\x97" + std::to_string(hi.y - lo.y + 1) + "\xC3\x97" + std::to_string(hi.z - lo.z + 1);
+}
+
+namespace {
+ivec3 vmin(ivec3 a, ivec3 b) { return {std::min(a.x, b.x), std::min(a.y, b.y), std::min(a.z, b.z)}; }
+ivec3 vmax(ivec3 a, ivec3 b) { return {std::max(a.x, b.x), std::max(a.y, b.y), std::max(a.z, b.z)}; }
+bool inBox(ivec3 p, ivec3 lo, ivec3 hi) {
+  return p.x >= lo.x && p.y >= lo.y && p.z >= lo.z && p.x <= hi.x && p.y <= hi.y && p.z <= hi.z;
+}
+
+struct BoxR : Region {
+  bool contains(ivec3 p, Reader*) const override { return inBox(p, lo, hi); }
+  int64_t count(Reader*) const override { return volume(); }
+};
+struct SphereR : Region {
+  vec3 c;
+  float r2;
+  bool contains(ivec3 p, Reader*) const override {
+    if (!inBox(p, lo, hi)) return false;
+    vec3 d = vec3((float)p.x + 0.5f, (float)p.y + 0.5f, (float)p.z + 0.5f) - c;
+    return dot(d, d) <= r2;
+  }
+};
+struct CylR : Region {
+  vec3 c;
+  float r2;
+  bool contains(ivec3 p, Reader*) const override {
+    if (!inBox(p, lo, hi)) return false;
+    float dx = (float)p.x + 0.5f - c.x, dz = (float)p.z + 0.5f - c.z;
+    return dx * dx + dz * dz <= r2;
+  }
+};
+struct CellsR : Region {
+  std::unordered_set<ivec3, IVec3Hash> cells;
+  bool contains(ivec3 p, Reader*) const override { return cells.count(p) > 0; }
+  int64_t count(Reader*) const override { return (int64_t)cells.size(); }
+};
+struct UnionR : Region {
+  RegionP a, b;
+  bool contains(ivec3 p, Reader* rd) const override { return a->contains(p, rd) || b->contains(p, rd); }
+};
+struct ExceptR : Region {
+  RegionP a, b;
+  bool contains(ivec3 p, Reader* rd) const override { return a->contains(p, rd) && !b->contains(p, rd); }
+};
+struct InterR : Region {
+  RegionP a, b;
+  bool contains(ivec3 p, Reader* rd) const override { return a->contains(p, rd) && b->contains(p, rd); }
+};
+struct FilterR : Region {
+  RegionP a;
+  FilterP f;
+  bool keep = true;
+  const Registry* reg = nullptr;
+  bool contains(ivec3 p, Reader* rd) const override {
+    if (!a->contains(p, rd)) return false;
+    if (!rd) return keep;
+    return f->matches(*reg, rd->get(p)) == keep;
+  }
+};
+}  // namespace
+
+RegionP boxRegion(ivec3 a, ivec3 b) {
+  auto r = std::make_shared<BoxR>();
+  r->lo = vmin(a, b);
+  r->hi = vmax(a, b);
+  return r;
+}
+RegionP sphereRegion(vec3 c, float rad) {
+  auto r = std::make_shared<SphereR>();
+  r->c = c;
+  float rr = std::max(0.0f, rad) + 0.5f;
+  r->r2 = rr * rr;
+  r->lo = ivec3(ifloor(c.x - rr), ifloor(c.y - rr), ifloor(c.z - rr));
+  r->hi = ivec3(ifloor(c.x + rr), ifloor(c.y + rr), ifloor(c.z + rr));
+  return r;
+}
+RegionP cylinderRegion(vec3 base, float rad, int h) {
+  auto r = std::make_shared<CylR>();
+  r->c = base;
+  float rr = std::max(0.0f, rad) + 0.5f;
+  r->r2 = rr * rr;
+  int y0 = ifloor(base.y);
+  int y1 = y0 + std::max(1, std::abs(h)) - 1;
+  if (h < 0) { y1 = y0; y0 = y0 + h + 1; }
+  r->lo = ivec3(ifloor(base.x - rr), y0, ifloor(base.z - rr));
+  r->hi = ivec3(ifloor(base.x + rr), y1, ifloor(base.z + rr));
+  return r;
+}
+RegionP cellsRegion(const std::vector<ivec3>& cells) {
+  auto r = std::make_shared<CellsR>();
+  if (cells.empty()) return r;
+  r->lo = r->hi = cells[0];
+  for (ivec3 c : cells) {
+    r->cells.insert(c);
+    r->lo = vmin(r->lo, c);
+    r->hi = vmax(r->hi, c);
+  }
+  return r;
+}
+RegionP unionRegion(RegionP a, RegionP b) {
+  auto r = std::make_shared<UnionR>();
+  r->a = a;
+  r->b = b;
+  r->readsWorld = a->readsWorld || b->readsWorld;
+  if (a->empty()) { r->lo = b->lo; r->hi = b->hi; }
+  else if (b->empty()) { r->lo = a->lo; r->hi = a->hi; }
+  else { r->lo = vmin(a->lo, b->lo); r->hi = vmax(a->hi, b->hi); }
+  return r;
+}
+RegionP exceptRegion(RegionP a, RegionP b) {
+  auto r = std::make_shared<ExceptR>();
+  r->a = a;
+  r->b = b;
+  r->readsWorld = a->readsWorld || b->readsWorld;
+  r->lo = a->lo;
+  r->hi = a->hi;
+  return r;
+}
+RegionP intersectRegion(RegionP a, RegionP b) {
+  auto r = std::make_shared<InterR>();
+  r->a = a;
+  r->b = b;
+  r->readsWorld = a->readsWorld || b->readsWorld;
+  r->lo = vmax(a->lo, b->lo);
+  r->hi = vmin(a->hi, b->hi);
+  return r;
+}
+RegionP filterRegion(RegionP a, FilterP f, bool keep) {
+  auto r = std::make_shared<FilterR>();
+  r->a = a;
+  r->f = f;
+  r->keep = keep;
+  r->reg = g_reg;
+  r->readsWorld = true;
+  r->lo = a->lo;
+  r->hi = a->hi;
+  return r;
+}
+
+bool floodFill(Reader& rd, ivec3 start, const std::function<bool(ivec3, uint32_t)>& pass, int64_t max,
+               std::vector<ivec3>& out) {
+  out.clear();
+  if (!rd.ready(start) || !pass(start, rd.get(start))) return true;
+  std::unordered_set<ivec3, IVec3Hash> seen;
+  std::vector<ivec3> stack{start};
+  seen.insert(start);
+  while (!stack.empty()) {
+    ivec3 p = stack.back();
+    stack.pop_back();
+    out.push_back(p);
+    if ((int64_t)out.size() > max) return false;
+    for (int f = 0; f < 6; f++) {
+      ivec3 q = p + DIRS[f];
+      if (seen.count(q)) continue;
+      seen.insert(q);
+      if (!rd.ready(q)) continue;
+      if (pass(q, rd.get(q))) stack.push_back(q);
+    }
+  }
+  return true;
+}
+
+// ------------------------------------------------------------------ blocks
+uint32_t BlockVal::stateAt(Registry& reg, ivec3 c, ivec3 lo, ivec3 hi) const {
+  if (air) return 0;
+  switch (variety) {
+    case BlockAst::SINGLE: {
+      if (pieces.size() <= 1) {
+        if (yawStates[0]) return yawStates[hash3i(c.x, c.y, c.z, 77) & 3];
+        return state;
+      }
+      // a bigger block: one every few cells, each cell its piece of it
+      ivec3 period = pmax - pmin + ivec3(1, 1, 1);
+      ivec3 off(floormod(c.x - lo.x, period.x), floormod(c.y - lo.y, period.y), floormod(c.z - lo.z, period.z));
+      off = off + pmin;
+      for (auto& p : pieces)
+        if (p.cell == off) return p.n ? reg.internLayers(p.l, p.n) : KEEP;
+      return KEEP;
+    }
+    case BlockAst::WEIGHTED:
+    case BlockAst::RANDOM: {
+      double total = 0;
+      for (auto& ch : choices) total += std::max(0.0, ch.first);
+      if (total <= 0 || choices.empty()) return KEEP;
+      double r = (double)(hash3i(c.x, c.y, c.z, 4242) & 0xFFFFFF) / (double)0x1000000 * total;
+      for (auto& ch : choices) {
+        r -= std::max(0.0, ch.first);
+        if (r < 0) return ch.second->stateAt(reg, c, lo, hi);
+      }
+      return choices.back().second->stateAt(reg, c, lo, hi);
+    }
+    case BlockAst::CHECKER: {
+      if (choices.empty()) return KEEP;
+      int s = std::max(1, size);
+      int k = floordiv(c.x - lo.x, s) + floordiv(c.y - lo.y, s) + floordiv(c.z - lo.z, s);
+      return choices[(size_t)floormod(k, (int)choices.size())].second->stateAt(reg, c, lo, hi);
+    }
+    case BlockAst::STRIPES: {
+      if (choices.empty()) return KEEP;
+      int s = std::max(1, size);
+      int d = (c.x - lo.x) * axis.x + (c.y - lo.y) * axis.y + (c.z - lo.z) * axis.z;
+      return choices[(size_t)floormod(floordiv(d, s), (int)choices.size())].second->stateAt(reg, c, lo, hi);
+    }
+    case BlockAst::GRADIENT: {
+      if (choices.size() < 2) return KEEP;
+      ivec3 a = axis;
+      int span = std::abs((hi.x - lo.x) * a.x + (hi.y - lo.y) * a.y + (hi.z - lo.z) * a.z);
+      int d = (c.x - lo.x) * a.x + (c.y - lo.y) * a.y + (c.z - lo.z) * a.z;
+      if (a.x + a.y + a.z < 0) d += span;  // (going down, west or north: from the other end)
+      double t = span > 0 ? (double)d / (double)span : 0.5;
+      double r = (double)(hash3i(c.x, c.y, c.z, 9191) & 0xFFFF) / 65536.0;
+      return choices[r < t ? 1 : 0].second->stateAt(reg, c, lo, hi);
+    }
+  }
+  return KEEP;
+}
+
+namespace {
+std::string layerText(const Registry& reg, const Layer& l) {
+  std::string s = normName(reg.tex(l.texA).name);
+  if (l.mix != MIX_NONE) {
+    s += " and " + normName(reg.tex(l.texB).name) + " " + Vocab::mixName(l.mix);
+    int ap = Vocab::mixAmountParam(l.mix);
+    if (ap >= 0) s += " " + std::to_string((int)std::lround(l.p[ap] * 100.0 / 255.0)) + "%";
+  }
+  if (l.model != (uint16_t)reg.modelFull) s += " " + normName(reg.model(l.model).name);
+  return s;
+}
+}  // namespace
+
+std::string BlockVal::describe(const Registry& reg) const {
+  if (air) return "air";
+  switch (variety) {
+    case BlockAst::SINGLE: {
+      if (pieces.empty() || !pieces[0].n) return "air";
+      std::string s;
+      for (int i = 0; i < pieces[0].n; i++) s += (i ? " + " : "") + layerText(reg, pieces[0].l[i]);
+      return s;
+    }
+    case BlockAst::CHECKER: return "a checker of " + std::to_string(choices.size()) + " blocks";
+    case BlockAst::STRIPES: return "stripes of " + std::to_string(choices.size()) + " blocks";
+    case BlockAst::GRADIENT: return "a gradient";
+    default: return "a mix of " + std::to_string(choices.size()) + " blocks";
+  }
+}
+
+std::string Val::show(const Registry& reg) const {
+  switch (t) {
+    case NONE: return "nothing";
+    case NUM: return fmtNum(num);
+    case TEXT: return text;
+    case BOOL: return num != 0 ? "yes" : "no";
+    case POS: {
+      if (pos.empty()) return "nowhere";
+      std::string s = fmtPos(pos[0].cell);
+      if (pos.size() > 1) s += " and " + std::to_string(pos.size() - 1) + " more";
+      return s;
+    }
+    case AREA: return area ? area->describe() + " from " + fmtPos(area->lo) + " to " + fmtPos(area->hi) : "nothing";
+    case BLOCK: return block ? block->describe(reg) : "air";
+    case FILTER: return filter ? filter->describe(reg) : "?";
+    case PLAYERS: return std::to_string(players.size()) + " player" + (players.size() == 1 ? "" : "s");
+  }
+  return "?";
+}
+
+std::string fmtCount(int64_t n) {
+  std::string d = std::to_string(n < 0 ? -n : n), out;
+  int k = 0;
+  for (size_t i = d.size(); i-- > 0;) {
+    out.insert(out.begin(), d[i]);
+    if (++k % 3 == 0 && i > 0) out.insert(out.begin(), ',');
+  }
+  return n < 0 ? "-" + out : out;
+}
+std::string fmtNum(double v) {
+  if (std::fabs(v - std::round(v)) < 1e-9 && std::fabs(v) < 1e15) return fmtCount((int64_t)std::llround(v));
+  char b[64];
+  std::snprintf(b, sizeof b, "%.4g", v);
+  return b;
+}
+std::string fmtPos(ivec3 p) { return std::to_string(p.x) + " " + std::to_string(p.y) + " " + std::to_string(p.z); }
+
+}  // namespace cmd

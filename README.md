@@ -160,6 +160,41 @@ With touch, a tap acts exactly where you tap. On a PC everything acts at the cro
 outlined. Grabbing something loose carries all of it; grabbing something attached lifts just that block, and whatever
 rested only on it falls.
 
+## Commands
+
+Type `/` and a command in the chat (T, or the chat button). Commands read like plain English, and several can share
+one line, separated by `;` or `then`:
+
+```
+/fill from 0 40 0 to 10 45 10 with stone and moss veins 30% hollow
+/place ice under me
+/delete ice
+/replace oak planks with birch stairs in selection; undo
+/give glass to me
+/tp @Bob to there
+/repeat 5 times { place lantern 3 above here; wait 1 s }
+```
+
+- **Words do what the sentence needs.** `player` (or `me`) is the person in `/tp player to spawn` and the place under
+  their feet in `/place ice under player`. `ice` means every block made of ice (any shape, any layer); `ice cube` or
+  `icecube` means only whole ice cubes. A block with no shape named is a cube. Phrases can come in any order, and
+  textures and shapes have everyday names (`oak`, `cobblestone`, `slope`, `ball`, `post`).
+- **Numbers are blocks** (3 blocks = 1 metre) unless they say otherwise: `5m`, `2c` (chunks), `30deg`, `2 s`, `40%`.
+  North is −Z and east is +X; `~` counts from where you stand and `^` from where you look.
+- **Building:** place, fill (hollow, walls, floor, ceiling, outline, frame, keep), replace, delete, paint. Blocks can
+  be mixed (`stone and moss veins 30%`), turned (`facing north`, `turned 30`), resized (`sized 2.5`), offset, layered
+  (`lantern inside there`) or varied (`50% stone, 50% andesite`).
+- **Areas:** `from A to B`, `selection`, `around me radius 6`, `sphere/cylinder of radius R at A`, `within R of A`,
+  `connected glass at there`, `chunk at here`, and `A and B`, `A except B`.
+- **Also:** select, pos1/pos2, inspect (prints the exact command that makes the block), count, find, measure, where,
+  list, help, calc, tp, give, fly, look, time, say, tell, toast, undo, redo, history, cancel, save, variables
+  (`let $h = 12`), if/else, repeat, wait, after, every (background tasks), tasks, stop.
+- Every command that changes blocks can be undone (`/undo`, `/redo`, `/history`). One command changes at most
+  2,000,000 blocks (Settings > Other; add `force` to go past it). Big ones go in a slice per frame, so the game never
+  stalls, and areas far away load while they are built.
+- `/help` lists the commands and `/help fill` explains one. In a shared game the host runs every command; visitors
+  can use them unless the host turns **Visitors can use commands** off (Play together screen or Settings > Other).
+
 ## World time
 
 The time of day belongs to the world, not to a device: it is saved with the world, and everyone playing in it shares

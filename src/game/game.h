@@ -15,14 +15,18 @@
 #include "game/placepad.h"
 #include "game/blast.h"
 #include "game/effects.h"
+#include "build/place.h"
 
 class Sim;
 class CreativeMenu;
+class GameCmdEnv;
+namespace cmd { class CommandHost; }
 
 enum class ToolMode : int { Place = 0, Break = 1, Inside = 2, Grab = 3 };
 
 struct Toast { std::string text; double until; };
-struct ChatLine { std::string text; double time; };
+// kind: -1 chat, 0 a command's information, 1 done, 2 error, 3 warning, 4 a command as typed
+struct ChatLine { std::string text; double time; int kind = -1; };
 
 class Game {
  public:
@@ -45,8 +49,28 @@ class Game {
   void toast(const std::string& s, double secs = 2.5);
   // a flash of light that fades out over dur seconds (explosions)
   void addFlash(vec3 pos, vec3 col, float reach, double dur);
-  void addChat(const std::string& s);
+  void addChat(const std::string& s, int kind = -1);
   void sendChat(const std::string& msg);  // as the local player (shown here, and sent to the others)
+
+  // ---- commands (src/cmd): they run where the world is simulated (alone: here; in a shared game: the host)
+  std::unique_ptr<cmd::CommandHost> cmds;
+  void runCommand(const std::string& line);                 // typed here (a visitor's goes to the host)
+  void runVisitorCommand(int id, const std::string& line);  // (host) a visitor's, run as that visitor
+  // what a command did to a player (the host tells a visitor's game, which does it to its player)
+  struct PlayerDo {
+    enum : uint8_t { TP = 1, FLY, LOOK, GIVE } what = TP;
+    vec3 pos{0, 0, 0};
+    float yaw = 0, pitch = 0;
+    bool on = false;
+    uint32_t state = 0;
+    int slot = -1;
+  };
+  void applyPlayerDo(const PlayerDo& d);
+  std::function<void(const std::string&)> onCommandSend;                     // (visitor) a line for the host
+  std::function<void(int id, const std::string&, int kind)> onCommandOutput;  // (host) a result line for a visitor
+  std::function<void(int id, const PlayerDo&)> onPlayerDo;                   // (host) ...done to a visitor
+  vec3 spawnPoint() const;  // where a new player starts (above the ground near 0, 0)
+  double cmdClock = 0;      // commands' time: it stops while the game is paused (alone)
 
   bool paused = false;
   bool wantsPause = false;      // HUD pause button pressed (the app shows its pause menu)
@@ -95,6 +119,8 @@ class Game {
     bool crouching = false, flying = false;
     std::string name;
     Color color;
+    vec3 feet{0, 0, 0}, eye{0, 0, 0}, look{0, 0, -1};  // exactly (pos is smoothed for drawing)
+    uint32_t held = 0;                                 // (host) the block they hold, as their last command said
   };
   std::vector<Avatar> avatars;       // the other players
   // apply cells that came from the network (lighting, meshes; never sent on again)
@@ -112,9 +138,8 @@ class Game {
   bool aimsAtBigBlock(vec3 origin, vec3 dir);  // a block reaching more than one cell (a hold breaks all of it)
   // One cell's part of a placed block. Blocks are oriented by the face they are placed against (never the camera),
   // then turned, mirrored, sized and moved as the rotation pad says; one that reaches other cells comes in pieces.
-  struct Piece { ivec3 cell; Layer l[MAX_LAYERS]; int n = 0; };
+  using Piece = BuildPiece;
   std::vector<Piece> placement(uint32_t item, const RayHit& h, ivec3 target, bool usePad = true) const;
-  std::vector<Piece> fallingCells(const Layer& base, const Xform& x, const Layer& probe, ivec3 target, ivec3 lo, ivec3 hi) const;
   uint32_t orientedState(uint32_t item, const RayHit& h, vec3 lookDir, ivec3 target) const;  // the tapped cell's piece
   bool previewPlacement(vec3 origin, vec3 dir, uint32_t item, ToolMode m, std::vector<Piece>& out, ivec3& at);
   PlacePad pad;                 // the rotation pad (Place and Inside modes)
@@ -207,6 +232,8 @@ class Game {
   bool arrowUp_ = false, arrowDown_ = false, arrowUpPrev_ = false, arrowDownPrev_ = false;
   vec2 stick_;
   bool chatFocused_ = false;
+  std::unique_ptr<GameCmdEnv> cmdEnv_;
+  friend class GameCmdEnv;
   float fps_ = 0;
   double lastSave_ = 0;
   std::vector<LodDraw> lodFar_, lodNear_;

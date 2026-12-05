@@ -21,4 +21,16 @@ create 7 4
 waitready 180
 wait 10
 checkparts 0
+# commands typed in the chat: a fill (in the air, where nothing was), undo, redo, an unknown block
+cmd /fill from 2 40 2 to 4 42 4 with stone
+waitcmds 30
+check game.get(3, 41, 3) ~= 0
+cmd /undo
+waitcmds 30
+check game.get(3, 41, 3) == 0
+cmd /redo then count stone within 8 of 3 41 3
+waitchat 20 27 blocks
+check game.get(3, 41, 3) ~= 0
+cmd /give apple to me
+waitchat 10 unknown block `apple`
 quit
