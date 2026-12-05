@@ -4,6 +4,7 @@
 #include "cmd/schema.h"
 #include "cmd/host.h"
 #include "cmd/cmdutil.h"
+#include "cmd/docs.h"
 #include "cmd/parser.h"
 #include "cmd/vocab.h"
 #include "cmd/lexer.h"
@@ -639,6 +640,12 @@ int runList(Exec& ex, const Stmt& st) {
   return RES_OK;
 }
 
+std::string toLowerAscii(std::string s) {
+  for (char& ch : s)
+    if (ch >= 'A' && ch <= 'Z') ch = (char)(ch - 'A' + 'a');
+  return s;
+}
+
 int runHelp(Exec& ex, const Stmt& st) {
   std::string what = st.object ? (st.object->k == N::Num ? fmtNum(st.object->num) : normName(st.object->s)) : "";
   if (what.empty()) {
@@ -657,6 +664,14 @@ int runHelp(Exec& ex, const Stmt& st) {
   }
   const CmdDef* c = command(what);
   if (!c) {
+    // a topic: the lesson about it
+    std::vector<Lesson> ls = lessons(docsText());
+    int li = findLesson(ls, what);
+    if (li >= 0) {
+      ex.out("The lesson \"" + ls[(size_t)li].title + "\" explains it: /tutorial " + toLowerAscii(ls[(size_t)li].title) +
+                 " (or the pause menu's Tutorials)", 0);
+      return RES_OK;
+    }
     std::vector<std::pair<int, std::string>> near;
     for (const CmdDef* d : commands())
       for (auto& n : d->nameList) {
@@ -677,6 +692,24 @@ int runHelp(Exec& ex, const Stmt& st) {
   }
   for (auto& e : c->examples) ex.out("  /" + e, 0);
   if (!c->more.empty()) ex.out("  " + c->more, 0);
+  return RES_OK;
+}
+
+// the Tutorials tab, at a lesson (or a command's entry in the reference)
+int runTutorial(Exec& ex, const Stmt& st) {
+  std::string words = st.object ? (st.object->k == N::Num ? fmtNum(st.object->num) : st.object->s) : "";
+  PlayerInfo me;
+  int who = ex.runner(me) ? me.id : -1;
+  if (!words.empty()) {
+    std::vector<Lesson> ls = lessons(docsText());
+    if (findLesson(ls, words) < 0 && !command(normName(words))) {
+      std::string all;
+      for (auto& l : ls) all += (all.empty() ? "" : ", ") + toLowerAscii(l.title);
+      return ex.fail("there is no lesson about `" + words + "` (lessons: " + all + ")"), RES_ERR;
+    }
+  }
+  if (who < 0 || !ex.env.openTutorial(who, words))
+    ex.out("The tutorials are in the pause menu: its Tutorials tab" + std::string(words.empty() ? "" : " (search for " + words + ")"), 0);
   return RES_OK;
 }
 
@@ -1453,8 +1486,21 @@ void addCommands(std::vector<CmdDef>& out) {
     c.help = "how commands work, or how one command works";
     c.object = K_WORD;
     c.objectHelp = "command";
-    c.examples = {"help", "help fill"};
+    c.examples = {"help", "help fill", "help areas"};
+    c.more = "help <command> explains a command; help <topic> names the lesson about it.";
     c.run = runHelp;
+    add(c);
+  }
+  {
+    CmdDef c;
+    c.names = "tutorial|tutorials|lesson|lessons|learn";
+    c.group = "Info";
+    c.help = "opens the tutorials (the pause menu's Tutorials tab), at a lesson";
+    c.object = K_TEXT;
+    c.objectHelp = "lesson or command";
+    c.examples = {"tutorial", "tutorial places and areas", "tutorial command blocks", "tutorial fill"};
+    c.more = "The lessons have pictures of what commands make, and every example has a Try button that puts it in the chat.";
+    c.run = runTutorial;
     add(c);
   }
   {

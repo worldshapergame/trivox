@@ -8,6 +8,7 @@
 #include "gfx/renderer.h"
 #include "ui/ui.h"
 #include "ui/timedial.h"
+#include "app/tutorials.h"
 #include "world/registry.h"
 #include "gen/worldgen.h"
 #include "mods/mods.h"
@@ -74,6 +75,7 @@ class App {
   void drawWorldTab(Rect area);  // the pause menu's World tab: the world's clock
   int pauseTab_ = 0;
   TimeDial timeDial_;
+  Tutorials tutorials_;  // the pause menu's Tutorials tab
   void drawBackground();
   void drawScreen(float dt);  // the current screen (a running game, its pause menu, or a menu screen)
 

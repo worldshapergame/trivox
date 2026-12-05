@@ -254,6 +254,15 @@ class Bodies {
   uint32_t solid_ = 0;
   std::shared_ptr<BodyShape> shapeOfCells(const std::vector<std::pair<ivec3, uint32_t>>& cells, ivec3& lo) const;
   const std::unordered_set<ivec3, IVec3Hash>* ignore_ = nullptr;  // world cells fitsCells does not count (canTurnCells)
+  // the shapes the last canTurnCells made (turnCells uses them when it turns the same cells the same way)
+  struct TurnPrep {
+    uint64_t key = 0;
+    std::shared_ptr<BodyShape> look, turned;
+    ivec3 lo{0, 0, 0};
+    vec3 pos{0, 0, 0}, pcen{0, 0, 0};
+  };
+  TurnPrep turnPrep_;
+  static uint64_t turnKey(const std::vector<std::pair<ivec3, uint32_t>>& cells, vec4 q, vec3 pivot);
   void replaceShape(Body& b, std::shared_ptr<BodyShape> s, ivec3 shift);
   void splitAndWake(Body& b);
   bool mergeIntoWorld(Body& b);

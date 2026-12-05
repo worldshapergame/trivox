@@ -149,6 +149,7 @@ class Game {
   std::function<void(const std::string&)> onChatSend;
   std::function<void(int holder, const std::string&)> onRemoteToast;  // a message for another player
   std::function<void()> onClockChanged;  // the world's time was set here (the pause menu's World tab)
+  std::function<bool(const std::string&)> onTutorial;  // /tutorial: the pause menu's Tutorials tab at a lesson (the app)
   // the names of the commands this world was taught (define, alias): coloured and suggested as commands. The host
   // knows them; the other players get them (setDefNames)
   std::vector<std::string> defNames;
@@ -235,6 +236,9 @@ class Game {
   // main-thread time spent on explosives (blasts, their edits, effects) per frame: the most and the sum, and frames
   double blastMsMax = 0, blastMsSum = 0;
   int blastFrames = 0;
+  // the same for commands, in the frames they were busy (big fills, turns, tasks)
+  double cmdMsMax = 0, cmdMsSum = 0;
+  int cmdFrames = 0;
   size_t particles() const { return fx_.count(); }
  private:
   vec3 lightNear(vec3 p);  // the light around a point (what smoke there is lit by)

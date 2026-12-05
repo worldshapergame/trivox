@@ -300,7 +300,20 @@ struct Parser {
   }
   // "5 north", "2 m above", "$n up": an offset (a number and a direction)
   bool offsetAt(size_t k) const {
-    if (k >= end || (t[k].t != T::Number && t[k].t != T::Var)) return false;
+    if (k < end && t[k].t == T::Sym && t[k].text == "(") {  // "there + ($i % 3) up": the amount in brackets
+      int depth = 0;
+      for (size_t j = k; j < end; j++) {
+        if (t[j].t != T::Sym) continue;
+        if (t[j].text == "(") depth++;
+        else if (t[j].text == ")" && --depth == 0) {
+          k = j;
+          break;
+        }
+      }
+      if (depth) return false;
+    } else if (k >= end || (t[k].t != T::Number && t[k].t != T::Var)) {
+      return false;
+    }
     Dir d;
     if (dirAt(k + 1, d)) return true;
     return unitWord(k + 1) && dirAt(k + 2, d);

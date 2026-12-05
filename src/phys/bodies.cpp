@@ -1,3 +1,4 @@
+#include <cstring>
 #include "phys/bodies.h"
 #include "phys/support.h"
 #include <queue>
@@ -749,6 +750,7 @@ int Bodies::canTurnCells(const std::vector<std::pair<ivec3, uint32_t>>& cells, v
   std::shared_ptr<BodyShape> t;
   vec3 pos, pcen;
   if (!turnedShape(*sh, q, P, t, pos, pcen)) return -1;
+  turnPrep_ = {turnKey(cells, q, pivot), sh, t, lo, pos, pcen};  // (turnCells, next, needs the same)
   std::unordered_set<ivec3, IVec3Hash> own;
   own.reserve(cells.size() * 2);
   for (auto& c : cells) own.insert(c.first);
@@ -765,19 +767,41 @@ int Bodies::canTurnCells(const std::vector<std::pair<ivec3, uint32_t>>& cells, v
   return 1;
 }
 
+// what tells the same turn of the same cells apart from any other
+uint64_t Bodies::turnKey(const std::vector<std::pair<ivec3, uint32_t>>& cells, vec4 q, vec3 pivot) {
+  uint64_t h = 1469598103934665603ull ^ cells.size();
+  auto mix = [&](uint64_t v) { h = (h ^ v) * 1099511628211ull; };
+  for (auto& c : cells) {
+    mix((uint64_t)(uint32_t)c.first.x | ((uint64_t)(uint32_t)c.first.y << 32));
+    mix((uint64_t)(uint32_t)c.first.z | ((uint64_t)c.second << 32));
+  }
+  float f[7] = {q.x, q.y, q.z, q.w, pivot.x, pivot.y, pivot.z};
+  for (float v : f) {
+    uint32_t u;
+    std::memcpy(&u, &v, 4);
+    mix(u);
+  }
+  return h | 1;  // (never 0: 0 is "nothing kept")
+}
+
 uint32_t Bodies::turnCells(const std::vector<std::pair<ivec3, uint32_t>>& cells, vec4 q, vec3 pivot, float lift) {
-  ivec3 lo;
-  auto sh = shapeOfCells(cells, lo);
-  if (!sh) return 0;
   q = qnorm(q);
+  // the shapes canTurnCells made for this very turn (they take long to make: not twice)
+  TurnPrep prep;
+  std::swap(prep, turnPrep_);
+  const bool kept = prep.key && prep.key == turnKey(cells, q, pivot);
+  ivec3 lo = prep.lo;
+  auto sh = kept ? prep.look : shapeOfCells(cells, lo);
+  if (!sh) return 0;
   uint32_t id = addBody(sh, lo.f(), lo);
   Body* b = find(id);
   if (!b) return 0;
   vec3 c0 = lo.f() + sh->size.f() * 0.5f;
   vec3 P = pivot + qrot(q, c0 - pivot);
-  std::shared_ptr<BodyShape> t;
-  vec3 pos, pcen;
-  if (qidentity(q, 2e-3f) || !turnedShape(*sh, q, P, t, pos, pcen)) return id;  // (as it was)
+  std::shared_ptr<BodyShape> t = prep.turned;
+  vec3 pos = prep.pos, pcen = prep.pcen;
+  if (qidentity(q, 2e-3f)) return id;  // (as it was)
+  if (!kept && !turnedShape(*sh, q, P, t, pos, pcen)) return id;
   setTurn(*b, q, t, pos + vec3(0, lift, 0), pcen);
   b->state = Body::Falling;  // (it lands on what is under it, or falls)
   return id;

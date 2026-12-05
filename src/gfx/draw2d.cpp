@@ -13,6 +13,7 @@ namespace {
 constexpr int kCell = 10, kAtlasW = 16 * kCell, kAtlasH = 2 * 16 * kCell;
 uint8_t g_bits[256][8];
 int g_glyphW[256];
+int g_glyphL[256];  // the empty columns left of a letter (its drawing moves left by them: ". A" not " .A")
 std::unordered_map<uint32_t, uint8_t> g_slot;  // code point (above ASCII) -> letter
 
 struct ExtGlyph {
@@ -102,11 +103,15 @@ void buildGlyphs() {
   g_slot[0xE7] = (uint8_t)next++;
   for (auto& f : kFold) g_slot[f.first] = (uint8_t)f.second;
   for (int g = 0; g < 256; g++) {
-    int maxCol = -1;
+    int maxCol = -1, minCol = 8;
     for (int y = 0; y < 8; y++)
       for (int x = 0; x < 8; x++)
-        if ((g_bits[g][y] >> x) & 1) maxCol = x > maxCol ? x : maxCol;
-    g_glyphW[g] = maxCol < 0 ? 4 : maxCol + 2;
+        if ((g_bits[g][y] >> x) & 1) {
+          maxCol = x > maxCol ? x : maxCol;
+          minCol = x < minCol ? x : minCol;
+        }
+    g_glyphL[g] = maxCol < 0 ? 0 : minCol;
+    g_glyphW[g] = maxCol < 0 ? 4 : maxCol - minCol + 2;
   }
 }
 
@@ -333,7 +338,8 @@ float Draw2D::text(float x, float y, const std::string& s, float scale, Color c,
   for (size_t i = 0; i < s.size();) {
     int g = glyphOf(utf8Decode(s, i));
     float u0 = glyphU(g) + pu, v0 = glyphV(g, false) + pv;
-    quad(cx, y, cx + 8 * scale, y + 8 * scale, u0, v0, u0 + du, v0 + dv, c, 0);
+    float gx = cx - g_glyphL[g] * scale;
+    quad(gx, y, gx + 8 * scale, y + 8 * scale, u0, v0, u0 + du, v0 + dv, c, 0);
     cx += g_glyphW[g] * scale;
   }
   return cx - x;
@@ -474,20 +480,20 @@ float Draw2D::styledText(float x, float y, const std::string& s, float scale, co
     Color l = fillAt(ts, q.st, q.x), r = fillAt(ts, q.st, q.x + 8 * scale);
     l = Color(l.r / 4, l.g / 4, l.b / 4, l.a);
     r = Color(r.r / 4, r.g / 4, r.b / 4, r.a);
-    float u0 = glyphU(q.g) + pu, v0 = glyphV(q.g, false) + pv;
-    quad2(q.x + scale, y + scale, q.x + 9 * scale, y + 9 * scale, u0, v0, u0 + du, v0 + dv, l, r);
+    float u0 = glyphU(q.g) + pu, v0 = glyphV(q.g, false) + pv, gx = q.x - g_glyphL[q.g] * scale;
+    quad2(gx + scale, y + scale, gx + 9 * scale, y + 9 * scale, u0, v0, u0 + du, v0 + dv, l, r);
   }
   for (const G& q : gl) {
     const TextStyle& ts = style(q.st);
     if (!ts.outline.a || q.g == ' ') continue;
-    float u0 = glyphU(q.g), v0 = glyphV(q.g, true);
-    quad(q.x - scale, y - scale, q.x + 9 * scale, y + 9 * scale, u0, v0, u0 + ou, v0 + ov, ts.outline, 0);
+    float u0 = glyphU(q.g), v0 = glyphV(q.g, true), gx = q.x - g_glyphL[q.g] * scale;
+    quad(gx - scale, y - scale, gx + 9 * scale, y + 9 * scale, u0, v0, u0 + ou, v0 + ov, ts.outline, 0);
   }
   for (const G& q : gl) {
     if (q.g == ' ') continue;
     const TextStyle& ts = style(q.st);
-    float u0 = glyphU(q.g) + pu, v0 = glyphV(q.g, false) + pv;
-    quad2(q.x, y, q.x + 8 * scale, y + 8 * scale, u0, v0, u0 + du, v0 + dv, fillAt(ts, q.st, q.x), fillAt(ts, q.st, q.x + 8 * scale));
+    float u0 = glyphU(q.g) + pu, v0 = glyphV(q.g, false) + pv, gx = q.x - g_glyphL[q.g] * scale;
+    quad2(gx, y, gx + 8 * scale, y + 8 * scale, u0, v0, u0 + du, v0 + dv, fillAt(ts, q.st, gx), fillAt(ts, q.st, gx + 8 * scale));
   }
   spans([&](int st, float a, float b) {
     const TextStyle& ts = style(st);

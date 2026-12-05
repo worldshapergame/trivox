@@ -335,6 +335,7 @@ void App::leaveWorld() {
   if (!game) return;
   game->stop();
   game.reset();
+  tutorials_.release();  // (the tutorials' pictures and their little world)
   screen = Screen::Title;
   refreshWorlds();
 }
@@ -528,6 +529,13 @@ bool App::iterate() {
 void App::drawScreen(float dt) {
   if (screen == Screen::Playing && game) {
     if (game->wantsPause) { game->wantsPause = false; game->paused = true; }
+    if (!game->onTutorial)
+      game->onTutorial = [this](const std::string& words) {  // /tutorial: the pause menu's Tutorials tab at that lesson
+        tutorials_.show(words);
+        pauseTab_ = 2;
+        game->paused = true;
+        return true;
+      };
     game->frame(dt, ui);
     if (game->paused) drawPause();
     return;
@@ -977,13 +985,25 @@ void App::drawPause() {
   float ty = ui.u(10);
   ui.labelCentered({0, ty, W, ui.u(16)}, "Paused", ui.theme.text, 1.5f);
   ty += ui.u(24);
-  const float tabW = ui.u(88);
-  const char* tabs[2] = {"Game", "World"};
-  for (int i = 0; i < 2; i++)
-    if (ui.button(ui.id("p_tab", i), {W * 0.5f - tabW - ui.u(3) + i * (tabW + ui.u(6)), ty, tabW, ui.u(22)}, tabs[i], true, pauseTab_ == i)) pauseTab_ = i;
+  const float tabW = std::min(ui.u(88), (W - ui.u(24)) / 3);
+  const char* tabs[3] = {"Game", "World", "Tutorials"};
+  for (int i = 0; i < 3; i++)
+    if (ui.button(ui.id("p_tab", i), {W * 0.5f - tabW * 1.5f - ui.u(6) + i * (tabW + ui.u(6)), ty, tabW, ui.u(22)}, tabs[i], true, pauseTab_ == i)) pauseTab_ = i;
   ty += ui.u(22) + ui.u(10);
   if (pauseTab_ == 1) {
     drawWorldTab({0, ty, W, H - ty});
+    return;
+  }
+  if (pauseTab_ == 2) {
+    // the lessons and the reference; Try puts a line in the chat and goes back to the game
+    Tutorials::Hooks h;
+    h.tryLine = [this](const std::string& line) {
+      game->paused = false;
+      game->openChat("/" + line);
+    };
+    h.isDefinition = [this](const std::string& n) { return game && game->isDefName(n); };
+    tutorials_.update(reg, dataDir, 4);
+    tutorials_.draw(ui, ren, reg, {0, ty, W, H - ty}, h);
     return;
   }
   float y = std::max(ty + ui.u(6), H * 0.3f);
@@ -1475,6 +1495,13 @@ void App::testStep() {
       game->blastFrames = 0;
       continue;
     }
+    if (c == "cmdstats" && game) {  // main-thread time on commands since the last cmdstats (frames they were busy)
+      logInfo("[test] commands: %d frames, main thread avg %.2f ms, max %.2f ms", game->cmdFrames,
+              game->cmdFrames ? game->cmdMsSum / game->cmdFrames : 0.0, game->cmdMsMax);
+      game->cmdMsMax = game->cmdMsSum = 0;
+      game->cmdFrames = 0;
+      continue;
+    }
     if (c == "modified" && game) {  // the chunks edited so far (where and how many)
       auto list = game->world->modifiedList();
       ivec3 lo(INT_MAX, INT_MAX, INT_MAX), hi(INT_MIN, INT_MIN, INT_MIN);
@@ -1578,10 +1605,12 @@ void App::testStep() {
       if (how == "up" || how == "press") game->keyUp((int)k);
       continue;
     }
-    if (c == "pause" && game) {  // pause [game|world]: the pause menu on that tab; "pause off" resumes
+    if (c == "pause" && game) {  // pause [game|world|tutorials]: the pause menu on that tab; "pause off" resumes
       std::string t = a.size() > 1 ? a[1] : "game";
       game->paused = t != "off";
-      pauseTab_ = t == "world" ? 1 : 0;
+      pauseTab_ = t == "world" ? 1 : t == "tutorials" ? 2 : 0;
+      // pause tutorials WORDS: at the lesson they name
+      if (pauseTab_ == 2) tutorials_.show(line.size() > 16 ? line.substr(16) : "");
       continue;
     }
     if (c == "controls") { pcControls_ = a.size() > 1 && a[1] == "pc"; if (game) game->pcControls = pcControls_; continue; }
@@ -1647,7 +1676,13 @@ void App::testStep() {
       waitFrames_ = 2;
       return;
     }
-    if (c == "cmd" && game) { game->runCommand(line.substr(4)); continue; }  // cmd LINE: a command, as typed in the chat
+    if (c == "cmd" && game) {  // cmd LINE: a command, as typed in the chat
+      double t0 = nowSeconds();
+      game->runCommand(line.substr(4));
+      double ms = (nowSeconds() - t0) * 1000.0;
+      if (ms > 1.0) logInfo("[test] the command took %.2f ms of the frame it was sent in", ms);
+      continue;
+    }
     if (c == "setcblock" && game) {  // setcblock X Y Z TEXT: a command block's commands, as its panel sets them
       size_t at = 0;
       for (int k = 0; k < 4 && at != std::string::npos; k++) at = line.find(' ', at + 1);

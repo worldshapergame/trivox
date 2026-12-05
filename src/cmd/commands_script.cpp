@@ -480,7 +480,7 @@ void addScriptCommands(std::vector<CmdDef>& out) {
     c.objectHelp = "name";
     c.phrases = {P("do", K_GROUP, true, true, "{ commands }")};
     c.examples = {"define tower $h { cylinder of stone radius 3 height $h at there; dome of glass radius 3 at there + $h up }",
-                  "define lamp { place lamp_warm at there }", "define pillar($h, $what) { fill from there to there + $h up with $what }"};
+                  "define lamp { place lamp_warm at there }", "define spire($h, $what) { fill from there to there + $h up with $what }"};
     c.more = "Then /tower 20 runs it, with $h = 20. Definitions are saved with the world; undefine forgets one and "
              "definitions lists them.";
     c.run = runDefine;

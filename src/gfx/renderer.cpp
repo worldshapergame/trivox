@@ -1452,7 +1452,7 @@ Renderer::IconMesh& Renderer::cellsMesh(const CellList& list) {
   }
   auto it = cellIcons_.find(key);
   if (it != cellIcons_.end()) return it->second;
-  while (cellIconOrder_.size() >= 12) {
+  while (cellIconOrder_.size() >= 32) {  // (tutorial pages show several pictures at once)
     auto old = cellIcons_.find(cellIconOrder_.front());
     if (old != cellIcons_.end()) { freeIconMesh(old->second); cellIcons_.erase(old); }
     cellIconOrder_.pop_front();

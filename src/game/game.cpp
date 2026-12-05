@@ -1737,7 +1737,15 @@ void Game::frame(float dt, UI& ui) {
     cmdClock += dt;
     if (simulate && cmds) {
       cmds->limit = g_settings.commandLimit;
+      double ct0 = nowSeconds();
+      bool was = cmds->busy();
       cmds->update(1.5);  // (a slice of a frame: big edits go in over frames)
+      if (was) {
+        double cms = (nowSeconds() - ct0) * 1000.0;
+        cmdMsMax = std::max(cmdMsMax, cms);
+        cmdMsSum += cms;
+        cmdFrames++;
+      }
     }
     fx_.update(dt);
     double bms = (nowSeconds() - bt0) * 1000.0;

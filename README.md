@@ -244,6 +244,24 @@ Commands read like plain English, and several can share one line, separated by `
 - `/help` lists the commands and `/help fill` explains one. In a shared game the host runs every command; visitors
   can use them unless the host turns **Visitors can use commands** off (Play together screen or Settings > Other).
 
+**Tutorials.** Pause > **Tutorials** teaches the whole language in twelve illustrated lessons (getting started, how a
+line is read, places and areas, blocks, shapes, copy/move/rotate/resize, land and buildings, variables and logic,
+your own commands and mods, command blocks, colours and keys, undo and playing together), followed by a searchable
+reference of every command, rule, texture, shape and mix. Every command line in them is coloured as it is in the
+chat and has a **Try** button that puts it in the chat. The pictures are made by the commands themselves: each one
+runs for real in a small world of its own and is drawn from what it built, with its areas outlined in their colours
+(before and after, for commands that change something); the rest are drawings of directions, units, keys, the phone
+controls and command-block chains. `/tutorial` opens the tab (`/tutorial command blocks`, `/tutorial fill`), and
+`/help` with a topic instead of a command (`/help areas`) names the lesson about it.
+
+The lessons and reference are one Markdown file, [data/docs/commands.md](data/docs/commands.md), built into the game
+byte for byte: it starts with the line `TRIVOX COMMAND LANGUAGE REFERENCE`, so `strings trivox | less` (or any tool
+that reads text out of a binary, also inside the Android APK's `libmain.so`) shows the complete language, grammar
+included. The reference half is written by the game itself (`trivox_tests --docs data/docs/commands.md`), and the
+tests fail if it falls behind, if a command line in the docs does not parse, if a lesson has no picture or if a
+picture cannot be made. Every new lesson needs at least one `![scene: ...]`, `![blocks: ...]` or `![diagram: ...]`
+picture.
+
 **While you type**, the line helps:
 
 - **Every word is coloured by what it is**, and its outline adds a second meaning: commands are gold (outlined red

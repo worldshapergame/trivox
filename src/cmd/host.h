@@ -77,6 +77,8 @@ class CmdEnv {
   // cells already gone from the world fly off as one loose body at vel (voxels a second; 0: it just falls)
   virtual bool throwCells(const std::vector<std::pair<ivec3, uint32_t>>& cells, vec3 vel) { (void)cells; (void)vel; return false; }
   virtual void setSpawn(vec3 feet) { (void)feet; }
+  // /tutorial: the player's Tutorials tab, at the lesson some words name (false: it cannot be shown to them here)
+  virtual bool openTutorial(int player, const std::string& words) { (void)player; (void)words; return false; }
 };
 
 // ------------------------------------------------------------------ values
@@ -281,6 +283,9 @@ struct EditOp {
   // progress
   std::vector<ivec3> chunks;
   size_t next = 0;
+  int layer = 0;  // (the layer of chunks[next] it goes on from: a chunk goes in a few layers at a time)
+  std::vector<uint32_t> cells;  // chunks[next] as it was read (kept while it goes in layer by layer)
+  size_t cellsOf = (size_t)-1;
   int64_t changed = 0;
   double waitingSince = -1;
   bool finished = false, cancelled = false;

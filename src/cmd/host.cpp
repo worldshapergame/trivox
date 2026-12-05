@@ -1443,7 +1443,7 @@ int Exec::edit(std::unique_ptr<EditOp> op) {
   op->quiet = task.quiet;
   op->tell = teller();
   if (!op->cmdSpec && spec) op->cmdSpec = spec;
-  return host.startOp(std::move(op), task, 6.0);
+  return host.startOp(std::move(op), task, 1.5);  // (small edits are done at once; big ones go on over frames)
 }
 
 // ------------------------------------------------------------------ CommandHost
@@ -1542,7 +1542,7 @@ void CommandHost::run(const std::string& line, const Ctx& ctx, bool chat) {
   s.history.push_back(line);
   if (s.history.size() > 200) s.history.erase(s.history.begin());
   Task& t = spawn(ctx, sc, &sc->stmts, 0, false);
-  stepTask(t, env.wall() + 0.004);
+  stepTask(t, env.wall() + 0.0015);  // (what is left goes on in the next frames)
   if (!stepping_)
     tasks_.erase(std::remove_if(tasks_.begin(), tasks_.end(), [](const std::unique_ptr<Task>& x) { return x->dead; }), tasks_.end());
 }
@@ -1794,7 +1794,6 @@ void CommandHost::applyEdits(EditOp& op, std::vector<std::pair<ivec3, uint32_t>>
     op.undoDropped = true;
   }
   if (op.undo) {
-    op.undo->cells.reserve(op.undo->cells.size() + k);
     for (size_t i = 0; i < k; i++) {
       op.undo->cells.push_back(edits[i].first);
       op.undo->was.push_back(old[i]);
@@ -1832,17 +1831,19 @@ bool CommandHost::work(EditOp& op, double deadline) {
   if (op.area && !op.planned) {
     std::unique_ptr<Reader> rd;
     if (op.area->readsWorld) rd = std::make_unique<Reader>(w);
-    std::vector<uint32_t> cells((size_t)CS3);
+    std::vector<uint32_t>& cells = op.cells;
     while (op.next < op.chunks.size()) {
       if (op.cancelled) return true;
       ivec3 c = op.chunks[op.next];
       if (!w.chunkReady(c)) return waitFor(c);
       op.waitingSince = -1;
-      auto ch = w.chunk(c);
-      if (!ch) return waitFor(c);
-      {
+      if (op.cellsOf != op.next) {  // (read once: the layers still to go are as they were)
+        auto ch = w.chunk(c);
+        if (!ch) return waitFor(c);
+        cells.resize((size_t)CS3);
         std::lock_guard<std::mutex> l(ch->mu);
         ch->blocks.decode(cells.data());
+        op.cellsOf = op.next;
       }
       if (op.area->chunksOnly) {  // (a generator: it reads whole chunks itself once they are all there)
         op.next++;
@@ -1850,8 +1851,12 @@ bool CommandHost::work(EditOp& op, double deadline) {
       }
       ivec3 base = c * CS;
       ivec3 a = vmax3(op.area->lo, base), b = vmin3(op.area->hi, base + ivec3(CS - 1, CS - 1, CS - 1));
+      // a few layers at a time (what changes goes to the light, the sand and the other players with each), so one
+      // frame's slice stays short even when a whole chunk changes
+      const int kLayers = op.plan ? CS : 4;
+      int y0 = std::max(a.y, base.y + op.layer), y1 = std::min(b.y, y0 + kLayers - 1);
       edits.clear();
-      for (int y = a.y; y <= b.y; y++)
+      for (int y = y0; y <= y1; y++)
         for (int z = a.z; z <= b.z; z++)
           for (int x = a.x; x <= b.x; x++) {
             ivec3 p(x, y, z);
@@ -1865,9 +1870,16 @@ bool CommandHost::work(EditOp& op, double deadline) {
             edits.push_back({p, nw});
           }
       if (!op.plan) applyEdits(op, edits);
-      op.next++;
+      if (y1 < b.y) {
+        op.layer = y1 + 1 - base.y;
+      } else {
+        op.layer = 0;
+        op.next++;
+      }
       if (env.wall() > deadline && op.next < op.chunks.size()) return false;
     }
+    std::vector<uint32_t>().swap(op.cells);
+    op.cellsOf = (size_t)-1;
     if (!op.plan) return true;
     // everything read: what it becomes
     op.plan(op);
@@ -1880,7 +1892,7 @@ bool CommandHost::work(EditOp& op, double deadline) {
   }
   while (op.next < op.list.size()) {
     if (op.cancelled) return true;
-    size_t e = std::min(op.list.size(), op.next + 4096);
+    size_t e = std::min(op.list.size(), op.next + 2048);
     for (size_t k = op.next; k < e; k++) {
       ivec3 p = op.list[k].first;
       ivec3 c(p.x >> CS_BITS, p.y >> CS_BITS, p.z >> CS_BITS);

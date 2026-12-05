@@ -21,6 +21,12 @@
 #include "phys/bodies.h"
 #include "cmd/cmdblocks.h"
 #include "cmd/cmdutil.h"
+#include "cmd/docs.h"
+#include "cmd/vocab.h"
+#include "app/tutorials.h"
+#include <set>
+#include "game/scenes.h"
+#include "ui/markdown.h"
 #include "game/blast.h"
 #include "audio/audio.h"
 #include "phys/support.h"
@@ -3302,7 +3308,115 @@ static void testCommands(Content& c, const std::string& tmp) {
   testModCommands(c, w, env, host, run, gy);
 }
 
-int main() {
+// The docs (data/docs/commands.md, in the game file byte for byte): its reference is what the game makes now, every
+// command line in it parses, every lesson has pictures, and every picture's command runs (in the tutorials' own
+// little world) and shows something.
+static void testDocs(Content& c, const std::string& tmp) {
+  using namespace cmd;
+  const Registry& reg = c.reg;
+  std::string doc = docsText();
+  CHECK(!doc.empty() && doc.rfind(kDocsTitle, 0) == 0);
+  std::string made = withReference(doc, reg);
+  CHECK(!made.empty());
+  if (made != doc)
+    std::printf("the reference in data/docs/commands.md is out of date: run (in build/) ./trivox_tests --docs ../data/docs/commands.md\n");
+  CHECK(made == doc);
+  // every command, its phrases' keywords and flags, every texture, model and mix is in it
+  int missing = 0;
+  auto has = [&](const std::string& w) {
+    for (const std::string& form : {"`" + w + "`", "`" + w + " ", "### " + w + "\n", "\n" + w + " ", "\n" + w + "\n"})
+      if (doc.find(form) != std::string::npos) return true;
+    if (missing++ < 10) std::printf("not in the docs: %s\n", w.c_str());
+    return false;
+  };
+  for (const CmdDef* cd : commands()) {
+    if (!cd->mod.empty()) continue;
+    for (auto& n : cd->nameList) has(n);
+    for (auto& p : cd->phrases)
+      for (auto& k : p.keyList) has(k);
+    for (auto& f : cd->flagList)
+      for (auto& w : f) has(w);
+  }
+  for (int i = 0; i < reg.textureCount(); i++)
+    if (reg.tex(i).name != "air") has(normName(reg.tex(i).name));
+  for (int i = 0; i < reg.modelCount(); i++) has(normName(reg.model(i).name));
+  for (int m = 1; m < MIX_COUNT; m++) has(Vocab::mixName(m));
+  CHECK(missing == 0);
+  // every line of commands parses (with the names the docs define on the way)
+  std::set<std::string> defined;
+  int bad = 0, lines = 0;
+  for (auto& dl : docCommandLines(doc)) {
+    lines++;
+    for (const char* kw : {"define ", "alias "})
+      if (dl.text.rfind(kw, 0) == 0) {
+        std::string rest = dl.text.substr(std::strlen(kw));
+        size_t e = rest.find_first_of(" ($=");
+        defined.insert(normName(rest.substr(0, e)));
+      }
+    ParseOpts po;
+    po.isDefinition = [&](const std::string& n) { return defined.count(n) > 0; };
+    ScriptP sc = parse(reg, dl.text, po);
+    if (const Diag* d = sc->firstError()) {
+      bad++;
+      std::printf("commands.md:%d does not parse: %s: %s\n", dl.line, dl.text.c_str(), d->msg.c_str());
+    }
+  }
+  CHECK(lines > 20 && bad == 0);
+  // every lesson has pictures (scenes, blocks or diagrams); every diagram is one the Tutorials tab draws
+  std::vector<md::Block> blocks = md::parse(doc.substr(0, doc.find(kRefBegin)));
+  int lessonsSeen = 0;
+  std::string lesson;
+  int pictures = 0;
+  auto endLesson = [&] {
+    if (!lesson.empty() && pictures == 0) std::printf("the lesson \"%s\" has no pictures\n", lesson.c_str());
+    CHECK(lesson.empty() || pictures > 0);
+  };
+  SceneMaker sm(c.reg, pathJoin(tmp, "scenes"));
+  std::vector<std::pair<int, int>> asked;  // (picture, line)
+  for (auto& b : blocks) {
+    if (b.kind == md::H2) {
+      endLesson();
+      lesson = b.text;
+      pictures = 0;
+      lessonsSeen++;
+    }
+    if (b.kind != md::IMAGE) continue;
+    pictures++;
+    if (b.imageKind == "scene" || b.imageKind == "blocks") asked.push_back({sm.request(b.imageKind, b.text), b.line});
+    else if (b.imageKind == "diagram") {
+      bool known = std::find(tutorialDiagrams().begin(), tutorialDiagrams().end(), b.text) != tutorialDiagrams().end();
+      if (!known) std::printf("commands.md:%d: no diagram called %s\n", b.line, b.text.c_str());
+      CHECK(known);
+    } else {
+      std::printf("commands.md:%d: no picture of the kind %s\n", b.line, b.imageKind.c_str());
+      CHECK(false);
+    }
+  }
+  endLesson();
+  CHECK(lessonsSeen >= 1);
+  double t0 = now();
+  while (!sm.idle() && now() - t0 < 600) {
+    sm.update(20);
+    g_jobs.runMainQueue(0.01);
+    std::this_thread::sleep_for(std::chrono::milliseconds(1));
+  }
+  CHECK(sm.idle());
+  int failed = 0;
+  for (auto& a : asked) {
+    const ScenePicture* p = sm.get(a.first);
+    bool ok = p && p->state == ScenePicture::DONE;
+    if (ok && !p->blocks) ok = !p->after.empty() && (p->after != p->before || !p->lines.empty());
+    if (ok && p->blocks) ok = std::find(p->states.begin(), p->states.end(), 0u) == p->states.end();
+    if (!ok) {
+      failed++;
+      std::printf("commands.md:%d: the picture failed: %s\n", a.second, p ? p->error.c_str() : "?");
+    }
+  }
+  CHECK(failed == 0);
+  std::printf("  docs: %d command lines, %d pictures (%.1f s)\n", lines, (int)asked.size(), now() - t0);
+}
+
+int main(int argc, char** argv) {
   testResolutionAuto();
   std::string tmp = "trivox_test_data";
   removeTree(tmp);
@@ -3314,6 +3428,19 @@ int main() {
   Content c;
   testContent(c, tmp);
   const char* only = std::getenv("TRIVOX_TEST_ONLY");  // (one group while working on it: commands)
+  if (c.ok && argc == 3 && std::string(argv[1]) == "--docs") {  // the docs' reference, made again (see cmd/docs.h)
+    std::string doc;
+    bool ok = readTextFile(argv[2], doc);
+    std::string made = ok ? cmd::withReference(doc, c.reg) : "";
+    if (made.empty() || !writeTextFile(argv[2], made)) {
+      std::printf("could not make the reference of %s (are the markers there?)\n", argv[2]);
+      return 1;
+    }
+    std::printf("wrote %s\n", argv[2]);
+    g_jobs.stop();
+    removeTree(tmp);
+    return 0;
+  }
   if (c.ok && only && std::string(only) == "parse") {  // (debugging: how a line parses)
     const char* line = std::getenv("TRIVOX_PARSE");
     cmd::ScriptP sc = cmd::parse(c.reg, line ? line : "");
@@ -3354,6 +3481,8 @@ int main() {
     for (auto& e : sc->expects) std::printf("expect at %d kinds %x words %zu\n", e.pos, e.kinds, e.words.size());
   } else if (c.ok && only && std::string(only) == "commands") {
     testCommands(c, tmp);
+  } else if (c.ok && only && std::string(only) == "docs") {
+    testDocs(c, tmp);
   } else if (c.ok) {
     testWorldgen(c);
   testGenSettings(c);
@@ -3370,6 +3499,7 @@ int main() {
     testLod(c, tmp);
     testTransforms(c, tmp);
     testCommands(c, tmp);
+    testDocs(c, tmp);
   }
   g_jobs.stop();
   removeTree(tmp);
