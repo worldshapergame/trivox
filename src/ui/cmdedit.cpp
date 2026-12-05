@@ -84,8 +84,10 @@ void CmdEditor::insertText(const std::string& s, const Registry& reg) {
   std::string clean;
   for (size_t i = 0; i < s.size(); i++) {
     unsigned char c = (unsigned char)s[i];
-    if (c == '\n' || c == '\r') {  // (one line: a new line is the end of a statement)
-      if (!clean.empty() && clean.back() != ' ') clean += "; ";
+    if (c == '\r') continue;
+    if (c == '\n') {
+      if (multiline) clean += '\n';
+      else if (!clean.empty() && clean.back() != ' ') clean += "; ";  // (one line: a new line ends a statement)
       continue;
     }
     if (c == '\t') c = ' ';
@@ -159,6 +161,7 @@ int CmdEditor::input(UI& ui, const Registry& reg) {
   }
   int sent = 0;
   for (const KeyEv& k : ui.takeKeys()) {
+    if (k.key != SDLK_UP && k.key != SDLK_DOWN && k.key != SDLK_PAGEUP && k.key != SDLK_PAGEDOWN) wantX_ = -1;
     const bool ctrl = k.mods & (SDL_KMOD_CTRL | SDL_KMOD_GUI), shift = k.mods & SDL_KMOD_SHIFT;
     switch (k.key) {
       case SDLK_LEFT:
@@ -181,8 +184,21 @@ int CmdEditor::input(UI& ui, const Registry& reg) {
         } else moveCaret(utf8Next(text, caret), shift);
         refresh(reg);
         break;
-      case SDLK_HOME: moveCaret(0, shift); refresh(reg); break;
-      case SDLK_END: moveCaret(text.size(), shift); refresh(reg); break;
+      case SDLK_HOME:
+        if (multiline && !ctrl) {
+          size_t p = caret;
+          while (p > 0 && text[p - 1] != '\n') p--;
+          moveCaret(p, shift);
+        } else moveCaret(0, shift);
+        refresh(reg);
+        break;
+      case SDLK_END:
+        if (multiline && !ctrl) {
+          size_t p = text.find('\n', caret);
+          moveCaret(p == std::string::npos ? text.size() : p, shift);
+        } else moveCaret(text.size(), shift);
+        refresh(reg);
+        break;
       case SDLK_BACKSPACE:
         if (anchor != caret) erase(anchor, caret);
         else if (ctrl) {
@@ -236,6 +252,18 @@ int CmdEditor::input(UI& ui, const Registry& reg) {
       case SDLK_UP:
       case SDLK_DOWN: {
         bool down = k.key == SDLK_DOWN;
+        if (multiline) {
+          // through the suggestions while a word is being typed (or one is picked), else from line to line
+          bool typing = comp.to > comp.from && caret == (size_t)comp.to;
+          if (listOpen() && (sel >= 0 || typing)) {
+            int n = (int)comp.items.size();
+            sel = down ? (sel + 1) % n : (sel <= 0 ? n - 1 : sel - 1);
+          } else {
+            moveLine(down ? 1 : -1, shift, nullptr, lastPx_);
+            refresh(reg);
+          }
+          break;
+        }
         if (listOpen() && histPos_ < 0 && !text.empty()) {
           int n = (int)comp.items.size();
           sel = down ? (sel + 1) % n : (sel <= 0 ? n - 1 : sel - 1);
@@ -244,11 +272,17 @@ int CmdEditor::input(UI& ui, const Registry& reg) {
         }
         break;
       }
-      case SDLK_PAGEUP: showHistory(histPos_ + 1, reg); break;
-      case SDLK_PAGEDOWN: showHistory(histPos_ - 1, reg); break;
+      case SDLK_PAGEUP:
+      case SDLK_PAGEDOWN:
+        if (multiline) {
+          for (int i = 0; i < 10; i++) moveLine(k.key == SDLK_PAGEDOWN ? 1 : -1, shift, nullptr, lastPx_);
+          refresh(reg);
+        } else showHistory(k.key == SDLK_PAGEUP ? histPos_ + 1 : histPos_ - 1, reg);
+        break;
       case SDLK_RETURN:
       case SDLK_KP_ENTER:
         if (listOpen() && sel >= 0) accept((size_t)sel, reg);
+        else if (multiline && !ctrl) insertText("\n", reg);
         else sent = 1;
         break;
       default: break;
@@ -299,6 +333,176 @@ void CmdEditor::draw(UI& ui, WidgetId wid, Rect r, float px, bool focused) {
     d.rect({x0 + caretX - cw * 0.5f, y - 2 * px, cw, 12 * px}, Color(255, 255, 255, 230));
   }
   d.popClip();
+}
+
+int CmdEditor::lineCount() const { return 1 + (int)std::count(text.begin(), text.end(), '\n'); }
+
+// the text's lines wrapped to the width (at the last space that fits, else anywhere)
+void CmdEditor::layout(Draw2D& d, float w, float px) {
+  if (layoutText_ == text && layoutW_ == w && layoutPx_ == px && !vlines_.empty()) return;
+  layoutText_ = text;
+  layoutW_ = w;
+  layoutPx_ = px;
+  vlines_.clear();
+  std::vector<float> xs;
+  size_t a = 0;
+  for (;;) {
+    size_t e = text.find('\n', a);
+    if (e == std::string::npos) e = text.size();
+    std::string line = text.substr(a, e - a);
+    d.textOffsets(line, px, xs);
+    size_t s0 = 0;
+    for (;;) {
+      size_t k = s0;
+      while (k < line.size() && xs[k + 1] - xs[s0] <= w) k++;
+      if (k >= line.size()) {
+        vlines_.push_back({a + s0, a + line.size()});
+        break;
+      }
+      size_t br = k;
+      for (size_t q = k; q > s0 + 1; q--)
+        if (line[q - 1] == ' ') { br = q; break; }
+      if (br <= s0) br = s0 + 1;
+      while (br < line.size() && ((unsigned char)line[br] & 0xC0) == 0x80) br++;  // (no half letters)
+      vlines_.push_back({a + s0, a + br});
+      s0 = br;
+    }
+    if (e >= text.size()) break;
+    a = e + 1;
+  }
+}
+
+int CmdEditor::vlineOf(size_t pos) const {
+  // the last line starting at or before pos (a caret at a wrapped line's end shows at the next one's start)
+  int lo = 0, hi = (int)vlines_.size() - 1;
+  while (lo < hi) {
+    int mid = (lo + hi + 1) / 2;
+    if (vlines_[(size_t)mid].a <= pos) lo = mid;
+    else hi = mid - 1;
+  }
+  return std::max(0, lo);
+}
+
+void CmdEditor::moveLine(int dir, bool extend, Draw2D* d, float px) {
+  (void)d;
+  if (vlines_.empty() || layoutText_ != text) {  // (not laid out yet: by whole lines)
+    size_t ls = caret;
+    while (ls > 0 && text[ls - 1] != '\n') ls--;
+    size_t col = caret - ls;
+    if (dir < 0) {
+      if (ls == 0) { moveCaret(0, extend); return; }
+      size_t ps = ls - 1;
+      while (ps > 0 && text[ps - 1] != '\n') ps--;
+      moveCaret(std::min(ps + col, ls - 1), extend);
+    } else {
+      size_t e = text.find('\n', caret);
+      if (e == std::string::npos) { moveCaret(text.size(), extend); return; }
+      size_t ne = text.find('\n', e + 1);
+      if (ne == std::string::npos) ne = text.size();
+      moveCaret(std::min(e + 1 + col, ne), extend);
+    }
+    return;
+  }
+  if (!lastD_) return;
+  const Draw2D& dd = *lastD_;
+  int li = vlineOf(caret);
+  const VLine& cur = vlines_[(size_t)li];
+  if (wantX_ < 0) wantX_ = dd.textWidth(text.substr(cur.a, caret - cur.a), px);
+  int to = li + dir;
+  if (to < 0) { moveCaret(0, extend); return; }
+  if (to >= (int)vlines_.size()) { moveCaret(text.size(), extend); return; }
+  const VLine& nl = vlines_[(size_t)to];
+  size_t hit = nl.a + dd.textHit(text.substr(nl.a, nl.b - nl.a), px, wantX_);
+  moveCaret(hit, extend);
+}
+
+Rect CmdEditor::drawMulti(UI& ui, WidgetId wid, Rect r, float px, bool focused) {
+  Draw2D& d = ui.d;
+  lastPx_ = px;
+  lastD_ = &d;
+  ui.hit(wid, r);
+  float b = std::max(1.0f, std::floor(ui.s * 0.5f));
+  d.rect(r, focused ? ui.theme.accent : ui.theme.border);
+  d.rect(r.shrink(b), Color(12, 12, 16, 235));
+  const float lineH = std::floor(13 * px), gutter = d.textWidth("000", px * 0.75f) + px * 3;
+  Rect in{r.x + gutter + ui.u(2), r.y + ui.u(2), r.w - gutter - ui.u(6), r.h - ui.u(4)};
+  layout(d, std::max(px * 20, in.w - px * 2), px);
+  const int n = (int)vlines_.size();
+  const float contentH = n * lineH;
+  // dragging scrolls; the caret stays in view when it moves
+  Pointer* p = ui.owned(wid);
+  if (p && p->moved && !p->released) scrollY_ -= p->dy;
+  int cl = vlineOf(caret);
+  if (caret != lastCaret_) {
+    lastCaret_ = caret;
+    float cy = cl * lineH;
+    if (cy < scrollY_) scrollY_ = cy;
+    if (cy + lineH > scrollY_ + in.h) scrollY_ = cy + lineH - in.h;
+  }
+  scrollY_ = std::clamp(scrollY_, 0.0f, std::max(0.0f, contentH - in.h));
+  const float top = in.y - scrollY_;
+  // a tap moves the caret
+  if (p && p->released && !p->moved && r.contains(p->x, p->y) && n > 0) {
+    int li = std::clamp((int)std::floor((p->y - top) / lineH), 0, n - 1);
+    const VLine& v = vlines_[(size_t)li];
+    caret = anchor = v.a + d.textHit(text.substr(v.a, v.b - v.a), px, p->x - in.x);
+    lastCaret_ = caret;
+    wantX_ = -1;
+    sel = -1;
+  }
+  d.pushClip(r.shrink(b));
+  if (text.empty() && !focused) d.text(in.x, in.y + 3 * px, "Commands, one or more a line", px, ui.theme.textDim, false);
+  size_t sa = std::min(anchor, caret), sb = std::max(anchor, caret);
+  int first = std::max(0, (int)std::floor(scrollY_ / lineH)), last = std::min(n - 1, (int)std::ceil((scrollY_ + in.h) / lineH));
+  std::vector<TextRun> sub;
+  // (numbers for the lines of text, not the wrapped ones)
+  int hardLine = n > 0 ? 1 + (int)std::count(text.begin(), text.begin() + (long)vlines_[(size_t)first].a, '\n') : 1;
+  for (int i = first; i <= last; i++) {
+    const VLine& v = vlines_[(size_t)i];
+    float y = top + i * lineH + 3 * px;
+    bool startsLine = i == 0 || (v.a > 0 && text[v.a - 1] == '\n');
+    if (startsLine && i > first) hardLine++;
+    if (startsLine) {
+      std::string ln = std::to_string(hardLine);
+      float lpx = std::max(1.0f, std::floor(px * 0.75f));
+      d.text(r.x + gutter - d.textWidth(ln, lpx) - px, y + 2 * lpx * 0.5f, ln, lpx, Color(110, 116, 132), false);
+    }
+    std::string seg = text.substr(v.a, v.b - v.a);
+    if (sb > sa && sb > v.a && sa < v.b + 1) {  // the selection on this line
+      size_t s0 = std::max(sa, v.a), s1 = std::min(sb, v.b);
+      float x0 = d.textWidth(text.substr(v.a, s0 - v.a), px), x1 = d.textWidth(text.substr(v.a, s1 - v.a), px);
+      if (sb > v.b) x1 += px * 3;  // (the line's end is selected too)
+      d.rect({in.x + x0, y - 3 * px, x1 - x0, lineH}, Color(70, 110, 200, 150));
+    }
+    if (isCommand()) {
+      sub.clear();
+      for (const TextRun& tr : runs) {
+        int s0 = std::max(tr.start, (int)v.a), s1 = std::min(tr.start + tr.len, (int)v.b);
+        if (s0 < s1) sub.push_back({s0 - (int)v.a, s1 - s0, tr.style});
+      }
+      d.styledText(in.x, y, seg, px, cmd::textBase(), sub);
+    } else {
+      d.text(in.x, y, seg, px, ui.theme.text, false);
+    }
+    if (focused && i == cl) {
+      float cx = in.x + d.textWidth(text.substr(v.a, caret - v.a), px);
+      // the grey rest: what the word or the command still needs (at a line's end)
+      bool lineEnd = caret == text.size() || text[caret] == '\n';
+      if (lineEnd && caret == v.b && !comp.ghost.empty() && isCommand() && !listHidden_)
+        d.text(cx, y, comp.ghost, px, Color(150, 156, 170, 150), false);
+      if (std::fmod(ui.time, 1.0) < 0.6) {
+        float cw = std::max(1.0f, std::floor(px * 0.5f + 0.5f));
+        d.rect({cx - cw * 0.5f, y - 2 * px, cw, 12 * px}, Color(255, 255, 255, 230));
+      }
+    }
+  }
+  if (contentH > in.h) {  // where the view is in the text
+    float barH = std::max(px * 4, in.h * in.h / contentH), t = scrollY_ / (contentH - in.h);
+    d.rect({r.r() - b - px * 1.5f, in.y + t * (in.h - barH), px * 1.5f, barH}, Color(255, 255, 255, 90));
+  }
+  d.popClip();
+  float cy = std::clamp(top + cl * lineH, r.y, r.b() - lineH);
+  return Rect{in.x, cy, in.w, lineH};
 }
 
 int CmdEditor::drawList(UI& ui, WidgetId wid, Rect field, float px, bool above, const Registry& reg,

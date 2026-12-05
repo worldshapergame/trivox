@@ -430,6 +430,11 @@ void App::keyEvent(int key, int mods, bool repeat) {
   ui.keyPressed(key, mods, repeat);
   bool typing = ui.textEntryActive();
   if (key == SDLK_ESCAPE || key == SDLK_AC_BACK) {
+    // a block's panel: its suggestions close, then the panel (what was written is kept)
+    if (game && screen == Screen::Playing && game->tweak.open) {
+      if (game->tweakEscape() == 2) ui.unfocus();
+      return;
+    }
     if (typing) {
       if (!(game && game->chatEscape())) {
         ui.unfocus();
@@ -1325,7 +1330,13 @@ void App::testStep() {
     if (c == "fly" && game) { game->player.flying = a.size() > 1 && a[1] == "on"; continue; }
     if (c == "mode" && game) {
       std::string m = a.size() > 1 ? a[1] : "place";
-      game->mode = m == "break" ? ToolMode::Break : m == "inside" ? ToolMode::Inside : m == "grab" ? ToolMode::Grab : ToolMode::Place;
+      game->mode = m == "break" ? ToolMode::Break : m == "inside" ? ToolMode::Inside : m == "grab" ? ToolMode::Grab
+                   : m == "tweak" ? ToolMode::Tweak : ToolMode::Place;
+      continue;
+    }
+    if (c == "tweak" && game) {  // tweak X Y Z: the panel of the block at that cell (blocks); tweak close
+      if (a.size() > 1 && a[1] == "close") game->closeTweak();
+      else game->openTweak(ivec3((int)f(1), (int)f(2), (int)f(3)));
       continue;
     }
     if (c == "slot" && game) { game->selected = std::clamp((int)f(1), 0, 8); continue; }
@@ -1637,11 +1648,29 @@ void App::testStep() {
       return;
     }
     if (c == "cmd" && game) { game->runCommand(line.substr(4)); continue; }  // cmd LINE: a command, as typed in the chat
-    if (c == "waitcmds" || c == "waitchat") {
-      // waitcmds SECS: until the commands running here are done; waitchat SECS TEXT: until a chat line has TEXT
+    if (c == "setcblock" && game) {  // setcblock X Y Z TEXT: a command block's commands, as its panel sets them
+      size_t at = 0;
+      for (int k = 0; k < 4 && at != std::string::npos; k++) at = line.find(' ', at + 1);
+      ivec3 p((int)f(1), (int)f(2), (int)f(3));
+      cmd::CmdBlock b;
+      if (game->cmds)
+        if (const cmd::CmdBlock* cur = game->cmds->blocks.get(p)) b = *cur;
+      b.text = at == std::string::npos ? "" : line.substr(at + 1);
+      game->setCmdBlock(p, b);
+      continue;
+    }
+    if (c == "waitcmds" || c == "waitchat" || c == "waitcblock") {
+      // waitcmds SECS: until the commands running here are done; waitchat SECS TEXT: until a chat line has TEXT;
+      // waitcblock SECS X Y Z TEXT: until the command block there holds TEXT (here: a visitor sees what the host has)
       bool ok = true;
       if (c == "waitcmds") ok = !game || !game->cmds || !game->cmds->busy();
-      else {
+      else if (c == "waitcblock") {
+        size_t at = 0;
+        for (int k = 0; k < 5 && at != std::string::npos; k++) at = line.find(' ', at + 1);
+        std::string want = at == std::string::npos ? "" : line.substr(at + 1);
+        const cmd::CmdBlock* b = game && game->cmds ? game->cmds->blocks.get(ivec3((int)f(2), (int)f(3), (int)f(4))) : nullptr;
+        ok = b && b->text.find(want) != std::string::npos;
+      } else {
         size_t at = line.find(' ');
         if (at != std::string::npos) at = line.find(' ', at + 1);
         std::string want = at == std::string::npos ? "" : line.substr(at + 1);

@@ -2,6 +2,7 @@
 #include "cmd/cmdblocks.h"
 #include <algorithm>
 #include <cmath>
+#include "phys/bodies.h"
 #include "world/chunk.h"
 
 namespace cmd {
@@ -160,8 +161,39 @@ bool CmdBlocks::erase(ivec3 p, bool fromNet) {
   return true;
 }
 
+void CmdBlocks::park(ivec3 p, ivec3 home) {
+  auto it = map_.find(p);
+  if (it == map_.end()) return;
+  CmdBlock b = std::move(it->second);
+  erase(p);
+  b.inside = false;
+  b.nextAt = -1;
+  parked_[home] = std::move(b);
+}
+
+void CmdBlocks::parkEntry(ivec3 home, const CmdBlock& b) {
+  CmdBlock c = b;
+  c.inside = false;
+  c.nextAt = -1;
+  parked_[home] = std::move(c);
+}
+
+bool CmdBlocks::unpark(ivec3 home, ivec3 p) {
+  auto it = parked_.find(home);
+  if (it == parked_.end()) return false;
+  CmdBlock b = std::move(it->second);
+  parked_.erase(it);
+  std::deque<CmdBlock::Line> log = std::move(b.log);
+  set(p, b);
+  if (CmdBlock* c = get(p)) c->log = std::move(log);  // (what it said goes with it)
+  return true;
+}
+
+void CmdBlocks::dropParked(ivec3 home) { parked_.erase(home); }
+
 void CmdBlocks::clear() {
   map_.clear();
+  parked_.clear();
   chunks_.clear();
   changed_.clear();
   changedSet_.clear();
@@ -233,6 +265,17 @@ Json CmdBlocks::toJson() const {
     list.push(e);
   }
   j["blocks"] = list;
+  if (!parked_.empty()) {  // (loose ones, by the cell they came from: see park)
+    Json loose = Json::array();
+    for (auto& e : parked_) {
+      Json o = e.second.toJson();
+      o["x"] = e.first.x;
+      o["y"] = e.first.y;
+      o["z"] = e.first.z;
+      loose.push(o);
+    }
+    j["loose"] = loose;
+  }
   return j;
 }
 
@@ -245,7 +288,51 @@ void CmdBlocks::fromJson(const Json& j) {
     map_.emplace(p, CmdBlock::fromJson(e));
     index(p, 1);
   }
+  const Json& loose = j["loose"];
+  for (size_t i = 0; i < loose.size(); i++) {
+    const Json& e = loose[i];
+    parked_[ivec3(e["x"].i(), e["y"].i(), e["z"].i())] = CmdBlock::fromJson(e);
+  }
   version_++;
+}
+
+void carryWithBodies(Bodies& bodies, std::function<CmdBlocks*()> blocks) {
+  // each body cell's home: Body::texel + its cell (the cell it came from, however the body moved since)
+  auto forCmdCells = [](const Body& b, CmdBlocks& cb, const std::function<bool(ivec3)>& fn) {
+    if (!b.look) return false;
+    const BodyShape& s = *b.look;
+    for (int y = 0; y < s.size.y; y++)
+      for (int z = 0; z < s.size.z; z++)
+        for (int x = 0; x < s.size.x; x++)
+          if (uint32_t c = s.cells[s.idx(x, y, z)])
+            if (cb.isBlock(c) && fn(b.texel + ivec3(x, y, z))) return true;
+    return false;
+  };
+  bodies.onDetach = [blocks](const std::vector<std::pair<ivec3, uint32_t>>& cells) {
+    CmdBlocks* cb = blocks();
+    if (!cb || cb->size() == 0) return;
+    for (auto& c : cells)
+      if (cb->get(c.first)) cb->park(c.first, c.first);  // (a body's cells start at home)
+  };
+  bodies.onMerge = [blocks](const Body& b, ivec3 o, const std::vector<std::pair<ivec3, uint32_t>>& cells) {
+    CmdBlocks* cb = blocks();
+    if (!cb || cb->parkedCount() == 0) return;
+    for (auto& c : cells)
+      if (cb->isBlock(c.second)) cb->unpark(b.texel + (c.first - o), c.first);
+  };
+  bodies.mergeWhenResting = [blocks, forCmdCells](const Body& b) {
+    CmdBlocks* cb = blocks();
+    if (!cb || cb->parkedCount() == 0 || b.turned) return false;
+    return forCmdCells(b, *cb, [cb](ivec3 home) { return cb->parked().count(home) > 0; });
+  };
+  bodies.onDiscard = [blocks, forCmdCells](const Body& b) {
+    CmdBlocks* cb = blocks();
+    if (!cb || cb->parkedCount() == 0) return;
+    forCmdCells(b, *cb, [cb](ivec3 home) {
+      cb->dropParked(home);
+      return false;
+    });
+  };
 }
 
 }  // namespace cmd

@@ -58,4 +58,27 @@ check game.get(11, 43, 11) ~= 0
 cmd /sphere of glass radius 3 at 20 50 20 then write "Hi" with stone at 30 40 30 then scale selection 2
 waitcmds 30
 check game.get(20, 50, 20) ~= 0 and game.get(20, 53, 20) ~= 0 and game.get(20, 54, 20) == 0
+# command blocks: placed holding commands, a clock runs; its panel (Tweak) edits it: typed in, Ctrl+Enter saves, and
+# it runs what it holds now; any other block's panel; saved with the world, and one that runs when it is opened
+cmd /place command block at 40 40 40 running { place lamp_warm above self } every 1 s
+waitfor 30 game.get(40, 41, 40) ~= 0
+tweak 40 40 40
+wait 5
+uikey End ctrl
+chattype ; place glass at 40 42 40
+uikey Return ctrl
+waitfor 30 game.get(40, 42, 40) ~= 0
+tweak close
+tweak 40 41 40
+wait 5
+tweak close
+cmd /place command block at 44 40 40 running { place glass at 44 41 40 } on load
+waitcmds 30
+check game.get(44, 41, 40) == 0
+leave
+wait 5
+open 7
+waitready 180
+waitcblock 30 40 40 40 place glass at 40 42 40
+waitfor 30 game.get(44, 41, 40) ~= 0
 quit

@@ -995,9 +995,13 @@ int runUndo(Exec& ex, const Stmt& st, bool redo) {
   for (auto& r : recs)
     for (auto& c : redo ? r->cbNow : r->cbWas) op->carry[c.first] = c.second;
   if (redo)  // (a turned build becomes its body again once its blocks are gone)
-    op->applied = [env, recs](EditOp&) {
+    op->applied = [env, recs, host](EditOp&) {
       for (auto it = recs.rbegin(); it != recs.rend(); ++it)
-        if (auto& b = (*it)->body) b->id = env->turnCells(b->cells, b->q, b->pivot, b->lift);
+        if (auto& b = (*it)->body) {
+          b->id = env->turnCells(b->cells, b->q, b->pivot, b->lift);
+          for (auto& c : (*it)->cbWas)  // (its command blocks keep their commands in the body)
+            if (c.second && b->id) host->blocks.parkEntry(c.first, *c.second);
+        }
     };
   op->done = [host, tell, session, recs, redo](EditOp& o) {
     Session& ss = host->session(session);

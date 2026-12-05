@@ -18,13 +18,15 @@
 #include "game/effects.h"
 #include "build/place.h"
 #include "ui/cmdedit.h"
+#include "cmd/cmdblocks.h"
 
 class Sim;
 class CreativeMenu;
 class GameCmdEnv;
 namespace cmd { class CommandHost; struct PreviewShape; }
 
-enum class ToolMode : int { Place = 0, Break = 1, Inside = 2, Grab = 3 };
+enum class ToolMode : int { Place = 0, Break = 1, Inside = 2, Grab = 3, Tweak = 4 };
+constexpr int kToolModes = 5;
 
 struct Toast { std::string text; double until; };
 // kind: -1 chat, 0 a command's information, 1 done, 2 error, 3 warning, 4 a command as typed
@@ -77,6 +79,31 @@ class Game {
   std::function<void(int id, const std::string&, int kind)> onCommandOutput;  // (host) a result line for a visitor
   std::function<void(int id, const PlayerDo&)> onPlayerDo;                   // (host) ...done to a visitor
   vec3 spawnPoint() const;  // where a new player starts (above the ground near 0, 0)
+  // ---- Tweak (the mode; PC: holding the right button on a command block, or I): a block's panel. A command
+  // block's shows its commands to edit (coloured, with suggestions, several lines), when it runs, Run, and what it
+  // said; any other block's shows what it is, the command that makes it (edit it and Apply), and its place as a
+  // corner of the selection. On a phone the block tapped last is `there` in commands.
+  struct TweakPanel {
+    bool open = false;
+    ivec3 cell{0, 0, 0};
+    uint32_t state = 0;          // the block when it was opened
+    bool isCmd = false;
+    CmdEditor ed;                // the commands (several lines), or the line that makes the block
+    cmd::CmdBlock data;          // the trigger and switch as the panel shows them
+    cmd::CmdBlock saved;         // what the block held when the panel last read it
+    bool edFocus = false;
+    float logScroll = 0;
+    float lastH = 0;             // how tall it was last frame (a panel only as tall as what it shows)
+  } tweak;
+  bool tweakThere = false;       // (phone) `there` is the block tapped last in Tweak mode
+  ivec3 tweakCell{0, 0, 0};
+  void openTweak(ivec3 cell);
+  void closeTweak();
+  // Esc while the panel is open: 1 the suggestions closed, 2 the panel closed (the app lets go of the keyboard), 0 not open
+  int tweakEscape();
+  // a command block's new commands, trigger or switch: here when this game simulates the world, else to the host
+  void setCmdBlock(ivec3 p, const cmd::CmdBlock& b);
+  std::function<void(ivec3, const cmd::CmdBlock&)> onCmdBlockSend;  // (visitor) to the host
   double cmdClock = 0;      // commands' time: it stops while the game is paused (alone)
 
   bool paused = false;
@@ -87,6 +114,7 @@ class Game {
   std::vector<std::string> chatHistory;   // lines sent (Up/Down, PageUp/PageDown)
   std::unordered_map<std::string, int> cmdRecent;  // words used in commands, and how often (suggestions)
   void openChat(const std::string& with = "");  // T: empty; /: a command started
+  void fillCompleteCtx(cmd::CompleteCtx& cx);  // what suggestions know: players, variables, what you hold and look at
   bool chatEscape();  // Esc while typing: closes the suggestions (true); false: the chat closes
   std::string name, dir;
   Registry& reg;
@@ -133,6 +161,8 @@ class Game {
     Color color;
     vec3 feet{0, 0, 0}, eye{0, 0, 0}, look{0, 0, -1};  // exactly (pos is smoothed for drawing)
     uint32_t held = 0;                                 // (host) the block they hold, as their last command said
+    bool hasMark = false;                              // (host) their `there` on a phone (see PlayerInfo)
+    ivec3 mark{0, 0, 0};
   };
   std::vector<Avatar> avatars;       // the other players
   // apply cells that came from the network (lighting, meshes; never sent on again)
@@ -163,6 +193,8 @@ class Game {
   void savePlayer();
   void findSpawn();
   void drawHUD(UI& ui);
+  void drawTweak(UI& ui);
+  bool tweakDirty() const;
   void handleWorldPointers(UI& ui, WidgetId worldId);
   void tapAt(float sx, float sy);
   void updateInput(UI& ui, float dt);
@@ -224,6 +256,12 @@ class Game {
   vec2 holdRingAt_;                    // a touch hold breaking a whole block: where, and how far along (< 0: none)
   float holdRingK_ = -1;
   bool lmbClick_ = false, rmbClick_ = false, mmbClick_ = false;  // pressed since the last frame
+  // the right button on a command block: a click places when it is let go, holding opens the block's panel
+  bool rmbPendingCmd_ = false;
+  double rmbDownAt_ = 0;
+  ivec3 rmbCell_{0, 0, 0};
+  bool rmbHeldOpen_ = false;
+  bool tweakUnfocus_ = false;
   double lmbNext_ = 0, rmbNext_ = 0;   // held buttons repeat
   bool mouseGrab_ = false;             // carrying with the middle button: dropped when it is let go
   bool aimHit_ = false;                // the cell under the crosshair (outlined)

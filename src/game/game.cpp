@@ -22,7 +22,7 @@
 
 namespace {
 constexpr float REACH = 96.0f;  // voxels (32 m): taps reach far, this is creative mode
-const char* kModeNames[4] = {"Place", "Break", "Inside", "Grab"};
+const char* kModeNames[kToolModes] = {"Place", "Break", "Inside", "Grab", "Tweak"};
 
 int horizontalFaceToward(vec3 d) {  // face index of the dominant horizontal axis of d
   if (std::fabs(d.x) > std::fabs(d.z)) return d.x > 0 ? 0 : 1;
@@ -126,6 +126,7 @@ bool Game::start(const std::string& d, const std::string& n, const GenParams& pa
     bool glow = (o && (reg.state(o).flags & SF_EMISSIVE)) || (nw && (reg.state(nw).flags & SF_EMISSIVE));
     lighting.onBlockChanged(p, glow);  // only the light near it is worked out again (all a lamp reaches)
     if (simulate) sim->wake(p);
+    if (cmds) cmds->blocks.cellChanged(p, nw);  // (a command block broken loses its commands)
     if (onWorldEdit && !(flags & World::SET_FROM_NET)) onWorldEdit(p, nw);
   };
   auto prevBulk = bodies.onBulkEdit;
@@ -133,12 +134,16 @@ bool Game::start(const std::string& d, const std::string& n, const GenParams& pa
     if (prevBulk) prevBulk(edits, chunks);
     if (simulate)
       for (auto& e : edits) sim->wake(e.first);
+    if (cmds) cmds->blocks.cellsChanged(edits);
     if (onBulkEdits) onBulkEdits(edits);
   };
+  // command blocks keep their commands while they are loose (falling, carried, thrown, turned): see CmdBlocks::park
+  cmd::carryWithBodies(bodies, [this]() -> cmd::CmdBlocks* { return cmds && simulate ? &cmds->blocks : nullptr; });
   sim->onEdits = [this](const std::vector<std::pair<ivec3, uint32_t>>& edits, const std::vector<uint32_t>& old,
                         const std::vector<ivec3>& chunks) {
     bodies.onSimEdits(edits, old);
     (void)chunks;
+    if (cmds) cmds->blocks.cellsChanged(edits);
     // the light near what moved is worked out again; flowing lava (or anything that glows) reaches further
     const Registry& reg = world->reg();
     std::vector<ivec3> plain, glow;
@@ -167,6 +172,7 @@ bool Game::start(const std::string& d, const std::string& n, const GenParams& pa
   };
   blasts.onEdits = [this](const std::vector<std::pair<ivec3, uint32_t>>& edits, const std::vector<uint32_t>& old) {
     bodies.onSimEdits(edits, old, false);  // (bodies near it wake; what may hang on nothing comes with onDone)
+    if (cmds) cmds->blocks.cellsChanged(edits);
     const Registry& reg = world->reg();
     std::vector<ivec3> plain, glow;
     plain.reserve(edits.size());
@@ -195,6 +201,17 @@ bool Game::start(const std::string& d, const std::string& n, const GenParams& pa
   cmdEnv_ = std::make_unique<GameCmdEnv>(*this);
   cmds = std::make_unique<cmd::CommandHost>(*cmdEnv_);
   cmdClock = 0;
+  tweak = TweakPanel();
+  tweakThere = false;
+  if (!isNew) {  // command blocks: their commands and when they run
+    std::string cb;
+    if (readTextFile(pathJoin(dir, "commandblocks.json"), cb)) {
+      bool ok = false;
+      Json j = Json::parse(cb, &ok);
+      if (ok) cmds->blocks.fromJson(j);
+      else logInfo("commandblocks.json could not be read");
+    }
+  }
   defaultHotbar();
   player = Player();
   player.crouchToggle = g_settings.crouchToggle;
@@ -323,6 +340,24 @@ void Game::save() {
   writeTextFile(pathJoin(dir, "world.json"), j.dump());
   auto bb = bodies.save();
   writeFile(pathJoin(dir, "bodies.bin"), bb.data(), bb.size());
+  if (cmds && simulate) {
+    if (cmds->blocks.parkedCount()) {  // (loose commands whose block no body holds any more are gone)
+      std::unordered_set<ivec3, IVec3Hash> homes;
+      for (auto& bp : bodies.list()) {
+        const BodyShape& sh = *bp->look;
+        for (int y = 0; y < sh.size.y; y++)
+          for (int z = 0; z < sh.size.z; z++)
+            for (int x = 0; x < sh.size.x; x++)
+              if (uint32_t c = sh.cells[sh.idx(x, y, z)])
+                if (cmds->blocks.isBlock(c)) homes.insert(bp->texel + ivec3(x, y, z));
+      }
+      std::vector<ivec3> gone;
+      for (auto& e : cmds->blocks.parked())
+        if (!homes.count(e.first)) gone.push_back(e.first);
+      for (ivec3 h : gone) cmds->blocks.dropParked(h);
+    }
+    writeTextFile(pathJoin(dir, "commandblocks.json"), cmds->blocks.toJson().dump(2));
+  }
   savePlayer();
 }
 
@@ -348,7 +383,7 @@ void Game::loadPlayer() {
   player.yaw = r.f32(); player.pitch = r.f32();
   player.flying = r.u8() != 0;
   selected = std::clamp<int>(r.u8(), 0, 8);
-  mode = (ToolMode)std::clamp<int>(r.u8(), 0, 3);
+  mode = (ToolMode)std::clamp<int>(r.u8(), 0, kToolModes - 1);
   for (auto& s : hotbar) s = world->readState(r);
   if (r.err) { player.pos = vec3(0, 0, 0); return; }
   if (r.pos < r.n) pad.read(r);  // (older saves end before the pad)
@@ -421,30 +456,7 @@ void Game::addChat(const std::string& s, int kind) {
 void Game::openChat(const std::string& with) {
   chatOpen = true;
   chatEd.history = &chatHistory;
-  // what suggestions know: the players, your variables, what you hold and look at, the words you use
-  cmd::CompleteCtx& cx = chatEd.ctx;
-  cx = cmd::CompleteCtx();
-  for (auto& a : avatars) cx.players.push_back(a.name);
-  if (cmds && simulate) {
-    auto addVar = [&](const std::string& n) { cx.variables.push_back(!n.empty() && n[0] == '$' ? n.substr(1) : n); };
-    for (auto& v : cmds->session(0).vars) addVar(v.first);
-    for (auto& v : cmds->globals()) addVar(v.first);
-  }
-  cx.recent = cmdRecent;
-  if (uint32_t h = hotbar[selected]) {
-    const BlockState& bs = reg.state(h);
-    if (bs.n) {
-      cx.heldTex = bs.l[0].texA;
-      cx.heldModel = bs.l[0].model;
-    }
-  }
-  if (aimHit_ && aimWorld_ && world) {
-    const BlockState& bs = reg.state(world->get(aimCell_));
-    if (bs.n) {
-      cx.lookTex = bs.l[0].texA;
-      cx.lookModel = bs.l[0].model;
-    }
-  }
+  fillCompleteCtx(chatEd.ctx);  // what suggestions know: the players, your variables, what you hold and look at
   chatEd.setText(with, reg);
 }
 
@@ -795,6 +807,15 @@ bool Game::placeAt(vec3 o, vec3 d, uint32_t item, ToolMode m) {
       if (!wh.hit) return false;
       return placePieces(placement(item, wh, wh.cell), true);
     }
+    case ToolMode::Tweak: {
+      if (onBody) {
+        toast("Put it down first: a carried or loose block has no panel");
+        return false;
+      }
+      if (!wh.hit) return false;
+      openTweak(wh.cell);
+      return true;
+    }
     case ToolMode::Grab: {
       if (bodies.heldId()) { bodies.release(); return true; }
       if (onBody) { bodies.grabBody(bh.body, std::max(4.0f, bh.t)); return true; }
@@ -843,7 +864,7 @@ void Game::tapAt(float sx, float sy) {
 
 // ------------------------------------------------------------------ input
 void Game::keyDown(int key, bool repeat) {
-  if (chatOpen) return;
+  if (chatOpen || tweak.open) return;
   switch (key) {
     case SDLK_W: keyW_ = true; break;
     case SDLK_A: keyA_ = true; break;
@@ -852,7 +873,13 @@ void Game::keyDown(int key, bool repeat) {
     case SDLK_SPACE: if (!repeat) keyUpTap_ = true; keyUp_ = true; break;
     case SDLK_LSHIFT: case SDLK_RSHIFT: if (!repeat) keyDownTap_ = true; keyDown_ = true; break;
     case SDLK_E: if (!repeat) creative->toggle(); break;
-    case SDLK_Q: if (!repeat) mode = (ToolMode)(((int)mode + 1) % 4); break;
+    case SDLK_Q: if (!repeat) mode = (ToolMode)(((int)mode + 1) % kToolModes); break;
+    case SDLK_I:  // the panel of the block under the crosshair (a command block's commands, or what any block is)
+      if (!repeat && ready) {
+        RayHit h = world->raycast(player.eye(), cam.forward(), REACH);
+        if (h.hit) openTweak(h.cell);
+      }
+      break;
     case SDLK_T: if (!repeat) openChat(""); break;
     case SDLK_Z: keyZ_ = true; break;
     case SDLK_F3: if (!repeat) g_settings.showStats = !g_settings.showStats; break;
@@ -885,7 +912,7 @@ void Game::keyUp(int key) {
   }
 }
 bool Game::wantsMouseCapture() const {
-  return pcControls && world && ready && !paused && !wantsPause && !chatOpen && !creative->open && !padMenu;
+  return pcControls && world && ready && !paused && !wantsPause && !chatOpen && !creative->open && !padMenu && !tweak.open;
 }
 void Game::mouseMotion(float dx, float dy) {
   if (!wantsMouseCapture()) return;
@@ -901,7 +928,7 @@ void Game::mouseButton(int button, bool down) {
 }
 void Game::mouseActions() {
   bool active = ready && wantsMouseCapture();
-  if (!active) lmbPendingBig_ = false;
+  if (!active) lmbPendingBig_ = rmbPendingCmd_ = false;
   if (active) {
     // a click acts at once; a held button repeats, as in creative block games
     const double kFirst = 0.3, kRepeat = 0.2;
@@ -926,7 +953,29 @@ void Game::mouseActions() {
       lmbNext_ = sessionTime + (lmbClick_ ? kFirst : kRepeat);
       breakAt(o, d, repeat);  // (held: whole blocks)
     }
-    if (rmbClick_ || (rmb_ && sessionTime >= rmbNext_)) {
+    // a command block: a click places when the button is let go, holding opens its panel
+    if (rmbClick_ && cmds) {
+      RayHit h = world->raycast(o, d, REACH);
+      BodyHit bh = bodies.raycast(o, d, h.hit ? h.t : REACH);
+      if (h.hit && !(bh.hit && bh.t < h.t) && cmds->blocks.isBlock(world->get(h.cell))) {
+        rmbPendingCmd_ = true;
+        rmbDownAt_ = sessionTime;
+        rmbCell_ = h.cell;
+        rmbClick_ = false;
+      }
+    }
+    if (!rmb_) rmbHeldOpen_ = false;
+    if (rmbPendingCmd_) {
+      if (!rmb_) {
+        rmbPendingCmd_ = false;
+        placeAt(o, d, hotbar[selected], keyZ_ ? ToolMode::Inside : ToolMode::Place);
+        rmbNext_ = sessionTime + kFirst;
+      } else if (sessionTime - rmbDownAt_ >= kBreakHold) {
+        rmbPendingCmd_ = false;
+        rmbHeldOpen_ = true;  // (the button still held does not place when the panel closes)
+        openTweak(rmbCell_);
+      }
+    } else if (!rmbHeldOpen_ && (rmbClick_ || (rmb_ && sessionTime >= rmbNext_))) {
       rmbNext_ = sessionTime + (rmbClick_ ? kFirst : kRepeat);
       placeAt(o, d, hotbar[selected], keyZ_ ? ToolMode::Inside : ToolMode::Place);
     }
@@ -1516,7 +1565,7 @@ void Game::frame(float dt, UI& ui) {
 
   // world pointer (lowest priority: everything drawn later sits on top)
   WidgetId worldId = ui.id("world");
-  if (!creative->open && !chatOpen && !paused && !pcControls) {
+  if (!creative->open && !chatOpen && !paused && !pcControls && !tweak.open) {
     ui.hit(worldId, ui.full());  // the 3D view fills the whole screen, safe area or not
     handleWorldPointers(ui, worldId);
   }
@@ -1541,6 +1590,7 @@ void Game::frame(float dt, UI& ui) {
         player.pos.y = (float)y;
       }
       ready = true;
+      if (simulate && cmds) cmds->worldOpened();  // (command blocks that run when the world is opened)
     }
   }
 
@@ -1579,7 +1629,7 @@ void Game::frame(float dt, UI& ui) {
     if (keyA_) mv.x -= 1;
     float l = mv.len();
     if (l > 1) mv = mv * (1.0f / l);
-    in.move = (chatOpen || creative->open) ? vec2(0, 0) : mv;
+    in.move = (chatOpen || creative->open || tweak.open) ? vec2(0, 0) : mv;
     in.up = arrowUp_ || keyUp_;
     in.down = arrowDown_ || keyDown_;
     in.upTapped = (arrowUp_ && !arrowUpPrev_) || keyUpTap_;
@@ -1779,6 +1829,19 @@ void Game::frame(float dt, UI& ui) {
       c.player = 0;
       c.session = 0;
       cmds->preview(*chatEd.script, c, cmdPreview_);
+    } else if (tweak.open && tweak.ed.script) {  // (what a command block's commands, or the line in a panel, touch)
+      cmd::Ctx c;
+      c.player = 0;
+      c.session = 0;
+      c.hasSelf = tweak.isCmd;
+      c.self = tweak.cell;
+      cmds->preview(*tweak.ed.script, c, cmdPreview_);
+    }
+    if (tweak.open || tweakThere) {  // the block whose panel is open (on a phone, `there`)
+      cmd::PreviewShape ps;
+      ps.area = -1;
+      cmd::boxRegion(tweak.open ? tweak.cell : tweakCell, tweak.open ? tweak.cell : tweakCell)->outline(ps.lines);
+      cmdPreview_.push_back(std::move(ps));
     }
     const cmd::Session& ses = cmds->session(0);
     if (ses.hasSel()) {
@@ -1844,6 +1907,8 @@ void Game::drawHUD(UI& ui) {
     d.rect({cx - t / 2, cy - k, t, 2 * k}, c);
     if (lmbPendingBig_ && sessionTime - lmbDownAt_ > 0.12)  // holding on a bigger block: the whole of it goes
       holdRing(d, vec2(cx, cy), ui.u(11), t * 1.5f, (float)((sessionTime - lmbDownAt_ - 0.12) / (kBreakHold - 0.12)));
+    if (rmbPendingCmd_ && sessionTime - rmbDownAt_ > 0.12)  // holding on a command block: its panel opens
+      holdRing(d, vec2(cx, cy), ui.u(11), t * 1.5f, (float)((sessionTime - rmbDownAt_ - 0.12) / (kBreakHold - 0.12)));
   }
   if (touchHud && holdRingK_ >= 0) holdRing(d, holdRingAt_ - vec2(0, ui.u(28)), ui.u(13), std::max(2.0f, ui.s * 1.2f), holdRingK_);
   // ---------------------------------------------------------- joystick (bottom-left)
@@ -1915,6 +1980,17 @@ void Game::drawHUD(UI& ui) {
           d.circle(cx, cy + k * 0.2f, k * 0.6f, c, 16);
           for (int i = 0; i < 4; i++) d.rect({cx - k * 0.6f + i * k * 0.4f, cy - k, t * 1.2f, k}, c);
           break;
+        case 4: {  // tweak: a wrench (a handle, and a head open toward the upper right)
+          vec2 hc(cx + k * 0.38f, cy - k * 0.38f);
+          d.line(vec2(cx - k * 0.9f, cy + k * 0.9f), hc + vec2(-k * 0.2f, k * 0.2f), t * 1.8f, c);
+          float R = k * 0.55f;
+          const int seg = 10;
+          for (int i = 0; i < seg; i++) {  // the head's arc, leaving the jaw open (about -45 degrees on screen)
+            float a0 = 1.4f + (float)i / seg * 5.0f, a1 = 1.4f + (float)(i + 1) / seg * 5.0f;
+            d.line(hc + vec2(std::cos(a0), -std::sin(a0)) * R, hc + vec2(std::cos(a1), -std::sin(a1)) * R, t * 1.4f, c);
+          }
+          break;
+        }
       }
     };
     WidgetId mid = ui.id("mode_btn");
@@ -1932,10 +2008,10 @@ void Game::drawHUD(UI& ui) {
                Color(255, 255, 255, 180));
     if (modeMenu) {
       float ih = ui.u(26);
-      Rect menu{mb.x - ui.u(20), mb.y - 4 * ih - ui.u(4), mb.w + ui.u(20), 4 * ih + ui.u(2)};
+      Rect menu{mb.x - ui.u(20), mb.y - kToolModes * ih - ui.u(4), mb.w + ui.u(20), kToolModes * ih + ui.u(2)};
       ui.blocker(menu);
       d.rect(menu, Color(20, 20, 26, 230));
-      for (int i = 0; i < 4; i++) {
+      for (int i = 0; i < kToolModes; i++) {
         Rect r{menu.x + ui.u(1), menu.y + ui.u(1) + i * ih, menu.w - ui.u(2), ih - ui.u(1)};
         WidgetId iid = ui.id("mode_item", i);
         ui.hit(iid, r);
@@ -2252,4 +2328,11 @@ void Game::drawHUD(UI& ui) {
     }
   }
   if (g_mods) g_mods->lua.drawHud(ui.sw, ui.sh);
+  // a block's panel (Tweak), over everything
+  if (tweakUnfocus_) {
+    tweakUnfocus_ = false;
+    if (!chatOpen) ui.unfocus();
+  }
+  if (tweak.open && (creative->open || !ready)) closeTweak();
+  drawTweak(ui);
 }

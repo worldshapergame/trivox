@@ -557,6 +557,9 @@ int runRotate(Exec& ex, const Stmt& st) {
       Session& s = host->session(session);
       s.undoBytes += bt->cells.size() * 16;  // (the record holds the body's cells now)
       o.undo->body = bt;
+      // its command blocks keep their commands in the body (a body's cells start at home: where they were)
+      for (auto& c : o.undo->cbWas)
+        if (c.second) host->blocks.parkEntry(c.first, *c.second);
     }
   };
   op->done = [tell, deg, bt](EditOp& o) {

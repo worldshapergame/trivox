@@ -71,6 +71,8 @@ class NetGame {
     vec3 eye, dir{0, 0, -1};
     double lastState = 0;
     uint32_t held = 0;  // (host) the block they held when they last ran a command
+    bool hasMark = false;  // (host) their `there` on a phone (the block they tapped last in Tweak mode)
+    ivec3 mark{0, 0, 0};
   };
   struct Client {  // (host) a connected or connecting friend
     int id = 0;

@@ -31,6 +31,8 @@ struct PlayerInfo {
   float height = 6;         // voxels
   float halfWidth = 0.9f;   // voxels (0.6 m wide)
   bool flying = false, crouching = false;
+  bool hasMark = false;     // a phone has no crosshair: `there` is the block tapped last in Tweak mode
+  ivec3 mark{0, 0, 0};
 };
 
 class CmdEnv {

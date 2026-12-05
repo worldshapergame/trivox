@@ -3,7 +3,9 @@
 # real way (room code, encrypted notes through a message broker, a direct connection) with a local broker.
 # Checks: joining, the host's mod downloaded for the visit (and gone afterwards, with the visitor's own mod back),
 # changed chunks, edits both ways, the world's clock set from either side, a visitor's commands (run by the host:
-# a fill both see; the host teleporting the visitor and giving them a block), a turned body, chat and leaving.
+# a fill both see; the host teleporting the visitor and giving them a block), a command block (the host's runs and
+# the visitor sees what it does and what it holds; the visitor changes its commands and the host runs them), a
+# turned body, chat and leaving.
 # usage: tests/multiplayer.sh BUILD/trivox WORKDIR      (needs python3 and xvfb-run)
 set -u
 BIN=$(realpath "$1")
@@ -31,6 +33,8 @@ waitfor 120 select(2, game.time()) == 7
 waitfor 120 game.get(11, 14, 11) ~= 0
 cmd /tp @Bob to 3 20 3; give stone bricks to @Bob
 waitchat 30 Gave
+cmd /place command block at 8 13 -8 running { place glass above self } every 1 s
+waitcblock 120 8 13 -8 planks_oak
 lua game.set(-2, 13, 6, game.state({model="full", tex="planks_oak"}))
 lua game.set(4, 22, 6, game.state({model="full", tex="stone_bricks"})); game.set(5, 22, 6, game.state({model="full", tex="stone_bricks"}))
 wait 90
@@ -60,6 +64,10 @@ waitchat 60 Filled 18 blocks
 waitfor 120 game.get(11, 14, 11) ~= 0
 waitfor 120 math.abs(game.player().x * 3 - 3.5) < 1.5 and math.abs(game.player().z * 3 - 3.5) < 1.5
 waitfor 60 game.hotbar(game.player().slot) == game.state({model="full", tex="stone_bricks"})
+waitcblock 120 8 13 -8 place glass above self
+waitfor 120 game.get(8, 14, -8) ~= 0
+setcblock 8 13 -8 place planks_oak at 8 15 -8
+waitfor 120 game.get(8, 15, -8) ~= 0
 waitfor 120 game.get(-2, 13, 6) ~= 0
 waitturned 1 120
 lua function top(x, z) for y = 40, -40, -1 do if game.get(x, y, z) ~= 0 then return y end end return -99 end

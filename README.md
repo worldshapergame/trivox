@@ -155,6 +155,7 @@ switches to the touch controls, and clicking the mouse switches back.
 | Hotbar | tap a slot | 1-9 or the mouse wheel |
 | Creative menu | + at the end of the hotbar | E |
 | Pause / chat / a command | buttons at the top left | Esc / T / `/` |
+| A block's panel (a command block's commands, or what any block is) | Tweak mode, tap the block | hold right click on a command block; I for the block at the crosshair |
 
 With touch, a tap acts exactly where you tap. On a PC everything acts at the crosshair, and the block it points at is
 outlined. Grabbing something loose carries all of it; grabbing something attached lifts just that block, and whatever
@@ -241,6 +242,31 @@ Commands read like plain English, and several can share one line, separated by `
   select, Backspace/Delete (with Ctrl: a word), Ctrl+A/C/X/V.
 - **Phone:** tap a suggestion chip to take it; the **⇥** button beside the input completes the word and **➤** sends.
   Tap in the text to move the caret.
+
+### Command blocks
+
+Any block made of the **command** texture (a dark metal panel with a glowing prompt; any shape, either texture of a
+mix, any layer) is a command block: it holds commands and runs them.
+
+- **Open it** in Tweak mode (the wrench, last in the mode list) by tapping it, or on a PC by holding right click on
+  it (a short click still places). Its panel has the commands, with the same colours and suggestions as the chat
+  (Enter starts a new line; on a PC Ctrl+Enter saves), when it runs, **Run** to run it now, **Copy** for the command
+  that makes it again, and what it said last. The panel saves when it closes.
+- **When it runs:** only when something runs it (a command, another block, Run), every few seconds, when a player
+  comes near, every few seconds while one is near, when someone steps on it, when someone touches it, when the world
+  opens, when a block next to it changes, or on a signal (`signal door` runs every block listening for `door`).
+- **Commands make them:** `place command block at there running { fill selection with glass; say "done" } every 5 s`,
+  `set commands of there to { ... }`, `set trigger of there to when a player is near 6`, `enable`/`disable`. Blocks run others with
+  `run block at 10 40 3`, `run command blocks within 10` or `signal door`; a block runs at most once per tick, so one
+  that runs itself is a clock, never a freeze.
+- **Inside a block** `self` (and `here`) is the block itself, and `me`/`player` is the player who set it off, or the
+  nearest one.
+- Tweak on any other block shows what it is and the exact command that makes it (change it and **Apply** to replace
+  the block), and sets it as a corner of the selection. On a phone, `there` in a command means the block you last
+  tapped in Tweak mode.
+- Command blocks are saved with the world (`commandblocks.json`, readable text). One that comes loose and falls, or
+  that you carry, keeps its commands, and they run again once it rests on the grid. In a shared game they run on the
+  host; visitors see and edit them unless the host turns **Visitors can use commands** off.
 
 ## World time
 

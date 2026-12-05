@@ -134,6 +134,7 @@ void Bodies::clear() {
   seeds_.clear();
   loose_.clear();
   holds_.clear();
+  restMerge_.clear();
   grabReqs_.clear();
   searchGrabHolder_ = -1;
   netHeld_ = 0;
@@ -177,6 +178,7 @@ void Bodies::removeBody(uint32_t id) {
     if (bodies_[i]->id == id) {
       Body& b = *bodies_[i];
       wakeNear(b.mn() - vec3(0.1f, 0.1f, 0.1f), b.mx() + vec3(0.1f, 1.1f, 0.1f), id);
+      if (onDiscard) onDiscard(b);
       if (onRemoved) onRemoved(b);
       holds_.erase(std::remove_if(holds_.begin(), holds_.end(), [&](const Hold& h) { return h.body == id; }), holds_.end());
       if (netHeld_ == id) netHeld_ = 0;
@@ -415,6 +417,7 @@ void Bodies::finishSearch(std::vector<Found>& found, bool grab, int grabHolder, 
       b->holdDist = grabDist;
       holds_.push_back({grabHolder, id});
     }
+    if (onDetach) onDetach(fd.removed);
     if (onBulkEdit) {  // (the new states: the cells are empty now)
       std::vector<std::pair<ivec3, uint32_t>> cleared(fd.removed);
       for (auto& e : cleared) e.second = 0;
@@ -562,6 +565,7 @@ void Bodies::startStep(float dt) {
             if (b->state == Body::Resting && b->movedSinceRest) {
               b->movedSinceRest = false;
               if (onRest) onRest(*b);
+              if (mergeWhenResting && mergeWhenResting(*b)) restMerge_.push_back(b->id);
             }
           }
         });
@@ -665,6 +669,18 @@ void Bodies::update(float dt) {
     simAcc_ = 0;
   }
   moveHeld();
+  // bodies that want to be world cells again as soon as they rest (see mergeWhenResting)
+  if (!restMerge_.empty()) {
+    std::vector<uint32_t> ids;
+    ids.swap(restMerge_);
+    for (uint32_t id : ids) {
+      Body* b = find(id);
+      if (b && b->state == Body::Resting && !b->turned && std::fabs(b->pos.y - std::round(b->pos.y)) < 1e-3f) {
+        b->pos.y = std::round(b->pos.y);
+        mergeIntoWorld(*b);
+      }
+    }
+  }
   // keep the body count bounded: oldest resting, grid-aligned bodies become world cells again (then turned ones,
   // laid straight first); a few a frame when far over (after a big blast)
   for (int k = 0; k < 8 && (int)bodies_.size() > maxBodies; k++) {
@@ -913,6 +929,7 @@ bool Bodies::mergeIntoWorld(Body& b) {
   std::vector<std::pair<ivec3, uint32_t>> done;
   for (size_t i = 0; i < edits.size(); i++)
     if (applied[i]) done.push_back(edits[i]);
+  if (onMerge) onMerge(b, o, done);
   if (onBulkEdit) onBulkEdit(done, chunks);
   removeBody(b.id);
   return true;

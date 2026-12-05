@@ -168,6 +168,10 @@ bool Exec::there(Anchor& out, bool quiet) {
     if (!quiet) fail("there: no one is looking at a block");
     return false;
   }
+  if (p.hasMark) {
+    out = Anchor::at(p.mark);
+    return true;
+  }
   RayHit h = world.raycast(p.eye, normalize(p.look), 512.0f);
   if (!h.hit) {
     if (!quiet) fail("you are not looking at a block (there is what is under the crosshair)");

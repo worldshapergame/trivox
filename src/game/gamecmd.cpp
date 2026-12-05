@@ -57,6 +57,8 @@ std::vector<cmd::PlayerInfo> GameCmdEnv::players() {
   me.height = pl.height();
   me.flying = pl.flying;
   me.crouching = pl.crouching;
+  me.hasMark = g_.tweakThere && !g_.pcControls;
+  me.mark = g_.tweakCell;
   out.push_back(me);
   for (auto& a : g_.avatars) {
     cmd::PlayerInfo p;
@@ -70,6 +72,8 @@ std::vector<cmd::PlayerInfo> GameCmdEnv::players() {
     p.height = a.crouching ? Player::CROUCH_H : Player::STAND_H;
     p.flying = a.flying;
     p.crouching = a.crouching;
+    p.hasMark = a.hasMark;
+    p.mark = a.mark;
     out.push_back(p);
   }
   return out;

@@ -15,6 +15,8 @@
 #include "core/math.h"
 #include "world/registry.h"
 
+class Bodies;
+
 namespace cmd {
 
 // when a command block runs
@@ -114,6 +116,15 @@ class CmdBlocks {
   // saved with the world (commandblocks.json)
   Json toJson() const;
   void fromJson(const Json& j);
+  // Command blocks that came loose (bodies: falling, carried, thrown, turned) keep their commands here, by the cell
+  // each came from: a body cell's "home" (Body::texel + its cell) stays the same however the body moves, turns or
+  // breaks up. When it lands back in the world its commands go to the cell it lands in.
+  void park(ivec3 p, ivec3 home);                     // p's commands (if any) go loose
+  void parkEntry(ivec3 home, const CmdBlock& b);
+  bool unpark(ivec3 home, ivec3 p);                   // ...and come back at p
+  void dropParked(ivec3 home);
+  size_t parkedCount() const { return parked_.size(); }
+  const std::unordered_map<ivec3, CmdBlock, IVec3Hash>& parked() const { return parked_; }
   // other players get every change (host: send it; null: it was erased)
   std::function<void(ivec3, const CmdBlock*)> onChanged;
   // the log of one block changed (an editor showing it draws it again)
@@ -123,11 +134,17 @@ class CmdBlocks {
   void index(ivec3 p, int d);
   const Registry& reg_;
   std::unordered_map<ivec3, CmdBlock, IVec3Hash> map_;
+  std::unordered_map<ivec3, CmdBlock, IVec3Hash> parked_;  // (loose: by home cell)
   std::unordered_map<ivec3, int, IVec3Hash> chunks_;  // command blocks within one cell of each chunk
   std::vector<int8_t> isCmd_;                         // per state: -1 not known yet, 0, 1
   std::vector<ivec3> changed_;
   std::unordered_set<ivec3, IVec3Hash> changedSet_;
   uint32_t version_ = 1;
 };
+
+// Bodies carry command blocks' commands: what comes loose keeps them (parked by home cell), what lands and merges
+// back gets them again, a body holding one merges back as soon as it rests (so it runs where it landed), and a body
+// that goes takes them along. blocks: the store (null: not here, a visitor's game)
+void carryWithBodies(Bodies& bodies, std::function<CmdBlocks*()> blocks);
 
 }  // namespace cmd

@@ -19,6 +19,7 @@
 #include "game/player.h"
 #include "game/placepad.h"
 #include "phys/bodies.h"
+#include "cmd/cmdblocks.h"
 #include "game/blast.h"
 #include "audio/audio.h"
 #include "phys/support.h"
@@ -1380,6 +1381,41 @@ static void testBodies(Content& c, const std::string& tmp) {
     CHECK(w.get(30, gy + 3, 0) == 0 && w.get(31, gy + 4, 0) == 0);
     CHECK(bodies.list().size() == before + 2);
   }
+  // a command block that falls keeps its commands: parked while loose, back in the world where it lands (it merges
+  // as soon as it rests), and the commands of one that goes are gone
+  {
+    cmd::CmdBlocks cb(reg);
+    cmd::carryWithBodies(bodies, [&]() { return &cb; });
+    auto prevChange = w.onChange;
+    w.onChange = [&](ivec3 pp, uint32_t o, uint32_t n, int flags) {
+      prevChange(pp, o, n, flags);
+      cb.cellChanged(pp, n);
+    };
+    uint32_t cmdS = reg.simple(reg.modelFull, reg.textureId("command"));
+    ivec3 P(40, gy + 6, 4);
+    w.set(P.x, P.y, P.z, cmdS);
+    cmd::CmdBlock data;
+    data.text = "say hi";
+    data.trigger = cmd::TR_EVERY;
+    data.param = 2;
+    cb.set(P, data);
+    settle(5);
+    CHECK(w.get(P.x, P.y, P.z) == 0);
+    int landedY = -1;
+    for (int y = gy; y < P.y; y++)
+      if (w.get(P.x, y, P.z) == cmdS) landedY = y;
+    CHECK(landedY == gy + 1);  // (on the ground, a world cell again)
+    const cmd::CmdBlock* got = cb.get(ivec3(P.x, landedY, P.z));
+    CHECK(got && got->text == "say hi" && got->trigger == cmd::TR_EVERY && got->param == 2);
+    CHECK(cb.parkedCount() == 0 && !cb.get(P));
+    w.set(P.x, landedY, P.z, 0);
+    CHECK(cb.size() == 0);
+    bodies.onDetach = nullptr;
+    bodies.onMerge = nullptr;
+    bodies.mergeWhenResting = nullptr;
+    bodies.onDiscard = nullptr;
+    w.onChange = prevChange;
+  }
   // carried bodies turn: a 3x1x1 bar turned a quarter about the vertical lies along z and collides that way, a
   // 15 degree turn keeps it standing on its own layer, the turn survives saving, and a ray finds it where it is drawn
   {
@@ -2088,6 +2124,22 @@ static void testCommandBlocks(Content& c, World& w, TestCmdEnv& env, cmd::Comman
   uint32_t g1 = host.blocks.get(G)->runs - g0;
   CHECK(g1 >= 3 && g1 <= 5);
   CHECK(logSays(G, "beep"));
+  // ---- a clock that lights a lamp over itself for a while (wait inside a block: self stays its cell)
+  {
+    ivec3 K(-34, y1, -18);
+    run("place command at " + at(K) + " running { place lamp above self; wait 0.5 s; delete above self } every 1 s");
+    int lit = 0, dark = 0;
+    for (int k = 0; k < 24; k++) {
+      ticks(1);
+      CHECK(w.get(K.x, K.y, K.z) == cube);  // (never itself)
+      if (w.get(K.x, K.y + 1, K.z) == lamp) lit++;
+      else if (w.get(K.x, K.y + 1, K.z) == 0) dark++;
+    }
+    CHECK(lit >= 4 && dark >= 4);
+    CHECK(host.blocks.get(K) && host.blocks.get(K)->runs >= 4);
+    run("delete " + at(K));
+    run("delete " + at(K + ivec3(0, 1, 0)));
+  }
   // ---- a signal
   ivec3 H(-30, y1, -15);
   run("place command at " + at(H) + " running { place lamp above self } on signal door");

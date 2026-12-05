@@ -7,16 +7,17 @@
 #include "core/json.h"
 #include "core/util.h"
 #include "game/game.h"
+#include "cmd/host.h"
 #include "mods/mods.h"
 #include "sim/sim.h"
 
 namespace {
 // reliable messages: client -> host
-enum : uint8_t { C_HELLO = 1, C_MODREQ, C_READY, C_CHUNKREQ, C_SETS, C_CHAT, C_BODYREQ, C_MODMSG, C_BYE, C_TIME, C_CMD };
+enum : uint8_t { C_HELLO = 1, C_MODREQ, C_READY, C_CHUNKREQ, C_SETS, C_CHAT, C_BODYREQ, C_MODMSG, C_BYE, C_TIME, C_CMD, C_CBLOCK };
 // reliable messages: host -> client
 enum : uint8_t {
   H_WELCOME = 101, H_REJECT, H_MODDATA, H_START, H_CHUNK, H_SETS, H_CHAT, H_JOIN, H_LEAVE, H_TIME,
-  H_BODY, H_BODYPOS, H_BODYDEL, H_HELD, H_TOAST, H_MODMSG, H_BYE, H_FX, H_CMDOUT, H_PLAYERDO
+  H_BODY, H_BODYPOS, H_BODYDEL, H_HELD, H_TOAST, H_MODMSG, H_BYE, H_FX, H_CMDOUT, H_PLAYERDO, H_CBLOCK
 };
 // datagrams
 enum : uint8_t { U_PLAYER = 201, U_PLAYERS = 202 };
@@ -47,6 +48,36 @@ void putVec(ByteWriter& w, vec3 v) { w.f32(v.x); w.f32(v.y); w.f32(v.z); }
 vec3 getVec(ByteReader& r) { vec3 v; v.x = r.f32(); v.y = r.f32(); v.z = r.f32(); return v; }
 void putIvec(ByteWriter& w, ivec3 v) { w.i32(v.x); w.i32(v.y); w.i32(v.z); }
 ivec3 getIvec(ByteReader& r) { ivec3 v; v.x = r.i32(); v.y = r.i32(); v.z = r.i32(); return v; }
+// a command block: its cell, then whether it has commands, and what (text, trigger, its numbers, signal, on)
+void putCmdBlock(ByteWriter& w, ivec3 p, const cmd::CmdBlock* b) {
+  w.i32(p.x); w.i32(p.y); w.i32(p.z);
+  w.u8(b ? 1 : 0);
+  if (!b) return;
+  w.str(b->text);
+  w.u8(b->trigger);
+  putF64(w, b->param);
+  putF64(w, b->period);
+  w.str(b->signal);
+  w.u8(b->enabled ? 1 : 0);
+}
+bool getCmdBlock(ByteReader& r, ivec3& p, bool& has, cmd::CmdBlock& b) {
+  p.x = r.i32(); p.y = r.i32(); p.z = r.i32();
+  has = r.u8() != 0;
+  if (has) {
+    b.text = r.str();
+    b.trigger = r.u8();
+    b.param = getF64(r);
+    b.period = getF64(r);
+    b.signal = r.str();
+    b.enabled = r.u8() != 0;
+  }
+  if (r.err || b.text.size() > cmd::CMD_TEXT_MAX || b.signal.size() > 256 || b.trigger >= cmd::TR_COUNT || !std::isfinite(b.param) ||
+      !std::isfinite(b.period))
+    return false;
+  b.param = std::clamp(b.param, 0.0, 1e6);
+  b.period = std::clamp(b.period, 0.05, 1e6);
+  return true;
+}
 bool finite3(vec3 v) { return std::isfinite(v.x) && std::isfinite(v.y) && std::isfinite(v.z); }
 
 uint32_t colorFor(const std::string& name) {
@@ -191,6 +222,8 @@ void NetGame::detachGame() {
   g->onCommandSend = nullptr;
   g->onCommandOutput = nullptr;
   g->onPlayerDo = nullptr;
+  g->onCmdBlockSend = nullptr;
+  if (g->cmds) g->cmds->blocks.onChanged = nullptr;
   g->extraCenters.clear();
   g->avatars.clear();
   g->bodies.onNetRequest = nullptr;
@@ -351,6 +384,14 @@ void NetGame::attachHost() {
       sendTo(*c, w.buf);
     }
   };
+  // command blocks: every change of what one holds goes to everyone (what they show in their panels)
+  if (g->cmds)
+    g->cmds->blocks.onChanged = [this](ivec3 p, const cmd::CmdBlock* b) {
+      ByteWriter w;
+      w.u8(H_CBLOCK);
+      putCmdBlock(w, p, b);
+      broadcast(w.buf);
+    };
   g_modHooks.netSend = [this](const std::string& ch, const std::string& data) {
     ByteWriter w;
     w.u8(H_MODMSG);
@@ -534,6 +575,13 @@ void NetGame::hostMessage(Client& c, const std::vector<uint8_t>& m) {
       hostFlushBodies(true);
       c.st = Client::Ready;
       sendTo(c, startFor(c));
+      if (g->cmds)  // the command blocks: what they hold (their panels show it)
+        for (auto& e : g->cmds->blocks.all()) {
+          ByteWriter w;
+          w.u8(H_CBLOCK);
+          putCmdBlock(w, e.first, &e.second);
+          sendTo(c, w.buf);
+        }
       ByteWriter w;
       w.u8(H_JOIN);
       w.u32((uint32_t)c.id);
@@ -585,6 +633,30 @@ void NetGame::hostMessage(Client& c, const std::vector<uint8_t>& m) {
       broadcast(w.buf, c.id);
       break;
     }
+    case C_CBLOCK: {
+      // a visitor changed a command block in its panel (the host keeps it and tells everyone)
+      ivec3 p;
+      bool has = false;
+      cmd::CmdBlock b;
+      if (!getCmdBlock(r, p, has, b) || !g->cmds) return;
+      if (!g_settings.visitorCommands) {
+        ByteWriter w;
+        w.u8(H_CMDOUT);
+        w.u8(2 + 1);
+        w.str("The host has turned commands off for visitors: command blocks stay as they are");
+        sendTo(c, w.buf);
+        // (what they show goes back to what it is)
+        ByteWriter w2;
+        w2.u8(H_CBLOCK);
+        putCmdBlock(w2, p, g->cmds->blocks.get(p));
+        sendTo(c, w2.buf);
+        return;
+      }
+      if (!g->cmds->blocks.isBlock(g->world->get(p))) return;
+      if (has) g->cmds->blocks.set(p, b);
+      else g->cmds->blocks.erase(p);
+      break;
+    }
     case C_CMD: {
       // a visitor's command: where they are and what they hold come with it (it runs here, as them)
       std::string line = r.str();
@@ -593,6 +665,8 @@ void NetGame::hostMessage(Client& c, const std::vector<uint8_t>& m) {
       uint8_t flags = r.u8();
       vec3 eye = getVec(r), dir = getVec(r);
       uint32_t held = g->world->readState(r);
+      bool hasMark = r.u8() != 0;
+      ivec3 mark = getIvec(r);
       if (r.err || line.empty() || line.size() > 65536 || !finite3(p) || !finite3(eye) || !finite3(dir) || !std::isfinite(yaw) ||
           !std::isfinite(pitch))
         return;
@@ -614,6 +688,8 @@ void NetGame::hostMessage(Client& c, const std::vector<uint8_t>& m) {
       c.r.eye = eye;
       c.r.dir = dir;
       c.r.held = held;
+      c.r.hasMark = hasMark;
+      c.r.mark = mark;
       setAvatars(0);
       g->runVisitorCommand(c.id, line);
       break;
@@ -891,6 +967,8 @@ void NetGame::setAvatars(float dt) {
     a.eye = role == Role::Host ? o.eye : o.pos + vec3(0, a.crouching ? 2.5f : 5.4f, 0);
     a.look = o.dir;
     a.held = o.held;
+    a.hasMark = o.hasMark;
+    a.mark = o.mark;
     g->avatars.push_back(a);
   };
   if (role == Role::Host)
@@ -1040,6 +1118,14 @@ void NetGame::attachClient() {
     putVec(w, pl.eye());
     putVec(w, pl.forward());
     gg->world->writeState(w, gg->hotbar[gg->selected]);
+    w.u8(gg->tweakThere && !gg->pcControls ? 1 : 0);  // (a phone's `there`: the block tapped last in Tweak mode)
+    putIvec(w, gg->tweakCell);
+    sendHost(w.buf);
+  };
+  g->onCmdBlockSend = [this](ivec3 p, const cmd::CmdBlock& b) {
+    ByteWriter w;
+    w.u8(C_CBLOCK);
+    putCmdBlock(w, p, &b);
     sendHost(w.buf);
   };
   g->bodies.onNetRequest = [this](const Bodies::NetRequest& q) {
@@ -1312,6 +1398,16 @@ void NetGame::clientMessage(const std::vector<uint8_t>& m) {
       int kind = (int)r.u8() - 1;
       std::string text = r.str();
       if (!r.err) g->addChat(text, std::clamp(kind, -1, 4));
+      break;
+    }
+    case H_CBLOCK: {
+      // what a command block holds (the host runs it; this game shows it in the block's panel)
+      ivec3 p;
+      bool has = false;
+      cmd::CmdBlock b;
+      if (!getCmdBlock(r, p, has, b) || !g->cmds) return;
+      if (has) g->cmds->blocks.set(p, b, true);
+      else g->cmds->blocks.erase(p, true);
       break;
     }
     case H_PLAYERDO: {

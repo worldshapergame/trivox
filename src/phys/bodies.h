@@ -199,6 +199,15 @@ class Bodies {
 
   std::function<void(Body&)> onShapeChanged;   // re-mesh
   std::function<void(Body&)> onRemoved;        // drop meshes
+  // what world cells become (a body came loose or was picked up: the cells it took, as they were) and what a body
+  // becomes (it landed and merged: the world cells it filled, the body, and where its cell 0 went); a body that goes
+  // without merging (onDiscard). Its cells' home (texel + cell) names them whatever happens to the body.
+  std::function<void(const std::vector<std::pair<ivec3, uint32_t>>& cells)> onDetach;
+  std::function<void(const Body&, ivec3 origin, const std::vector<std::pair<ivec3, uint32_t>>& cells)> onMerge;
+  std::function<void(const Body&)> onDiscard;
+  // a body this says yes to becomes world cells again as soon as it rests on the grid, unturned (command blocks run
+  // where they land)
+  std::function<bool(const Body&)> mergeWhenResting;
   std::function<void(Body&)> onMoved;          // move meshes (pos changed)
   std::function<void(Body&)> onDrawn;          // only where it is drawn changed (b.pos + b.slide, the turn)
   std::function<void(Body&)> onRest;           // came to rest (re-light)
@@ -261,6 +270,7 @@ class Bodies {
   uint32_t nextId_ = 1;
   struct Hold { int holder; uint32_t body; };
   std::vector<Hold> holds_;
+  std::vector<uint32_t> restMerge_;
   struct Target { vec3 eye{0, 0, 0}, dir{0, 0, -1}; };
   std::unordered_map<int, Target> targets_;  // where each holder looks
   struct GrabReq { int holder; ivec3 cell; float dist; };

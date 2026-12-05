@@ -23,6 +23,9 @@ class CmdEditor {
   std::string text;
   size_t caret = 0, anchor = 0;  // the selection is between anchor and caret
   bool commands = false;         // every line is commands (command blocks); else only a line that starts with /
+  bool multiline = false;        // several lines (command blocks): Enter starts a new line (Ctrl+Enter sends), Up
+                                 // and Down go from line to line (and through the suggestions while a word is typed),
+                                 // Home and End go to the line's ends (with Ctrl: the text's)
   size_t maxLen = 8000;
   std::vector<std::string>* history = nullptr;  // lines sent before, the newest last
   cmd::CompleteCtx ctx;          // what suggestions know (players, variables, what you look at)
@@ -46,6 +49,10 @@ class CmdEditor {
 
   // the field: one line, scrolled to keep the caret in view; a tap in it moves the caret
   void draw(UI& ui, WidgetId wid, Rect r, float px, bool focused);
+  // several lines: wrapped to the box, scrolled to keep the caret in view (dragging scrolls it); a tap moves the
+  // caret. Returns where the caret's line is on screen (the suggestions go under it)
+  Rect drawMulti(UI& ui, WidgetId wid, Rect r, float px, bool focused);
+  int lineCount() const;  // lines of text (not wrapped)
   // PC: the suggestions as a list under (or over) the field, with an icon, the word and what it is. Returns the
   // row tapped (taken already) or -1. icon: draws a block's icon in a square
   int drawList(UI& ui, WidgetId wid, Rect field, float px, bool above, const Registry& reg,
@@ -66,6 +73,19 @@ class CmdEditor {
   bool tabbing_ = false;
   bool listHidden_ = false;
   float scroll_ = 0;
+  // several lines: the wrapped lines (bytes [a, b) of the text each) as last laid out, and the scroll
+  struct VLine { size_t a, b; };
+  std::vector<VLine> vlines_;
+  std::string layoutText_;
+  float layoutW_ = -1, layoutPx_ = -1;
+  float scrollY_ = 0;
+  size_t lastCaret_ = (size_t)-1;
+  float wantX_ = -1;              // Up/Down keep the caret's column
+  void layout(Draw2D& d, float w, float px);
+  int vlineOf(size_t pos) const;
+  void moveLine(int dir, bool extend, Draw2D* d, float px);
+  float lastPx_ = 8;
+  const Draw2D* lastD_ = nullptr;  // (widths for Up/Down)
   int listTop_ = 0;
   void erase(size_t a, size_t b);
   void moveCaret(size_t to, bool extend);
