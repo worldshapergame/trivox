@@ -247,7 +247,8 @@ bool TlsConn::connect(const std::string& host, int port, int timeoutMs) {
         mbedtls_x509_crt_verify_info(b, sizeof(b), "", v);
         err_ = std::string("certificate not trusted: ") + strTrim(b);
       } else {
-        err_ = errText(r);
+        // which step it stopped at, for reports of errors that shouldn't happen
+        err_ = errText(r) + strFormat(" (-0x%04x at handshake step %d)", (unsigned)-r, p.ssl.MBEDTLS_PRIVATE(state));
       }
       p_.reset();
       return false;

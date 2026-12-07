@@ -59,6 +59,7 @@ std::string MqttLink::problem() const {
 
 void MqttLink::setProblem(const std::string& p) {
   std::lock_guard<std::mutex> l(mu_);
+  if (!p.empty() && p != problem_) logInfo("[mqtt] %s: %s", name().c_str(), p.c_str());
   problem_ = p;
 }
 

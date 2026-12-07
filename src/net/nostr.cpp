@@ -142,6 +142,7 @@ std::string NostrLink::problem() const {
 
 void NostrLink::setProblem(const std::string& p) {
   std::lock_guard<std::mutex> l(mu_);
+  if (!p.empty() && p != problem_) logInfo("[nostr] %s: %s", url_.c_str(), p.c_str());
   problem_ = p;
 }
 
