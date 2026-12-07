@@ -30,6 +30,10 @@
 class App;
 class Game;
 
+// why a visitor's direct connection to the host failed, from what each side said about its network (a byte in the
+// offer and the answer; see netgame.cpp)
+std::string connectFailure(uint8_t mine, uint8_t host);
+
 class NetGame {
  public:
   explicit NetGame(App& app);
@@ -83,6 +87,7 @@ class NetGame {
     bool bye = false;  // said goodbye
     std::string answer;
     double lastAnswer = -100;
+    uint8_t nat = 0;  // what it said about its network
     Remote r;
     std::deque<ivec3> chunkReqs;
     uint32_t heldSent = 0;
@@ -138,6 +143,7 @@ class NetGame {
   std::shared_ptr<Peer> host_;
   std::string mySig_;
   double lastOffer_ = -100, stepT0_ = 0;
+  uint8_t myNat_ = 0, hostNat_ = 0;  // what each side said about its network (natByte() in netgame.cpp)
   int myId_ = 0;
   std::string worldName_;
   std::string paramsJson_;

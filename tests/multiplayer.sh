@@ -91,15 +91,21 @@ python3 "$HERE/mqtt_broker.py" "$PORT" > "$W/broker.log" 2>&1 &
 BROKER=$!
 python3 "$HERE/nostr_relay.py" $((PORT + 1)) "$W/ca/server.pem" "$W/ca/server.key" > "$W/relay.log" 2>&1 &
 RELAY=$!
-trap 'kill $BROKER $RELAY 2>/dev/null' EXIT
+# STUN servers that see no NAT, so each side has something to tell the other about its network
+python3 -u "$HERE/fake_nat.py" stun open $((PORT + 2)) > "$W/stun.log" 2>&1 &
+STUN=$!
+trap 'kill $BROKER $RELAY $STUN 2>/dev/null' EXIT
 sleep 1
 if [ "${MP_PUBLIC:-0}" = 1 ]; then
-  # (live check) the public relays only, as players use them
+  # (live check) the public relays and STUN servers only, as players use them
   export TRIVOX_MQTT=none
+  NAT=""
 else
   export TRIVOX_MQTT=127.0.0.1:$PORT TRIVOX_NOSTR=wss://localhost:$((PORT + 1)) SSL_CERT_FILE="$W/ca/ca.pem"
+  export TRIVOX_STUN=127.0.0.1:$((PORT + 2)),127.0.0.2:$((PORT + 2))
+  NAT=open
 fi
-export TRIVOX_STUN=none LIBGL_ALWAYS_SOFTWARE=1
+export TRIVOX_UPNP=none TRIVOX_NATPMP=none LIBGL_ALWAYS_SOFTWARE=1
 timeout 900 xvfb-run -a -s "-screen 0 960x540x24" "$BIN" --size 960x540 --test "$W/host.txt" --data "$W/host" > "$W/host.log" 2>&1 &
 HOST=$!
 sleep 3  # (two xvfb-run -a at once can pick the same display)
@@ -116,6 +122,10 @@ expect() {  # expect FILE PATTERN WHAT
 [ $V -eq 0 ] || { echo "FAILED: the visitor's test run (exit $V)"; fail=1; }
 expect "$W/visitor.log" "\[net\] welcome to" "the visitor was let in"
 [ "${MP_PUBLIC:-0}" = 1 ] || expect "$W/relay.log" "event kind 25463" "notes went through the relay"
+if [ -n "$NAT" ]; then  # each side told the other what its network is like
+  expect "$W/host.log" "wants to join (network: $NAT" "the visitor's offer said its network is $NAT"
+  expect "$W/visitor.log" "the host's $NAT" "the host's answer said its network is $NAT"
+fi
 if grep -q "refused" "$W/relay.log"; then echo "FAILED: the relay refused a note"; grep refused "$W/relay.log"; fail=1; fi
 expect "$W/visitor.log" "\[mod hostmod\] hostmod running" "the host's mod was downloaded and ran on the visitor"
 expect "$W/visitor.log" "chat: <Alice> hello from Alice" "chat from the host reached the visitor"

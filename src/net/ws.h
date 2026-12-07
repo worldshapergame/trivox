@@ -1,4 +1,5 @@
 #pragma once
+#include <atomic>
 // A WebSocket client (RFC 6455) over TLS (wss://) or plain TCP (ws://): text messages, pings, closing.
 // One thread uses it at a time.
 #include <memory>
@@ -24,8 +25,10 @@ class WebSocket {
   void close();
   bool isOpen() const { return s_ && s_->open(); }
   std::string error() const { return err_; }
+  void setCancel(const std::atomic<bool>* c) { cancel_ = c; }  // see Stream::setCancel
 
  private:
+  const std::atomic<bool>* cancel_ = nullptr;
   bool sendFrame(uint8_t opcode, const uint8_t* d, size_t n);
   std::unique_ptr<Stream> s_;
   std::vector<uint8_t> rx_;

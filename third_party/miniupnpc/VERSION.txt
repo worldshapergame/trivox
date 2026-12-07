@@ -1,0 +1,1 @@
+miniupnpc 2.3.5 (https://github.com/miniupnp/miniupnp, tag miniupnpc_2_3_5, commit e1db7c47295d38b2b416c892779dae9afa434016): the library's sources and headers and LICENSE, unchanged; src/miniupnpcstrings.h is written for Trivox in place of the generated one.

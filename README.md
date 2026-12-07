@@ -133,8 +133,15 @@ and nobody has to change router settings.
   short notes on free public servers: Nostr relays (secure WebSockets on port 443, which almost every network allows)
   and, as a second path, MQTT brokers over TLS. The notes are encrypted with the room code's key and signed with a
   throwaway key made for that session, so the servers can't read them, see no account and never see the game itself.
-  Some networks (a few offices and mobile carriers) block direct connections. If joining fails, try another network,
-  such as Wi-Fi instead of mobile data or a phone hotspot.
+- **Getting through routers:** each device asks free STUN servers (Google's, Cloudflare's and others, one of them on
+  port 443) how its network maps addresses, tries IPv6 too (which skips most carrier NAT), and asks the home router to
+  forward a port where the router allows it (UPnP or NAT-PMP; the port is given back when the game ends). Each side
+  tells the other what it found, so when two networks can't reach each other the game says whose network is the
+  hard one and what to try: usually Wi-Fi instead of mobile data, or a phone's hotspot. Two strict networks (often
+  two phones on mobile data without IPv6) can't connect directly; nothing free can join those.
+- **Check connection** (on the Play together screen) shows what this device's network allows: how many room servers
+  it reaches, whether its NAT is open, moderate or strict, whether IPv6 works and whether the router forwards ports,
+  with what that means for friends.
 
 ## Controls
 
@@ -366,8 +373,10 @@ cmake --build build
 ./build/trivox            # run the game
 ./build/trivox_tests      # unit tests
 tests/signal_check.sh build/trivox_tests /tmp/sig   # signalling through local relays and brokers (python3, openssl)
+tests/nat_check.sh build/trivox_tests /tmp/nat      # NAT probe and port forwarding against stand-ins (python3)
 tests/multiplayer.sh build/trivox /tmp/mp           # two players on one machine (python3, openssl, xvfb-run)
 ./build/trivox_tests --net                          # the public relays and brokers, from here
+./build/trivox_tests --nat                          # this network's NAT and router, from here
 ```
 
 On Linux you need the X11/Wayland, GL and audio development packages that SDL3 asks for. On Debian or Ubuntu:
@@ -400,6 +409,7 @@ All libraries are vendored under `third_party/`. SDL3 is a submodule.
 - libjuice (MPL-2.0)
 - Mbed TLS 3.6 (Apache-2.0): secure connections to the relays and brokers
 - libsecp256k1 (MIT): Schnorr signatures for the relays' notes
+- miniupnpc 2.3 (BSD-3-Clause) and libnatpmp (BSD-3-Clause): asking the router to forward a port
 - KCP (MIT)
 - miniz (MIT)
 - stb (public domain)

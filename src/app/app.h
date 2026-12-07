@@ -15,6 +15,7 @@
 
 class Game;
 class NetGame;
+class NetCheck;
 
 enum class Screen { Title, Worlds, Create, Playing, Settings, Mods, Multiplayer };
 
@@ -70,6 +71,7 @@ class App {
   void drawSettings();
   void drawMods();
   void drawMultiplayer();
+  void drawNetCheck(Rect panel);
   void drawPause();
   void keyEvent(int key, int mods, bool repeat);  // a key pressed (SDL keycode and modifiers)
   void drawWorldTab(Rect area);  // the pause menu's World tab: the world's clock
@@ -118,6 +120,8 @@ class App {
   bool textInputOn_ = false;
   // multiplayer UI
   std::string joinCode_;
+  std::unique_ptr<NetCheck> netCheck_;  // Play together > Check connection
+  bool showNetCheck_ = false;
   double realWaitUntil_ = 0;  // test driver: waiting in real time (netwait, sleep, waitfor)
   // test driver
   std::vector<std::string> script_;

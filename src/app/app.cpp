@@ -2,6 +2,8 @@
 #include "audio/audio.h"
 #include <climits>
 #include "net/netgame.h"
+#include "net/netcheck.h"
+#include "net/portmap.h"
 #include "net/tcp.h"
 #include <algorithm>
 #include <ctime>
@@ -289,6 +291,7 @@ void App::quit() {
   if (netGame && netGame->busy()) netGame->leave();
   if (game) leaveWorld();
   netGame.reset();
+  PortMapper::get().shutdown();  // give the router its ports back
   g_settings.save(pathJoin(dataDir, "settings.json"));
   g_jobs.stop();
   if (gl) SDL_GL_DestroyContext(gl);
@@ -1064,6 +1067,7 @@ void App::drawMultiplayer() {
   ui.panel(panel, ui.theme.panel);
   ui.labelCentered({panel.x, panel.y + ui.u(6), panel.w, ui.u(14)}, "Play together", ui.theme.text);
   NetGame& N = *netGame;
+  if (showNetCheck_) { drawNetCheck(panel); return; }
   float x = panel.x + ui.u(12), y = panel.y + ui.u(28), w = panel.w - ui.u(24);
   // text that wraps at the panel's width
   auto para = [&](const std::string& text, Color c, float scale = 0.75f) {
@@ -1165,8 +1169,72 @@ void App::drawMultiplayer() {
     if (!N.status.empty()) para(N.status, Color(255, 220, 120));
     para("Friends can play on any device: phones and computers mix. Devices connect directly, so nothing needs "
          "setting up; a few networks (some offices and mobile carriers) block that.", ui.theme.textDim, 0.62f);
+    if (ui.button(ui.id("mp_check"), {panel.r() - ui.u(12) - bw, panel.b() - ui.u(32), bw, bh}, "Check connection")) {
+      if (!netCheck_) netCheck_ = std::make_unique<NetCheck>();
+      if (!netCheck_->running()) netCheck_->start();
+      showNetCheck_ = true;
+    }
   }
   if (ui.button(ui.id("mp_back"), {panel.x + ui.u(6), panel.b() - ui.u(32), ui.u(110), ui.u(26)}, "Back")) screen = game ? Screen::Playing : Screen::Title;
+}
+
+// What this device's network allows, checked live (net/netcheck.h): the room servers, the NAT, IPv6 and the router.
+void App::drawNetCheck(Rect panel) {
+  float x = panel.x + ui.u(12), y = panel.y + ui.u(28), w = panel.w - ui.u(24);
+  NetCheckResult r = netCheck_ ? netCheck_->result() : NetCheckResult();
+  bool running = netCheck_ && netCheck_->running();
+  const Color good(150, 225, 140), warn(255, 220, 120), bad(255, 140, 120), dim = ui.theme.textDim;
+  auto para = [&](const std::string& text, Color c, float scale) {
+    std::string line;
+    for (auto& word : strSplit(text, ' ')) {
+      std::string t = line.empty() ? word : line + " " + word;
+      if (!line.empty() && ui.d.textWidth(t, ui.fontScale * scale) > w) {
+        ui.label(x, y, line, c, scale);
+        y += 10 * ui.fontScale * scale + ui.u(2);
+        line = word;
+      } else {
+        line = t;
+      }
+    }
+    if (!line.empty()) { ui.label(x, y, line, c, scale); y += 10 * ui.fontScale * scale + ui.u(2); }
+  };
+  // one line: what was checked, then what was found
+  auto row = [&](const char* what, const std::string& found, Color c) {
+    ui.label(x, y, what, dim, 0.75f);
+    ui.label(x + std::min(w * 0.42f, ui.u(130)), y, found, c, 0.75f);
+    y += 10 * ui.fontScale * 0.75f + ui.u(5);
+  };
+  ui.labelCentered({panel.x, panel.y + ui.u(6) + ui.u(12), panel.w, ui.u(10)}, "Connection check", dim, 0.7f);
+  y += ui.u(4);
+  if (!r.serversDone) row("Room servers", "checking...", dim);
+  else row("Room servers", strFormat("%d of %d reached", r.reached, r.servers),
+           r.reached == 0 ? bad : r.reached < r.servers ? warn : good);
+  if (!r.natDone) {
+    row("Network", "checking...", dim);
+    row("IPv6", "checking...", dim);
+  } else {
+    NatReport::Mapping m = r.nat.mapping;
+    if (!r.nat.udp) row("Network", r.nat.asked ? "blocks direct connections" : "couldn't check (offline?)", r.nat.asked ? bad : dim);
+    else row("Network", natName(m), m == NatReport::Strict ? warn : good);
+    row("IPv6", r.nat.ipv6 ? "works" : r.nat.udp || r.nat.asked ? "not on this network" : "couldn't check", r.nat.ipv6 ? good : dim);
+  }
+  if (!r.routerDone) row("Router", "checking...", dim);
+  else if (r.router.method.empty()) row("Router", "doesn't forward ports for games", dim);
+  else if (r.router.behindAnotherNat) row("Router", "forwards ports (" + r.router.method + "), but sits behind another", dim);
+  else row("Router", "forwards ports (" + r.router.method + ")", good);
+  y += ui.u(6);
+  if (r.done) para(r.summary(), ui.theme.text, 0.75f);
+  if (r.done) {
+    // the servers that didn't answer, and why (for whoever looks after this network)
+    for (auto& l : r.links) {
+      if (y > panel.b() - ui.u(48)) break;  // (as many as fit)
+      if (!l.connected && !l.problem.empty()) para(l.name + ": " + l.problem, dim, 0.55f);
+    }
+  }
+  float bw = ui.u(150), bh = ui.u(26);
+  if (ui.button(ui.id("mp_recheck"), {panel.r() - ui.u(12) - bw, panel.b() - ui.u(32), bw, bh}, running ? "Checking..." : "Check again", !running))
+    netCheck_->start();
+  if (ui.button(ui.id("mp_checkback"), {panel.x + ui.u(6), panel.b() - ui.u(32), ui.u(110), ui.u(26)}, "Back")) showNetCheck_ = false;
 }
 
 // ------------------------------------------------------------------ test driver
@@ -1321,6 +1389,13 @@ void App::testStep() {
       continue;
     }
     if (c == "leave") { leaveWorld(); continue; }
+    if (c == "netcheck") {  // Play together > Check connection
+      screen = Screen::Multiplayer;
+      if (!netCheck_) netCheck_ = std::make_unique<NetCheck>();
+      if (!netCheck_->running()) netCheck_->start();
+      showNetCheck_ = true;
+      continue;
+    }
     if (c == "screen") {
       std::string s = a.size() > 1 ? a[1] : "title";
       screen = s == "worlds" ? Screen::Worlds : s == "create" ? Screen::Create : s == "settings" ? Screen::Settings : s == "mods" ? Screen::Mods
@@ -1701,6 +1776,17 @@ void App::testStep() {
         if (const cmd::CmdBlock* cur = game->cmds->blocks.get(p)) b = *cur;
       b.text = at == std::string::npos ? "" : line.substr(at + 1);
       game->setCmdBlock(p, b);
+      continue;
+    }
+    if (c == "waitnetcheck") {  // waitnetcheck SECS: until the connection check has ended
+      if (netCheck_ && netCheck_->running()) {
+        if (realWaitUntil_ == 0) realWaitUntil_ = SDL_GetTicks() / 1000.0 + f(1, 30);
+        if (SDL_GetTicks() / 1000.0 < realWaitUntil_) { scriptPos_--; return; }
+        logError("[test] FAILED: %s", line.c_str());
+        testFailed_ = true;
+      }
+      realWaitUntil_ = 0;
+      if (netCheck_) logInfo("[test] connection check: %s", netCheck_->result().summary().c_str());
       continue;
     }
     if (c == "waitcmds" || c == "waitchat" || c == "waitcblock" || c == "waitdef") {

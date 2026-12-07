@@ -41,6 +41,7 @@ bool WebSocket::open(const std::string& url, int timeoutMs) {
   if (!u.parse(url)) { err_ = "bad address"; return false; }
   if (u.tls) s_ = std::make_unique<TlsConn>();
   else s_ = std::make_unique<TcpConn>();
+  s_->setCancel(cancel_);
   double t0 = nowSeconds();
   if (!s_->connect(u.host, u.port, timeoutMs)) {
     err_ = s_->error().empty() ? "can't connect" : s_->error();
@@ -70,6 +71,7 @@ bool WebSocket::open(const std::string& url, int timeoutMs) {
     if (head.size() > kMaxHeaders) { err_ = "bad reply"; close(); return false; }
     int left = timeoutMs - (int)((nowSeconds() - t0) * 1000);
     if (left <= 0) { err_ = "no reply"; close(); return false; }
+    if (cancel_ && cancel_->load()) { err_ = "stopped"; close(); return false; }
     uint8_t buf[4096];
     int k = s_->recvSome(buf, sizeof(buf), std::min(left, 200));
     if (k < 0) { err_ = "closed during the handshake"; close(); return false; }

@@ -8,6 +8,10 @@
 #include <mbedtls/ctr_drbg.h>
 #include <mbedtls/entropy.h>
 #include <mbedtls/error.h>
+#if !defined(MBEDTLS_THREADING_C)
+// every relay and broker has its own thread, and they share the random generator and PSA's key store
+#error "Mbed TLS is built without thread safety: src/net/config/trivox_mbedtls_config.h was not read"
+#endif
 #include <mbedtls/net_sockets.h>  // (error codes only)
 #include <mbedtls/ssl.h>
 #include <mbedtls/x509_crt.h>
@@ -212,8 +216,9 @@ bool TlsConn::connect(const std::string& host, int port, int timeoutMs) {
   auto t0 = std::chrono::steady_clock::now();
   p_ = std::make_unique<Impl>();
   Impl& p = *p_;
+  p.tcp.setCancel(cancel_);
   if (!p.tcp.connect(host, port, timeoutMs)) {
-    err_ = "can't connect";
+    err_ = cancelled() ? "stopped" : "can't connect";
     p_.reset();
     return false;
   }
@@ -250,6 +255,11 @@ bool TlsConn::connect(const std::string& host, int port, int timeoutMs) {
         // which step it stopped at, for reports of errors that shouldn't happen
         err_ = errText(r) + strFormat(" (-0x%04x at handshake step %d)", (unsigned)-r, p.ssl.MBEDTLS_PRIVATE(state));
       }
+      p_.reset();
+      return false;
+    }
+    if (cancelled()) {
+      err_ = "stopped";
       p_.reset();
       return false;
     }

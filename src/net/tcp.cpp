@@ -1,4 +1,6 @@
 #include "net/tcp.h"
+#include <algorithm>
+#include <chrono>
 #include <mutex>
 #include <cstring>
 #ifdef _WIN32
@@ -51,7 +53,11 @@ bool TcpConn::connect(const std::string& host, int port, int timeoutMs) {
   std::string ps = std::to_string(port);
   if (getaddrinfo(host.c_str(), ps.c_str(), &hints, &res) != 0 || !res) return false;
   bool ok = false;
-  for (addrinfo* a = res; a && !ok; a = a->ai_next) {
+  // one deadline for all the addresses, shared so that one that never answers (often IPv6) leaves time for the rest
+  auto start = std::chrono::steady_clock::now();
+  int count = 0;
+  for (addrinfo* a = res; a; a = a->ai_next) count++;
+  for (addrinfo* a = res; a && !ok && !cancelled(); a = a->ai_next, count--) {
     sock_t s = socket(a->ai_family, a->ai_socktype, a->ai_protocol);
 #ifdef _WIN32
     if (s == INVALID_SOCKET) continue;
@@ -68,15 +74,28 @@ bool TcpConn::connect(const std::string& host, int port, int timeoutMs) {
 #endif
     if (r == 0) ok = true;
     else if (pending) {
-      fd_set wf;
-      FD_ZERO(&wf);
-      FD_SET(s, &wf);
-      timeval tv{timeoutMs / 1000, (timeoutMs % 1000) * 1000};
-      if (select((int)s + 1, nullptr, &wf, nullptr, &tv) > 0) {
-        int err = 0;
-        socklen_t len = sizeof(err);
-        getsockopt(s, SOL_SOCKET, SO_ERROR, (char*)&err, &len);
-        ok = err == 0;
+      int spent = (int)std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - start).count();
+      int left = timeoutMs - spent;
+      int budget = count > 1 ? std::min(left, std::max(2000, left / count)) : left;
+      auto until = std::chrono::steady_clock::now() + std::chrono::milliseconds(budget);
+      // a little at a time, so a stop is noticed
+      while (!cancelled()) {
+        int ms = (int)std::chrono::duration_cast<std::chrono::milliseconds>(until - std::chrono::steady_clock::now()).count();
+        if (ms <= 0) break;
+        fd_set wf;
+        FD_ZERO(&wf);
+        FD_SET(s, &wf);
+        int slice = std::min(ms, 100);
+        timeval tv{0, slice * 1000};
+        int sr = select((int)s + 1, nullptr, &wf, nullptr, &tv);
+        if (sr < 0) break;
+        if (sr > 0) {
+          int err = 0;
+          socklen_t len = sizeof(err);
+          getsockopt(s, SOL_SOCKET, SO_ERROR, (char*)&err, &len);
+          ok = err == 0;
+          break;
+        }
       }
     }
     if (ok) {

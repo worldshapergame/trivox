@@ -9,6 +9,8 @@
 #include "game/game.h"
 #include "cmd/host.h"
 #include "mods/mods.h"
+#include "net/portmap.h"
+#include "net/stun.h"
 #include "sim/sim.h"
 
 namespace {
@@ -23,6 +25,41 @@ enum : uint8_t {
 enum : uint8_t { U_PLAYER = 201, U_PLAYERS = 202 };
 // signalling notes (through the brokers, encrypted)
 enum : uint8_t { S_OFFER = 1, S_ANSWER = 2, S_FULL = 3 };
+
+// What each side says about its network, in one byte at the end of the offer and of the answer (older versions
+// leave it out): the NAT's mapping (net/stun.h) in the low bits, whether IPv6 works, and whether the router
+// forwards a port. When a connection fails it says whose network is the hard one.
+enum : uint8_t { NAT_IPV6 = 0x10, NAT_FORWARDED = 0x20, NAT_KNOWN = 0x80 };
+static uint8_t natByte() {
+  uint8_t b = 0;
+  NatReport r;
+  if (natProbeReady(&r)) b = NAT_KNOWN | (uint8_t)(r.mapping & 3) | (r.ipv6 ? NAT_IPV6 : 0);
+  PortMapper::Status st = PortMapper::get().status();
+  if (!st.method.empty() && !st.behindAnotherNat) b |= NAT_FORWARDED;
+  return b;
+}
+// strict mapping and no forwarded port: reachable only from friendlier networks
+static bool strictNat(uint8_t b) { return (b & NAT_KNOWN) && (b & 3) == NatReport::Strict && !(b & NAT_FORWARDED); }
+static std::string natText(uint8_t b) {
+  if (!(b & NAT_KNOWN)) return "unknown";
+  std::string s = natName((NatReport::Mapping)(b & 3));
+  if (b & NAT_IPV6) s += ", IPv6";
+  if (b & NAT_FORWARDED) s += ", port forwarded";
+  return s;
+}
+// why a direct connection failed, as far as the two reports tell
+std::string failureText(uint8_t mine, uint8_t host) {
+  if (strictNat(mine) && strictNat(host))
+    return "Couldn't connect: your network and the host's are both strict (common on mobile data), so they can't "
+           "reach each other. One of you can switch to Wi-Fi or a phone's hotspot.";
+  if (strictNat(mine))
+    return "Couldn't connect to the host's device. Your network is strict (common on mobile data); try Wi-Fi or a "
+           "phone's hotspot.";
+  if (strictNat(host))
+    return "Couldn't connect to the host's device. The host's network is strict; the host can try Wi-Fi or a "
+           "phone's hotspot.";
+  return "Couldn't connect to the host's device. Both networks may block direct connections; try another network.";
+}
 
 constexpr uint32_t kMagic = 0x31585654;  // "TVX1"
 constexpr int kMaxPlayers = 8;
@@ -108,6 +145,8 @@ std::string platformName() {
 }
 ivec3 chunkOf(ivec3 p) { return ivec3(p.x >> CS_BITS, p.y >> CS_BITS, p.z >> CS_BITS); }
 }  // namespace
+
+std::string connectFailure(uint8_t mine, uint8_t host) { return failureText(mine, host); }
 
 NetGame::NetGame(App& app) : app_(app) {
   removeTree(sessionDir());  // what a visit that ended badly left behind
@@ -287,6 +326,8 @@ bool NetGame::openToFriends(std::string& err) {
   code = formatRoomCode(c);
   sig_.start(keys_.key);
   sig_.listen(keys_.topic);
+  natProbeStart();  // so answers can say how friends reach this device
+  PortMapper::get().discover();
   role = Role::Host;
   myId_ = 0;
   t0_ = nowSeconds();
@@ -429,6 +470,7 @@ void NetGame::hostSignal() {
     ByteReader r(msg.second);
     if (r.u8() != S_OFFER) continue;
     std::string from = r.str(), sdp = r.str(), name = r.str();
+    uint8_t nat = r.pos < r.n ? r.u8() : 0;
     if (r.err || from.size() != 16 || from.find_first_not_of("0123456789abcdef") != std::string::npos) continue;
     Client* c = nullptr;
     for (auto& x : clients_)
@@ -446,16 +488,18 @@ void NetGame::hostSignal() {
       nc->created = nowSeconds();
       nc->r.name = name.substr(0, 32);
       nc->r.id = nc->id;
+      nc->nat = nat;
       nc->peer = std::make_shared<Peer>();
       if (!nc->peer->start() || !nc->peer->setRemote(sdp)) continue;
       pump_.add(nc->peer);
-      logInfo("[net] %s wants to join", nc->r.name.c_str());
+      logInfo("[net] %s wants to join (network: %s)", nc->r.name.c_str(), natText(nat).c_str());
       clients_.push_back(std::move(nc));
     } else if (!c->answer.empty() && nowSeconds() - c->lastAnswer > 1.0) {
       // the answer may have been lost on the way: send it again
       ByteWriter w;
       w.u8(S_ANSWER);
       w.str(c->answer);
+      w.u8(natByte());
       sig_.send(keys_.topic + "/" + c->sigId, w.buf);
       c->lastAnswer = nowSeconds();
     }
@@ -468,6 +512,7 @@ void NetGame::hostSignal() {
     ByteWriter w;
     w.u8(S_ANSWER);
     w.str(c->answer);
+    w.u8(natByte());
     sig_.send(keys_.topic + "/" + c->sigId, w.buf);
     c->lastAnswer = nowSeconds();
   }
@@ -1005,6 +1050,9 @@ void NetGame::join(const std::string& typed) {
   step = Step::Finding;
   stepT0_ = t0_ = nowSeconds();
   mySig_ = randomHex(8);
+  myNat_ = hostNat_ = 0;
+  natProbeStart();  // (it ends within the first offer's wait; offers sent later carry the result)
+  PortMapper::get().discover();
   sig_.start(keys_.key);
   sig_.listen(keys_.topic + "/" + mySig_);
   host_ = std::make_shared<Peer>();
@@ -1547,10 +1595,11 @@ void NetGame::clientUpdate(float dt) {
       if (t != S_ANSWER) continue;
       std::string sdp = r.str();
       if (r.err || !host_->setRemote(sdp)) continue;
+      hostNat_ = r.pos < r.n ? r.u8() : 0;
       step = Step::Connecting;
       stepT0_ = now;
       status = "Connecting to the host...";
-      logInfo("[net] the host answered");
+      logInfo("[net] the host answered (networks: ours %s, the host's %s)", natText(myNat_).c_str(), natText(hostNat_).c_str());
       break;
     }
     if (step == Step::Finding) {
@@ -1562,6 +1611,8 @@ void NetGame::clientUpdate(float dt) {
         w.str(mySig_);
         w.str(host_->localDescription());
         w.str(g_settings.playerName);
+        myNat_ = natByte();
+        w.u8(myNat_);
         sig_.send(keys_.topic, w.buf);
       }
       if (sig_.connectedCount() == 0 && now - t0_ > 12) {
@@ -1587,7 +1638,7 @@ void NetGame::clientUpdate(float dt) {
       logInfo("[net] connected via %s", host_->route().c_str());
       sig_.stop();  // (no longer needed)
     } else if (host_->failed() || now - stepT0_ > 30) {
-      fail("Couldn't connect to the host's device. Both networks may block direct connections; try another network.");
+      fail(connectFailure(myNat_, hostNat_));
       return;
     }
   }

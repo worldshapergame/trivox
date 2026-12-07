@@ -26,6 +26,14 @@ python3 "$HERE/mqtt_broker.py" $((P + 4)) --tls "$W/ca/server.pem" "$W/ca/server
 PIDS="$PIDS $!"
 python3 "$HERE/mqtt_broker.py" $((P + 5)) > "$W/broker.log" 2>&1 &
 PIDS="$PIDS $!"
+# a server that takes connections and then says nothing, like one behind a firewall that drops its replies
+python3 -c "
+import socket, time
+s = socket.socket(); s.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+s.bind(('127.0.0.1', $((P + 6)))); s.listen(16); held = []
+while True: held.append(s.accept()[0])
+" > /dev/null 2>&1 &
+PIDS="$PIDS $!"
 trap 'kill $PIDS 2>/dev/null' EXIT
 sleep 1
 export SSL_CERT_FILE="$W/ca/ca.pem"
@@ -38,6 +46,9 @@ check() {  # check WANT NOSTR MQTT WHAT
   if [ "$1" = refused ] && { [ $got -eq 0 ] || ! echo "$out" | grep -q "certificate not trusted"; }; then
     echo "FAILED: $4"; fail=1
   fi
+  # errors that mean Mbed TLS itself went wrong (as when it was built without thread safety and two connections
+  # raced): never acceptable, even when a retry then worked
+  if echo "$out" | grep -q "bug in the library\|Generic error"; then echo "FAILED: $4 (Mbed TLS errors)"; fail=1; fi
 }
 echo "-- a relay over TLS, and one that asks clients to identify themselves first"
 check ok "wss://localhost:$P,wss://localhost:$((P + 1))" none "notes through both relays"
@@ -50,6 +61,12 @@ echo "-- a trusted certificate for another name"
 check refused "wss://localhost:$((P + 3))" none "the certificate for another name was refused"
 echo "-- a broker's certificate from an authority nobody trusts"
 SSL_CERT_FILE="$W/ca/other.pem" check refused none "mqtts://localhost:$((P + 4))" "the broker's certificate was refused"
+echo "-- stopping while the servers say nothing"
+out=$(TRIVOX_NOSTR="wss://127.0.0.1:$((P + 6))" TRIVOX_MQTT="mqtts://127.0.0.1:$((P + 6)),10.255.255.1:1883" timeout 60 "$BIN" --stop 2>&1)
+got=$?
+echo "$out" | sed 's/^/    /'
+[ $got -eq 0 ] || { echo "FAILED: signalling stopped at once"; fail=1; }
+if echo "$out" | grep -q "bug in the library\|Generic error"; then echo "FAILED: no Mbed TLS errors while stopping"; fail=1; fi
 grep -q "refused" "$W/relay.log" && { echo "FAILED: the relay refused a note:"; grep refused "$W/relay.log"; fail=1; }
 [ $fail -eq 0 ] && echo "signalling: all checks passed"
 exit $fail

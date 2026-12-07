@@ -71,7 +71,9 @@ void MqttLink::run() {
     if (tls_) conn = std::make_unique<TlsConn>();
     else conn = std::make_unique<TcpConn>();
     Stream& c = *conn;
+    c.setCancel(&stop_);  // (a stop doesn't wait out a connection attempt)
     if (!c.connect(host_, port_, 8000)) {
+      if (stop_) break;
       setProblem(c.error().empty() ? "can't connect" : c.error());
       for (int t = 0; t < backoff && !stop_; t += 50) std::this_thread::sleep_for(std::chrono::milliseconds(50));
       backoff = std::min(backoff * 2, 15000);

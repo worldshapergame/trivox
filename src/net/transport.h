@@ -20,8 +20,8 @@ class Peer {
  public:
   Peer();
   ~Peer();
-  bool start();                          // gather this side's addresses
-  bool gathered() const { return gathered_.load(); }
+  bool start();                          // gather this side's addresses (and ask the router to forward a port)
+  bool gathered() const;                 // addresses known (the router's answer too, or it took over 3 s)
   std::string localDescription();        // what the other side needs (after gathering, or partial)
   bool setRemote(const std::string& sdp);
   bool connected() const;
@@ -36,6 +36,9 @@ class Peer {
   double lastHeard() const { return lastHeard_.load(); }
   // network thread
   void pump(uint32_t nowMs);
+  // (tests) the port ICE listens on, from a description; the candidate line for a router's forwarded port
+  static int hostPort(const std::string& sdp);
+  static std::string mappedCandidate(const std::string& ip, int port);
 
  private:
   static void onState(juice_agent* a, int state, void* user);
@@ -56,6 +59,15 @@ class Peer {
   std::atomic<bool> gathered_{false};
   std::atomic<double> lastHeard_{0};
   uint32_t lastPing_ = 0;
+  std::string stunHost_;
+  double started_ = 0;
+  int localPort_ = 0;
+  struct MapState {  // the router's answer (it comes on the port mapper's thread)
+    std::mutex mu;
+    bool done = false;
+    std::string candidate;
+  };
+  std::shared_ptr<MapState> map_;
 };
 
 // Runs every peer's KCP clock on one background thread (so a slow frame never stalls the connection).

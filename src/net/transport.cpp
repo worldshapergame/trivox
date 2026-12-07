@@ -6,6 +6,8 @@
 #include <juice/juice.h>
 #include "core/util.h"
 #include "ikcp.h"
+#include "net/portmap.h"
+#include "net/stun.h"
 
 namespace {
 constexpr uint32_t kConv = 0x54565831;  // "TVX1"
@@ -17,6 +19,7 @@ Peer::Peer() {}
 Peer::~Peer() {
   if (agent_) juice_destroy(agent_);  // no more callbacks after this
   agent_ = nullptr;
+  if (map_ && localPort_ > 0) PortMapper::get().unmap(localPort_);
   std::lock_guard<std::mutex> l(mu_);
   if (kcp_) ikcp_release(kcp_);
   kcp_ = nullptr;
@@ -52,14 +55,18 @@ bool Peer::start() {
   juice_config_t cfg;
   memset(&cfg, 0, sizeof(cfg));
   cfg.concurrency_mode = JUICE_CONCURRENCY_MODE_POLL;
-  const char* stun = getenv("TRIVOX_STUN");
-  static std::string stunHost;
-  if (stun && std::string(stun) == "none") {
+  // the STUN server that answered the network probe first (net/stun.h), else the first in the list
+  std::string stun = stunServerForIce();
+  auto servers = stunServers();
+  if (stun.empty() && !servers.empty()) stun = servers[0].host + ":" + std::to_string(servers[0].port);
+  size_t colon = stun.rfind(':');
+  if (servers.empty() || colon == std::string::npos) {
     cfg.stun_server_host = nullptr;
   } else {
-    stunHost = stun ? stun : "stun.l.google.com";
-    cfg.stun_server_host = stunHost.c_str();
-    cfg.stun_server_port = 19302;
+    stunHost_ = stun.substr(0, colon);
+    if (!stunHost_.empty() && stunHost_[0] == '[') stunHost_ = stunHost_.substr(1, stunHost_.size() - 2);
+    cfg.stun_server_host = stunHost_.c_str();
+    cfg.stun_server_port = (uint16_t)atoi(stun.c_str() + colon + 1);
   }
   cfg.cb_state_changed = [](juice_agent_t* a, juice_state_t s, void* u) { onState(a, (int)s, u); };
   cfg.cb_gathering_done = [](juice_agent_t* a, void* u) { onGathered(a, u); };
@@ -77,13 +84,59 @@ bool Peer::start() {
   }
   agent_ = juice_create(&cfg);
   if (!agent_) return false;
-  return juice_gather_candidates(agent_) == 0;
+  if (juice_gather_candidates(agent_) != 0) return false;
+  started_ = nowSeconds();
+  // ask the router to forward the port ICE listens on: a strict network on the other side can then still reach us
+  localPort_ = hostPort(localDescription());
+  const char* off = getenv("TRIVOX_PORTMAP");
+  if (localPort_ > 0 && !(off && std::string(off) == "none")) {
+    map_ = std::make_shared<MapState>();
+    auto m = map_;
+    PortMapper::get().map(localPort_, [m](const PortMap& r) {
+      std::lock_guard<std::mutex> l(m->mu);
+      if (r.ok) m->candidate = mappedCandidate(r.externalIp, r.externalPort);
+      m->done = true;
+    });
+  }
+  return true;
+}
+
+int Peer::hostPort(const std::string& sdp) {
+  for (auto& line : strSplit(sdp, '\n')) {
+    if (line.rfind("a=candidate:", 0) != 0 || line.find(" typ host") == std::string::npos) continue;
+    auto f = strSplit(strTrim(line), ' ');
+    if (f.size() >= 6) return atoi(f[5].c_str());
+  }
+  return 0;
+}
+
+std::string Peer::mappedCandidate(const std::string& ip, int port) {
+  // between a host address and one a STUN server saw: (110 << 24) + (65535 << 8) + (256 - component 1)
+  return "a=candidate:tvxmap 1 UDP 1862270975 " + ip + " " + std::to_string(port) + " typ srflx raddr 0.0.0.0 rport 0";
+}
+
+bool Peer::gathered() const {
+  if (!gathered_.load()) return false;
+  if (!map_) return true;
+  std::lock_guard<std::mutex> l(map_->mu);
+  return map_->done || nowSeconds() - started_ > 3.0;
 }
 
 std::string Peer::localDescription() {
   char buf[JUICE_MAX_SDP_STRING_LEN];
   if (!agent_ || juice_get_local_description(agent_, buf, sizeof(buf)) != 0) return "";
-  return buf;
+  std::string d = buf;
+  std::string extra;
+  if (map_) {
+    std::lock_guard<std::mutex> l(map_->mu);
+    extra = map_->candidate;
+  }
+  if (!extra.empty()) {  // the router's forwarded port, with the other candidates
+    size_t end = d.find("a=end-of-candidates");
+    if (end == std::string::npos) d += extra + "\r\n";
+    else d.insert(end, extra + "\r\n");
+  }
+  return d;
 }
 
 bool Peer::setRemote(const std::string& sdp) {

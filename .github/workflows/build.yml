@@ -45,6 +45,9 @@ jobs:
       # signalling through local servers with certificates checked for real (and refused when they should be)
       - name: Signalling test
         run: tests/signal_check.sh build/trivox_tests "$RUNNER_TEMP/sig"
+      # the NAT probe (open, moderate, strict) and port forwarding through a NAT-PMP gateway and a UPnP router
+      - name: NAT and port forwarding test
+        run: tests/nat_check.sh build/trivox_tests "$RUNNER_TEMP/nat"
       # two players (desktop GL host, GL ES visitor) through a local relay and broker: join, mods, edits, chat, leave
       - name: Multiplayer test
         run: tests/multiplayer.sh build/trivox "$RUNNER_TEMP/mp"

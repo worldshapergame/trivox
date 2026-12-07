@@ -215,8 +215,10 @@ void NostrLink::run() {
   };
   while (!stop_) {
     WebSocket ws;
+    ws.setCancel(&stop_);  // (a stop doesn't wait out a connection attempt)
     if (!key_ || !key_->ok()) { setProblem("no key"); return; }
     if (!ws.open(url_, 10000)) {
+      if (stop_) break;
       setProblem(ws.error());
       nap(backoff);
       backoff = std::min(backoff * 2, 30000);

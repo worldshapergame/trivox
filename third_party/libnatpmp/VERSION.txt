@@ -1,0 +1,1 @@
+libnatpmp (https://github.com/miniupnp/libnatpmp, commit 134fc89e2781e154e40042641f4d8bcbe42579f1): natpmp.c, getgateway.c, wingettimeofday.c, their headers and LICENSE, unchanged.

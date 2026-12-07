@@ -4,6 +4,8 @@
 #include <cstdlib>
 #include <cstring>
 #include <chrono>
+#include <condition_variable>
+#include <mutex>
 #include <thread>
 #include <random>
 #include "core/jobs.h"
@@ -44,9 +46,13 @@
 #include "cmd/highlight.h"
 #include "core/utf8.h"
 #include "net/crypto.h"
+#include "net/netgame.h"
 #include "net/nostr.h"
+#include "net/portmap.h"
 #include "net/signal.h"
+#include "net/stun.h"
 #include "net/tls.h"
+#include "net/transport.h"
 #include "net/ws.h"
 #include <map>
 
@@ -3542,6 +3548,171 @@ static void testNostr() {
   if (oldM) setenv("TRIVOX_MQTT", keepM.c_str(), 1); else unsetenv("TRIVOX_MQTT");
 }
 
+// Direct connections: STUN packets, the router's forwarded port as an ICE candidate, the advice when two networks
+// can't meet, and two peers that find each other through nothing but a forwarded-port candidate.
+static void testDirect() {
+  // a binding request, and the answer a server gives (XOR-MAPPED-ADDRESS, RFC 5389 section 15.2)
+  uint8_t tx[12];
+  for (int i = 0; i < 12; i++) tx[i] = (uint8_t)(0xA0 + i);
+  auto req = stunRequest(tx);
+  CHECK(req.size() == 20 && req[0] == 0 && req[1] == 1 && req[4] == 0x21 && req[5] == 0x12 && req[6] == 0xA4 &&
+        req[7] == 0x42 && std::memcmp(req.data() + 8, tx, 12) == 0);
+  auto answer = [&](const uint8_t* t, std::vector<uint8_t> attr) {
+    std::vector<uint8_t> a = {0x01, 0x01, 0, (uint8_t)attr.size(), 0x21, 0x12, 0xA4, 0x42};
+    a.insert(a.end(), t, t + 12);
+    a.insert(a.end(), attr.begin(), attr.end());
+    return a;
+  };
+  // 203.0.113.7:40000 -> port ^ 0x2112, address ^ 0x2112A442
+  std::vector<uint8_t> x4 = {0x00, 0x20, 0x00, 0x08, 0x00, 0x01, (uint8_t)((40000 ^ 0x2112) >> 8), (uint8_t)((40000 ^ 0x2112) & 255),
+                             203 ^ 0x21, 0 ^ 0x12, 113 ^ 0xA4, 7 ^ 0x42};
+  auto a4 = answer(tx, x4);
+  CHECK(stunMappedAddress(a4.data(), a4.size(), tx) == "203.0.113.7:40000");
+  uint8_t other[12] = {0};
+  CHECK(stunMappedAddress(a4.data(), a4.size(), other).empty());  // someone else's answer
+  CHECK(stunMappedAddress(a4.data(), 19, tx).empty());              // cut short
+  // IPv6 2001:db8::1 port 50000: the address is XORed with the magic cookie and then the transaction id
+  uint8_t ip6[16] = {0x20, 0x01, 0x0d, 0xb8, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1};
+  const uint8_t key[16] = {0x21, 0x12, 0xA4, 0x42, tx[0], tx[1], tx[2], tx[3], tx[4], tx[5], tx[6], tx[7], tx[8], tx[9], tx[10], tx[11]};
+  std::vector<uint8_t> x6 = {0x00, 0x20, 0x00, 0x14, 0x00, 0x02, (uint8_t)((50000 ^ 0x2112) >> 8), (uint8_t)((50000 ^ 0x2112) & 255)};
+  for (int i = 0; i < 16; i++) x6.push_back(ip6[i] ^ key[i]);
+  auto a6 = answer(tx, x6);
+  std::string m6 = stunMappedAddress(a6.data(), a6.size(), tx);
+  CHECK(m6 == "[2001:db8::1]:50000");
+  if (m6 != "[2001:db8::1]:50000") std::printf("  ipv6 mapped address: %s\n", m6.c_str());
+  auto six = [](std::initializer_list<int> gs) {
+    uint8_t b[16] = {0};
+    int i = 0;
+    for (int v : gs) { b[i++] = (uint8_t)(v >> 8); b[i++] = (uint8_t)v; }
+    return ipv6Text(b);
+  };
+  CHECK(six({0, 0, 0, 0, 0, 0, 0, 1}) == "::1");
+  CHECK(six({0x2001, 0xdb8, 0, 0, 1, 0, 0, 1}) == "2001:db8::1:0:0:1");  // the first of two equal runs
+  CHECK(six({0x2001, 0xdb8, 0, 1, 1, 1, 1, 1}) == "2001:db8:0:1:1:1:1:1");  // one zero group stays
+  CHECK(six({0xfe80, 0, 0, 0, 0, 0, 0, 0}) == "fe80::");
+  CHECK(six({0, 0, 0, 0, 0, 0, 0, 0}) == "::");
+
+  // the port ICE listens on, and the candidate for the router's forwarded port
+  std::string sdp = "a=ice-ufrag:abcd\r\na=ice-pwd:0123456789abcdef012345\r\n"
+                    "a=candidate:1 1 UDP 2122317823 2001:db8::5 51234 typ host\r\n"
+                    "a=candidate:2 1 UDP 2122317823 192.168.1.20 51234 typ host\r\n"
+                    "a=candidate:3 1 UDP 1686052607 198.51.100.4 61000 typ srflx raddr 0.0.0.0 rport 0\r\n";
+  CHECK(Peer::hostPort(sdp) == 51234);
+  CHECK(Peer::hostPort("a=candidate:3 1 UDP 1 198.51.100.4 61000 typ srflx raddr 0.0.0.0 rport 0\r\n") == 0);
+  std::string mc = Peer::mappedCandidate("203.0.113.9", 51234);
+  CHECK(mc == "a=candidate:tvxmap 1 UDP 1862270975 203.0.113.9 51234 typ srflx raddr 0.0.0.0 rport 0");
+
+  // what a visitor reads when the connection fails (bytes as natByte() makes them: 0x80 known, low bits the mapping)
+  const uint8_t strict = 0x80 | NatReport::Strict, moderate = 0x80 | NatReport::Moderate, forwarded = 0x80 | 0x20 | NatReport::Strict;
+  CHECK(connectFailure(strict, strict).find("both strict") != std::string::npos);
+  CHECK(connectFailure(strict, moderate).find("Your network is strict") != std::string::npos);
+  CHECK(connectFailure(moderate, strict).find("The host's network is strict") != std::string::npos);
+  CHECK(connectFailure(strict, forwarded).find("Your network is strict") != std::string::npos);  // the host's router forwards
+  CHECK(connectFailure(0, 0).find("try another network") != std::string::npos);  // older versions say nothing
+
+  // two peers on this machine, where the visitor knows the host only by a forwarded-port candidate (no STUN, no
+  // router): the candidate's format works with libjuice, and a connection made through it carries messages
+#ifdef _WIN32
+  auto setenv = [](const char* k, const char* v, int) { return _putenv_s(k, v); };
+#endif
+  const char* oldS = std::getenv("TRIVOX_STUN");
+  const char* oldP = std::getenv("TRIVOX_PORTMAP");
+  std::string keepS = oldS ? oldS : "", keepP = oldP ? oldP : "";
+  setenv("TRIVOX_STUN", "none", 1);
+  setenv("TRIVOX_PORTMAP", "none", 1);
+  auto host = std::make_shared<Peer>(), visitor = std::make_shared<Peer>();
+  CHECK(host->start() && visitor->start());
+  double t0 = now();
+  while ((!host->gathered() || !visitor->gathered()) && now() - t0 < 5) std::this_thread::sleep_for(std::chrono::milliseconds(20));
+  auto onlyCandidate = [](const std::string& d, const std::string& cand) {
+    std::string out;
+    for (auto& line : strSplit(d, '\n')) {
+      std::string l = strTrim(line);
+      if (l.empty() || l.rfind("a=candidate:", 0) == 0 || l == "a=end-of-candidates") continue;
+      out += l + "\r\n";
+    }
+    if (!cand.empty()) out += cand + "\r\n";
+    return out + "a=end-of-candidates\r\n";
+  };
+  std::string hd = host->localDescription();
+  int hp = Peer::hostPort(hd);
+  CHECK(hp > 0);
+  // the visitor sees the host only at the "forwarded" address; the host learns the visitor from its checks
+  CHECK(visitor->setRemote(onlyCandidate(hd, Peer::mappedCandidate("127.0.0.1", hp))));
+  CHECK(host->setRemote(onlyCandidate(visitor->localDescription(), "")));
+  PeerPump pump;
+  pump.add(host);
+  pump.add(visitor);
+  t0 = now();
+  while (!(host->connected() && visitor->connected()) && !host->failed() && !visitor->failed() && now() - t0 < 15)
+    std::this_thread::sleep_for(std::chrono::milliseconds(20));
+  CHECK(host->connected() && visitor->connected());
+  std::vector<uint8_t> got;
+  if (visitor->connected()) {
+    visitor->send({'h', 'i'});
+    t0 = now();
+    while (!host->takeMessage(got) && now() - t0 < 5) std::this_thread::sleep_for(std::chrono::milliseconds(10));
+  }
+  CHECK(got == std::vector<uint8_t>({'h', 'i'}));
+  std::printf("  forwarded-port candidate: %s via %s\n", visitor->connected() ? "connected" : "FAILED", visitor->route().c_str());
+  pump.stop();
+#ifdef _WIN32
+  auto unsetenv = [](const char* k) { return _putenv_s(k, ""); };
+#endif
+  if (oldS) setenv("TRIVOX_STUN", keepS.c_str(), 1); else unsetenv("TRIVOX_STUN");
+  if (oldP) setenv("TRIVOX_PORTMAP", keepP.c_str(), 1); else unsetenv("TRIVOX_PORTMAP");
+}
+
+// trivox_tests --stop: signalling stops at once, even while its servers leave a connection hanging (a firewall that
+// drops packets, or a server that never answers the handshake): leaving a game must not freeze the screen.
+static int stopCheck() {
+  Signal s;
+  uint8_t key[32];
+  randomBytes(key, 32);
+  s.start(key);
+  s.listen("stop-check");
+  std::this_thread::sleep_for(std::chrono::milliseconds(1500));  // (every link is mid-connection by now)
+  int links = s.linkCount();
+  double t0 = now();
+  s.stop();
+  double dt = now() - t0;
+  std::printf("stopped %d links in %.2f s\n", links, dt);
+  return dt < 1.0 ? 0 : 1;
+}
+
+// trivox_tests --nat: this machine's network as the game sees it (STUN), and the router's port forwarding: a
+// search, then a port mapped and given back. Servers and router come from TRIVOX_STUN, TRIVOX_UPNP and
+// TRIVOX_NATPMP when set (tests/nat_check.sh points them at stand-ins).
+static int natCheck() {
+  NatReport r = probeNat(3000);
+  std::printf("nat: %s udp=%d ipv6=%d public=%s answered=%d of %d\n", natName(r.mapping), r.udp, r.ipv6,
+              r.publicAddress.c_str(), r.answered, r.asked);
+  PortMapper& pm = PortMapper::get();
+  std::mutex mu;
+  std::condition_variable cv;
+  bool done = false;
+  PortMap got;
+  pm.map(43210, [&](const PortMap& m) {
+    std::lock_guard<std::mutex> l(mu);
+    got = m;
+    done = true;
+    cv.notify_all();
+  });
+  {
+    std::unique_lock<std::mutex> l(mu);
+    cv.wait_for(l, std::chrono::seconds(15), [&] { return done; });
+  }
+  PortMapper::Status st = pm.status();
+  std::printf("router: %s %s%s\n", st.method.empty() ? "none" : st.method.c_str(), st.externalIp.c_str(),
+              st.behindAnotherNat ? " (behind another NAT)" : "");
+  if (got.ok) std::printf("mapped: %d -> %s:%d by %s for %s\n", got.localPort, got.externalIp.c_str(), got.externalPort, got.method.c_str(), got.lanIp.c_str());
+  else std::printf("mapped: no\n");
+  pm.unmap(43210);
+  pm.shutdown();  // (waits for the unmapping)
+  std::printf("done\n");
+  return 0;
+}
+
 // trivox_tests --net [--need N]: a note there and back through each signalling server on its own (two sessions,
 // as a host and a visitor would be), with the time it took. The servers are the public ones, or the ones that
 // TRIVOX_NOSTR / TRIVOX_MQTT name. Fails if fewer than N answer (all of them by default).
@@ -3612,6 +3783,8 @@ static int netCheck(int argc, char** argv) {
 
 int main(int argc, char** argv) {
   if (argc >= 2 && std::string(argv[1]) == "--net") return netCheck(argc, argv);
+  if (argc >= 2 && std::string(argv[1]) == "--nat") return natCheck();
+  if (argc >= 2 && std::string(argv[1]) == "--stop") return stopCheck();
   testResolutionAuto();
   std::string tmp = "trivox_test_data";
   removeTree(tmp);
@@ -3621,6 +3794,7 @@ int main(int argc, char** argv) {
   testRotations();
   testJson();
   testNostr();
+  testDirect();
   Content c;
   testContent(c, tmp);
   const char* only = std::getenv("TRIVOX_TEST_ONLY");  // (one group while working on it: commands)
