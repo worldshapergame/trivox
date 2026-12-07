@@ -6,8 +6,10 @@ PRIVACY_URL before pasting. Check each form against the live Play Console: its q
 ## App details
 
 - **App name:** Trivox
-- **Package:** `io.github.worldshapergame.trivox` (cannot change after the first upload; CI test builds use
-  `io.github.worldshapergame.trivox.dev`, a separate app that installs beside it)
+- **Developer name (publisher):** Brainiac
+- **Package:** today `io.github.worldshapergame.trivox`. Decide before the first upload, because it can never change
+  afterwards: to match the publisher it would become `com.brainiac.trivox` (CI test builds then `com.brainiac.trivox.dev`).
+  A new id installs as a separate app, so worlds on a phone that has the old build must be moved across first.
 - **Category:** Game > Simulation
 - **Tags:** Sandbox, Building, Creative, Multiplayer, Physics
 - **Contact email:** SUPPORT_ADDRESS
@@ -63,6 +65,16 @@ No ads, no in-app purchases, no tracking.
 - **Phone screenshots:** 2 to 8, 16:9, taken from the game at 1920 x 1080 (see below).
 
 Screenshots and the feature graphic are made from the game with its test commands and kept out of the repository.
+
+**What the screenshots show.** Every shot shows something built or happening, not just terrain:
+- a finished build (a house, a tower, a bridge), ideally made with the shape and copy commands;
+- players building together, with chat and name tags visible;
+- an explosion or falling sand and water in motion;
+- night lighting from placed lamps;
+- later, NPCs and other features as they land.
+
+At most one shot is landscape only. The current set waits until there are builds and NPCs worth showing; the game is
+not being published yet.
 
 ## Data safety
 
