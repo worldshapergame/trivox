@@ -130,9 +130,11 @@ and nobody has to change router settings.
   mods are kept apart from the visitor's own and deleted when they leave, so their own mods, settings and worlds are
   never changed.
 - **How it connects:** devices connect directly to each other (peer to peer over UDP). To find each other they leave
-  short, encrypted notes on public message brokers (MQTT on TCP port 1883); the brokers can't read them and never see
-  the game itself. Some networks (a few offices and mobile carriers) block direct connections. If joining fails,
-  try another network, such as Wi-Fi instead of mobile data or a phone hotspot.
+  short notes on free public servers: Nostr relays (secure WebSockets on port 443, which almost every network allows)
+  and, as a second path, MQTT brokers over TLS. The notes are encrypted with the room code's key and signed with a
+  throwaway key made for that session, so the servers can't read them, see no account and never see the game itself.
+  Some networks (a few offices and mobile carriers) block direct connections. If joining fails, try another network,
+  such as Wi-Fi instead of mobile data or a phone hotspot.
 
 ## Controls
 
@@ -363,6 +365,9 @@ cmake -B build -G Ninja -DCMAKE_BUILD_TYPE=Release
 cmake --build build
 ./build/trivox            # run the game
 ./build/trivox_tests      # unit tests
+tests/signal_check.sh build/trivox_tests /tmp/sig   # signalling through local relays and brokers (python3, openssl)
+tests/multiplayer.sh build/trivox /tmp/mp           # two players on one machine (python3, openssl, xvfb-run)
+./build/trivox_tests --net                          # the public relays and brokers, from here
 ```
 
 On Linux you need the X11/Wayland, GL and audio development packages that SDL3 asks for. On Debian or Ubuntu:
@@ -393,6 +398,8 @@ All libraries are vendored under `third_party/`. SDL3 is a submodule.
 - SDL3 (zlib)
 - Lua 5.4 (MIT)
 - libjuice (MPL-2.0)
+- Mbed TLS 3.6 (Apache-2.0): secure connections to the relays and brokers
+- libsecp256k1 (MIT): Schnorr signatures for the relays' notes
 - KCP (MIT)
 - miniz (MIT)
 - stb (public domain)

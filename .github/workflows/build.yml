@@ -42,9 +42,27 @@ jobs:
           export LIBGL_ALWAYS_SOFTWARE=1
           timeout 600 xvfb-run -a -s "-screen 0 1280x720x24" ./build/trivox --test tests/smoke.txt --data "$RUNNER_TEMP/smoke_gl"
           timeout 600 xvfb-run -a -s "-screen 0 1280x720x24" ./build/trivox --gles --test tests/smoke.txt --data "$RUNNER_TEMP/smoke_gles"
-      # two players (desktop GL host, GL ES visitor) through a local message broker: join, mods, edits, chat, leave
+      # signalling through local servers with certificates checked for real (and refused when they should be)
+      - name: Signalling test
+        run: tests/signal_check.sh build/trivox_tests "$RUNNER_TEMP/sig"
+      # two players (desktop GL host, GL ES visitor) through a local relay and broker: join, mods, edits, chat, leave
       - name: Multiplayer test
         run: tests/multiplayer.sh build/trivox "$RUNNER_TEMP/mp"
+      # The public servers players use, from the internet: a note there and back through each one, and every
+      # candidate relay (to choose the list in src/net/signal.cpp). Their outages must not fail the build, so these
+      # only report.
+      - name: Public servers (live)
+        continue-on-error: true
+        run: |
+          ./build/trivox_tests --net --need 4
+          echo "---- candidate relays"
+          TRIVOX_MQTT=none TRIVOX_NOSTR="$(paste -sd, tests/relay_candidates.txt)" ./build/trivox_tests --net --need 0
+          echo "---- candidate brokers"
+          TRIVOX_NOSTR=none TRIVOX_MQTT="$(paste -sd, tests/broker_candidates.txt)" ./build/trivox_tests --net --need 0
+      # two players who find each other through the public relays only (then connect directly, on this machine)
+      - name: Multiplayer through the public relays (live)
+        continue-on-error: true
+        run: MP_PUBLIC=1 MP_PORT=18930 tests/multiplayer.sh build/trivox "$RUNNER_TEMP/mp-live"
       - name: Package
         run: |
           mkdir -p trivox-linux-x86_64

@@ -1565,7 +1565,7 @@ void NetGame::clientUpdate(float dt) {
         sig_.send(keys_.topic, w.buf);
       }
       if (sig_.connectedCount() == 0 && now - t0_ > 12) {
-        fail("Can't reach the room servers. The network may block them (port 1883).");
+        fail("Can't reach the room servers. Check that this device is online; some networks (schools, offices) block them.");
         return;
       }
       if (now - t0_ > 40) { fail("No game with the code " + code + " answered. Check the code, and that the game is open to friends."); return; }

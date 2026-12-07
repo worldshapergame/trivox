@@ -43,6 +43,11 @@
 #include "cmd/complete.h"
 #include "cmd/highlight.h"
 #include "core/utf8.h"
+#include "net/crypto.h"
+#include "net/nostr.h"
+#include "net/signal.h"
+#include "net/tls.h"
+#include "net/ws.h"
 #include <map>
 
 static int g_pass = 0, g_fail = 0;
@@ -3416,7 +3421,197 @@ static void testDocs(Content& c, const std::string& tmp) {
   std::printf("  docs: %d command lines, %d pictures (%.1f s)\n", lines, (int)asked.size(), now() - t0);
 }
 
+// ------------------------------------------------------------------ signalling (net/nostr.h, net/ws.h, net/signal.h)
+static std::vector<uint8_t> unhex(const std::string& s) {
+  std::vector<uint8_t> o;
+  for (size_t i = 0; i + 1 < s.size(); i += 2) o.push_back((uint8_t)std::stoi(s.substr(i, 2), nullptr, 16));
+  return o;
+}
+
+static void testNostr() {
+  // BIP-340's own test vectors (bitcoin/bips, bip-0340/test-vectors.csv): signing gives exactly their signature,
+  // and checking accepts and rejects exactly as they say
+  struct V {
+    const char *sk, *pk, *aux, *msg, *sig;
+    bool valid;
+  };
+  const V vs[] = {
+      {"0000000000000000000000000000000000000000000000000000000000000003", "F9308A019258C31049344F85F89D5229B531C845836F99B08601F113BCE036F9", "0000000000000000000000000000000000000000000000000000000000000000", "0000000000000000000000000000000000000000000000000000000000000000", "E907831F80848D1069A5371B402410364BDF1C5F8307B0084C55F1CE2DCA821525F66A4A85EA8B71E482A74F382D2CE5EBEEE8FDB2172F477DF4900D310536C0", true},
+      {"B7E151628AED2A6ABF7158809CF4F3C762E7160F38B4DA56A784D9045190CFEF", "DFF1D77F2A671C5F36183726DB2341BE58FEAE1DA2DECED843240F7B502BA659", "0000000000000000000000000000000000000000000000000000000000000001", "243F6A8885A308D313198A2E03707344A4093822299F31D0082EFA98EC4E6C89", "6896BD60EEAE296DB48A229FF71DFE071BDE413E6D43F917DC8DCF8C78DE33418906D11AC976ABCCB20B091292BFF4EA897EFCB639EA871CFA95F6DE339E4B0A", true},
+      {"C90FDAA22168C234C4C6628B80DC1CD129024E088A67CC74020BBEA63B14E5C9", "DD308AFEC5777E13121FA72B9CC1B7CC0139715309B086C960E18FD969774EB8", "C87AA53824B4D7AE2EB035A2B5BBBCCC080E76CDC6D1692C4B0B62D798E6D906", "7E2D58D8B3BCDF1ABADEC7829054F90DDA9805AAB56C77333024B9D0A508B75C", "5831AAEED7B44BB74E5EAB94BA9D4294C49BCF2A60728D8B4C200F50DD313C1BAB745879A5AD954A72C45A91C3A51D3C7ADEA98D82F8481E0E1E03674A6F3FB7", true},
+      {"0B432B2677937381AEF05BB02A66ECD012773062CF3FA2549E44F58ED2401710", "25D1DFF95105F5253C4022F628A996AD3A0D95FBF21D468A1B33F8C160D8F517", "FFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFF", "FFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFF", "7EB0509757E246F19449885651611CB965ECC1A187DD51B64FDA1EDC9637D5EC97582B9CB13DB3933705B32BA982AF5AF25FD78881EBB32771FC5922EFC66EA3", true},
+      {"", "D69C3509BB99E412E68B0FE8544E72837DFA30746D8BE2AA65975F29D22DC7B9", "", "4DF3C3F68FCC83B27E9D42C90431A72499F17875C81A599B566C9889B9696703", "00000000000000000000003B78CE563F89A0ED9414F5AA28AD0D96D6795F9C6376AFB1548AF603B3EB45C9F8207DEE1060CB71C04E80F593060B07D28308D7F4", true},
+      {"", "EEFDEA4CDB677750A420FEE807EACF21EB9898AE79B9768766E4FAA04A2D4A34", "", "243F6A8885A308D313198A2E03707344A4093822299F31D0082EFA98EC4E6C89", "6CFF5C3BA86C69EA4B7376F31A9BCB4F74C1976089B2D9963DA2E5543E17776969E89B4C5564D00349106B8497785DD7D1D713A8AE82B32FA79D5F7FC407D39B", false},
+      {"", "DFF1D77F2A671C5F36183726DB2341BE58FEAE1DA2DECED843240F7B502BA659", "", "243F6A8885A308D313198A2E03707344A4093822299F31D0082EFA98EC4E6C89", "FFF97BD5755EEEA420453A14355235D382F6472F8568A18B2F057A14602975563CC27944640AC607CD107AE10923D9EF7A73C643E166BE5EBEAFA34B1AC553E2", false},
+      {"", "DFF1D77F2A671C5F36183726DB2341BE58FEAE1DA2DECED843240F7B502BA659", "", "243F6A8885A308D313198A2E03707344A4093822299F31D0082EFA98EC4E6C89", "1FA62E331EDBC21C394792D2AB1100A7B432B013DF3F6FF4F99FCB33E0E1515F28890B3EDB6E7189B630448B515CE4F8622A954CFE545735AAEA5134FCCDB2BD", false},
+      {"", "DFF1D77F2A671C5F36183726DB2341BE58FEAE1DA2DECED843240F7B502BA659", "", "243F6A8885A308D313198A2E03707344A4093822299F31D0082EFA98EC4E6C89", "6CFF5C3BA86C69EA4B7376F31A9BCB4F74C1976089B2D9963DA2E5543E177769961764B3AA9B2FFCB6EF947B6887A226E8D7C93E00C5ED0C1834FF0D0C2E6DA6", false},
+      {"", "DFF1D77F2A671C5F36183726DB2341BE58FEAE1DA2DECED843240F7B502BA659", "", "243F6A8885A308D313198A2E03707344A4093822299F31D0082EFA98EC4E6C89", "0000000000000000000000000000000000000000000000000000000000000000123DDA8328AF9C23A94C1FEECFD123BA4FB73476F0D594DCB65C6425BD186051", false},
+      {"", "DFF1D77F2A671C5F36183726DB2341BE58FEAE1DA2DECED843240F7B502BA659", "", "243F6A8885A308D313198A2E03707344A4093822299F31D0082EFA98EC4E6C89", "00000000000000000000000000000000000000000000000000000000000000017615FBAF5AE28864013C099742DEADB4DBA87F11AC6754F93780D5A1837CF197", false},
+      {"", "DFF1D77F2A671C5F36183726DB2341BE58FEAE1DA2DECED843240F7B502BA659", "", "243F6A8885A308D313198A2E03707344A4093822299F31D0082EFA98EC4E6C89", "4A298DACAE57395A15D0795DDBFD1DCB564DA82B0F269BC70A74F8220429BA1D69E89B4C5564D00349106B8497785DD7D1D713A8AE82B32FA79D5F7FC407D39B", false},
+      {"", "DFF1D77F2A671C5F36183726DB2341BE58FEAE1DA2DECED843240F7B502BA659", "", "243F6A8885A308D313198A2E03707344A4093822299F31D0082EFA98EC4E6C89", "FFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFEFFFFFC2F69E89B4C5564D00349106B8497785DD7D1D713A8AE82B32FA79D5F7FC407D39B", false},
+      {"", "DFF1D77F2A671C5F36183726DB2341BE58FEAE1DA2DECED843240F7B502BA659", "", "243F6A8885A308D313198A2E03707344A4093822299F31D0082EFA98EC4E6C89", "6CFF5C3BA86C69EA4B7376F31A9BCB4F74C1976089B2D9963DA2E5543E177769FFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFEBAAEDCE6AF48A03BBFD25E8CD0364141", false},
+      {"", "FFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFEFFFFFC30", "", "243F6A8885A308D313198A2E03707344A4093822299F31D0082EFA98EC4E6C89", "6CFF5C3BA86C69EA4B7376F31A9BCB4F74C1976089B2D9963DA2E5543E17776969E89B4C5564D00349106B8497785DD7D1D713A8AE82B32FA79D5F7FC407D39B", false},
+      {"0340034003400340034003400340034003400340034003400340034003400340", "778CAA53B4393AC467774D09497A87224BF9FAB6F6E68B23086497324D6FD117", "0000000000000000000000000000000000000000000000000000000000000000", "", "71535DB165ECD9FBBC046E5FFAEA61186BB6AD436732FCCC25291A55895464CF6069CE26BF03466228F19A3A62DB8A649F2D560FAC652827D1AF0574E427AB63", true},
+      {"0340034003400340034003400340034003400340034003400340034003400340", "778CAA53B4393AC467774D09497A87224BF9FAB6F6E68B23086497324D6FD117", "0000000000000000000000000000000000000000000000000000000000000000", "11", "08A20A0AFEF64124649232E0693C583AB1B9934AE63B4C3511F3AE1134C6A303EA3173BFEA6683BD101FA5AA5DBC1996FE7CACFC5A577D33EC14564CEC2BACBF", true},
+      {"0340034003400340034003400340034003400340034003400340034003400340", "778CAA53B4393AC467774D09497A87224BF9FAB6F6E68B23086497324D6FD117", "0000000000000000000000000000000000000000000000000000000000000000", "0102030405060708090A0B0C0D0E0F1011", "5130F39A4059B43BC7CAC09A19ECE52B5D8699D1A71E3C52DA9AFDB6B50AC370C4A482B77BF960F8681540E25B6771ECE1E5A37FD80E5A51897C5566A97EA5A5", true},
+      {"0340034003400340034003400340034003400340034003400340034003400340", "778CAA53B4393AC467774D09497A87224BF9FAB6F6E68B23086497324D6FD117", "0000000000000000000000000000000000000000000000000000000000000000", "99999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999", "403B12B0D8555A344175EA7EC746566303321E5DBFA8BE6F091635163ECA79A8585ED3E3170807E7C03B720FC54C7B23897FCBA0E9D0B4A06894CFD249F22367", true},
+  };
+  int signedOk = 0, checkedOk = 0, n = 0;
+  for (const V& v : vs) {
+    n++;
+    auto pk = unhex(v.pk), msg = unhex(v.msg), sig = unhex(v.sig);
+    if (*v.sk) {
+      auto sk = unhex(v.sk), aux = unhex(v.aux);
+      uint8_t pub[32], out[64];
+      bool ok = schnorrPubkey(sk.data(), pub) && std::vector<uint8_t>(pub, pub + 32) == pk &&
+                schnorrSign(sk.data(), msg.data(), msg.size(), aux.data(), out) && std::vector<uint8_t>(out, out + 64) == sig;
+      if (ok) signedOk++;
+      else std::printf("  BIP-340 vector %d: signing differs\n", n - 1);
+    }
+    bool verdict = pk.size() == 32 && sig.size() == 64 && schnorrVerify(pk.data(), msg.data(), msg.size(), sig.data());
+    if (verdict == v.valid) checkedOk++;
+    else std::printf("  BIP-340 vector %d: checking says %d\n", n - 1, verdict);
+  }
+  CHECK(signedOk == 8);
+  CHECK(checkedOk == n);
+  CHECK(n == 19);
+
+  // event ids: SHA-256 of [0,pubkey,created_at,kind,tags,content] with NIP-01's escaping (the value is Python's
+  // json.dumps of the same list with separators=(',', ':'), ensure_ascii=False)
+  CHECK(nostrEscape("he said \"hi\"\n") == "\"he said \\\"hi\\\"\\n\"");
+  CHECK(nostrEventId(std::string(64, 'a'), 1700000000, 25463, "[[\"t\",\"0123\"]]", "he said \"hi\"\n") ==
+        "c83f54c03af595d4a22a2d4bff2bd33d7123ada77c075b2e4d0e07334cdd01a2");
+  // a whole event: its id matches its fields, and its signature checks against its pubkey
+  uint8_t secret[32];
+  for (int i = 0; i < 32; i++) secret[i] = (uint8_t)(i + 1);
+  NostrKey key(secret);
+  CHECK(key.ok());
+  bool ok = false;
+  const Json ev = Json::parse(key.event(kNostrKind, "[[\"t\",\"abc\"]]", "aGVsbG8=", 1765000000), &ok);
+  CHECK(ok);
+  CHECK(ev["pubkey"].str() == key.pubkeyHex());
+  CHECK(ev["kind"].i() == kNostrKind && ev["created_at"].num() == 1765000000.0);
+  CHECK(ev["tags"][0][0].str() == "t" && ev["tags"][0][1].str() == "abc" && ev["content"].str() == "aGVsbG8=");
+  std::string id = nostrEventId(key.pubkeyHex(), 1765000000, kNostrKind, "[[\"t\",\"abc\"]]", "aGVsbG8=");
+  CHECK(ev["id"].str() == id);
+  auto idb = unhex(id), pk = unhex(key.pubkeyHex()), sg = unhex(ev["sig"].str());
+  CHECK(sg.size() == 64 && schnorrVerify(pk.data(), idb.data(), 32, sg.data()));
+  sg[5] ^= 1;
+  CHECK(!schnorrVerify(pk.data(), idb.data(), 32, sg.data()));
+  // two fresh keys differ; the topic tag is fixed per topic and says nothing of it
+  NostrKey a, b;
+  CHECK(a.ok() && b.ok() && a.pubkeyHex() != b.pubkeyHex() && a.pubkeyHex().size() == 64);
+  CHECK(nostrTopicTag("room1") == nostrTopicTag("room1") && nostrTopicTag("room1") != nostrTopicTag("room1/x"));
+  CHECK(nostrTopicTag("room1").size() == 32 && nostrTopicTag("room1").find("room") == std::string::npos);
+
+  // WebSocket addresses
+  WsUrl u;
+  CHECK(u.parse("wss://relay.example.org") && u.tls && u.host == "relay.example.org" && u.port == 443 && u.path == "/");
+  CHECK(u.parse("ws://127.0.0.1:7447/x?y=1") && !u.tls && u.host == "127.0.0.1" && u.port == 7447 && u.path == "/x?y=1");
+  CHECK(u.parse("wss://[::1]:8443/") && u.host == "::1" && u.port == 8443);
+  CHECK(!u.parse("https://relay.example.org") && !u.parse("wss://") && !u.parse("wss://h:0"));
+
+  // the servers in use: the public ones, or the ones the environment names
+  auto has = [](const std::vector<SignalServer>& v, SignalServer::Kind k) {
+    for (auto& s : v) if (s.kind == k) return true;
+    return false;
+  };
+  const char* oldN = std::getenv("TRIVOX_NOSTR");
+  const char* oldM = std::getenv("TRIVOX_MQTT");
+  std::string keepN = oldN ? oldN : "", keepM = oldM ? oldM : "";
+#ifdef _WIN32
+  auto setenv = [](const char* k, const char* v, int) { return _putenv_s(k, v); };
+  auto unsetenv = [](const char* k) { return _putenv_s(k, ""); };
+#endif
+  unsetenv("TRIVOX_NOSTR");
+  unsetenv("TRIVOX_MQTT");
+  auto def = Signal::servers();
+  CHECK(has(def, SignalServer::Nostr) && has(def, SignalServer::Mqtt));
+  bool allSecure = true;
+  for (auto& s : def) allSecure = allSecure && s.tls && (s.kind != SignalServer::Nostr || s.address.rfind("wss://", 0) == 0);
+  CHECK(allSecure);
+  setenv("TRIVOX_NOSTR", "wss://localhost:7447", 1);
+  setenv("TRIVOX_MQTT", "none", 1);
+  auto t1 = Signal::servers();
+  CHECK(t1.size() == 1 && t1[0].kind == SignalServer::Nostr && t1[0].address == "wss://localhost:7447");
+  setenv("TRIVOX_NOSTR", "none", 1);
+  setenv("TRIVOX_MQTT", "127.0.0.1:1883,mqtts://b.example:8886", 1);
+  auto t2 = Signal::servers();
+  CHECK(t2.size() == 2 && t2[0].address == "127.0.0.1:1883" && !t2[0].tls && t2[1].address == "b.example:8886" && t2[1].tls);
+  if (oldN) setenv("TRIVOX_NOSTR", keepN.c_str(), 1); else unsetenv("TRIVOX_NOSTR");
+  if (oldM) setenv("TRIVOX_MQTT", keepM.c_str(), 1); else unsetenv("TRIVOX_MQTT");
+}
+
+// trivox_tests --net [--need N]: a note there and back through each signalling server on its own (two sessions,
+// as a host and a visitor would be), with the time it took. The servers are the public ones, or the ones that
+// TRIVOX_NOSTR / TRIVOX_MQTT name. Fails if fewer than N answer (all of them by default).
+static int netCheck(int argc, char** argv) {
+  int need = -1;
+  for (int i = 2; i + 1 < argc; i++)
+    if (std::string(argv[i]) == "--need") need = std::atoi(argv[i + 1]);
+  auto servers = Signal::servers();
+  if (need < 0) need = (int)servers.size();
+  std::printf("trusted root certificates: %d\n", tlsTrustedRoots());
+  struct Pair {
+    SignalServer s;
+    std::unique_ptr<Signal> a, b;
+    double sent = 0, rtt = -1, lastSend = 0;
+    bool answered = false;
+  };
+  std::vector<Pair> ps;
+  uint8_t key[32];
+  randomBytes(key, 32);
+  std::string topic = "check-" + randomHex(8);
+  for (auto& s : servers) {
+    Pair p;
+    p.s = s;
+    p.a = std::make_unique<Signal>();
+    p.b = std::make_unique<Signal>();
+    p.a->start(key, {s});
+    p.b->start(key, {s});
+    p.a->listen(topic + "/a");
+    p.b->listen(topic + "/b");
+    ps.push_back(std::move(p));
+  }
+  double t0 = now();
+  while (now() - t0 < 25) {
+    bool all = true;
+    for (auto& p : ps) {
+      if (p.rtt >= 0) continue;
+      all = false;
+      // ask again now and then: the other side may not have been listening yet
+      if (p.a->connectedCount() && p.b->connectedCount() && now() - p.lastSend > 2) {
+        if (p.sent == 0) p.sent = now();
+        p.a->send(topic + "/b", {'p', 'i', 'n', 'g'});
+        p.lastSend = now();
+      }
+      for (auto& m : p.b->poll())
+        if (m.second == std::vector<uint8_t>{'p', 'i', 'n', 'g'}) p.b->send(topic + "/a", {'p', 'o', 'n', 'g'});
+      for (auto& m : p.a->poll())
+        if (m.second == std::vector<uint8_t>{'p', 'o', 'n', 'g'}) p.rtt = now() - p.lastSend;
+    }
+    if (all) break;
+    std::this_thread::sleep_for(std::chrono::milliseconds(20));
+  }
+  int good = 0;
+  for (auto& p : ps) {
+    if (p.rtt >= 0) {
+      good++;
+      std::printf("ok    %-40s %5.2f s there and back\n", p.s.label().c_str(), p.rtt);
+    } else {
+      std::string why = p.a->states()[0].problem;
+      if (why.empty()) why = p.b->states()[0].problem;
+      if (why.empty()) why = p.a->connectedCount() ? "connected, but the note never came back" : "no connection";
+      std::printf("FAIL  %-40s %s\n", p.s.label().c_str(), why.c_str());
+    }
+  }
+  for (auto& p : ps) { p.a->stop(); p.b->stop(); }
+  std::printf("%d of %zu servers work (need %d)\n", good, ps.size(), need);
+  return good >= need ? 0 : 1;
+}
+
 int main(int argc, char** argv) {
+  if (argc >= 2 && std::string(argv[1]) == "--net") return netCheck(argc, argv);
   testResolutionAuto();
   std::string tmp = "trivox_test_data";
   removeTree(tmp);
@@ -3425,6 +3620,7 @@ int main(int argc, char** argv) {
   testPalette();
   testRotations();
   testJson();
+  testNostr();
   Content c;
   testContent(c, tmp);
   const char* only = std::getenv("TRIVOX_TEST_ONLY");  // (one group while working on it: commands)

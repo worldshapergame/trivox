@@ -1,0 +1,1 @@
+Mbed TLS v3.6.8 (https://github.com/Mbed-TLS/mbedtls, tag v3.6.8, commit 82e69999f91126589a28b70dd75b69fbcabe2711): include/, library/ and LICENSE, unchanged.

@@ -1,12 +1,15 @@
 #!/usr/bin/env bash
 # Two players on one machine: a host on desktop OpenGL and a visitor on OpenGL ES (as on a phone), connected the
-# real way (room code, encrypted notes through a message broker, a direct connection) with a local broker.
+# real way (room code, encrypted notes through the signalling servers, a direct connection) with a local Nostr relay
+# over TLS (its own test certificate authority, checked as the public relays' are) and a local MQTT broker, so every
+# note arrives twice and the copy is dropped, as with the public servers.
 # Checks: joining, the host's mod downloaded for the visit (and gone afterwards, with the visitor's own mod back),
 # changed chunks, edits both ways, the world's clock set from either side, a visitor's commands (run by the host:
 # a fill both see; the host teleporting the visitor and giving them a block), a command block (the host's runs and
 # the visitor sees what it does and what it holds; the visitor changes its commands and the host runs them), a
 # definition the host made that the visitor knows and uses, a turned body, chat and leaving.
-# usage: tests/multiplayer.sh BUILD/trivox WORKDIR      (needs python3 and xvfb-run)
+# usage: tests/multiplayer.sh BUILD/trivox WORKDIR      (needs python3, openssl and xvfb-run)
+#        MP_PUBLIC=1 tests/multiplayer.sh ...           the same through the public relays (needs the internet)
 set -u
 BIN=$(realpath "$1")
 W=$(realpath -m "$2")
@@ -83,11 +86,20 @@ sleep 3
 quit
 EOF
 
+"$HERE/make_test_ca.sh" "$W/ca" || exit 1
 python3 "$HERE/mqtt_broker.py" "$PORT" > "$W/broker.log" 2>&1 &
 BROKER=$!
-trap 'kill $BROKER 2>/dev/null' EXIT
+python3 "$HERE/nostr_relay.py" $((PORT + 1)) "$W/ca/server.pem" "$W/ca/server.key" > "$W/relay.log" 2>&1 &
+RELAY=$!
+trap 'kill $BROKER $RELAY 2>/dev/null' EXIT
 sleep 1
-export TRIVOX_MQTT=127.0.0.1:$PORT TRIVOX_STUN=none LIBGL_ALWAYS_SOFTWARE=1
+if [ "${MP_PUBLIC:-0}" = 1 ]; then
+  # (live check) the public relays only, as players use them
+  export TRIVOX_MQTT=none
+else
+  export TRIVOX_MQTT=127.0.0.1:$PORT TRIVOX_NOSTR=wss://localhost:$((PORT + 1)) SSL_CERT_FILE="$W/ca/ca.pem"
+fi
+export TRIVOX_STUN=none LIBGL_ALWAYS_SOFTWARE=1
 timeout 900 xvfb-run -a -s "-screen 0 960x540x24" "$BIN" --size 960x540 --test "$W/host.txt" --data "$W/host" > "$W/host.log" 2>&1 &
 HOST=$!
 sleep 3  # (two xvfb-run -a at once can pick the same display)
@@ -103,6 +115,8 @@ expect() {  # expect FILE PATTERN WHAT
 [ $H -eq 0 ] || { echo "FAILED: the host's test run (exit $H)"; fail=1; }
 [ $V -eq 0 ] || { echo "FAILED: the visitor's test run (exit $V)"; fail=1; }
 expect "$W/visitor.log" "\[net\] welcome to" "the visitor was let in"
+[ "${MP_PUBLIC:-0}" = 1 ] || expect "$W/relay.log" "event kind 25463" "notes went through the relay"
+if grep -q "refused" "$W/relay.log"; then echo "FAILED: the relay refused a note"; grep refused "$W/relay.log"; fail=1; fi
 expect "$W/visitor.log" "\[mod hostmod\] hostmod running" "the host's mod was downloaded and ran on the visitor"
 expect "$W/visitor.log" "chat: <Alice> hello from Alice" "chat from the host reached the visitor"
 expect "$W/host.log" "Bob left (left the game)" "the host saw the visitor leave"

@@ -1,7 +1,7 @@
 #pragma once
 // Multiplayer. One player's world is the game (the host); friends join it from anywhere with a room code, on
 // Windows, Linux and Android alike. There is no game server: devices connect directly (net/transport.h), and
-// public message brokers only carry the encrypted "how to reach me" notes that start a connection (net/mqtt.h).
+// public relays only carry the encrypted "how to reach me" notes that start a connection (net/signal.h).
 //
 // The host is in charge. Clients generate untouched terrain themselves from the world's seed and get every
 // chunk the host has changed from the host. Their own edits show at once and go to the host, which applies them
@@ -23,7 +23,7 @@
 #include <vector>
 #include "core/math.h"
 #include "net/crypto.h"
-#include "net/mqtt.h"
+#include "net/signal.h"
 #include "net/transport.h"
 #include "phys/bodies.h"
 

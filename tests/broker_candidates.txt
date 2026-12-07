@@ -1,0 +1,5 @@
+mqtts://broker.hivemq.com:8883
+mqtts://broker.emqx.io:8883
+mqtts://test.mosquitto.org:8886
+mqtts://mqtt.eclipseprojects.io:8883
+mqtts://broker.mqttdashboard.com:8883

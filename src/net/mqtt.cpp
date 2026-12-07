@@ -2,9 +2,11 @@
 #include <chrono>
 #include <cstdlib>
 #include <cstring>
+#include <memory>
 #include "core/util.h"
 #include "net/crypto.h"
 #include "net/tcp.h"
+#include "net/tls.h"
 
 namespace {
 void putLen(std::vector<uint8_t>& b, size_t n) {  // MQTT remaining length
@@ -28,7 +30,8 @@ std::vector<uint8_t> packet(uint8_t type, const std::vector<uint8_t>& body) {
 }
 }  // namespace
 
-MqttLink::MqttLink(const std::string& host, int port, Handler h) : onMessage(std::move(h)), host_(host), port_(port) {
+MqttLink::MqttLink(const std::string& host, int port, bool tls, Handler h)
+    : onMessage(std::move(h)), host_(host), port_(port), tls_(tls) {
   thread_ = std::thread([this] { run(); });
 }
 
@@ -49,12 +52,26 @@ void MqttLink::publish(const std::string& topic, const std::vector<uint8_t>& pay
   while (out_.size() > 64) out_.pop_front();
 }
 
+std::string MqttLink::problem() const {
+  std::lock_guard<std::mutex> l(mu_);
+  return problem_;
+}
+
+void MqttLink::setProblem(const std::string& p) {
+  std::lock_guard<std::mutex> l(mu_);
+  problem_ = p;
+}
+
 void MqttLink::run() {
   int backoff = 1000;
   uint16_t packetId = 1;
   while (!stop_) {
-    TcpConn c;
-    if (!c.connect(host_, port_, 5000)) {
+    std::unique_ptr<Stream> conn;
+    if (tls_) conn = std::make_unique<TlsConn>();
+    else conn = std::make_unique<TcpConn>();
+    Stream& c = *conn;
+    if (!c.connect(host_, port_, 8000)) {
+      setProblem(c.error().empty() ? "can't connect" : c.error());
       for (int t = 0; t < backoff && !stop_; t += 50) std::this_thread::sleep_for(std::chrono::milliseconds(50));
       backoff = std::min(backoff * 2, 15000);
       continue;
@@ -108,11 +125,16 @@ void MqttLink::run() {
         }
       } else if (nowSeconds() - t0 > 8) {
         ok = false;  // no CONNACK
+        setProblem("no answer");
       }
-      if (nowSeconds() - lastRx > 75) ok = false;  // the broker went quiet
+      if (nowSeconds() - lastRx > 75) { ok = false; setProblem("went quiet"); }  // the broker went quiet
       uint8_t buf[4096];
       int k = c.recvSome(buf, sizeof(buf), 50);
-      if (k < 0) { ok = false; break; }
+      if (k < 0) {
+        ok = false;
+        if (connected_) setProblem("connection lost");
+        break;
+      }
       if (k > 0) {
         rx.insert(rx.end(), buf, buf + k);
         lastRx = nowSeconds();
@@ -131,8 +153,8 @@ void MqttLink::run() {
         const uint8_t* b = rx.data() + i;
         if (type == 0x20) {  // CONNACK
           gotAck = len >= 2 && b[1] == 0;
-          if (!gotAck) ok = false;
-          else { connected_ = true; backoff = 1000; }
+          if (!gotAck) { ok = false; setProblem("refused"); }
+          else { connected_ = true; backoff = 1000; setProblem(""); }
         } else if (type == 0x30 && len >= 2) {  // PUBLISH
           size_t tl = (size_t)b[0] << 8 | b[1];
           size_t off = 2 + tl;
@@ -148,69 +170,3 @@ void MqttLink::run() {
   }
 }
 
-// ------------------------------------------------------------------ Signal
-std::vector<std::pair<std::string, int>> Signal::brokers() {
-  std::vector<std::pair<std::string, int>> r;
-  if (const char* env = getenv("TRIVOX_MQTT")) {
-    for (auto& e : strSplit(env, ',')) {
-      size_t c = e.find(':');
-      if (c == std::string::npos) r.push_back({e, 1883});
-      else r.push_back({e.substr(0, c), atoi(e.c_str() + c + 1)});
-    }
-    if (!r.empty()) return r;
-  }
-  return {{"broker.hivemq.com", 1883}, {"broker.emqx.io", 1883}, {"test.mosquitto.org", 1883}};
-}
-
-void Signal::start(const uint8_t key[32]) {
-  stop();
-  memcpy(key_, key, 32);
-  startedAt = nowSeconds();
-  for (auto& b : brokers()) {
-    auto l = std::make_unique<MqttLink>(b.first, b.second, [this](const std::string& topic, std::vector<uint8_t> payload) {
-      if (payload.size() < 28) return;
-      std::string nonce((const char*)payload.data(), 12);
-      std::vector<uint8_t> plain;
-      std::lock_guard<std::mutex> lk(mu_);
-      if (seen_.count(nonce)) return;
-      if (!openBox(key_, payload, plain)) return;
-      seen_.insert(nonce);
-      if (seen_.size() > 4096) seen_.clear();
-      in_.push_back({topic, std::move(plain)});
-    });
-    links_.push_back(std::move(l));
-  }
-}
-
-void Signal::stop() {
-  links_.clear();
-  std::lock_guard<std::mutex> l(mu_);
-  in_.clear();
-  seen_.clear();
-}
-
-void Signal::listen(const std::string& topic) {
-  for (auto& l : links_) l->subscribe(topic);
-}
-
-void Signal::send(const std::string& topic, const std::vector<uint8_t>& plain) {
-  auto box = sealBox(key_, plain);
-  {
-    std::lock_guard<std::mutex> l(mu_);
-    seen_.insert(std::string((const char*)box.data(), 12));  // our own message comes back to us: skip it
-  }
-  for (auto& l : links_) l->publish(topic, box);
-}
-
-std::vector<std::pair<std::string, std::vector<uint8_t>>> Signal::poll() {
-  std::lock_guard<std::mutex> l(mu_);
-  std::vector<std::pair<std::string, std::vector<uint8_t>>> r;
-  r.swap(in_);
-  return r;
-}
-
-int Signal::connectedCount() const {
-  int n = 0;
-  for (auto& l : links_) n += l->connected();
-  return n;
-}

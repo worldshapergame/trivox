@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
 """A minimal MQTT 3.1.1 broker (QoS 0, exact topics) for the multiplayer test: two game runs meet through it
-the way players meet through the public brokers. Usage: mqtt_broker.py [port]"""
+the way players meet through the public brokers. Usage: mqtt_broker.py [port] [--tls CERT.pem KEY.pem]"""
 import asyncio
+import ssl
 import sys
 
 subs = {}  # topic -> set of writers
@@ -62,7 +63,7 @@ async def client(reader, writer):
             elif t == 0xE0:  # DISCONNECT
                 break
             await writer.drain()
-    except (asyncio.IncompleteReadError, ConnectionError):
+    except (asyncio.IncompleteReadError, ConnectionError, ssl.SSLError):
         pass
     finally:
         for topic in mine:
@@ -72,8 +73,13 @@ async def client(reader, writer):
 
 async def main():
     port = int(sys.argv[1]) if len(sys.argv) > 1 else 18830
-    server = await asyncio.start_server(client, "127.0.0.1", port)
-    print(f"broker on {port}", flush=True)
+    ctx = None
+    if "--tls" in sys.argv:
+        i = sys.argv.index("--tls")
+        ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+        ctx.load_cert_chain(sys.argv[i + 1], sys.argv[i + 2])
+    server = await asyncio.start_server(client, "127.0.0.1", port, ssl=ctx)
+    print(f"broker on {port}" + (" (TLS)" if ctx else ""), flush=True)
     async with server:
         await server.serve_forever()
 
