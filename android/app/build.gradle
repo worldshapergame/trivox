@@ -2,24 +2,39 @@ plugins {
     id 'com.android.application'
 }
 
-// Release signing: a keystore from the environment (CI secrets) if there is one, else the debug key.
+// Two kinds of build:
+// - the store build (-PtrivoxStore=true), uploaded to Google Play: signed with the upload key from the environment
+//   (CI secrets), never with a debug key;
+// - every other build is a test build: its id ends in ".dev" and its name in "(dev)", so it installs beside the
+//   store version, and it is signed with the debug key.
+def isStore = (project.findProperty('trivoxStore') ?: 'false').toBoolean()
 def ksFile = System.getenv('TRIVOX_KEYSTORE')
 def hasKeystore = ksFile != null && !ksFile.isEmpty() && new File(ksFile).exists()
+if (isStore && !hasKeystore) {
+    throw new GradleException('A store build needs the upload key: set TRIVOX_KEYSTORE and its passwords.')
+}
 
 android {
     namespace = 'io.github.worldshapergame.trivox'
-    compileSdk 35
-    ndkVersion = project.findProperty('trivoxNdk') ?: '27.2.12479018'
+    compileSdk = 36
+    // NDK r28 and later align native code for 16 KB memory pages, which Google Play requires
+    ndkVersion = project.findProperty('trivoxNdk') ?: '29.0.14206865'
 
     defaultConfig {
         applicationId 'io.github.worldshapergame.trivox'
         minSdk 21
-        targetSdk 35
+        targetSdk = 36
         versionCode((project.findProperty('trivoxVersionCode') ?: '1') as int)
         versionName project.findProperty('trivoxVersionName') ?: '0.1'
+        if (!isStore) {
+            applicationIdSuffix '.dev'
+            versionNameSuffix '-dev'
+        }
+        manifestPlaceholders = [appLabel: isStore ? 'Trivox' : 'Trivox (dev)']
         externalNativeBuild {
             cmake {
-                arguments '-DANDROID_STL=c++_static', '-DTRIVOX_TESTS=OFF', '-DCMAKE_BUILD_TYPE=Release'
+                arguments '-DANDROID_STL=c++_static', '-DTRIVOX_TESTS=OFF', '-DCMAKE_BUILD_TYPE=Release',
+                    "-DTRIVOX_SUPPORT_EMAIL=${project.findProperty('trivoxSupportEmail') ?: ''}"
                 abiFilters 'arm64-v8a', 'armeabi-v7a', 'x86_64'
             }
         }
@@ -27,7 +42,7 @@ android {
 
     signingConfigs {
         release {
-            if (hasKeystore) {
+            if (isStore) {
                 storeFile file(ksFile)
                 storePassword System.getenv('TRIVOX_KEYSTORE_PASSWORD')
                 keyAlias System.getenv('TRIVOX_KEY_ALIAS')
@@ -39,7 +54,7 @@ android {
     buildTypes {
         release {
             minifyEnabled false
-            signingConfig hasKeystore ? signingConfigs.release : signingConfigs.debug
+            signingConfig isStore ? signingConfigs.release : signingConfigs.debug
         }
     }
 
@@ -47,7 +62,7 @@ android {
     externalNativeBuild {
         cmake {
             path '../../CMakeLists.txt'
-            version '3.22.1'
+            version '4.1.2'
         }
     }
     sourceSets.main.java.srcDirs += ['../../third_party/SDL3/android-project/app/src/main/java']

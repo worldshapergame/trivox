@@ -13,14 +13,16 @@
     <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
     <uses-permission android:name="android.permission.VIBRATE" />
 
-    <application android:label="@string/app_name"
+    <!-- a game: on large screens Android 16 then keeps the fixed landscape orientation -->
+    <application android:label="${appLabel}"
+        android:appCategory="game"
         android:icon="@mipmap/ic_launcher"
         android:allowBackup="true"
         android:theme="@style/AppTheme"
         android:hardwareAccelerated="true">
 
         <activity android:name=".TrivoxActivity"
-            android:label="@string/app_name"
+            android:label="${appLabel}"
             android:alwaysRetainTaskState="true"
             android:launchMode="singleInstance"
             android:screenOrientation="sensorLandscape"

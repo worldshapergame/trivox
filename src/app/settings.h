@@ -1,6 +1,7 @@
 #pragma once
 // User settings (settings.json in the app's data folder).
 #include <string>
+#include <vector>
 
 struct Settings {
   // Defaults are the same on phones and PCs (Auto picks resolution and light detail for each device).
@@ -33,6 +34,12 @@ struct Settings {
   // commands: the most blocks one may change (force goes past it), and whether visitors may use them
   int commandLimit = 2000000;
   bool visitorCommands = true;
+  // players whose chat is hidden, and who may not join this player's games (by name; Play together > Players)
+  std::vector<std::string> blocked;
+  bool isBlocked(const std::string& name) const;
+  // the version of the Play together rules this player agreed to (0: not yet; app.cpp kRulesVersion). Not a setting:
+  // "reset" leaves it alone.
+  int rulesAccepted = 0;
   void load(const std::string& path);
   // back to the defaults: one settings tab (0 graphics, 1 controls, 2 other)
   void resetTab(int tab);

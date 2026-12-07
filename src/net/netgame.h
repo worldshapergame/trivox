@@ -60,6 +60,15 @@ class NetGame {
   bool busy() const { return role != Role::Off; }
   std::string sessionDir() const;          // the visit's downloaded mods and world copy (client)
 
+  // keeping players in check (Play together > Players). Names are what players call themselves, so blocking is by
+  // name: enough to keep a stranger's messages away, not proof of who someone is.
+  std::string nameOf(int id) const;
+  bool muted(int id) const;                // their chat is hidden here (muted in this game, or blocked)
+  void setMuted(int id, bool on);          // for this game only
+  void block(int id);                      // from now on: their chat is hidden, and a host removes them and keeps them out
+  void kick(int id);                       // (host) removes them from the game; the code still lets them back in
+  std::string reportText(int id) const;    // who, and what they said lately, for a report
+
   // test hooks
   int readyClients() const;
 
@@ -85,6 +94,8 @@ class NetGame {
     enum St { Ice, Hello, Ready } st = Ice;
     double created = 0;
     bool bye = false;  // said goodbye
+    double dropAt = 0;  // (removed or refused) when the connection is closed, once the reason has gone out
+    std::string dropWhy;
     std::string answer;
     double lastAnswer = -100;
     uint8_t nat = 0;  // what it said about its network
@@ -162,4 +173,9 @@ class NetGame {
   std::vector<std::pair<ivec3, uint32_t>> myEdits_;
   double lastSend_ = 0;
   std::vector<uint8_t> pendingStart_;
+  // both
+  std::set<int> muted_;
+  std::map<int, std::deque<std::string>> said_;  // each player's last lines of chat (for a report)
+  void heard(int from, const std::string& line);
+  void refuse(Client& c, const std::string& why, const std::string& logWhy);
 };

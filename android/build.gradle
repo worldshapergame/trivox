@@ -4,7 +4,9 @@ buildscript {
         mavenCentral()
     }
     dependencies {
-        classpath 'com.android.tools.build:gradle:8.9.1'
+        classpath 'com.android.tools.build:gradle:9.5.3'
+        // the Android plugin's own Kotlin support (the game has no Kotlin), at the version Bookworm builds with
+        classpath 'org.jetbrains.kotlin:kotlin-gradle-plugin:2.3.21'
     }
 }
 

@@ -133,6 +133,14 @@ and nobody has to change router settings.
   short notes on free public servers: Nostr relays (secure WebSockets on port 443, which almost every network allows)
   and, as a second path, MQTT brokers over TLS. The notes are encrypted with the room code's key and signed with a
   throwaway key made for that session, so the servers can't read them, see no account and never see the game itself.
+- **Encrypted between players:** everything the devices then send each other (chat, the world, edits, positions) is
+  encrypted and authenticated with ChaCha20-Poly1305, under a key for each direction of each connection made from
+  the room code and both sides' connection credentials. Someone on the same Wi-Fi sees noise, and nothing from a
+  device without the room code is accepted. Offers and answers carry the game's protocol version, so a player on a
+  different version is told to update instead of waiting.
+- **Rules:** the first time someone opens Play together, the game shows the [Play together rules](docs/play-rules.md)
+  (what isn't allowed, and how to mute, block, report and remove) and asks them to agree. Settings > Other > About and
+  licences shows them again.
 - **Getting through routers:** each device asks free STUN servers (Google's, Cloudflare's and others, one of them on
   port 443) how its network maps addresses, tries IPv6 too (which skips most carrier NAT), and asks the home router to
   forward a port where the router allows it (UPnP or NAT-PMP; the port is given back when the game ends). Each side
@@ -142,6 +150,15 @@ and nobody has to change router settings.
 - **Check connection** (on the Play together screen) shows what this device's network allows: how many room servers
   it reaches, whether its NAT is open, moderate or strict, whether IPv6 works and whether the router forwards ports,
   with what that means for friends.
+- **Players** (Play together while in a game): each other player has **Options**:
+  - **Mute** hides their chat for this game.
+  - **Block** hides their chat from then on, by name. When you host, it also removes them, and the game refuses them
+    when they try to join again. The Play together screen lists blocked names, each with **Unblock**.
+  - **Report** opens your email app with a message to the game's support address. It holds their name, the time, the
+    game version and their last chat lines (even muted ones), and you add what happened. A build without a support
+    address copies the report instead.
+  - **Remove** (host only) takes them out of the game. They can come back with the code unless blocked.
+  Names are what players call themselves, so blocking keeps a name out, not a person.
 
 ## Controls
 
@@ -361,6 +378,11 @@ High quality, GPU light tracing on (PCs that support it), light detail Auto, unl
 sound volume 80%, statistics off. Auto adjusts the 3D resolution and light detail to each device. Each settings
 tab has a Reset button (tap it twice) that puts that tab back to these defaults.
 
+Settings > Other > **About and licences** shows the game's version, what it does with data (nothing leaves the
+device except what playing together needs; see [the privacy policy](docs/privacy-policy.md)), the Play together
+rules, and the licence of every
+library it is made with. The same licence texts are in the `licenses` folder of the Windows and Linux downloads.
+
 ## Building from source
 
 The repository uses a git submodule, so clone it with `--recursive` (or run `git submodule update --init` after cloning).
@@ -393,12 +415,28 @@ cmake -B build-win -G Ninja -DCMAKE_TOOLCHAIN_FILE=cmake/mingw-w64.cmake -DCMAKE
 cmake --build build-win
 ```
 
-To build the APK you need JDK 17, the Android SDK with NDK 27.2.12479018, and Gradle 8.12. Open `android/` in Android Studio, or run:
+To build the APK you need JDK 17, the Android SDK (platform 36) with NDK 29.0.14206865 and CMake 4.1.2, and
+Gradle 9.9.3. Open `android/` in Android Studio, or run:
 
 ```sh
 cd android
-gradle assembleRelease    # app/build/outputs/apk/release/app-release.apk
+gradle assembleRelease    # app/build/outputs/apk/release/app-release.apk: "Trivox (dev)"
+python3 ../tools/check_16k.py app/build/outputs/apk/release/app-release.apk   # ready for 16 KB memory pages?
 ```
+
+There are two Android builds:
+
+- **Test builds:** every build is one unless asked otherwise, including CI's "Latest build". Its id is
+  `io.github.worldshapergame.trivox.dev` and its name "Trivox (dev)", so it installs beside the Play Store version.
+  It is signed with the debug key.
+- **The Play Store build:** `gradle bundleRelease -PtrivoxStore=true` makes the bundle (`.aab`) for Google Play, with
+  id `io.github.worldshapergame.trivox`. It must be signed with the upload key: set `TRIVOX_KEYSTORE`,
+  `TRIVOX_KEYSTORE_PASSWORD`, `TRIVOX_KEY_ALIAS` and `TRIVOX_KEY_PASSWORD`. Without them the build stops.
+  - On a `v*` tag, CI builds it with the key from the repository secrets (`TRIVOX_KEYSTORE_B64`, base64, and the
+    passwords). It checks that the bundle is signed and ready for 16 KB pages, and keeps it as the run's
+    `play-bundle` artifact for uploading in Play Console. It is not published.
+  - The support address for players' reports comes from the repository variable `TRIVOX_SUPPORT_EMAIL`
+    (`-DTRIVOX_SUPPORT_EMAIL=` for CMake, `-PtrivoxSupportEmail=` for Gradle). A tag build stops without it.
 
 ### Third-party libraries
 

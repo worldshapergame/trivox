@@ -7,7 +7,8 @@
 # changed chunks, edits both ways, the world's clock set from either side, a visitor's commands (run by the host:
 # a fill both see; the host teleporting the visitor and giving them a block), a command block (the host's runs and
 # the visitor sees what it does and what it holds; the visitor changes its commands and the host runs them), a
-# definition the host made that the visitor knows and uses, a turned body, chat and leaving.
+# definition the host made that the visitor knows and uses, a turned body, chat and leaving; then muting, reporting
+# and blocking: the visitor comes back, is removed when the host blocks them, and is refused when they try again.
 # usage: tests/multiplayer.sh BUILD/trivox WORKDIR      (needs python3, openssl and xvfb-run)
 #        MP_PUBLIC=1 tests/multiplayer.sh ...           the same through the public relays (needs the internet)
 set -u
@@ -48,8 +49,18 @@ lua local g = top(20, 20); for x = 20, 21 do for z = 20, 21 do for y = g + 1, g 
 waitfor 300 crater() >= 32
 waitblasts 60
 say hello from Alice
+waitchat 120 first from Bob
+mute Bob
+say Bob is muted now
+waitheard 120 Bob second from Bob
+report Bob
+netlog
 screen mp
-sleep 25
+waitchat 120 Bob left
+netwait players 1 300
+waitchat 300 back again
+block Bob
+sleep 60
 quit
 EOF
 cat > "$W/visitor.txt" <<EOF
@@ -79,9 +90,23 @@ waitturned 1 120
 lua function top(x, z) for y = 40, -40, -1 do if game.get(x, y, z) ~= 0 then return y end end return -99 end
 lua function crater() local ref, n = top(56, 20), 0; for x = 17, 24 do for z = 17, 24 do if top(x, z) < ref - 1 then n = n + 1 end end end; return n end
 waitfor 300 crater() >= 32
+waitchat 120 hello from Alice
+say first from Bob
+waitchat 120 Bob is muted now
+say second from Bob
 sleep 3
 netlog
 leave
+sleep 3
+join $W/code.txt
+netwait mods 300
+acceptmods
+netwait playing 300
+say back again
+netwait off 120
+sleep 2
+join $W/code.txt
+netwait off 120
 sleep 3
 quit
 EOF
@@ -130,6 +155,15 @@ if grep -q "refused" "$W/relay.log"; then echo "FAILED: the relay refused a note
 expect "$W/visitor.log" "\[mod hostmod\] hostmod running" "the host's mod was downloaded and ran on the visitor"
 expect "$W/visitor.log" "chat: <Alice> hello from Alice" "chat from the host reached the visitor"
 expect "$W/host.log" "Bob left (left the game)" "the host saw the visitor leave"
+# keeping players in check: a muted player's chat is hidden but kept for a report; a blocked one is removed and
+# refused when they come back
+expect "$W/host.log" "chat: <Bob> first from Bob" "the visitor's chat reached the host"
+if grep -q "chat: <Bob> second from Bob" "$W/host.log"; then echo "FAILED: the host saw a muted player's chat"; fail=1; fi
+grep -v "chat:" "$W/host.log" | grep -q "<Bob> second from Bob" || { echo "FAILED: the report has what the muted player said"; fail=1; }
+expect "$W/host.log" "Bob left (removed by the host)" "the host removed the blocked visitor"
+expect "$W/visitor.log" "\[net\] The host removed you from the game" "the visitor was told it was removed"
+expect "$W/host.log" "Bob left (blocked)" "the host refused the blocked visitor at the door"
+expect "$W/visitor.log" "\[net\] The host of this game isn't letting you in" "the visitor was told it can't come in"
 expect "$W/host.log" "\[blast\] energy 8" "the fire set the host's TNT off"
 expect "$W/visitor.log" "\[net\] blast: energy 8" "the visitor saw and heard the blast"
 [ "$(grep -c '\[mod ownmod\] ownmod running' "$W/visitor.log")" -ge 2 ] || { echo "FAILED: the visitor's own mod is back after leaving"; fail=1; }

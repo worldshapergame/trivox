@@ -2,6 +2,7 @@
 #include <algorithm>
 #include <cmath>
 #include <cstring>
+#include <ctime>
 #include "app/app.h"
 #include "app/settings.h"
 #include "core/json.h"
@@ -24,7 +25,8 @@ enum : uint8_t {
 // datagrams
 enum : uint8_t { U_PLAYER = 201, U_PLAYERS = 202 };
 // signalling notes (through the brokers, encrypted)
-enum : uint8_t { S_OFFER = 1, S_ANSWER = 2, S_FULL = 3 };
+// offers and answers end with the protocol version (protocol 10 on; S_OLD answers an offer from another version)
+enum : uint8_t { S_OFFER = 1, S_ANSWER = 2, S_FULL = 3, S_OLD = 4 };
 
 // What each side says about its network, in one byte at the end of the offer and of the answer (older versions
 // leave it out): the NAT's mapping (net/stun.h) in the low bits, whether IPv6 works, and whether the router
@@ -174,11 +176,81 @@ std::vector<NetGame::PlayerInfo> NetGame::playerList() const {
   return r;
 }
 
+std::string NetGame::nameOf(int id) const {
+  if (id == myId_) return g_settings.playerName;
+  for (auto& c : clients_)
+    if (c->id == id) return c->r.name;
+  for (auto& o : others_)
+    if (o.id == id) return o.name;
+  return "";
+}
+
+bool NetGame::muted(int id) const {
+  if (id < 0 || id == myId_) return false;
+  return muted_.count(id) || g_settings.isBlocked(nameOf(id));
+}
+
+void NetGame::setMuted(int id, bool on) {
+  if (on) muted_.insert(id);
+  else muted_.erase(id);
+  logInfo("[net] %s %s", nameOf(id).c_str(), on ? "muted" : "unmuted");
+}
+
+void NetGame::block(int id) {
+  std::string name = nameOf(id);
+  if (name.empty() || id == myId_) return;
+  if (!g_settings.isBlocked(name)) {
+    g_settings.blocked.push_back(name);
+    g_settings.save(pathJoin(app_.dataDir, "settings.json"));
+  }
+  logInfo("[net] %s blocked", name.c_str());
+  if (role == Role::Host) kick(id);
+}
+
+void NetGame::kick(int id) {
+  if (role != Role::Host) return;
+  for (auto& c : clients_)
+    if (c->id == id) refuse(*c, "The host removed you from the game.", "removed by the host");
+}
+
+void NetGame::refuse(Client& c, const std::string& why, const std::string& logWhy) {
+  if (c.dropAt > 0) return;
+  ByteWriter w;
+  w.u8(H_REJECT);
+  w.str(why);
+  sendTo(c, w.buf);
+  c.dropAt = nowSeconds() + 1.0;  // (a moment for the reason to arrive before the connection closes)
+  c.dropWhy = logWhy;
+}
+
+void NetGame::heard(int from, const std::string& line) {
+  if (from < 0) return;
+  auto& d = said_[from];
+  d.push_back(line);
+  while (d.size() > 20) d.pop_front();
+}
+
+std::string NetGame::reportText(int id) const {
+  std::string name = nameOf(id);
+  time_t t = time(nullptr);
+  char when[40];
+  strftime(when, sizeof when, "%Y-%m-%d %H:%M UTC", gmtime(&t));
+  std::string s = "Player: " + name + "\nWhen: " + when + "\nTrivox " + TRIVOX_VERSION + " on " + platformName() +
+                  "\n\nWhat happened (please describe it):\n\n\nWhat they said lately:\n";
+  auto it = said_.find(id);
+  if (it == said_.end() || it->second.empty()) s += "(nothing)\n";
+  else
+    for (auto& l : it->second) s += l + "\n";
+  return s;
+}
+
 // ------------------------------------------------------------------ shared
 void NetGame::reset() {
   pump_.stop();
   sig_.stop();
   clients_.clear();
+  muted_.clear();
+  said_.clear();
   host_.reset();
   outEdits_.clear();
   pending_.clear();
@@ -370,6 +442,7 @@ void NetGame::attachHost() {
     ByteWriter w;
     w.u8(H_CHAT);
     w.str("<" + g_settings.playerName + "> " + msg);
+    w.u32(0);  // who said it (the host)
     broadcast(w.buf);
   };
   g->onRemoteToast = [this](int holder, const std::string& s) {
@@ -471,7 +544,15 @@ void NetGame::hostSignal() {
     if (r.u8() != S_OFFER) continue;
     std::string from = r.str(), sdp = r.str(), name = r.str();
     uint8_t nat = r.pos < r.n ? r.u8() : 0;
+    uint16_t proto = r.pos + 2 <= r.n ? r.u16() : 0;
     if (r.err || from.size() != 16 || from.find_first_not_of("0123456789abcdef") != std::string::npos) continue;
+    if (proto != TRIVOX_PROTOCOL) {  // a different version can't talk to this one: tell it (versions before 10 can't hear it)
+      ByteWriter w;
+      w.u8(S_OLD);
+      w.u16(TRIVOX_PROTOCOL);
+      sig_.send(keys_.topic + "/" + from, w.buf);
+      continue;
+    }
     Client* c = nullptr;
     for (auto& x : clients_)
       if (x->sigId == from) c = x.get();
@@ -490,7 +571,7 @@ void NetGame::hostSignal() {
       nc->r.id = nc->id;
       nc->nat = nat;
       nc->peer = std::make_shared<Peer>();
-      if (!nc->peer->start() || !nc->peer->setRemote(sdp)) continue;
+      if (!nc->peer->start(keys_.key) || !nc->peer->setRemote(sdp)) continue;
       pump_.add(nc->peer);
       logInfo("[net] %s wants to join (network: %s)", nc->r.name.c_str(), natText(nat).c_str());
       clients_.push_back(std::move(nc));
@@ -500,6 +581,7 @@ void NetGame::hostSignal() {
       w.u8(S_ANSWER);
       w.str(c->answer);
       w.u8(natByte());
+      w.u16(TRIVOX_PROTOCOL);
       sig_.send(keys_.topic + "/" + c->sigId, w.buf);
       c->lastAnswer = nowSeconds();
     }
@@ -513,6 +595,7 @@ void NetGame::hostSignal() {
     w.u8(S_ANSWER);
     w.str(c->answer);
     w.u8(natByte());
+    w.u16(TRIVOX_PROTOCOL);
     sig_.send(keys_.topic + "/" + c->sigId, w.buf);
     c->lastAnswer = nowSeconds();
   }
@@ -600,7 +683,7 @@ void NetGame::hostDropClient(size_t i, const std::string& why) {
 
 void NetGame::hostMessage(Client& c, const std::vector<uint8_t>& m) {
   Game* g = game();
-  if (m.empty() || !g) return;
+  if (m.empty() || !g || c.dropAt > 0) return;  // (removed: nothing more is taken from them)
   ByteReader r(m);
   uint8_t type = r.u8();
   switch (type) {
@@ -616,6 +699,10 @@ void NetGame::hostMessage(Client& c, const std::vector<uint8_t>& m) {
         return;
       }
       c.r.name = name.empty() ? "Player" : name.substr(0, 32);
+      if (g_settings.isBlocked(c.r.name)) {
+        refuse(c, "The host of this game isn't letting you in.", "blocked");
+        return;
+      }
       c.r.color = colorFor(c.r.name);
       c.st = Client::Hello;
       logInfo("[net] %s (%s, %s) connected via %s", c.r.name.c_str(), platform.c_str(), version.c_str(), c.peer->route().c_str());
@@ -686,10 +773,12 @@ void NetGame::hostMessage(Client& c, const std::vector<uint8_t>& m) {
       if (msg.empty()) return;
       if (g_mods && !g_mods->lua.chat(c.r.name, msg)) return;
       std::string line = "<" + c.r.name + "> " + msg;
-      g->addChat(line);
+      heard(c.id, line);
+      if (!muted(c.id)) g->addChat(line);
       ByteWriter w;
       w.u8(H_CHAT);
       w.str(line);
+      w.u32((uint32_t)c.id);  // (each player hides those they muted)
       broadcast(w.buf, c.id);
       break;
     }
@@ -887,8 +976,11 @@ void NetGame::hostUpdate(float dt) {
     while (c.peer->takeMessage(m)) hostMessage(c, m);
     while (c.peer->takeDatagram(m)) hostDatagram(c, m);
     bool dead = c.bye || c.peer->failed() || (c.st == Client::Ice && now - c.created > 45) ||
-                (c.st != Client::Ice && now - c.peer->lastHeard() > 20);
-    if (dead) { hostDropClient(i, c.bye ? "left the game" : c.peer->failed() ? "connection failed" : "no answer"); continue; }
+                (c.st != Client::Ice && now - c.peer->lastHeard() > 20) || (c.dropAt > 0 && now >= c.dropAt);
+    if (dead) {
+      hostDropClient(i, c.dropAt > 0 ? c.dropWhy : c.bye ? "left the game" : c.peer->failed() ? "connection failed" : "no answer");
+      continue;
+    }
     if (c.st == Client::Ice && c.peer->connected() && c.answer.size()) {
       // (waits for HELLO)
     }
@@ -1056,7 +1148,7 @@ void NetGame::join(const std::string& typed) {
   sig_.start(keys_.key);
   sig_.listen(keys_.topic + "/" + mySig_);
   host_ = std::make_shared<Peer>();
-  if (!host_->start()) { fail("Could not start networking on this device"); return; }
+  if (!host_->start(keys_.key)) { fail("Could not start networking on this device"); return; }
   pump_.add(host_);
   status = "Looking for the game " + code + "...";
   logInfo("[net] joining %s", code.c_str());
@@ -1375,7 +1467,14 @@ void NetGame::clientMessage(const std::vector<uint8_t>& m) {
       for (ivec3 p : notReady) need_.insert(chunkOf(p));  // fetched fresh when it is here
       break;
     }
-    case H_CHAT: g->addChat(r.str()); break;
+    case H_CHAT: {
+      std::string line = r.str();
+      int from = (int)r.u32();
+      if (r.err) from = -1;
+      heard(from, line);
+      if (!muted(from)) g->addChat(line);
+      break;
+    }
     case H_JOIN: {
       Remote o;
       o.id = (int)r.u32();
@@ -1592,10 +1691,23 @@ void NetGame::clientUpdate(float dt) {
       ByteReader r(msg.second);
       uint8_t t = r.u8();
       if (t == S_FULL) { fail("That game is full"); return; }
+      if (t == S_OLD) {
+        uint16_t theirs = r.u16();
+        if (r.err) continue;
+        fail(theirs > TRIVOX_PROTOCOL ? "The host has a newer Trivox: update Trivox to join" : "The host has an older Trivox: they need to update it");
+        return;
+      }
       if (t != S_ANSWER) continue;
       std::string sdp = r.str();
-      if (r.err || !host_->setRemote(sdp)) continue;
-      hostNat_ = r.pos < r.n ? r.u8() : 0;
+      uint8_t nat = r.pos < r.n ? r.u8() : 0;
+      uint16_t proto = r.pos + 2 <= r.n ? r.u16() : 0;
+      if (r.err) continue;
+      if (proto != TRIVOX_PROTOCOL) {
+        fail(proto > TRIVOX_PROTOCOL ? "The host has a newer Trivox: update Trivox to join" : "The host has an older Trivox: they need to update it");
+        return;
+      }
+      if (!host_->setRemote(sdp)) continue;
+      hostNat_ = nat;
       step = Step::Connecting;
       stepT0_ = now;
       status = "Connecting to the host...";
@@ -1613,6 +1725,7 @@ void NetGame::clientUpdate(float dt) {
         w.str(g_settings.playerName);
         myNat_ = natByte();
         w.u8(myNat_);
+        w.u16(TRIVOX_PROTOCOL);
         sig_.send(keys_.topic, w.buf);
       }
       if (sig_.connectedCount() == 0 && now - t0_ > 12) {

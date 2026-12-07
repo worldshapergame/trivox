@@ -4,6 +4,7 @@
 #include <random>
 #include <thread>
 #include <cstring>
+#include <mbedtls/chachapoly.h>
 #include "core/util.h"
 
 namespace {
@@ -145,6 +146,95 @@ bool openBox(const uint8_t key[32], const std::vector<uint8_t>& box, std::vector
   if (diff) return false;
   plain.assign(box.begin() + 12, box.begin() + 12 + (long)n);
   keystreamXor(key, box.data(), plain.data(), n);
+  return true;
+}
+
+// ------------------------------------------------------------------ LinkCipher
+static bool iceCredentials(const std::string& sdp, std::string& out) {
+  std::string ufrag, pwd;
+  for (auto& line : strSplit(sdp, '\n')) {
+    std::string l = strTrim(line);
+    if (l.rfind("a=ice-ufrag:", 0) == 0) ufrag = l.substr(12);
+    else if (l.rfind("a=ice-pwd:", 0) == 0) pwd = l.substr(10);
+  }
+  if (ufrag.empty() || pwd.size() < 16) return false;
+  out = ufrag + ":" + pwd;
+  return true;
+}
+
+bool LinkCipher::directionKey(const uint8_t roomKey[32], const std::string& fromSdp, const std::string& toSdp, uint8_t out[32]) {
+  std::string from, to;
+  if (!iceCredentials(fromSdp, from) || !iceCredentials(toSdp, to)) return false;
+  std::string label = "trivox-link-1|" + from + "|" + to;
+  hmacSha256(roomKey, 32, (const uint8_t*)label.data(), label.size(), out);
+  return true;
+}
+
+bool LinkCipher::setKeys(const uint8_t roomKey[32], const std::string& localSdp, const std::string& remoteSdp) {
+  uint8_t s[32], r[32];
+  if (!directionKey(roomKey, localSdp, remoteSdp, s) || !directionKey(roomKey, remoteSdp, localSdp, r)) return false;
+  std::lock_guard<std::mutex> l(mu_);
+  if (ready_) return false;  // once per connection: the same keys again would start the counters (nonces) over
+  memcpy(send_, s, 32);
+  memcpy(recv_, r, 32);
+  sent_ = top_ = seen_ = 0;
+  ready_ = true;
+  return true;
+}
+
+bool LinkCipher::ready() const {
+  std::lock_guard<std::mutex> l(mu_);
+  return ready_;
+}
+
+static void linkNonce(uint64_t ctr, uint8_t nonce[12]) {
+  memset(nonce, 0, 12);
+  for (int i = 0; i < 8; i++) nonce[4 + i] = (uint8_t)(ctr >> (8 * i));
+}
+
+size_t LinkCipher::seal(uint8_t type, const uint8_t* p, size_t n, uint8_t* out) {
+  std::lock_guard<std::mutex> l(mu_);
+  if (!ready_ || sent_ == UINT64_MAX) return 0;
+  uint64_t ctr = sent_++;
+  out[0] = type;
+  for (int i = 0; i < 8; i++) out[1 + i] = (uint8_t)(ctr >> (8 * i));
+  uint8_t nonce[12];
+  linkNonce(ctr, nonce);
+  mbedtls_chachapoly_context c;
+  mbedtls_chachapoly_init(&c);
+  int rc = mbedtls_chachapoly_setkey(&c, send_);
+  if (rc == 0) rc = mbedtls_chachapoly_encrypt_and_tag(&c, n, nonce, out, 9, p, out + 9, out + 9 + n);
+  mbedtls_chachapoly_free(&c);
+  return rc == 0 ? n + kOverhead : 0;
+}
+
+bool LinkCipher::open(const uint8_t* d, size_t n, uint8_t& type, std::vector<uint8_t>& plain) {
+  if (n < kOverhead) return false;
+  uint64_t ctr = 0;
+  for (int i = 0; i < 8; i++) ctr |= (uint64_t)d[1 + i] << (8 * i);
+  std::lock_guard<std::mutex> l(mu_);
+  if (!ready_ || ctr == UINT64_MAX) return false;
+  // already seen, or too old to tell
+  if (ctr < top_ && (top_ - 1 - ctr >= 64 || (seen_ >> (top_ - 1 - ctr) & 1))) return false;
+  size_t m = n - kOverhead;
+  plain.resize(m);
+  uint8_t nonce[12];
+  linkNonce(ctr, nonce);
+  mbedtls_chachapoly_context c;
+  mbedtls_chachapoly_init(&c);
+  int rc = mbedtls_chachapoly_setkey(&c, recv_);
+  if (rc == 0) rc = mbedtls_chachapoly_auth_decrypt(&c, m, nonce, d, 9, d + n - 16, d + 9, plain.data());
+  mbedtls_chachapoly_free(&c);
+  if (rc != 0) { plain.clear(); return false; }
+  if (ctr >= top_) {
+    uint64_t shift = ctr + 1 - top_;
+    seen_ = shift >= 64 ? 0 : seen_ << shift;
+    seen_ |= 1;
+    top_ = ctr + 1;
+  } else {
+    seen_ |= (uint64_t)1 << (top_ - 1 - ctr);
+  }
+  type = d[0];
   return true;
 }
 

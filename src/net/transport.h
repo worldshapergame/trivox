@@ -4,7 +4,8 @@
 // through a server once connected. KCP on top makes a reliable, ordered stream of messages (world data, edits,
 // chat); the latest player positions go as plain datagrams, where a lost one is simply replaced by the next.
 //
-// Datagram types (first byte): 0 KCP segment, 1 unreliable message, 2 keep-alive.
+// Datagram types (first byte): 0 KCP segment, 1 unreliable message, 2 keep-alive. Every datagram is encrypted and
+// authenticated with a key made from the room code (LinkCipher, net/crypto.h); anything else is dropped.
 #include <atomic>
 #include <deque>
 #include <memory>
@@ -12,6 +13,7 @@
 #include <string>
 #include <thread>
 #include <vector>
+#include "net/crypto.h"
 
 struct juice_agent;
 struct IKCPCB;
@@ -20,10 +22,10 @@ class Peer {
  public:
   Peer();
   ~Peer();
-  bool start();                          // gather this side's addresses (and ask the router to forward a port)
+  bool start(const uint8_t roomKey[32]); // gather this side's addresses (and ask the router to forward a port)
   bool gathered() const;                 // addresses known (the router's answer too, or it took over 3 s)
   std::string localDescription();        // what the other side needs (after gathering, or partial)
-  bool setRemote(const std::string& sdp);
+  bool setRemote(const std::string& sdp);  // (also makes the link's keys: false if the description has no ICE credentials)
   bool connected() const;
   bool failed() const;
   std::string route();                   // the chosen addresses (diagnostics)
@@ -45,8 +47,11 @@ class Peer {
   static void onGathered(juice_agent* a, void* user);
   static void onRecv(juice_agent* a, const char* data, size_t size, void* user);
   static int kcpOut(const char* buf, int len, IKCPCB* kcp, void* user);
+  void sendSealed(uint8_t type, const uint8_t* p, size_t n);
   juice_agent* agent_ = nullptr;
   IKCPCB* kcp_ = nullptr;
+  uint8_t roomKey_[32] = {0};
+  LinkCipher cipher_;
   // Two locks so that no lock is held both while the ICE thread waits on ours and while we call into ICE:
   // inMu_ only guards what the ICE thread hands over; mu_ guards KCP (which sends through ICE).
   std::mutex mu_;

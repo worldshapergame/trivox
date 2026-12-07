@@ -3550,6 +3550,61 @@ static void testNostr() {
 
 // Direct connections: STUN packets, the router's forwarded port as an ICE candidate, the advice when two networks
 // can't meet, and two peers that find each other through nothing but a forwarded-port candidate.
+// the direct link's encryption (net/crypto.h LinkCipher)
+static void testLinkCipher() {
+  uint8_t room[32], other[32];
+  for (int i = 0; i < 32; i++) { room[i] = (uint8_t)i; other[i] = (uint8_t)(i + 1); }
+  std::string a = "v=0\r\na=ice-ufrag:abcd\r\na=ice-pwd:0123456789abcdefghijkl\r\n";
+  std::string b = "v=0\r\na=ice-ufrag:wxyz\r\na=ice-pwd:zyxwvutsrqponmlkjihgfe\r\n";
+  LinkCipher A, B, C;
+  CHECK(!A.ready() && A.setKeys(room, a, b) && B.setKeys(room, b, a) && A.ready());
+  CHECK(!C.setKeys(room, a, "v=0\r\na=ice-ufrag:x\r\n"));  // no credentials: no link
+  uint8_t ka[32], kb[32];
+  CHECK(LinkCipher::directionKey(room, a, b, ka) && LinkCipher::directionKey(room, b, a, kb) && memcmp(ka, kb, 32) != 0);
+  const char* text = "hello from A";
+  size_t n = strlen(text);
+  uint8_t box[64];
+  size_t m = A.seal(1, (const uint8_t*)text, n, box);
+  CHECK(m == n + LinkCipher::kOverhead && memcmp(box + 9, text, n) != 0);  // not readable on the way
+  uint8_t type = 9;
+  std::vector<uint8_t> plain;
+  CHECK(B.open(box, m, type, plain) && type == 1 && std::string(plain.begin(), plain.end()) == text);
+  CHECK(!B.open(box, m, type, plain));        // the same datagram again (a replay)
+  CHECK(!A.open(box, m, type, plain));        // A's own key for the other direction does not open it
+  uint8_t box2[64];
+  size_t m2 = A.seal(0, (const uint8_t*)text, n, box2);
+  box2[0] = 1;                                // the type is authenticated
+  CHECK(!B.open(box2, m2, type, plain));
+  box2[0] = 0;
+  box2[12] ^= 1;                              // so is every byte of the message
+  CHECK(!B.open(box2, m2, type, plain));
+  box2[12] ^= 1;
+  CHECK(B.open(box2, m2, type, plain) && type == 0);
+  // another room's key: nothing gets through
+  LinkCipher D;
+  D.setKeys(other, b, a);
+  uint8_t box3[64];
+  size_t m3 = A.seal(1, (const uint8_t*)text, n, box3);
+  CHECK(!D.open(box3, m3, type, plain));
+  CHECK(B.open(box3, m3, type, plain));
+  // late arrivals inside the window are taken once; very old ones are not
+  std::vector<std::vector<uint8_t>> sent;
+  for (int i = 0; i < 80; i++) {
+    std::vector<uint8_t> d(n + LinkCipher::kOverhead);
+    d.resize(A.seal(2, nullptr, 0, d.data()));
+    sent.push_back(d);
+  }
+  CHECK(B.open(sent[79].data(), sent[79].size(), type, plain) && type == 2 && plain.empty());
+  CHECK(B.open(sent[40].data(), sent[40].size(), type, plain));   // 39 behind: still in the window
+  CHECK(!B.open(sent[40].data(), sent[40].size(), type, plain));  // but only once
+  CHECK(!B.open(sent[5].data(), sent[5].size(), type, plain));    // 74 behind: refused
+  CHECK(!B.open(box, 8, type, plain));                            // too short
+  // keys are set once per connection: setting them again would reuse the counters (the nonces) under the same key
+  CHECK(!A.setKeys(room, a, b));
+  m = A.seal(1, (const uint8_t*)text, n, box);
+  CHECK(B.open(box, m, type, plain));
+}
+
 static void testDirect() {
   // a binding request, and the answer a server gives (XOR-MAPPED-ADDRESS, RFC 5389 section 15.2)
   uint8_t tx[12];
@@ -3621,7 +3676,9 @@ static void testDirect() {
   setenv("TRIVOX_STUN", "none", 1);
   setenv("TRIVOX_PORTMAP", "none", 1);
   auto host = std::make_shared<Peer>(), visitor = std::make_shared<Peer>();
-  CHECK(host->start() && visitor->start());
+  uint8_t room[32];
+  randomBytes(room, 32);
+  CHECK(host->start(room) && visitor->start(room));
   double t0 = now();
   while ((!host->gathered() || !visitor->gathered()) && now() - t0 < 5) std::this_thread::sleep_for(std::chrono::milliseconds(20));
   auto onlyCandidate = [](const std::string& d, const std::string& cand) {
@@ -3794,6 +3851,7 @@ int main(int argc, char** argv) {
   testRotations();
   testJson();
   testNostr();
+  testLinkCipher();
   testDirect();
   Content c;
   testContent(c, tmp);

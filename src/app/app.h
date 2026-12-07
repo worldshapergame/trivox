@@ -102,6 +102,14 @@ class App {
   GenPreview preview_;
   bool previewDirty_ = true;
   UI::Scroll createScroll_, modsScroll_, worldsScroll_, settingsScroll_;
+  // Settings > Other > About and licences: what Trivox does with data, and the libraries' licences (wrapped once
+  // for the panel's width; only the lines in view are drawn)
+  bool aboutOpen_ = false;
+  UI::Scroll aboutScroll_;
+  UI::Scroll rulesScroll_;
+  float aboutW_ = -1, aboutPx_ = -1;
+  std::vector<std::pair<std::string, int>> aboutLines_;
+  void drawAbout(Rect panel);
   int settingsTab_ = 0;
   int testCycle_ = -1;  // tests: the day cycle of worlds they open (-1 as saved)
   double resetArmed_ = -1;
@@ -120,6 +128,8 @@ class App {
   bool textInputOn_ = false;
   // multiplayer UI
   std::string joinCode_;
+  int playerMenu_ = -1;  // the player whose actions (mute, block, report, remove) are open in Play together
+  void reportPlayer(int id);
   std::unique_ptr<NetCheck> netCheck_;  // Play together > Check connection
   bool showNetCheck_ = false;
   double realWaitUntil_ = 0;  // test driver: waiting in real time (netwait, sleep, waitfor)

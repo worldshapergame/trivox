@@ -70,6 +70,17 @@ void Settings::load(const std::string& path) {
   turnPass = j["turnPass"].str(turnPass);
   commandLimit = std::clamp(j["commandLimit"].i(commandLimit), 1000, 1000000000);
   visitorCommands = j["visitorCommands"].boolean(visitorCommands);
+  rulesAccepted = std::max(0, j["rulesAccepted"].i(0));
+  blocked.clear();
+  const Json& bl = j["blocked"];
+  for (size_t i = 0; i < bl.size(); i++)
+    if (!bl[i].str().empty()) blocked.push_back(bl[i].str());
+}
+
+bool Settings::isBlocked(const std::string& name) const {
+  for (auto& b : blocked)
+    if (b == name) return true;
+  return false;
 }
 
 void Settings::save(const std::string& path) const {
@@ -99,5 +110,9 @@ void Settings::save(const std::string& path) const {
   j["turnPass"] = turnPass;
   j["commandLimit"] = commandLimit;
   j["visitorCommands"] = visitorCommands;
+  j["rulesAccepted"] = rulesAccepted;
+  Json bl = Json::array();
+  for (auto& b : blocked) bl.push(b);
+  j["blocked"] = bl;
   writeTextFile(path, j.dump());
 }

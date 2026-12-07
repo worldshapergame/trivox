@@ -114,6 +114,10 @@ add_library(engine STATIC ${ENGINE_SRC} ${EMBED_CPP})
 target_include_directories(engine PUBLIC src third_party/stb third_party/font8x8 third_party/libjuice/include)
 target_link_libraries(engine PUBLIC SDL3::SDL3-static lua54 miniz kcp juice-static mbedtls_all secp256k1 miniupnpc natpmp)
 target_compile_definitions(engine PUBLIC JUICE_STATIC)
+# where a player's report about another player goes (Play together > Players > Report): an email address. Without
+# one, a report is copied for the player to send themselves. The store builds set it.
+set(TRIVOX_SUPPORT_EMAIL "" CACHE STRING "The address players' reports are sent to")
+target_compile_definitions(engine PRIVATE "TRIVOX_SUPPORT_EMAIL=\"${TRIVOX_SUPPORT_EMAIL}\"")
 if(MSVC)
   target_compile_options(engine PRIVATE /fp:precise /W3)
 else()

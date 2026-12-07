@@ -30,7 +30,7 @@ jobs:
             libxss-dev libxtst-dev libxkbcommon-dev libwayland-dev libegl1-mesa-dev libgl1-mesa-dev libasound2-dev \
             libpulse-dev libdbus-1-dev libudev-dev
       - name: Configure
-        run: cmake -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DCMAKE_C_COMPILER=gcc-12 -DCMAKE_CXX_COMPILER=g++-12
+        run: cmake -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DCMAKE_C_COMPILER=gcc-12 -DCMAKE_CXX_COMPILER=g++-12 -DTRIVOX_SUPPORT_EMAIL="${{ vars.TRIVOX_SUPPORT_EMAIL }}"
       - name: Build
         run: cmake --build build
       - name: Unit tests
@@ -70,6 +70,7 @@ jobs:
         run: |
           mkdir -p trivox-linux-x86_64
           cp build/trivox README.md res/icon.png trivox-linux-x86_64/
+          cp -r data/licenses trivox-linux-x86_64/licenses
           tar -czf trivox-linux-x86_64.tar.gz trivox-linux-x86_64
       - uses: actions/upload-artifact@v4
         with:
@@ -88,13 +89,14 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y ninja-build mingw-w64
       - name: Configure
-        run: cmake -B build-win -G Ninja -DCMAKE_TOOLCHAIN_FILE=cmake/mingw-w64.cmake -DCMAKE_BUILD_TYPE=Release
+        run: cmake -B build-win -G Ninja -DCMAKE_TOOLCHAIN_FILE=cmake/mingw-w64.cmake -DCMAKE_BUILD_TYPE=Release -DTRIVOX_SUPPORT_EMAIL="${{ vars.TRIVOX_SUPPORT_EMAIL }}"
       - name: Build
         run: cmake --build build-win
       - name: Package
         run: |
           mkdir -p trivox-windows-x86_64
           cp build-win/trivox.exe README.md trivox-windows-x86_64/
+          cp -r data/licenses trivox-windows-x86_64/licenses
           zip -r trivox-windows-x86_64.zip trivox-windows-x86_64
       - uses: actions/upload-artifact@v4
         with:
@@ -112,45 +114,65 @@ jobs:
         with:
           distribution: temurin
           java-version: '17'
+      # NDK r28 and later build for 16 KB memory pages, which Google Play requires
       - name: Install NDK, CMake and SDK platform
         run: |
           yes | "$ANDROID_SDK_ROOT/cmdline-tools/latest/bin/sdkmanager" --licenses > /dev/null || true
-          "$ANDROID_SDK_ROOT/cmdline-tools/latest/bin/sdkmanager" --install "ndk;27.2.12479018" "cmake;3.22.1" \
-            "platforms;android-35" "build-tools;35.0.0" > /dev/null
-      # the same signing key every build, so a new APK installs over the old one
+          "$ANDROID_SDK_ROOT/cmdline-tools/latest/bin/sdkmanager" --install "ndk;29.0.14206865" "cmake;4.1.2" \
+            "platforms;android-36" "build-tools;36.1.0" > /dev/null
+      # the same signing key every build, so a new test APK installs over the old one
       - name: Signing key cache
         uses: actions/cache@v4
         with:
           path: ~/.android/debug.keystore
           key: trivox-debug-keystore-v1
-      - name: Release keystore (if configured)
-        env:
-          KEYSTORE_B64: ${{ secrets.TRIVOX_KEYSTORE_B64 }}
-        run: |
-          if [ -n "$KEYSTORE_B64" ]; then
-            echo "$KEYSTORE_B64" | base64 -d > "$RUNNER_TEMP/release.jks"
-            echo "TRIVOX_KEYSTORE=$RUNNER_TEMP/release.jks" >> "$GITHUB_ENV"
-          fi
       # We never run a Gradle wrapper jar: Gradle itself is installed below. SDL's sample project ships one
       # that wrapper validation does not recognise; it is unused, so it is removed rather than trusted.
       - name: Remove SDL's unused Gradle wrapper
         run: rm -f third_party/SDL3/android-project/gradle/wrapper/gradle-wrapper.jar
       - uses: gradle/actions/setup-gradle@v4
         with:
-          gradle-version: "8.12"
+          gradle-version: "9.9.3"
+      # the test build: "Trivox (dev)", which installs beside the Play Store version
       - name: Build APK
         working-directory: android
-        env:
-          TRIVOX_KEYSTORE_PASSWORD: ${{ secrets.TRIVOX_KEYSTORE_PASSWORD }}
-          TRIVOX_KEY_ALIAS: ${{ secrets.TRIVOX_KEY_ALIAS }}
-          TRIVOX_KEY_PASSWORD: ${{ secrets.TRIVOX_KEY_PASSWORD }}
         run: |
-          gradle --no-daemon assembleRelease -PtrivoxVersionCode=${{ github.run_number }} -PtrivoxVersionName=0.1.${{ github.run_number }}
+          gradle --no-daemon assembleRelease -PtrivoxVersionCode=${{ github.run_number }} -PtrivoxVersionName=0.1.${{ github.run_number }} \
+            -PtrivoxSupportEmail="${{ vars.TRIVOX_SUPPORT_EMAIL }}"
           cp app/build/outputs/apk/release/app-release.apk ../trivox-android.apk
+      - name: Check 16 KB page support
+        run: python3 tools/check_16k.py trivox-android.apk
       - uses: actions/upload-artifact@v4
         with:
           name: trivox-android
           path: trivox-android.apk
+      # a version tag also makes the Play Store bundle, signed with the upload key (Google Play then signs it with
+      # the app's own key). It is kept as this run's artifact, for uploading in Play Console, not published.
+      - name: Play Store bundle
+        if: startsWith(github.ref, 'refs/tags/v')
+        working-directory: android
+        env:
+          KEYSTORE_B64: ${{ secrets.TRIVOX_KEYSTORE_B64 }}
+          TRIVOX_KEYSTORE_PASSWORD: ${{ secrets.TRIVOX_KEYSTORE_PASSWORD }}
+          TRIVOX_KEY_ALIAS: ${{ secrets.TRIVOX_KEY_ALIAS }}
+          TRIVOX_KEY_PASSWORD: ${{ secrets.TRIVOX_KEY_PASSWORD }}
+          SUPPORT_EMAIL: ${{ vars.TRIVOX_SUPPORT_EMAIL }}
+        run: |
+          [ -n "$KEYSTORE_B64" ] || { echo "::error::The upload key is not set up (secret TRIVOX_KEYSTORE_B64 and its passwords)"; exit 1; }
+          [ -n "$SUPPORT_EMAIL" ] || { echo "::error::Set the repository variable TRIVOX_SUPPORT_EMAIL: where players' reports go"; exit 1; }
+          echo "$KEYSTORE_B64" | base64 -d > "$RUNNER_TEMP/upload.jks"
+          export TRIVOX_KEYSTORE="$RUNNER_TEMP/upload.jks"
+          gradle --no-daemon bundleRelease -PtrivoxStore=true -PtrivoxVersionCode=${{ github.run_number }} \
+            -PtrivoxVersionName="${GITHUB_REF_NAME#v}" -PtrivoxSupportEmail="$SUPPORT_EMAIL"
+          cp app/build/outputs/bundle/release/app-release.aab ../trivox-play.aab
+          rm -f "$RUNNER_TEMP/upload.jks"
+          python3 ../tools/check_16k.py ../trivox-play.aab
+          jarsigner -verify ../trivox-play.aab | grep -q "jar verified" || { echo "::error::the bundle is not signed"; exit 1; }
+      - uses: actions/upload-artifact@v4
+        if: startsWith(github.ref, 'refs/tags/v')
+        with:
+          name: play-bundle
+          path: trivox-play.aab
 
   publish:
     name: Publish
@@ -162,6 +184,7 @@ jobs:
       - uses: actions/download-artifact@v4
         with:
           path: dist
+          pattern: trivox-*  # (not the Play Store bundle: that one is only uploaded in Play Console)
           merge-multiple: true
       # every push to main refreshes the "Latest build" pre-release; a v* tag makes a proper release
       - name: Move the latest tag

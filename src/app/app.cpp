@@ -769,10 +769,87 @@ void App::drawCreate() {
   }
 }
 
+// what Trivox does with data (the same as the privacy policy's summary)
+static const char* kPrivacy =
+    "Trivox has no accounts, ads or tracking, and collects no personal data: worlds, settings and mods stay on this "
+    "device. When you play together, devices connect to each other directly. To find each other they send short "
+    "notes through public relays, sealed with a key that comes from the room code, so the relays cannot read them. "
+    "Everything the players then send each other (chat, the world, edits) is encrypted with a key that comes from "
+    "the room code too, so only the players in the game can read it. The other players, the relays and the servers "
+    "that tell a device its own address (STUN) see your device's internet address, as in any game where devices "
+    "connect directly.";
+
+// The rules everyone agrees to before playing together (Play's rules for content users make require them, apart
+// from the privacy policy). A change that matters gets a new version, and everyone is asked again.
+static const int kRulesVersion = 1;
+static const char* kRules =
+    "These rules cover everything you share with other players: chat, your name, what you build in a shared world "
+    "and the mods your games use.\n"
+    "Not allowed:\n"
+    "- harassing, bullying or threatening anyone;\n"
+    "- hate against people for who they are (race, ethnicity, nationality, religion, disability, sex, gender, sexual "
+    "orientation, age or anything like it);\n"
+    "- sexual content of any kind, and anything at all that sexualises children;\n"
+    "- violent extremism, or urging anyone to hurt themselves or others;\n"
+    "- other people's personal details (addresses, phone numbers, photos and the like);\n"
+    "- scams, spam, or pretending to be someone else;\n"
+    "- anything else that is illegal.\n"
+    "If someone breaks them: mute or block them, or report them, under Play together > Players. A host can also "
+    "remove them from the game. A report goes to Trivox's makers by email, with the player's last chat lines; it is "
+    "read and answered, and passed on to the authorities where someone may be in danger or the law requires it. "
+    "Trivox keeps no chat and has no accounts, so a report is all there is to go on.\n"
+    "Players who break the rules can be removed, blocked and reported by anyone they play with.";
+
+void App::drawAbout(Rect panel) {
+  ui.labelCentered({panel.x, panel.y + ui.u(4), panel.w, ui.u(14)}, "About Trivox", ui.theme.text);
+  Rect list{panel.x + ui.u(6), panel.y + ui.u(24), panel.w - ui.u(12), panel.h - ui.u(60)};
+  float w = list.w - ui.u(6), mul = 0.62f, px = ui.textPx(mul), lineH = std::max(10 * px, ui.u(8));
+  if (aboutW_ != w || aboutPx_ != px) {
+    aboutW_ = w;
+    aboutPx_ = px;
+    aboutLines_.clear();
+    auto add = [&](const std::string& text, int kind) {  // kind 0 text, 1 heading, 2 licence text
+      for (auto& raw : strSplit(text, '\n')) {
+        std::string t = strTrim(raw);
+        if (t.empty()) { aboutLines_.push_back({"", kind}); continue; }
+        for (auto& l : ui.wrap(t, w, px)) aboutLines_.push_back({l, kind});
+      }
+    };
+    add(std::string("Trivox ") + TRIVOX_VERSION, 1);
+    add("", 0);
+    add("Privacy", 1);
+    add(kPrivacy, 0);
+    add("", 0);
+    add("Play together rules", 1);
+    add(kRules, 0);
+    add("", 0);
+    add("Trivox is made with these libraries, each under its own licence:", 0);
+    for (auto& path : embeddedList("licenses/")) {
+      size_t n = 0;
+      const uint8_t* d = embeddedFile(path, &n);
+      std::string text(reinterpret_cast<const char*>(d), n);
+      size_t nl = text.find('\n');
+      add("", 0);
+      add(text.substr(0, nl), 1);
+      add(nl == std::string::npos ? "" : text.substr(nl + 1), 2);
+    }
+  }
+  float off = ui.scrollBegin(ui.id("ab_scroll"), list, aboutScroll_);
+  float y = list.y - off;
+  for (auto& l : aboutLines_) {
+    if (!l.first.empty() && y + lineH > list.y && y < list.b())
+      ui.label(list.x, y, l.first, l.second == 1 ? ui.theme.text : l.second == 2 ? ui.theme.textDim : Color(220, 220, 210), l.second == 1 ? 0.75f : mul);
+    y += l.second == 1 ? std::max(lineH, 10 * ui.textPx(0.75f)) + ui.u(2) : lineH;
+  }
+  ui.scrollEnd(list, aboutScroll_, y + off - list.y);
+  if (ui.button(ui.id("ab_back"), {panel.x + ui.u(6), panel.b() - ui.u(32), ui.u(120), ui.u(26)}, "Back")) aboutOpen_ = false;
+}
+
 void App::drawSettings() {
   float W = (float)ui.sw, H = (float)ui.sh;  // the safe area
   Rect panel{W * 0.5f - ui.u(190), ui.u(8), ui.u(380), H - ui.u(16)};
   ui.panel(panel, ui.theme.panel);
+  if (aboutOpen_) { drawAbout(panel); return; }
   ui.labelCentered({panel.x, panel.y + ui.u(4), panel.w, ui.u(14)}, "Settings", ui.theme.text);
   // tabs
   static const char* kTabs[3] = {"Graphics", "Controls", "Other"};
@@ -894,6 +971,12 @@ void App::drawSettings() {
       ui.toggle(ui.id("s_vcmd"), {list.x, y, w, rowH}, "Visitors can use commands (when you host)", s.visitorCommands);
       y += rowH + gap;
     }
+    y += gap;
+    if (ui.button(ui.id("s_about"), {list.x, y, std::min(w, ui.u(200)), rowH}, "About and licences")) {
+      aboutOpen_ = true;
+      aboutScroll_ = {};
+    }
+    y += rowH + gap;
   }
   ui.scrollEnd(list, settingsScroll_, y + off - list.y);
   if (ui.button(ui.id("s_back"), {panel.x + ui.u(6), panel.b() - ui.u(32), ui.u(120), ui.u(26)}, "Done")) {
@@ -1071,27 +1154,53 @@ void App::drawMultiplayer() {
   float x = panel.x + ui.u(12), y = panel.y + ui.u(28), w = panel.w - ui.u(24);
   // text that wraps at the panel's width
   auto para = [&](const std::string& text, Color c, float scale = 0.75f) {
-    std::string line;
-    for (auto& word : strSplit(text, ' ')) {
-      std::string t = line.empty() ? word : line + " " + word;
-      if (!line.empty() && ui.d.textWidth(t, ui.fontScale * scale) > w) {
-        ui.label(x, y, line, c, scale);
-        y += 10 * ui.fontScale * scale + ui.u(2);
-        line = word;
-      } else {
-        line = t;
-      }
+    float px = ui.textPx(scale);  // (measured as it is drawn: small text has a smallest size on dense screens)
+    for (auto& l : ui.wrap(text, w, px)) {
+      ui.label(x, y, l, c, scale);
+      y += 10 * px + ui.u(2);
     }
-    if (!line.empty()) { ui.label(x, y, line, c, scale); y += 10 * ui.fontScale * scale + ui.u(2); }
   };
   auto players = [&]() {
     auto list = N.playerList();
     para(strFormat("Players (%d):", (int)list.size()), ui.theme.textDim);
-    for (auto& p : list) {
-      ui.d.rect({x + ui.u(2), y + ui.u(1), ui.u(8), ui.u(8)}, Color((uint8_t)(p.color & 255), (uint8_t)((p.color >> 8) & 255), (uint8_t)((p.color >> 16) & 255)));
-      ui.label(x + ui.u(14), y, p.name + (p.id == 0 ? "  (host)" : ""), ui.theme.text, 0.75f);
-      y += ui.u(12);
+    bool any = false;
+    for (size_t k = 0; k < list.size(); k++) {
+      auto& p = list[k];
+      bool other = k > 0;  // (the list starts with this player)
+      float rowH = other ? ui.u(22) : ui.u(12);
+      float ty = y + (rowH - ui.u(10)) / 2;
+      ui.d.rect({x + ui.u(2), ty + ui.u(1), ui.u(8), ui.u(8)}, Color((uint8_t)(p.color & 255), (uint8_t)((p.color >> 8) & 255), (uint8_t)((p.color >> 16) & 255)));
+      std::string label = p.name + (p.id == 0 ? "  (host)" : "") + (other && N.muted(p.id) ? "  (muted)" : "");
+      ui.label(x + ui.u(14), ty, label, ui.theme.text, 0.75f);
+      if (other) {
+        any = any || playerMenu_ == p.id;
+        float mw = ui.u(80);
+        if (ui.button(ui.id("mp_pl", p.id), {x + w - mw, y, mw, ui.u(20)}, playerMenu_ == p.id ? "Close" : "Options"))
+          playerMenu_ = playerMenu_ == p.id ? -1 : p.id;
+      }
+      y += rowH + ui.u(2);
+      if (other && playerMenu_ == p.id) {  // what can be done about them
+        float bx = x + ui.u(14), bh2 = ui.u(22), bw2 = std::min(ui.u(84), (w - ui.u(14) - ui.u(18)) / 4);
+        bool muted = N.muted(p.id);
+        if (ui.button(ui.id("mp_mute", p.id), {bx, y, bw2, bh2}, muted ? "Unmute" : "Mute", !g_settings.isBlocked(p.name))) N.setMuted(p.id, !muted);
+        bx += bw2 + ui.u(6);
+        if (ui.button(ui.id("mp_block", p.id), {bx, y, bw2, bh2}, "Block", !g_settings.isBlocked(p.name))) {
+          message(p.name + (N.role == NetGame::Role::Host ? " is blocked: they were removed and can't join your games" : " is blocked: you won't see their messages"));
+          N.block(p.id);
+          playerMenu_ = -1;
+        }
+        bx += bw2 + ui.u(6);
+        if (ui.button(ui.id("mp_report", p.id), {bx, y, bw2, bh2}, "Report")) reportPlayer(p.id);
+        bx += bw2 + ui.u(6);
+        if (N.role == NetGame::Role::Host && ui.button(ui.id("mp_kick", p.id), {bx, y, bw2, bh2}, "Remove")) {
+          message(p.name + " was removed from the game");
+          N.kick(p.id);
+          playerMenu_ = -1;
+        }
+        y += bh2 + ui.u(6);
+      }
     }
+    if (!any) playerMenu_ = -1;  // (they left)
   };
   auto codeBox = [&](const std::string& intro) {
     para(intro, ui.theme.textDim);
@@ -1146,6 +1255,26 @@ void App::drawMultiplayer() {
         if (ui.button(ui.id("mp_cancel"), {panel.r() - ui.u(12) - bw, panel.b() - ui.u(32), bw, bh}, "Cancel")) N.leave("");
         break;
     }
+  } else if (g_settings.rulesAccepted < kRulesVersion) {
+    // first time here: the rules, which everyone agrees to before playing with others
+    para("Before you play with others, read and agree to the rules:", ui.theme.text);
+    y += ui.u(4);
+    Rect list{x, y, w, panel.b() - ui.u(40) - y};
+    float px = ui.textPx(0.62f), lineH = std::max(10 * px, ui.u(8));
+    float off = ui.scrollBegin(ui.id("mp_rules"), list, rulesScroll_);
+    float ly = list.y - off;
+    for (auto& raw : strSplit(kRules, '\n')) {
+      for (auto& l : ui.wrap(strTrim(raw), list.w - ui.u(6), px)) {
+        if (ly + lineH > list.y && ly < list.b()) ui.label(list.x, ly, l, Color(220, 220, 210), 0.62f);
+        ly += lineH;
+      }
+      ly += ui.u(3);
+    }
+    ui.scrollEnd(list, rulesScroll_, ly + off - list.y);
+    if (ui.button(ui.id("mp_agree"), {panel.r() - ui.u(12) - bw, panel.b() - ui.u(32), bw, bh}, "I agree", true, true)) {
+      g_settings.rulesAccepted = kRulesVersion;
+      g_settings.save(pathJoin(dataDir, "settings.json"));
+    }
   } else {
     para("Your name", ui.theme.textDim);
     ui.textField(ui.id("mp_name"), {x, y, std::min(w, ui.u(200)), ui.u(24)}, g_settings.playerName, "Player", 24);
@@ -1166,6 +1295,20 @@ void App::drawMultiplayer() {
       para("To host, open one of your worlds and choose Play together in its pause menu.", ui.theme.textDim);
     }
     y += ui.u(4);
+    if (!g_settings.blocked.empty()) {  // players blocked earlier (by name), and the way back
+      para("Blocked players (their messages are hidden, and they can't join your games):", ui.theme.textDim, 0.62f);
+      for (size_t k = 0; k < g_settings.blocked.size() && k < 4; k++) {
+        ui.label(x + ui.u(8), y + ui.u(5), g_settings.blocked[k], ui.theme.text, 0.75f);
+        if (ui.button(ui.id("mp_unblock", (int)k), {x + std::min(w, ui.u(260)) - ui.u(80), y, ui.u(80), ui.u(20)}, "Unblock")) {
+          g_settings.blocked.erase(g_settings.blocked.begin() + (long)k);
+          g_settings.save(pathJoin(dataDir, "settings.json"));
+          break;
+        }
+        y += ui.u(22);
+      }
+      if (g_settings.blocked.size() > 4) para(strFormat("and %d more", (int)g_settings.blocked.size() - 4), ui.theme.textDim, 0.62f);
+      y += ui.u(4);
+    }
     if (!N.status.empty()) para(N.status, Color(255, 220, 120));
     para("Friends can play on any device: phones and computers mix. Devices connect directly, so nothing needs "
          "setting up; a few networks (some offices and mobile carriers) block that.", ui.theme.textDim, 0.62f);
@@ -1179,6 +1322,29 @@ void App::drawMultiplayer() {
 }
 
 // What this device's network allows, checked live (net/netcheck.h): the room servers, the NAT, IPv6 and the router.
+// a report about another player: an email to the game's support address with who it is and what they said lately
+// (the player adds what happened), or, in a build without an address, the same text copied to paste anywhere
+void App::reportPlayer(int id) {
+  std::string name = netGame->nameOf(id);
+  std::string body = netGame->reportText(id);
+  logInfo("[report] about %s:\n%s", name.c_str(), body.c_str());
+  auto enc = [](const std::string& t) {
+    std::string o;
+    for (unsigned char c : t) {
+      if (isalnum(c) || c == '-' || c == '_' || c == '.' || c == '~') o += (char)c;
+      else o += strFormat("%%%02X", c);
+    }
+    return o;
+  };
+  std::string to = TRIVOX_SUPPORT_EMAIL;
+  if (!to.empty() && SDL_OpenURL(("mailto:" + to + "?subject=" + enc("Trivox player report: " + name) + "&body=" + enc(body)).c_str())) {
+    message("Your email app opened with the report: add what happened and send it");
+    return;
+  }
+  SDL_SetClipboardText(((to.empty() ? "" : "To: " + to + "\n") + "Trivox player report\n" + body).c_str());
+  message(to.empty() ? "Report copied: paste it into a message to whoever runs this game" : "Report copied: email it to " + to);
+}
+
 void App::drawNetCheck(Rect panel) {
   float x = panel.x + ui.u(12), y = panel.y + ui.u(28), w = panel.w - ui.u(24);
   NetCheckResult r = netCheck_ ? netCheck_->result() : NetCheckResult();
@@ -1399,7 +1565,8 @@ void App::testStep() {
     if (c == "screen") {
       std::string s = a.size() > 1 ? a[1] : "title";
       screen = s == "worlds" ? Screen::Worlds : s == "create" ? Screen::Create : s == "settings" ? Screen::Settings : s == "mods" ? Screen::Mods
-             : s == "mp" ? Screen::Multiplayer : s == "game" ? Screen::Playing : Screen::Title;
+             : s == "mp" ? Screen::Multiplayer : s == "game" ? Screen::Playing : s == "about" ? Screen::Settings : Screen::Title;
+      aboutOpen_ = s == "about";  // (Settings > Other > About and licences)
       continue;
     }
     if (c == "look" && game) { game->player.yaw = f(1) * PI / 180; game->player.pitch = f(2) * PI / 180; continue; }
@@ -1726,6 +1893,7 @@ void App::testStep() {
       std::string what = a.size() > 1 ? a[1] : "playing";
       double secs = what == "players" ? f(3, 60) : f(2, 60);
       bool ok = what == "players" ? netGame->readyClients() >= (int)f(2, 1)
+              : what == "off"     ? netGame->role == NetGame::Role::Off
               : what == "mods"    ? netGame->step == NetGame::Step::ConfirmMods
                                   : (netGame->step == NetGame::Step::Playing && game && game->ready);
       if (!ok) {
@@ -1745,6 +1913,46 @@ void App::testStep() {
       continue;
     }
     if (c == "say" && game) { game->sendChat(line.substr(4)); continue; }
+    // keeping players in check, as Play together > Players does: mute NAME, unmute NAME, block NAME (a player here,
+    // or a name), unblock NAME, kick NAME, report NAME (logged); waitheard SECS NAME TEXT: until NAME's last lines
+    // (as a report shows them, muted or not) have TEXT
+    if (c == "mute" || c == "unmute" || c == "block" || c == "unblock" || c == "kick" || c == "report" || c == "waitheard") {
+      bool waits = c == "waitheard";
+      std::string who = a.size() > (waits ? 2u : 1u) ? a[waits ? 2 : 1] : "";
+      int id = -1;
+      auto list = netGame->playerList();
+      for (size_t k = 1; k < list.size(); k++)
+        if (list[k].name == who) id = list[k].id;
+      if (c == "unblock") {
+        auto& b = g_settings.blocked;
+        b.erase(std::remove(b.begin(), b.end(), who), b.end());
+        continue;
+      }
+      if (c == "block" && id < 0) {  // (not here: by name)
+        if (!g_settings.isBlocked(who)) g_settings.blocked.push_back(who);
+        continue;
+      }
+      if (waits) {
+        size_t at = 0;
+        for (int k = 0; k < 3 && at != std::string::npos; k++) at = line.find(' ', at + 1);
+        std::string want = at == std::string::npos ? "" : line.substr(at + 1);
+        bool ok = id >= 0 && netGame->reportText(id).find(want) != std::string::npos;
+        if (!ok) {
+          if (realWaitUntil_ == 0) realWaitUntil_ = SDL_GetTicks() / 1000.0 + f(1, 60);
+          if (SDL_GetTicks() / 1000.0 < realWaitUntil_) { scriptPos_--; return; }
+          logError("[test] FAILED: waitheard: %s never said '%s'", who.c_str(), want.c_str());
+          testFailed_ = true;
+        }
+        realWaitUntil_ = 0;
+        continue;
+      }
+      if (id < 0) { logError("[test] FAILED: %s: no player %s", c.c_str(), who.c_str()); testFailed_ = true; continue; }
+      if (c == "mute" || c == "unmute") netGame->setMuted(id, c == "mute");
+      else if (c == "block") netGame->block(id);
+      else if (c == "kick") netGame->kick(id);
+      else reportPlayer(id);
+      continue;
+    }
     // typing as a player would: "chattype TEXT" types into what has the keyboard (the chat once it is open),
     // "uikey KEY [ctrl|shift|ctrl+shift]" presses a key as the keyboard does (to the text being typed, else the game)
     if (c == "chattype") { ui.textInput(line.size() > 9 ? line.substr(9).c_str() : ""); waitFrames_ = 2; return; }
@@ -1859,6 +2067,7 @@ void App::testStep() {
       if (what == "turn") game->pad.turn(ivec3((int)f(2), (int)f(3), (int)f(4)), f(5));
       continue;
     }
+    if (c == "rules") { g_settings.rulesAccepted = a.size() > 1 && a[1] == "agree" ? kRulesVersion : 0; continue; }  // rules agree|reset
     if (c == "creative" && game) { game->creative->open = a.size() > 1 && a[1] == "on"; continue; }
     if (c == "search" && game) { game->creative->setSearch(line.size() > 7 ? line.substr(7) : ""); continue; }
     if (c == "mixing" && game) { game->creative->mixing = a.size() > 1 && a[1] == "on"; game->creative->settings = a.size() > 2 && a[2] == "settings"; continue; }

@@ -34,24 +34,27 @@ void Peer::onState(juice_agent* a, int state, void* user) {
 void Peer::onGathered(juice_agent*, void* user) { ((Peer*)user)->gathered_ = true; }
 void Peer::onRecv(juice_agent*, const char* data, size_t size, void* user) {
   Peer* p = (Peer*)user;
-  if (size < 1) return;
+  uint8_t type = 0;
+  std::vector<uint8_t> plain;
+  if (!p->cipher_.open((const uint8_t*)data, size, type, plain)) return;  // not from the other player: dropped
   p->lastHeard_ = nowSeconds();
   std::lock_guard<std::mutex> l(p->inMu_);
-  if (data[0] == 0) p->rawIn_.emplace_back((const uint8_t*)data + 1, (const uint8_t*)data + size);
-  else if (data[0] == 1 && p->dgrams_.size() < 512) p->dgrams_.emplace_back((const uint8_t*)data + 1, (const uint8_t*)data + size);
+  if (type == 0) p->rawIn_.push_back(std::move(plain));
+  else if (type == 1 && p->dgrams_.size() < 512) p->dgrams_.push_back(std::move(plain));
+}
+void Peer::sendSealed(uint8_t type, const uint8_t* d, size_t n) {
+  uint8_t tmp[1600];
+  if (!agent_ || n + LinkCipher::kOverhead > sizeof(tmp)) return;
+  size_t m = cipher_.seal(type, d, n, tmp);
+  if (m) juice_send(agent_, (const char*)tmp, m);
 }
 int Peer::kcpOut(const char* buf, int len, IKCPCB*, void* user) {
-  Peer* p = (Peer*)user;
-  if (!p->agent_) return 0;
-  char tmp[1600];
-  if (len + 1 > (int)sizeof(tmp)) return 0;
-  tmp[0] = 0;
-  memcpy(tmp + 1, buf, (size_t)len);
-  juice_send(p->agent_, tmp, (size_t)len + 1);
+  if (len > 0) ((Peer*)user)->sendSealed(0, (const uint8_t*)buf, (size_t)len);
   return 0;
 }
 
-bool Peer::start() {
+bool Peer::start(const uint8_t roomKey[32]) {
+  memcpy(roomKey_, roomKey, 32);
   juice_config_t cfg;
   memset(&cfg, 0, sizeof(cfg));
   cfg.concurrency_mode = JUICE_CONCURRENCY_MODE_POLL;
@@ -78,7 +81,7 @@ bool Peer::start() {
     ikcp_setoutput(kcp_, [](const char* b, int n, ikcpcb* k, void* u) { return kcpOut(b, n, k, u); });
     ikcp_nodelay(kcp_, 1, 10, 2, 1);
     ikcp_wndsize(kcp_, 512, 512);
-    ikcp_setmtu(kcp_, 1200);
+    ikcp_setmtu(kcp_, 1176);  // + the cipher's 25 bytes: 1201 on the wire, as before
     kcp_->stream = 1;
     kcp_->rx_minrto = 30;
   }
@@ -141,6 +144,9 @@ std::string Peer::localDescription() {
 
 bool Peer::setRemote(const std::string& sdp) {
   if (!agent_) return false;
+  char local[JUICE_MAX_SDP_STRING_LEN];
+  if (juice_get_local_description(agent_, local, sizeof(local)) != 0) return false;
+  if (!cipher_.setKeys(roomKey_, local, sdp)) return false;
   if (juice_set_remote_description(agent_, sdp.c_str()) != 0) return false;
   juice_set_remote_gathering_done(agent_);
   return true;
@@ -168,11 +174,8 @@ void Peer::send(const std::vector<uint8_t>& msg) {
 }
 
 void Peer::sendDatagram(const std::vector<uint8_t>& msg) {
-  if (!agent_ || msg.size() > 1150) return;
-  char tmp[1200];
-  tmp[0] = 1;
-  memcpy(tmp + 1, msg.data(), msg.size());
-  juice_send(agent_, tmp, msg.size() + 1);
+  if (msg.size() > 1150) return;
+  sendSealed(1, msg.data(), msg.size());
 }
 
 size_t Peer::backlog() {
@@ -198,8 +201,7 @@ bool Peer::takeDatagram(std::vector<uint8_t>& out) {
 void Peer::pump(uint32_t nowMs) {
   if (connected() && nowMs - lastPing_ > 1000 && agent_) {
     lastPing_ = nowMs;
-    char k = 2;
-    juice_send(agent_, &k, 1);  // keeps the path open through routers and tells the other side we are here
+    sendSealed(2, nullptr, 0);  // keeps the path open through routers and tells the other side we are here
   }
   std::deque<std::vector<uint8_t>> segs;
   {
