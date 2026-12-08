@@ -30,22 +30,22 @@ SurfaceDefaults patternSurface(int pattern) {
       {0.7f, 0, 1.5f, PAR_BOARDS}, // planks
       {0.9f, 0, 3.0f, PAR_NONE, CONNECT_TRUNK},   // bark
       {0.7f, 0, 1.0f, PAR_NONE, CONNECT_TRUNK},   // rings
-      {0.6f, 0, 2.0f, PAR_NONE},   // leaves
+      {0.6f, 0, 2.0f, PAR_NONE, CONNECT_NONE, 1.45f},  // leaves (their waxy skin)
       {0.85f, 0, 2.5f, PAR_BOND},  // bricks
       {0.85f, 0, 3.0f, PAR_NONE},  // cobble
       {0.35f, 0, 1.5f, PAR_GRID},  // tiles
       {0.35f, 1, 1.5f, PAR_PANEL}, // metal
-      {0.05f, 0, 1.0f, PAR_NONE, CONNECT_FRAME},  // glass
+      {0.05f, 0, 1.0f, PAR_NONE, CONNECT_FRAME, 1.52f},  // glass
       {0.8f, 0, 1.5f, PAR_NONE},   // ore
       {0.4f, 0, 1.5f, PAR_PANEL, CONNECT_FRAME},  // lamp
-      {0.1f, 0, 2.0f, PAR_NONE},   // crystal
-      {0.05f, 0, 1.0f, PAR_NONE, CONNECT_SHORE},  // water
+      {0.1f, 0, 2.0f, PAR_NONE, CONNECT_NONE, 1.54f},  // crystal (quartz)
+      {0.05f, 0, 1.0f, PAR_NONE, CONNECT_SHORE, 1.33f},  // water
       {0.6f, 0, 2.0f, PAR_NONE, CONNECT_SHORE},   // lava
       {1.0f, 0, 0.0f, PAR_NONE},   // fire
       {1.0f, 0, 0.0f, PAR_NONE},   // smoke
       {1.0f, 0, 1.0f, PAR_NONE},   // fabric
-      {0.1f, 0, 1.0f, PAR_NONE},   // ice
-      {0.3f, 0, 0.5f, PAR_NONE},   // marble
+      {0.1f, 0, 1.0f, PAR_NONE, CONNECT_NONE, 1.31f},  // ice
+      {0.3f, 0, 0.5f, PAR_NONE, CONNECT_NONE, 1.6f},  // marble (calcite)
       {0.95f, 0, 2.0f, PAR_NONE},  // moss
       {0.7f, 0, 1.0f, PAR_NONE},   // plant
       {0.6f, 0, 1.0f, PAR_NONE},   // flower
@@ -70,6 +70,10 @@ void packTexDef(const TextureDef& t, uint8_t p[TEXDEF_BYTES]) {
   p[29] = unitByte(t.metal);
   p[30] = unitByte(t.relief / 4.0f);
   p[31] = (uint8_t)std::clamp(t.parallax, 0, PAR_COUNT - 1);
+  // optics: index of refraction 1..3 (unset: 1.5), thin film thickness (4 nm steps, to 1020) and index 1..3
+  p[27] = unitByte(((t.ior < 1.0f ? 1.5f : t.ior) - 1.0f) / 2.0f);
+  p[32] = (uint8_t)std::clamp((int)std::lround(t.film / 4.0f), 0, 255);
+  p[33] = unitByte((t.filmIor - 1.0f) / 2.0f);
 }
 
 const char* kMixNames[MIX_COUNT] = {"None", "Noise", "Veins", "Spots", "Stripes", "Checker", "Gradient V", "Edge",
@@ -247,6 +251,10 @@ int Registry::addTexture(TextureDef t) {
   if (t.relief < 0) t.relief = sd.relief;
   if (t.parallax < 0) t.parallax = sd.parallax;
   if (t.connect < 0) t.connect = sd.connect;
+  if (t.ior < 0) t.ior = sd.ior;
+  t.ior = std::clamp(t.ior, 1.0f, 3.0f);
+  t.film = std::clamp(t.film, 0.0f, 1020.0f);
+  t.filmIor = std::clamp(t.filmIor, 1.0f, 3.0f);
   t.connect = std::clamp(t.connect, 0, CONNECT_COUNT - 1);
   t.roughness = std::clamp(t.roughness, 0.0f, 1.0f);
   t.metal = std::clamp(t.metal, 0.0f, 1.0f);

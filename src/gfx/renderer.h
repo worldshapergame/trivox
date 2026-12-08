@@ -239,11 +239,13 @@ class Renderer {
     GLuint id = 0;
     GLint uViewProj, uChunkOffset, uChunkTexel, uLightBase, uLightSub, uDetailBase, uFogColor, uFogStart, uFogEnd, uPass, uFlatLight, uFlatDir, uTime, uCamWorld;
     GLint uScale, uLodLight, uSunDir, uSunCol, uAmb, uCamFwd, uZMin, uCamRel, uSeaRel, uRuns, uGreedy, uExposure, uClip, uGhost;
+    GLint uZenith = -1, uHorizon = -1;
     GLint uBodyQ = -1, uPivot = -1, uDynN = -1, uDynPos = -1, uDynCol = -1;
     bool turnSet = false;  // uBodyQ / uPivot hold a turn (set back to none before drawing anything else)
   };
   void setTurn(Prog& p, const ChunkGPU& g);
   void setDyn(Prog& p, vec3 cam);
+  void setSky(Prog& p, const SkyState& sky);  // the sun, sky and ambient light a world program lights and reflects
   std::vector<DynLight> dyn_;
   // Meshes are placed relative to an anchor, the camera position snapped to 1024 voxels, instead of the camera
   // itself: every vertex position is then exact, so meshes that share an edge put it on exactly the same pixels

@@ -402,6 +402,8 @@ void Renderer::loadProg(Prog& p, GLuint id) {
   p.uSunDir = glGetUniformLocation(id, "uSunDir");
   p.uSunCol = glGetUniformLocation(id, "uSunCol");
   p.uAmb = glGetUniformLocation(id, "uAmb");
+  p.uZenith = glGetUniformLocation(id, "uZenith");
+  p.uHorizon = glGetUniformLocation(id, "uHorizon");
   p.uCamFwd = glGetUniformLocation(id, "uCamFwd");
   p.uZMin = glGetUniformLocation(id, "uZMin");
   p.uCamRel = glGetUniformLocation(id, "uCamRel");
@@ -590,7 +592,7 @@ void Renderer::uploadTexDefs(const Registry& r) {
   std::vector<uint8_t> data((size_t)n * TEXDEF_BYTES, 0);
   for (int i = 0; i < r.textureCount(); i++) packTexDef(r.tex(i), &data[(size_t)i * TEXDEF_BYTES]);
   glBindTexture(GL_TEXTURE_2D, texDef_);
-  glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA8, 8, n, 0, GL_RGBA, GL_UNSIGNED_BYTE, data.data());
+  glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA8, TEXDEF_BYTES / 4, n, 0, GL_RGBA, GL_UNSIGNED_BYTE, data.data());
   glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
   glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
   // mod images (16x16 RGBA layers)
@@ -896,6 +898,13 @@ void Renderer::setDyn(Prog& p, vec3 cam) {
     glUniform3fv(p.uDynCol, n, col);
   }
 }
+void Renderer::setSky(Prog& p, const SkyState& sky) {
+  glUniform3f(p.uSunDir, sky.sunDir.x, sky.sunDir.y, sky.sunDir.z);
+  glUniform3f(p.uSunCol, sky.sunColor.x, sky.sunColor.y, sky.sunColor.z);
+  glUniform3f(p.uAmb, sky.ambient.x, sky.ambient.y, sky.ambient.z);
+  glUniform3f(p.uZenith, sky.skyZenith.x, sky.skyZenith.y, sky.skyZenith.z);
+  glUniform3f(p.uHorizon, sky.skyHorizon.x, sky.skyHorizon.y, sky.skyHorizon.z);
+}
 // a turned body's part is drawn turned; everything else with no turn (the uniforms stay as they are until then)
 void Renderer::setTurn(Prog& p, const ChunkGPU& g) {
   if (!g.turned && !p.turnSet) return;
@@ -1002,6 +1011,7 @@ void Renderer::render(const Camera& cam, const SkyState& sky, float fogStart, fl
     glUniform1f(p.uExposure, exposure);
     glUniform1f(p.uTime, t);
     setDyn(p, cam.pos);
+    setSky(p, sky);
   };
   auto setChunk2 = [&](Prog& p, ChunkGPU* g) {
     setTurn(p, *g);
@@ -1142,6 +1152,7 @@ void Renderer::renderTranslucent(const Camera& cam, const SkyState& sky, float f
   glUniform1f(p.uTime, (float)std::fmod(nowSeconds(), 3600.0));
   glUniform1i(p.uPass, 2);
   setDyn(p, cam.pos);
+  setSky(p, sky);
   for (auto& v : vis) {
     setTurn(p, *v.g);
     vec3 off = v.g->origin - an.anchor;
@@ -1239,9 +1250,7 @@ void Renderer::lodPass(Prog& p, const Camera& cam, const SkyState& sky, float fo
   glUniform1ui(p.uLightSub, 1u);
   glUniform1ui(p.uDetailBase, 0u);
   glUniform1i(p.uLodLight, 1);
-  glUniform3f(p.uSunDir, sky.sunDir.x, sky.sunDir.y, sky.sunDir.z);
-  glUniform3f(p.uSunCol, sky.sunColor.x, sky.sunColor.y, sky.sunColor.z);
-  glUniform3f(p.uAmb, sky.ambient.x, sky.ambient.y, sky.ambient.z);
+  setSky(p, sky);
   vec3 f = cam.forward();
   glUniform3f(p.uCamFwd, f.x, f.y, f.z);
 }

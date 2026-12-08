@@ -96,6 +96,7 @@ struct LightChunk {
   // is known (a new face); 1: it changed and has only its old light so far; bounce rays wait for both. 2: worked
   // out from the faces around it; 255: lit.
   std::unique_ptr<std::atomic<uint32_t>[]> enc;
+  std::unique_ptr<std::atomic<uint8_t>[]> encVis;  // per face: its texels' vis averaged, packed (packVis), for neighbours
   // Light detail: each face has sub x sub texels on the voxel face grid. acc/samples hold n*sub*sub entries
   // (owned by the running job).
   int sub = 1;
@@ -103,6 +104,10 @@ struct LightChunk {
   int want = 1;                                  // detail the budget gives it (main thread)
   std::vector<vec3> acc;
   std::vector<uint16_t> samples;
+  // per texel, beside its light: how much of the sun reaches it (x, 0..1, averaged like its light) and how much of
+  // the sky it sees (y, from its sky rays). Materials need them to reflect: a sun highlight only where the sun
+  // shines, the sky only where it is seen. The display corners carry them in their alpha byte (see packVis).
+  std::vector<vec2> vis;
   // what the GPU draws (see the top of this file): lightBlockSize(n, greedy, sub) values, and which faces changed
   std::unique_ptr<std::atomic<uint32_t>[]> disp;
   std::unique_ptr<std::atomic<uint64_t>[]> dirty;
@@ -240,7 +245,8 @@ class Lighting {
   uint8_t slicePrelude(LightChunk& lc, int tgt);
   bool pickTexels(LightChunk& lc, size_t i, uint8_t view, bool pt, bool firstPass, int tgt, std::vector<int>& ks, LightChunk::Prior*& pr,
                   bool& seen);
-  void addSample(LightChunk& lc, size_t si, int k, uint16_t s0, bool fresh, vec3 Lsum, bool pt, LightChunk::Prior* pr, bool seen, int tgt);
+  void addSample(LightChunk& lc, size_t si, int k, uint16_t s0, bool fresh, vec3 Lsum, vec2 sv, bool pt, LightChunk::Prior* pr, bool seen,
+                 int tgt);
   void finishFace(LightChunk& lc, size_t i, LightChunk::Prior* pr, bool seen, int tgt);
   bool endSlice(LightChunk& lc, size_t i, uint32_t lo, uint32_t hi, int tgt);
   bool bounceLight(const LightChunk& lc, ivec3 hc, int hf, uint32_t hs, const SkyState& sky, vec3& L);

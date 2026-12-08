@@ -27,6 +27,16 @@ static inline vec3 decodeLight(uint32_t c) {
   auto d = [](uint32_t v) { float x = (v & 255) / 255.0f; return x * x * 4.0f; };
   return vec3(d(c), d(c >> 8), d(c >> 16));
 }
+// A display corner's alpha byte: how much of the sun (high 4 bits) and of the sky (low 4) its texels see (see
+// LightChunk::vis). The world shader lights materials' reflections with them.
+static inline uint32_t packVis(vec2 v) {
+  auto q = [](float x) { return (uint32_t)std::clamp((int)std::lround(x * 15.0f), 0, 15); };
+  return (q(v.x) << 4) | q(v.y);
+}
+static inline vec2 unpackVis(uint32_t a) { return vec2((float)((a >> 4) & 15u) / 15.0f, (float)(a & 15u) / 15.0f); }
+static inline uint32_t encodeLightVis(vec3 L, vec2 v) { return (encodeLight(L) & 0x00ffffffu) | (packVis(v) << 24); }
+// what a face not lit yet is taken to see: no sun (no highlight that may not be there), half the sky
+static const vec2 kVisGuess(0.0f, 0.5f);
 
 // ---------------------------------------------------------------------------------------- tracer
 struct Tracer {
@@ -552,27 +562,32 @@ void Lighting::applySub(LightChunk& lc, int ns) {
   }
   std::vector<vec3> acc(n * nss);
   std::vector<uint16_t> smp(n * nss);
+  std::vector<vec2> vis(n * nss);
   for (size_t i = 0; i < n; i++)
     for (size_t k = 0; k < nss; k++) {
       int sx = (int)(k % (size_t)ns), sy = (int)(k / (size_t)ns);
       size_t d = i * nss + k;
       if (ns < os) {
         vec3 sum(0, 0, 0);
+        vec2 vsum(0, 0);
         int cnt = 0, ssum = 0;
         bool all = true;
         for (size_t ok = 0; ok < oss; ok++) {
           int ox = (int)(ok % (size_t)os), oy = (int)(ok / (size_t)os);
           if (((2 * ox + 1) * ns) / (2 * os) != sx || ((2 * oy + 1) * ns) / (2 * os) != sy) continue;
           sum += lc.acc[i * oss + ok];
+          vsum = vsum + lc.vis[i * oss + ok];
           cnt++;
           ssum += lc.samples[i * oss + ok];
           all = all && lc.samples[i * oss + ok] > 0;
         }
         acc[d] = cnt ? sum / (float)cnt : decodeLight(lc.enc[i].load(std::memory_order_relaxed));
+        vis[d] = cnt ? vsum * (1.0f / (float)cnt) : kVisGuess;
         smp[d] = (uint16_t)(pt ? std::min(ssum, 4000) : (cnt && all ? 1 : 0));
       } else {
         size_t ok = (size_t)(((2 * sy + 1) * os) / (2 * ns)) * (size_t)os + (size_t)(((2 * sx + 1) * os) / (2 * ns));
         acc[d] = lc.acc[i * oss + ok];
+        vis[d] = lc.vis[i * oss + ok];
         int ps = lc.samples[i * oss + ok];
         smp[d] = (uint16_t)(pt ? std::max(std::min(ps, keep(2)), (int)((long)ps * (long)oss / (long)nss)) : 0);
       }
@@ -589,13 +604,16 @@ void Lighting::applySub(LightChunk& lc, int ns) {
         int x0 = std::min((int)fx, os - 1), y0 = std::min((int)fy, os - 1);
         float tx = fx - x0, ty = fy - y0;
         auto c = [&](int x, int y) { return decodeLight(lc.disp[oo + (size_t)(y * om + x)].load(std::memory_order_relaxed)); };
+        auto cv = [&](int x, int y) { return unpackVis(lc.disp[oo + (size_t)(y * om + x)].load(std::memory_order_relaxed) >> 24); };
         vec3 v = (c(x0, y0) * (1 - tx) + c(x0 + 1, y0) * tx) * (1 - ty) + (c(x0, y0 + 1) * (1 - tx) + c(x0 + 1, y0 + 1) * tx) * ty;
-        d[no + (size_t)(gy * nm + gx)] = encodeLight(v);
+        vec2 vv = (cv(x0, y0) * (1 - tx) + cv(x0 + 1, y0) * tx) * (1 - ty) + (cv(x0, y0 + 1) * (1 - tx) + cv(x0 + 1, y0 + 1) * tx) * ty;
+        d[no + (size_t)(gy * nm + gx)] = encodeLightVis(v, vv);
       }
   }
   releaseDetail(lc);
   lc.acc = std::move(acc);
   lc.samples = std::move(smp);
+  lc.vis = std::move(vis);
   lc.sub = ns;
   lc.detailBase = newBase;
   lc.disp.reset(new std::atomic<uint32_t>[bs]);
@@ -747,7 +765,8 @@ std::string Lighting::debugFace(ivec3 c, int face) const {
   size_t ss = (size_t)(lc->sub * lc->sub);
   for (size_t k = 0; k < ss && k < 4; k++) {
     vec3 a = lc->acc[(size_t)i * ss + k];
-    r += strFormat(" | t%zu %.4f s%d", k, (a.x + a.y + a.z) / 3, lc->samples[(size_t)i * ss + k]);
+    vec2 vv = lc->vis[(size_t)i * ss + k];
+    r += strFormat(" | t%zu %.4f s%d sun %.2f sky %.2f", k, (a.x + a.y + a.z) / 3, lc->samples[(size_t)i * ss + k], vv.x, vv.y);
   }
   {
     std::lock_guard<std::mutex> l(const_cast<std::mutex&>(lc->priMu));
@@ -758,8 +777,10 @@ std::string Lighting::debugFace(ivec3 c, int face) const {
     size_t o = lc->blockOffset((size_t)i, lc->sub);
     r += " corners";
     for (size_t k = 0; k < 4; k++) {
-      vec3 d = decodeLight(lc->disp[o + k].load());
-      r += strFormat(" %.4f", (d.x + d.y + d.z) / 3);
+      uint32_t e2 = lc->disp[o + k].load();
+      vec3 d = decodeLight(e2);
+      vec2 vv = unpackVis(e2 >> 24);
+      r += strFormat(" %.4f(%.2f/%.2f)", (d.x + d.y + d.z) / 3, vv.x, vv.y);
     }
   }
   return r;
@@ -860,8 +881,10 @@ std::shared_ptr<LightChunk> Lighting::makeLC(const MeshData& md, int lightBase, 
   lc->want = sub;
   const size_t ss = (size_t)(sub * sub);
   lc->enc.reset(new std::atomic<uint32_t>[n ? n : 1]);
+  lc->encVis.reset(new std::atomic<uint8_t>[n ? n : 1]);
   lc->acc.assign(n * ss, vec3(0, 0, 0));
   lc->samples.assign(n * ss, 0);
+  lc->vis.assign(n * ss, kVisGuess);
   const size_t bs = lc->blockSize(sub);
   lc->disp.reset(new std::atomic<uint32_t>[bs ? bs : 1]);
   lc->dirty.reset(new std::atomic<uint64_t>[(n + 63) / 64 + 1]);
@@ -895,13 +918,14 @@ std::shared_ptr<LightChunk> Lighting::makeLC(const MeshData& md, int lightBase, 
     }
   vec3 fallback = dcnt[6] ? dsum[6] / (float)dcnt[6] : ambientNow_ * (0.8f * exposureAmbient);  // (dark at night)
   uint32_t guess[7];
-  for (int k = 0; k < 7; k++) guess[k] = encodeLight(dcnt[k] ? dsum[k] / (float)dcnt[k] : fallback);
+  for (int k = 0; k < 7; k++) guess[k] = encodeLightVis(dcnt[k] ? dsum[k] / (float)dcnt[k] : fallback, kVisGuess);
   auto guessOf = [&](size_t i) { return guess[lc->faces[i].kind >= 2 ? 6 : faceDir(lc->faces[i])]; };
   const bool oldSame = old && old->sub == sub && old->disp;
   std::vector<uint32_t> d(bs, guess[6]);
   for (size_t i = 0; i < n; i++) {
     uint32_t g = guessOf(i);
     lc->enc[i].store(g & 0x00ffffffu, std::memory_order_relaxed);
+    lc->encVis[i].store((uint8_t)packVis(kVisGuess), std::memory_order_relaxed);
     vec3 v = decodeLight(g);
     for (size_t k = 0; k < ss; k++) lc->acc[i * ss + k] = v;
     size_t o = lc->blockOffset(i, sub), cnt = (size_t)((sub + 1) * (sub + 1));
@@ -916,11 +940,14 @@ std::shared_ptr<LightChunk> Lighting::makeLC(const MeshData& md, int lightBase, 
       size_t o = (size_t)oi;
       uint32_t e = old->enc[o].load(std::memory_order_relaxed);
       lc->enc[ni].store(e, std::memory_order_relaxed);
+      const uint8_t ev = old->encVis[o].load(std::memory_order_relaxed);
+      lc->encVis[ni].store(ev, std::memory_order_relaxed);
       if (oldSame && old->acc.size() >= (o + 1) * ss) {
         // the texels and their samples go on (the edit's own event says which of them to work out again)
         for (size_t k = 0; k < ss; k++) {
           lc->acc[ni * ss + k] = old->acc[o * ss + k];
           lc->samples[ni * ss + k] = old->samples[o * ss + k];
+          lc->vis[ni * ss + k] = old->vis[o * ss + k];
         }
         if (!old->priors.empty()) {
           std::lock_guard<std::mutex> l(old->priMu);
@@ -939,10 +966,11 @@ std::shared_ptr<LightChunk> Lighting::makeLC(const MeshData& md, int lightBase, 
         for (size_t k = 0; k < ss; k++) {
           lc->acc[ni * ss + k] = v;
           lc->samples[ni * ss + k] = (uint16_t)((e >> 24) ? keep(2) : 0);
+          lc->vis[ni * ss + k] = unpackVis(ev);
         }
       }
       size_t no = lc->blockOffset(ni, sub), cnt = (size_t)((sub + 1) * (sub + 1));
-      for (size_t k = 0; k < cnt; k++) d[no + k] = e;
+      for (size_t k = 0; k < cnt; k++) d[no + k] = (e & 0x00ffffffu) | ((uint32_t)ev << 24);
     }
     lc->passes = old->passes.load();
     lc->refine = old->refine;
@@ -1326,17 +1354,23 @@ bool Lighting::pickTexels(LightChunk& lc, size_t i, uint8_t view, bool pt, bool 
 
 // One more sample in a texel (the first path-traced one is the fixed sky estimate, worth two). Once it has enough
 // new samples, its prior comes out again.
-void Lighting::addSample(LightChunk& lc, size_t si, int k, uint16_t s0, bool fresh, vec3 Lsum, bool pt, LightChunk::Prior* pr, bool seen,
-                         int tgt) {
+// sv: how much of the sun (x) and of the sky (y) this sample saw, below 0 when it did not look (see LightChunk::vis):
+// the sun averaged like the light, the sky taken from the samples that trace it (the fixed sky rays).
+void Lighting::addSample(LightChunk& lc, size_t si, int k, uint16_t s0, bool fresh, vec3 Lsum, vec2 sv, bool pt, LightChunk::Prior* pr,
+                         bool seen, int tgt) {
   vec3 out;
+  vec2& V = lc.vis[si];
   if (!pt) {
     out = Lsum;
     lc.samples[si] = 1;
+    if (sv.x >= 0) V.x = sv.x;
   } else {
     float wNew = fresh ? 2.0f : 1.0f;
     out = (lc.acc[si] * (float)s0 + Lsum * wNew) / ((float)s0 + wNew);
+    if (sv.x >= 0) V.x = (V.x * (float)s0 + sv.x * wNew) / ((float)s0 + wNew);
     lc.samples[si] = (uint16_t)std::min<int>(s0 + (int)wNew, 4000);
   }
+  if (sv.y >= 0) V.y = sv.y;
   lc.acc[si] = out;
   if (pr && seen && pr->k[(size_t)k] > 0 && lc.samples[si] >= tgt) {
     int kk = pr->k[(size_t)k], sN = lc.samples[si];
@@ -1397,6 +1431,11 @@ void Lighting::finishFace(LightChunk& lc, size_t i, LightChunk::Prior* pr, bool 
     if (cleanOf(k, c)) { sum += c; cnt++; }
   }
   if (cnt) lc.enc[i].store(encodeLight(sum / (float)cnt), std::memory_order_relaxed);
+  {
+    vec2 vs(0, 0);
+    for (int k = 0; k < ss; k++) vs = vs + lc.vis[b0 + (size_t)k];
+    lc.encVis[i].store((uint8_t)packVis(vs * (1.0f / (float)ss)), std::memory_order_relaxed);
+  }
   if (pr && !left) {
     std::lock_guard<std::mutex> l(lc.priMu);
     lc.priors.erase((uint32_t)i);
@@ -1513,11 +1552,12 @@ bool Lighting::runSlice(LightChunk& lc, Tracer& tr, const std::vector<Emitter>& 
     const int np = openTexelPoints(tr, f, g, xf ? vec3(0, 0, 0) : origin, sub, k, pt, rng, pts, xf);
     if (np == 0) {
       // covered all over (not seen either): it keeps the light it has
-      addSample(lc, si, k, s0, s0 == 0, lc.acc[si], pt, nullptr, seen, tgt);
+      addSample(lc, si, k, s0, s0 == 0, lc.acc[si], vec2(-1, -1), pt, nullptr, seen, tgt);
       continue;
     }
     vec3 p = pts[0];
     vec3 Lsum(0, 0, 0);
+    vec2 sv(0.0f, -1.0f);  // the sun and sky it sees (see LightChunk::vis)
     bool skip = false;  // the bounce hit a face not lit yet: no sample this time (it would only add a guess)
     // --- sun / moon
     float cs = dot(nrm, sunDir);
@@ -1531,6 +1571,7 @@ bool Lighting::runSlice(LightChunk& lc, Tracer& tr, const std::vector<Emitter>& 
       for (int k2 = 0; k2 < np; k2++)
         if (!tr.trace(pts[k2], d, 220.0f)) lit += tr.tint;
       Lsum += sky.sunColor * lit * (cs / (float)np);
+      sv.x = std::min(1.0f, lum(lit) / (float)np);
     }
     // --- sky + bounce
     // the first sample, and the first after a change (no bounce: it would wait on faces that changed too)
@@ -1551,6 +1592,7 @@ bool Lighting::runSlice(LightChunk& lc, Tracer& tr, const std::vector<Emitter>& 
       }
       vis = wsum > 0 ? vis / wsum : vec3(0, 0, 0);
       if (nrm.y < -0.5f) vis = vis * 0.5f;  // undersides only see light bounced off the ground
+      sv.y = std::min(1.0f, lum(vis));
       const float floor0 = pt ? 0.0f : 0.08f, part = pt ? 1.0f : 0.92f;
       Lsum += sky.ambient * vec3(floor0 + part * vis.x, floor0 + part * vis.y, floor0 + part * vis.z) * exposureAmbient;
     } else {
@@ -1609,7 +1651,7 @@ bool Lighting::runSlice(LightChunk& lc, Tracer& tr, const std::vector<Emitter>& 
       lc.sweepNeed = true;
       continue;
     }
-    addSample(lc, si, k, s0, fresh, Lsum, pt, pr, seen, tgt);
+    addSample(lc, si, k, s0, fresh, Lsum, sv, pt, pr, seen, tgt);
     }  // sub-texels
     finishFace(lc, i, pr, seen, tgt);
     done += (long)ks.size();
@@ -1727,6 +1769,7 @@ void Lighting::gpuFinish(std::shared_ptr<GpuSlice> sl, std::shared_ptr<GpuBatch>
     Tracer tr(world_, this);  // (the states of the cells bounce rays hit)
     for (const GpuSlice::Face& F : sl->faces) {
       const size_t i = F.i, b0 = i * (size_t)ss;
+      const float csun = dot(faceFrame(lc.faces[i], vec3(0, 0, 0)).nrm, sky.sunDir);  // (what the GPU's sun term has in it)
       LightChunk::Prior* pr = nullptr;
       if (!lc.priors.empty()) {
         std::lock_guard<std::mutex> l(lc.priMu);
@@ -1738,10 +1781,11 @@ void Lighting::gpuFinish(std::shared_ptr<GpuSlice> sl, std::shared_ptr<GpuBatch>
         const GpuResult& R = b->results[t];
         const size_t si = b0 + T.k;
         if (T.covered) {
-          addSample(lc, si, T.k, T.s0, T.s0 == 0, lc.acc[si], true, nullptr, F.seen, tgt);
+          addSample(lc, si, T.k, T.s0, T.s0 == 0, lc.acc[si], vec2(-1, -1), true, nullptr, F.seen, tgt);
           continue;
         }
         vec3 Lsum = sky.sunColor * R.sun + R.lamps;
+        vec2 sv(csun > 0.02f ? std::min(1.0f, lum(R.sun) / csun) : 0.0f, T.fresh ? std::min(1.0f, lum(R.sky)) : -1.0f);
         bool skip = false;
         if (T.fresh) Lsum += sky.ambient * R.sky * exposureAmbient;
         else if (R.kind == 1) Lsum += skyLight(R.dir, sky) * R.tint;
@@ -1756,7 +1800,7 @@ void Lighting::gpuFinish(std::shared_ptr<GpuSlice> sl, std::shared_ptr<GpuBatch>
           lc.sweepNeed = true;
           continue;
         }
-        addSample(lc, si, T.k, T.s0, T.fresh, Lsum, true, pr, F.seen, tgt);
+        addSample(lc, si, T.k, T.s0, T.fresh, Lsum, sv, true, pr, F.seen, tgt);
       }
       finishFace(lc, i, pr, F.seen, tgt);
       done += (long)F.count;
@@ -1837,6 +1881,7 @@ void Lighting::computePlane(LightChunk& lc, const LightChunk::Plane& P, int tgt,
     return e;
   };
   // texel (a, b) in sub-texel units across the plane: value and how sure it is
+  vec2 tvis(0, 0);  // (what texel() found last: its sun and sky, see LightChunk::vis)
   auto texel = [&](int a, int b, vec3& v, float& conf, int& smp) -> bool {
     int fa = floorDiv(a, N), fb = floorDiv(b, N);
     int32_t e = cellAt(fa, fb);
@@ -1844,12 +1889,14 @@ void Lighting::computePlane(LightChunk& lc, const LightChunk::Plane& P, int tgt,
     if (e < (1 << 30)) {
       size_t k = (size_t)e * ss + (size_t)((b - fb * N) * N + (a - fa * N));
       v = lc.acc[k];
+      tvis = lc.vis[k];
       smp = lc.samples[k];
       conf = smp == 0 ? 0.08f : std::min(1.0f, 0.25f + smp / tgtHalf);
     } else {
       const LightChunk& o = *nbs[(e >> 24) & 63];
       uint32_t en = o.enc[(size_t)(e & 0xffffff)].load(std::memory_order_relaxed);
       v = decodeLight(en);
+      tvis = unpackVis(o.encVis[(size_t)(e & 0xffffff)].load(std::memory_order_relaxed));
       conf = (en >> 24) ? 1.0f : 0.08f;
       smp = 1 << 14;
     }
@@ -1881,6 +1928,7 @@ void Lighting::computePlane(LightChunk& lc, const LightChunk::Plane& P, int tgt,
             }
         }
         vec3 sum(0, 0, 0);
+        vec2 vsum(0, 0);
         float wsum = 0;
         for (int b = Y - r; b < Y + r; b++) {
           float wb = (b == Y - 1 || b == Y) ? 2.0f : 1.0f;
@@ -1890,6 +1938,7 @@ void Lighting::computePlane(LightChunk& lc, const LightChunk::Plane& P, int tgt,
             float c;
             int sm;
             if (!texel(a, b, v, c, sm)) continue;
+            const vec2 tv = tvis;
             if (r == 2 && (wa < 2 || wb < 2)) {
               // an outer texel counts only when the face between it and the corner is there (no light through walls)
               vec3 v2;
@@ -1899,11 +1948,13 @@ void Lighting::computePlane(LightChunk& lc, const LightChunk::Plane& P, int tgt,
             }
             float w = wa * wb * c;
             sum += v * w;
+            vsum = vsum + tv * w;
             wsum += w;
           }
         }
         vec3 val = wsum > 0 ? sum / wsum : lc.acc[(size_t)i * ss];
-        lc.disp[o + (size_t)(gy * M + gx)].store(encodeLight(val), std::memory_order_relaxed);
+        vec2 vv = wsum > 0 ? vsum * (1.0f / wsum) : lc.vis[(size_t)i * ss];
+        lc.disp[o + (size_t)(gy * M + gx)].store(encodeLightVis(val, vv), std::memory_order_relaxed);
         if ((gx == 0 || gx == N) && (gy == 0 || gy == N)) cornerSum += val;
       }
     if (pt && lc.passes.load() == 0) {
@@ -2012,6 +2063,7 @@ void Lighting::displayModelFace(LightChunk& lc, size_t i, int tgt) {
     const int slot = (int)(v >> 29) * 5 + (int)((v >> 26) & 7u);
     if (tab[slot] < 0) tab[slot] = (int32_t)(v & 0x03ffffffu);
   }
+  vec2 tvis(0, 0);  // (what at() found last: its sun and sky)
   auto at = [&](int U, int V, vec3& val, float& conf, int& smp) -> bool {
     const int cu = floorDiv(U, N), cv = floorDiv(V, N);
     if (cu < -2 || cu > 2 || cv < -2 || cv > 2) return false;
@@ -2019,6 +2071,7 @@ void Lighting::displayModelFace(LightChunk& lc, size_t i, int tgt) {
     if (f < 0) return false;
     const size_t k = (size_t)f * ss + (size_t)((V - cv * N) * N + (U - cu * N));
     val = lc.acc[k];
+    tvis = lc.vis[k];
     smp = lc.samples[k];
     conf = smp == 0 ? 0.08f : std::min(1.0f, 0.25f + smp / tgtHalf);
     return true;
@@ -2035,21 +2088,25 @@ void Lighting::displayModelFace(LightChunk& lc, size_t i, int tgt) {
           for (int a = X - 1; a <= X; a++)
             if (at(a, b, v, c, sm) && sm < thr) { r = 2; break; }
       vec3 sum(0, 0, 0);
+      vec2 vsum(0, 0);
       float wsum = 0;
       for (int b = Y - r; b < Y + r; b++) {
         const float wb = (b == Y - 1 || b == Y) ? 2.0f : 1.0f;
         for (int a = X - r; a < X + r; a++) {
           const float wa = (a == X - 1 || a == X) ? 2.0f : 1.0f;
           if (!at(a, b, v, c, sm)) continue;
+          const vec2 tv = tvis;
           if (r == 2 && (wa < 2 || wb < 2) && !at(std::clamp(a, X - 1, X), std::clamp(b, Y - 1, Y), v2, c2, s2)) continue;
           const float w = wa * wb * c;
           sum += v * w;
+          vsum = vsum + tv * w;
           wsum += w;
         }
       }
       const int sx = std::min(X, N - 1), sy = std::min(Y, N - 1);
       const vec3 val = wsum > 0 ? sum / wsum : lc.acc[i * ss + (size_t)(sy * N + sx)];
-      lc.disp[o + (size_t)(Y * M + X)].store(encodeLight(val), std::memory_order_relaxed);
+      const vec2 vv = wsum > 0 ? vsum * (1.0f / wsum) : lc.vis[i * ss + (size_t)(sy * N + sx)];
+      lc.disp[o + (size_t)(Y * M + X)].store(encodeLightVis(val, vv), std::memory_order_relaxed);
     }
 }
 

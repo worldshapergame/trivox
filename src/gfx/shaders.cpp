@@ -88,6 +88,12 @@ float gMetal;   // metalness 0..1
 float gHeight;  // 1 at the face .. 0 at the bottom of its deepest crevice
 vec2 gSlope;    // how fast the height rises along the face's u and v, per texel (height units: 1 = the full depth)
 float gDepth;   // the texture's relief: how deep its crevices are (texels, 0..4)
+// Optics (RELIEF >= 1): how the surface reflects. A pattern may scale gFilm (1 at the start: the texture's own
+// thickness) to vary a thin film's thickness from texel to texel, and set gIor for a texel of another material (0 at
+// the start: the texture's own); materialColor fills in the texture's values.
+float gIor;     // index of refraction of the surface (a dielectric's reflectance at normal incidence comes from it)
+float gFilm;    // a thin transparent film on the surface (an oxide, nacre): thickness in nm, 0 none
+float gFilmIor; // the film's index of refraction
 // The world shader shades by them (RELIEF >= 1): its tangent normal is normalize(vec3(-gSlope * gDepth, 1)), and
 // crevices (low gHeight) are darker. A pattern that sets none of them is flat, as patterns were before.
 
@@ -218,7 +224,7 @@ vec3 noiseRelief(uvec3 p, ivec3 n, uint S, uint s){
 @MODPATTERNS@
 // Evaluate texture t at model-space texel p (offset positive), axis normal n.
 vec4 texColor(int t, uvec3 p, ivec3 n, vec3 lp){
-  gGlow = 1.0;
+  gGlow = 1.0; gFilm = 1.0; gIor = 0.0;
   vec4 sf = tdef(t, 7);
   gRough = sf.r; gMetal = sf.g; gDepth = sf.b * 4.0; gHeight = 1.0; gSlope = vec2(0.0);
   vec4 h0 = tdef(t, 0); vec4 prm = tdef(t, 1);
@@ -237,8 +243,9 @@ vec4 texColor(int t, uvec3 p, ivec3 n, vec3 lp){
     // Rock and its kin share one core: lumps and hollows from noise (the relief), tone from broad and fine noise and
     // the grain of single texels. Then each its own: noise (plain; prm.x its scale, prm.y its contrast, prm.z above
     // 0.5 pitted like concrete), stone (fractures of c3), speckle (crystals of c2 and c3 in a c0..c1 ground), strata
-    // (layers along model Y, grooved between), ore (lodes of c2..c3 in c0..c1 rock; prm.y how metallic) and marble
-    // (polished, veined with c3).
+    // (layers along model Y, grooved between), ore (lodes of c2..c3 in c0..c1 rock; prm.y how metallic, prm.z the
+    // lode's index of refraction (1 + 2 prm.z; 0: the rock's), prm.w its roughness (0: 0.4)) and marble (polished,
+    // veined with c3; a thin film on it, nacre's, thicker and thinner in broad waves).
     float q = float((rh >> 8u) & 255u) * (1.0 / 255.0);  // a second random value per texel
     vec3 nr = pat == 27 ? vec3(0.5, 0.0, 0.0) : noiseRelief(p, n, pat == 1 ? 3u + uint(prm.x * 6.0) : 5u, s);
     float mac = vn(p, 13u, s + 7u);
@@ -275,7 +282,8 @@ vec4 texColor(int t, uvec3 p, ivec3 n, vec3 lp){
       if (o > th) {
         c = mix(tdef(t, 4), tdef(t, 5), r);
         h = min(1.0, 0.75 + (o - th) * 3.0); sl = grain2(rh, 0.45);
-        gMetal = prm.y; gRough = 0.45; gGlow = 1.0;
+        gMetal = prm.y; gRough = prm.w > 0.0 ? prm.w : 0.4; gGlow = 1.0;
+        if (prm.z > 0.0) gIor = 1.0 + prm.z * 2.0;
       } else if (o > th - 0.05) c *= 0.8;  // its dark rim
     } else {
       float d = abs(vn(p, 13u, s) - vn(p, 5u, s + 1u) * 0.5 - 0.25), w = 0.035 + prm.x * 0.05;
@@ -283,6 +291,7 @@ vec4 texColor(int t, uvec3 p, ivec3 n, vec3 lp){
       float faint = 1.0 - smoothstep(0.0, w * 0.5, abs(vn(p, 7u, s + 2u) - 0.5));
       c = mix(tone3(t, 0.5 + (mac - 0.5) * 0.6 + (r - 0.5) * 0.1), tdef(t, 5), max(vein * 0.85, faint * 0.25));
       h = 1.0 - vein * 0.25; sl = grain2(rh, 0.04);
+      gFilm *= 0.55 + mac * 0.9;
     }
     gHeight = h; gSlope = sl;
   }
@@ -517,23 +526,26 @@ vec4 texColor(int t, uvec3 p, ivec3 n, vec3 lp){
   }
   else if (pat == 16) {
     // metal: a panel a voxel wide, bevelled down into a seam (c3) at the voxel's edges, brushed (c0 to c1) along the
-    // face's v (up the sides), with a domed rivet (c2) near each corner and a tarnish in patches, darker (toward
-    // c3) and rougher where it gathers
+    // face's v (up the sides), with a domed rivet (c2) near each corner and a tarnish in patches, rougher where it
+    // gathers: an oxide (c3, not a metal) over it. The colours of the metal are its reflectance (F0, as measured for
+    // real metals); a thin film on it (an oxide grown by heat or anodizing) is thicker where the tarnish is.
     uint lu = fu & 15u, lv = fv & 15u;
     setCell(jointHS(lu, 16u), jointHS(lv, 16u));
     float tn = vn(p, 11u, s + 5u);
     c = mix(tdef(t, 2), tdef(t, 3), vn(uvec3(fu, fv >> 3u, fd), 2u, s) * 0.6 + r * 0.12 + (tn - 0.5) * 0.4);
-    c = mix(c, tdef(t, 5), max(0.0, 0.4 - tn) * 1.2);
+    float tarn = max(0.0, 0.4 - tn) * 1.2;
+    c = mix(c, tdef(t, 5), tarn);
+    gMetal *= 1.0 - tarn; gFilm *= 1.45 - tn * 0.9;
     gRough = clamp(gRough + (tn - 0.5) * 0.3, 0.0, 1.0);
     uint au = lu < 8u ? lu : 15u - lu, av = lv < 8u ? lv : 15u - lv;  // (from the nearer edge)
     if (au - 2u < 2u && av - 2u < 2u) {  // a rivet, 2 x 2 texels
       c = tdef(t, 4); gSlope = vec2((lu & 1u) == 0u ? 0.5 : -0.5, (lv & 1u) == 0u ? 0.5 : -0.5); gRough = 0.3;
     }
-    if (gHeight == 0.0) c = mix(c, tdef(t, 5), 0.6);
+    if (gHeight == 0.0) { c = mix(c, tdef(t, 5), 0.6); gMetal *= 0.4; }  // grime in the seam
   }
   else if (pat == 17) {
-    // glass: a pane (c0, prm.x its opacity), faintly wavy like old glass, with a soft streak of reflected light, set
-    // a little below a thin frame (c1) at the voxel's edges
+    // glass: a pane (c0, prm.x its opacity), faintly wavy like old glass (its reflections waver), set a little below
+    // a thin frame (c1) at the voxel's edges
     // Panes side by side (connected, gConn) are one window, framed only around the outside.
     uint lu = fu & 15u, lv = fv & 15u;
     if (connKind() == 2u ? connFrame(1u) : (lu == 0u || lv == 0u || lu == 15u || lv == 15u)) { c = tdef(t, 3); gRough = 0.5; }
@@ -542,19 +554,18 @@ vec4 texColor(int t, uvec3 p, ivec3 n, vec3 lp){
       c = tdef(t, 2) * (0.95 + f * 0.1);
       c.a = prm.x;
       gHeight = 0.85; gSlope = (f - 0.5) * vec2(0.3, -0.2);
-      int d = int(lu + lv) - 11;
-      if (d * d <= 1 && lu > 2u && lu < 10u) c = mix(c, vec4(1.0), d == 0 ? 0.12 : 0.06);
+      gFilm *= 0.75 + f * 0.5;  // (a coat on it as uneven as the glass)
     }
   }
   else if (pat == 19) {
-    // lamp: a frosted diffuser (c0 to c1), brightest in its middle, behind a cross of bars (c3), in a bevelled metal
-    // frame (c2) two texels wide. Lamps side by side (connected, gConn) are one panel, framed around the outside, its
+    // lamp: a frosted diffuser (c0 to c1), brightest in its middle, behind a cross of bars (c3), in a bevelled, painted
+    // metal frame (c2) two texels wide. Lamps side by side (connected, gConn) are one panel, framed around the outside, its
     // diffuser evenly bright.
     uint lu = fu & 15u, lv = fv & 15u;
     bool jn = connKind() == 2u;
     uvec2 l = jn ? connL() : uvec2(lu, lv);
     setCell(jointHS(l.x, 16u), jointHS(l.y, 16u));
-    if (jn ? connFrame(2u) : (lu < 2u || lv < 2u || lu > 13u || lv > 13u)) { c = tdef(t, 4); gMetal = 1.0; gRough = 0.4; }
+    if (jn ? connFrame(2u) : (lu < 2u || lv < 2u || lu > 13u || lv > 13u)) { c = tdef(t, 4); gRough = 0.4; }
     else {
       vec2 cc = vec2(float(lu), float(lv)) - 7.5;
       float g = vn(p, 3u, s) * 0.5 + 0.5;
@@ -565,12 +576,14 @@ vec4 texColor(int t, uvec3 p, ivec3 n, vec3 lp){
   }
   else if (pat == 20) {
     // crystal: facets (cells4, about 6 texels across), each flat and tilted its own way and its own shade (c0 to c2),
-    // the edges between them bright (c3); see-through (alpha 0.85) where the texture is translucent
+    // the edges between them bright (c3); see-through (alpha 0.85) where the texture is translucent. A thin film on
+    // it (bismuth's oxide) is its own thickness on each facet.
     vec4 w = cells4(fu, fv, fd >> 4u, 0.1667, s);
     uint b = uint(w.w * 255.0 + 0.5);
     gSlope = (vec2(float(b & 15u), float(b >> 4u)) * (1.0 / 15.0) - 0.5) * 1.2;
     c = tone3(t, w.w * 0.8 + 0.1 + (r - 0.5) * 0.1);
     if (w.z < 0.08) { c = mix(c, tdef(t, 5), 0.7); gSlope = vec2(0.0); }
+    gFilm *= 0.35 + w.w * 1.3;
     c.a = 0.85;
   }
   else if (pat == 21) {
@@ -816,7 +829,11 @@ vec4 materialColor(uvec4 m, uvec3 pm, ivec3 mn, uvec3 wt, ivec3 wn, vec3 lp, vec
   bool useB = mode == 12u || (soft ? hf(wt, seed * 31u + 0x2c1b3c6du) < w : w >= 0.5);
   int t = useB ? tb : ta, o = useB ? ta : tb;
   vec4 c = texColor(t, pm, mn, lp);
-  emis = tdef(mode == 12u ? ta : t, 6).rgb * (16.0 * (mode == 12u ? 1.0 : gGlow));  // glow: the texel's own colour, brighter
+  int ts = mode == 12u ? ta : t;  // the texture whose glow and optics the texel has
+  vec4 t6 = tdef(ts, 6), t8 = tdef(ts, 8);
+  emis = t6.rgb * (16.0 * (mode == 12u ? 1.0 : gGlow));  // glow: the texel's own colour, brighter
+  if (gIor == 0.0) gIor = 1.0 + t6.a * 2.0;
+  gFilm *= t8.r * 1020.0; gFilmIor = 1.0 + t8.g * 2.0;
   if (soft) {
     float k = useB ? 1.0 - w : w;  // the other texture's weight
     c.rgb = mix(c.rgb, (tdef(o, 3).rgb + tdef(o, 4).rgb) * 0.5, k);
@@ -1025,8 +1042,60 @@ uniform vec3 uPivot;
 uniform int uDynN;
 uniform vec4 uDynPos[8];
 uniform vec3 uDynCol[8];
+uniform vec3 uZenith; uniform vec3 uHorizon;  // the sky's colours, as the sky is drawn (reflections see it)
 out vec4 oColor;
+#if RELIEF >= 1
+// a light corner: its light, and where it sees the sun and the sky (alpha: sun in the high four bits, sky the low)
+vec3 lightCorner(uint idx, bool det, out vec2 sv){
+  ivec2 at = ivec2(int(idx & 1023u), int(idx >> 10u));
+  vec4 l = det ? texelFetch(uDetail, at, 0) : texelFetch(uLight, at, 0);
+  float a = floor(l.a * 255.0 + 0.5), hi = floor(a * 0.0625);
+  sv = vec2(hi, a - hi * 16.0) * (1.0 / 15.0);
+  return l.rgb * l.rgb * 4.0;
+}
+float pow5(float x){ float x2 = x * x; return x2 * x2 * x; }
+// Reflectance through a thin transparent film (gFilm nm thick, index gFilmIor) at an angle of cosine c: light
+// reflected off the film's top and off the surface under it interferes (Airy's sum, each polarisation), at red,
+// green and blue wavelengths. Each colour is a band of wavelengths, not one: over a band the fringes of a thick
+// film wash out (a gaussian band's average of the phase), so thick films turn white as real ones do.
+vec3 filmF(float c, vec3 F0){
+  float n2 = gFilmIor, sn2 = 1.0 - c * c;
+  float c2 = sqrt(max(1.0 - sn2 / (n2 * n2), 0.0));
+  float r12s = (c - n2 * c2) / (c + n2 * c2), r12p = (n2 * c - c2) / (n2 * c + c2);
+  vec3 r23s, r23p;
+  if (gMetal > 0.5) {
+    // a metal under the film: its amplitude from its reflectance (Schlick's, at the angle in the film), phase flipped
+    r23s = r23p = -sqrt(F0 + (1.0 - F0) * pow5(1.0 - c2));
+  } else {
+    float n3 = gIor, c3 = sqrt(max(1.0 - sn2 / (n3 * n3), 0.0));
+    r23s = vec3((n2 * c2 - n3 * c3) / (n2 * c2 + n3 * c3)); r23p = vec3((n3 * c2 - n2 * c3) / (n3 * c2 + n2 * c3));
+  }
+  float opd = 2.0 * n2 * gFilm * c2;  // the path difference (nm)
+  vec3 k = cos(opd * vec3(6.2832 / 650.0, 6.2832 / 532.0, 6.2832 / 450.0)) * exp(-opd * opd * vec3(1.36e-7, 3.04e-7, 5.9e-7));
+  vec3 ks = 2.0 * r12s * r23s * k, kp = 2.0 * r12p * r23p * k;
+  vec3 Rs = (r12s * r12s + r23s * r23s + ks) / (1.0 + r12s * r12s * r23s * r23s + ks);
+  vec3 Rp = (r12p * r12p + r23p * r23p + kp) / (1.0 + r12p * r12p * r23p * r23p + kp);
+  return clamp(0.5 * (Rs + Rp), 0.0, 1.0);
+}
+// Light reflected toward the eye off rough microfacets (GGX distribution, Smith's height-correlated visibility,
+// Fresnel's reflectance), per unit of light on a surface square to it: what multiplies that light, in the units
+// diffuse light has (albedo x light). (pi x the BRDF x the cosine; the pi of GGX cancels it.) Fn: the reflectance
+// at normal incidence, sch 1 to raise it toward grazing angles (Schlick's); a film's (sch 0) is its reflectance at
+// the view's angle, which is exact at a highlight's peak (there H = N, so V.H = N.V).
+vec3 specular(vec3 N, vec3 V, vec3 l, float NoV, float a2, vec3 Fn, float sch){
+  vec3 H = normalize(V + l);
+  float NoL = max(dot(N, l), 0.0), NoH = max(dot(N, H), 0.0), VoH = max(dot(V, H), 0.0);
+  float d = NoH * NoH * (a2 - 1.0) + 1.0;
+  float vis = 0.5 / (mix(2.0 * NoL * NoV, NoL + NoV, sqrt(a2)) + 1e-5);
+  return (Fn + (1.0 - Fn) * (sch * pow5(1.0 - VoH))) * (a2 / (d * d) * vis * NoL);
+}
+#endif
 void main(){
+#if RELIEF >= 1 && !defined(WORLD_OPAQUE)
+  // texels per pixel (before anything is discarded: derivatives need the whole quad of pixels)
+  vec3 fq = fwidth(vLocal) * 16.0;
+  float tpp = max(fq.x, max(fq.y, fq.z));
+#endif
   // unpack the face (see packFace)
   uint vW = vPack & 63u, vH = (vPack >> 6u) & 63u, face = (vPack >> 12u) & 7u, vGreedy = (vPack >> 15u) & 1u, rc = (vPack >> 16u) & 511u;
   int ax = int(face >> 1u), sg = (face & 1u) == 0u ? 1 : -1;
@@ -1090,6 +1159,7 @@ void main(){
 #endif
   if (uPass == 0) c.a = 1.0;
   vec3 L;
+  vec2 vis = vec2(1.0);  // where the texel sees the sun and the sky (0..1)
   if (uFlatLight > 0.0) {
     L = vec3(0.55 + 0.45 * max(0.0, dot(normalize(nf), normalize(uFlatDir)))) * uFlatLight;
   } else {
@@ -1105,6 +1175,7 @@ void main(){
       uint i = idx + uLightBase;
       vec2 sv = texelFetch(uLight, ivec2(int(i & 1023u), int(i >> 10u)), 0).rg;
       L = uSunCol * (max(0.0, dot(nf, uSunDir)) * sv.x) + uAmb * (0.08 + 0.92 * sv.y);
+      vis = sv;
     } else {
       if (idx >= uGreedy) {
         // model face: where in its cell on the voxel face grid across its main axis (x faces z,y; y faces x,z;
@@ -1119,9 +1190,17 @@ void main(){
       vec2 w = g - vec2(g0);
       uint M = N + 1u, c = base + idx * M * M + g0.y * M + g0.x;
       bool det = N > 1u;
+#if RELIEF >= 1
+      vec2 v0, v1, v2, v3;
+      vec3 l0 = lightCorner(c, det, v0), l1 = lightCorner(c + 1u, det, v1), l2 = lightCorner(c + M, det, v2), l3 = lightCorner(c + M + 1u, det, v3);
+      L = mix(mix(l0, l1, w.x), mix(l2, l3, w.x), w.y);
+      vis = mix(mix(v0, v1, w.x), mix(v2, v3, w.x), w.y);
+#else
       L = mix(mix(lightTexel(c, det), lightTexel(c + 1u, det), w.x), mix(lightTexel(c + M, det), lightTexel(c + M + 1u, det), w.x), w.y);
+#endif
     }
   }
+#if RELIEF == 0
   if (uDynN > 0 && uFlatLight <= 0.0) {
     vec3 n = bodyTurn(nf);
     for (int i = 0; i < 8; i++) {
@@ -1135,38 +1214,118 @@ void main(){
       L += uDynCol[i] * (cs * 9.0 / (1.0 + d2) * fall * fall);
     }
   }
+#endif
 #if TEX_DEBUG > 0
   vec3 dv = TEX_DEBUG == 1 ? c.rgb : TEX_DEBUG == 2 ? vec3(gRough) : TEX_DEBUG == 3 ? vec3(gMetal) : TEX_DEBUG == 4 ? vec3(gHeight)
           : normalize(vec3(-gSlope * gDepth, 1.0)) * 0.5 + 0.5;
   oColor = vec4(dv, uGhost > 0.0 ? c.a * uGhost : c.a);
   return;
 #endif
-  vec3 lin = c.rgb * c.rgb;
+  vec3 lin = c.rgb * c.rgb, col;
+  float alpha = uGhost > 0.0 ? c.a * uGhost : c.a;
 #if RELIEF >= 1
-  // Relief shading: the texel's slope turns it toward or away from a light from above and to one side, and the
-  // bottom of a crevice gets less light (deeper relief: darker). Flat texels get exactly the face's light. The light
-  // it shades by is fixed, not the sun's: the light atlas has no direction yet.
+  // Physically based light (Shaded and Parallax). The light atlas holds the light reaching each place and how much
+  // of the sun and of the sky it sees. The sun's share is taken out and falls again on the texel's own normal, and
+  // the surface reflects the sun, the moving lights and the sky by its roughness, metalness and index of refraction
+  // (or a thin film's interference) with energy conserved. Nothing is made up: a highlight shows only where the sun
+  // or a light reaches, the sky only where it is in view, and shadowed or covered places reflect their surroundings.
   {
-    const vec3 SKY = vec3(0.3487, 0.7970, 0.4981);
-    // the light along the face's u and v (faceUV's model axes; model axis k is world axis (rc >> 3k) & 3, negated
-    // when bit 3k + 2 is set) and along its normal
+    // the texel's normal: its slope tilts the face's (along faceUV's model axes; model axis k is world axis
+    // (rc >> 3k) & 3, negated when bit 3k + 2 is set)
     uint ku = mn.x != 0 ? 6u : 0u, kv = mn.y != 0 ? 6u : 3u;
-    float su = SKY[int((rc >> ku) & 3u)], sv = SKY[int((rc >> kv) & 3u)];
-    if (((rc >> ku) & 4u) != 0u) su = -su;
-    if (((rc >> kv) & 4u) != 0u) sv = -sv;
-    float sn = dot(nf, SKY);
-    vec2 tl = gSlope * gDepth;  // the normal is (-tl, 1) in the face's frame
-    float ndl = (sn - tl.x * su - tl.y * sv) * inversesqrt(1.0 + dot(tl, tl));
-    float rs = (1.0 + 0.7 * (ndl - sn)) * (1.0 - (1.0 - gHeight) * min(0.5, gDepth * 0.14));
-    L *= clamp(rs, 0.25, 1.6);
-  }
+    vec3 tu = vec3(equal(uvec3(0u, 1u, 2u), uvec3((rc >> ku) & 3u))), tv = vec3(equal(uvec3(0u, 1u, 2u), uvec3((rc >> kv) & 3u)));
+    if (((rc >> ku) & 4u) != 0u) tu = -tu;
+    if (((rc >> kv) & 4u) != 0u) tv = -tv;
+    // where a pixel covers several texels their slopes average out: the surface looks flatter, and rougher by
+    // what was lost (the texture's own slope spread)
+#ifdef WORLD_OPAQUE
+    vec3 fq = fwidth(vLocal) * 16.0;  // (texels per pixel: nothing was discarded, so here is as good as the start)
+    float tpp = max(fq.x, max(fq.y, fq.z));
 #endif
-  vec3 col = lin * L + lin * emis;
-  col = toneMap(col * uExposure);
+    float far = smoothstep(0.4, 1.6, tpp);
+    vec2 tl = gSlope * (gDepth * (1.0 - far));
+    vec3 N0 = normalize(nf - tl.x * tu - tl.y * tv);
+    // the bottom of a crevice sees less of what lights it
+    float ao = 1.0 - (1.0 - gHeight) * min(0.5, gDepth * 0.14);
+    if (uFlatLight > 0.0) {
+      col = lin * (uFlatLight * ao * (0.55 + 0.45 * max(0.0, dot(N0, normalize(uFlatDir)))));  // icons: lit from one side
+    } else {
+      vec3 nW = bodyTurn(nf), N = bodyTurn(N0), V = -normalize(vView);
+      // moving lights: their light on the texel's normal; the brightest also gives a highlight below (exact for one
+      // light, the usual case). (The index is masked so that compilers do not unroll the loop eight times over.)
+      vec3 Ldyn = vec3(0.0);
+      float bw = 0.0; int bi = 0;
+      for (int i = 0; i < uDynN; i++) {
+        int k = i & 7;
+        vec3 v = uDynPos[k].xyz - vView;
+        float d2 = dot(v, v), r2 = uDynPos[k].w * uDynPos[k].w;
+        float cs = dot(N, v) * inversesqrt(max(d2, 1e-4));
+        if (d2 >= r2 || cs <= 0.0) continue;
+        float fall = 1.0 - d2 / r2;
+        vec3 E = uDynCol[k] * (cs * 9.0 / (1.0 + d2) * fall * fall);
+        Ldyn += E;
+        float w = dot(E, vec3(0.3, 0.59, 0.11));
+        if (w > bw) { bw = w; bi = k; }
+      }
+      float front = dot(nW, V) > 0.0 ? 1.0 : 0.0;  // (a liquid's surface seen from below: its light only)
+      float NoV = max(dot(N, V), 1e-4), cF = max(0.0, dot(nW, uSunDir)), cN = max(0.0, dot(N, uSunDir));
+      // the sun's light as the atlas has it here (shadowed, tinted by glass on the way) on a surface square to it;
+      // the rest is the sky's, light bounced off things and lamps'
+      vec3 sun = min(uSunCol * (vis.x * cF), L) / max(cF, 1e-3);
+      vec3 rest = L - sun * cF;
+      // sky light comes from above more than from the sides: a texel tilted up gets more of it
+      float hemi = mix(1.0, (0.65 + 0.35 * N.y) / (0.65 + 0.35 * nW.y), vis.y), aoS = 0.5 + 0.5 * ao;
+      vec3 Ld = rest * (hemi * ao) + sun * (cN * aoS) + Ldyn;
+      // reflectance at normal incidence: a dielectric's from its index of refraction; a metal's is its colour
+      float f0 = (gIor - 1.0) / (gIor + 1.0);
+      vec3 F0 = mix(vec3(f0 * f0), lin, gMetal);
+      float r = max(gRough, 0.03), a2 = min(1.0, r * r * r * r + far * min(0.5, 0.06 * gDepth * gDepth));
+      r = sqrt(sqrt(a2));
+      bool film = gFilm > 0.0;
+      vec3 Fn = F0;
+      if (film) Fn = filmF(NoV, F0);
+      float sch = film ? 0.0 : 1.0;
+      // the sun's highlight (its disc, as the sky draws it, widens the lobe)
+      vec3 hs = vec3(0.0);
+      if (cN * vis.x > 0.0) hs = sun * (specular(N, V, uSunDir, NoV, a2 + 7.5e-4, Fn, sch) * aoS);
+      // the brightest moving light's highlight (its size widens it)
+      if (bw > 0.0) {
+        vec3 v = uDynPos[bi].xyz - vView;
+        float d2 = dot(v, v), r2 = uDynPos[bi].w * uDynPos[bi].w, fall = 1.0 - d2 / r2;
+        hs += uDynCol[bi] * (9.0 / (1.0 + d2) * fall * fall) * specular(N, V, v * inversesqrt(d2), NoV, min(1.0, a2 + 0.01 / (0.01 + d2)), Fn, sch);
+      }
+      vec3 spec = hs * front;
+      // what the rest of the world gives the reflection (split sum: Karis's fit of its scale and bias by roughness
+      // and angle; a film's reflectance at the view's angle)
+      vec4 rr = r * vec4(-1.0, -0.0275, -0.572, 0.022) + vec4(1.0, 0.0425, 1.04, -0.04);
+      vec2 AB = vec2(-1.04, 1.04) * (min(rr.x * rr.x, exp2(-9.28 * NoV)) * rr.x + rr.y) + rr.zw;
+      vec3 Fv = (Fn * AB.x + (film ? Fn : vec3(1.0)) * AB.y) * front;
+      // the reflected direction (a rough lobe's main one leans toward the normal) sees the sky as it is drawn, as
+      // far as the texel sees the sky (Lagarde's specular occlusion; none below the horizon or behind the face),
+      // else what is around: lit about as this place is, reflecting a fifth of it (as soil, stone and leaves do)
+      vec3 R = reflect(-V, N), Rd = normalize(mix(N, R, (1.0 - r) * (sqrt(1.0 - r) + r)));
+      float so = clamp(pow(NoV + vis.y, exp2(-16.0 * r - 1.0)) - 1.0 + vis.y, 0.0, 1.0) * clamp(1.0 + 4.0 * Rd.y, 0.0, 1.0);
+      float hz = min(1.0 + dot(R, nW), 1.0);
+      vec3 env = mix(L * 0.2, mix(uHorizon, uZenith, sqrt(max(Rd.y, 0.0))), so) * (hz * hz);
+      spec += Fv * env;
+      // what the surface does not reflect goes in: a dielectric scatters it back in its colour, a metal absorbs it
+      vec3 diff = lin * ((1.0 - gMetal) * (1.0 - Fv) * Ld);
+      // see-through surfaces (glass, water, ice) let through only what they neither scatter nor reflect
+      if (uPass == 2 && alpha < 1.0) {
+        float a1 = 1.0 - (1.0 - alpha) * (1.0 - dot(Fv, vec3(0.3, 0.59, 0.11)));
+        col = (diff * alpha + spec) / max(a1, 1e-3);
+        alpha = a1;
+      } else col = diff + spec;
+    }
+  }
+#else
+  col = lin * L;
+#endif
+  col = toneMap((col + lin * emis) * uExposure);
   float dist = length(vView);
   float fog = clamp((dist - uFogStart) / max(1.0, uFogEnd - uFogStart), 0.0, 1.0);
   col = mix(col, uFogColor, fog * fog);
-  oColor = vec4(col, uGhost > 0.0 ? c.a * uGhost : c.a);
+  oColor = vec4(col, alpha);
 }
 )";
 

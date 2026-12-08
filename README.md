@@ -17,16 +17,26 @@ Every push to `main` is built for all three platforms. The files are on the [Lat
 - **Everything is procedural.** There are no image files: textures are generated in world space, so they never tile.
 - **Realistic surfaces.** Every texture is shaded from its own light, base and shadow tones, and has real depth: mortar
   sits back between bricks, boards and metal panels are bevelled, cobbles are domed, bark is furrowed, leaves curve and
-  tilt, knitted wool has stitches. Each texture also carries roughness, metalness, height and slope, ready for lighting
-  that uses them.
-  - Settings > Graphics > *Surface depth*: *Flat* (cheapest), *Shaded* (crevices darker, edges facing the sky
-    lighter) or *Parallax* (the joints of bricks, tiles, boards and panels also shift with the view, so they look
-    sunken; the default, on phones too, where it costs about what Shaded does). What each costs a phone:
+  tilt, knitted wool has stitches. Each texture also carries roughness, metalness, height and slope, and an index of
+  refraction.
+- **Physically based reflection.** Surfaces reflect by their roughness, metalness and index of refraction (GGX
+  microfacets, Fresnel, energy conserved), from light that is really there:
+  - the light atlas also stores how much of the sun and of the sky each place sees, so the sun's light falls on each
+    texel's own normal, and its highlight shows only where sunlight reaches (shadows cut it, glass tints it);
+  - the sky is reflected only where it is in view (a covered or cave surface reflects its dim surroundings instead),
+    with glancing angles reflecting more, so water and glass mirror the sky at a low angle and let you see in from
+    above; moving lights (a carried torch) give highlights too;
+  - metals' colours are their measured reflectance (iron 56%, copper, gold), tarnish is an oxide, not metal;
+  - thin films interfere for real: heat-tinted titanium (straw, bronze, purple, blue with the oxide's thickness),
+    bismuth crystals, iridized glass, at red, green and blue wavelengths, washing out as real thick films do.
+  - Settings > Graphics > *Surface depth*: *Flat* (cheapest: plain colours, no reflection), *Shaded* (each texel lit
+    by its own normal, reflections) or *Parallax* (the joints of bricks, tiles, boards and panels also shift with the
+    view, so they look sunken; the default, on phones too). What each costs a phone:
     [docs/phone-performance.md](docs/phone-performance.md).
   - With Show statistics on, *Texture channels* shows one channel at a time: colour, roughness, metal, height or the
     surface normal.
-  - Mods set them per texture (`roughness`, `metal`, `relief`, `parallax`) and per pixel in their own patterns (see
-    `data/base/textures.lua`).
+  - Mods set them per texture (`roughness`, `metal`, `relief`, `parallax`, `ior`, `film`, `film_ior`) and per pixel in
+    their own patterns (see `data/base/textures.lua`).
 - **Connected textures.** Blocks of the same kind side by side look like one thing:
   - log ends in a square (2 x 2 up to 8 x 8, standing or lying) are the cut of one thick trunk: its growth rings around
     the square's middle, a darker heartwood and bark only around the outside (a 2 x 3 stays separate logs);

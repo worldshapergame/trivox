@@ -8,8 +8,15 @@
 -- Surfaces: roughness (0 mirror .. 1 matte), metal (0..1), relief (how deep its height runs, 0..4 texels) and parallax
 -- ("none", "bond", "grid", "boards" or "panel": an exact height shape whose joints shift with the view) on
 -- game.texture; roughness, metal and relief on game.pattern are the defaults of its textures. Settings > Graphics >
--- Surface depth draws the relief: Shaded darkens crevices and lights edges facing the sky, Parallax also shifts the
--- joints of the shapes. (Roughness and metal are stored for lighting to come.)
+-- Surface depth: Flat draws plain colours; Shaded lights each texel by its own normal and reflects physically, Parallax
+-- also shifts the joints of the shapes.
+-- Optics (Shaded and Parallax): ior, the index of refraction (default by pattern: 1.5; glass 1.52, water 1.33, ice
+-- 1.31, quartz 1.54, calcite 1.6, leaves 1.45), gives a non-metal its reflectance (4% at 1.5); a metal's colours ARE
+-- its reflectance, so give real ones (iron 0.56, gold 1.0 0.78 0.34: see the metals below). film (nm, 0..1020) and
+-- film_ior (default 1.4) put a thin transparent film on the surface, an oxide or a coat, whose interference colours
+-- change with the angle and the thickness (iridescence). The surface reflects the sun (only where it reaches), moving
+-- lights and the sky (only where the sky is in view, else its surroundings) by its roughness, with energy conserved;
+-- nothing is painted on: do not paint highlights or reflections into a texture's colours.
 -- Connected textures: connect = "trunk", "frame", "shore" or "none" (the pattern's own when unset: bark and rings
 -- trunk; glass and lamp frame; water, lava and sand shore) says how a full block's faces join the blocks beside them.
 -- trunk: log ends in a square of 2 x 2 up to 8 x 8 are cut through one thick trunk; frame: blocks side by side are
@@ -21,7 +28,9 @@
 -- A pattern's GLSL assigns c (rgba) from t (the texture), p (the texel), n (the face's axis), lp (the place in the
 -- voxel), r (a random 0..1 per texel), prm (params), s (a seed) and fu, fv, fd (the texel across, up and into the
 -- face), and may set gGlow, gRough and gMetal (they start at the texture's), gHeight (1 at the face, 0 the deepest
--- crevice) and gSlope (vec2: how much the height rises per texel along fu and fv). Setting none of them is flat.
+-- crevice), gSlope (vec2: how much the height rises per texel along fu and fv), gIor (another material's index for
+-- this texel; 0, the start, is the texture's own) and gFilm (scales the film's thickness, 1 at the start). Setting
+-- none of them is flat.
 -- Helpers for patterns: tdef(t, 2..5) the colours, tone3(t, v) (c0..c1..c2 as v goes 0..0.5..1), vn(p, size, seed)
 -- value noise, noiseRelief(p, n, size, seed) (its height and slope), cellRand(cell, seed) (0..1 per integer cell),
 -- cells4(fu, fv, layer, 1 / size, seed) (stones: xy from the nearest point, z how far in from the edge, w the cell's
@@ -52,19 +61,21 @@ T("sandstone", "strata", "97825e a6906a b29e79 bba884", C(S, {params = {0.25, 0.
 T("red_sandstone", "strata", "76503e 845a46 92664f 9c7258", C(S, {params = {0.25, 0.3}}))
 T("terracotta", "strata", "6a4436 7a5040 8a6050 5e4c46", C(S, {params = {0.35, 0.2}}))
 T("basalt", "stone", "29292a 323233 3c3c3d 19191a", C(S, {params = {0.9}, resist = 1.4}))
-T("obsidian", "noise", "0e0c10 17141b 252029 37303e", C(S, {params = {0.2, 0.25}, roughness = 0.1, relief = 0.6, resist = 6.0}))
+T("obsidian", "noise", "0e0c10 17141b 252029 37303e", C(S, {params = {0.2, 0.25}, roughness = 0.08, relief = 0.6, resist = 6.0, ior = 1.49}))
 T("marble", "marble", "97948d a4a099 b0aca5 5d5c5a", C(S, {params = {0.3}}))
 T("tuff", "speckle", "5f5d51 6b695c 7a786a 403f35", C(S, {params = {0.5}}))
 T("bedrock", "stone", "222221 2d2d2b 393936 10100f", C(S, {params = {1.0}, hidden = true, resist = 1000000}))
 
 -- ---------------------------------------------------------------- ores (category 1)
 local O = {category = 1}
-T("ore_coal", "ore", "4f4e4c 625f5b 1c1b1a 2a2826", C(O, {params = {0.4, 0.0}}))
-T("ore_copper", "ore", "4f4e4c 625f5b 8a5a3a 4f7a68", C(O, {params = {0.4, 0.7}}))
-T("ore_iron", "ore", "524f4c 66625d a8826a 7a5a44", C(O, {params = {0.35, 0.8}}))
-T("ore_gold", "ore", "524f4c 66625d a88a40 7a6228", C(O, {params = {0.3, 1.0}}))
-T("ore_gem", "ore", "53524f 67655f 4a8a86 2e6670", C(O, {params = {0.25, 0.0}, emission = 0.7}))
-T("ore_ruby", "ore", "45444a 54535a 8a3440 5e1e2a", C(O, {params = {0.25, 0.0}, emission = 0.6}))
+-- (lodes: coal's lustre n 1.9; malachite 1.85; hematite and limonite about 2.5; native gold a metal (its colours its
+-- reflectance); beryl 1.58; ruby 1.77, both smooth crystal faces)
+T("ore_coal", "ore", "4f4e4c 625f5b 1c1b1a 2a2826", C(O, {params = {0.4, 0.0, 0.45, 0.35}}))
+T("ore_copper", "ore", "4f4e4c 625f5b 8a5a3a 4f7a68", C(O, {params = {0.4, 0.0, 0.425}}))
+T("ore_iron", "ore", "524f4c 66625d a8826a 7a5a44", C(O, {params = {0.35, 0.0, 0.75, 0.5}}))
+T("ore_gold", "ore", "524f4c 66625d ffe09a e6c27a", C(O, {params = {0.3, 1.0, 0.0, 0.3}}))
+T("ore_gem", "ore", "53524f 67655f 4a8a86 2e6670", C(O, {params = {0.25, 0.0, 0.29, 0.12}, emission = 0.7}))
+T("ore_ruby", "ore", "45444a 54535a 8a3440 5e1e2a", C(O, {params = {0.25, 0.0, 0.385, 0.12}, emission = 0.6}))
 
 -- ---------------------------------------------------------------- soil (category 2)
 local G = {category = 2, resist = 0.6}
@@ -75,7 +86,7 @@ T("grass_dry", "grass", "6a6436 827a44 9a9154 b0a46a", C(G, {params = {0.5, 0.5}
 T("grass_lush", "grass", "2f4a22 40602c 55773a 7e8a4c", C(G, {params = {0.5, 0.6}}))
 T("grass_cold", "grass", "44524a 56665b 6c7c6e 9aa59a", C(G, {params = {0.5, 0.4}}))
 T("podzol", "dirt", "35251a 4a3322 5f4530 6e6236", C(G, {params = {0.8, 0.4}}))
-T("mud", "dirt", "2c241f 3d322b 4f433a 5f574e", C(G, {params = {0.15, 0.95}}))
+T("mud", "dirt", "2c241f 3d322b 4f433a 5f574e", C(G, {params = {0.15, 0.95}, roughness = 0.6}))
 T("clay", "noise", "686a6d 75777a 818487 8e9092", C(G, {params = {0.4, 0.3}}))
 T("sand", "sand", "938468 a39478 b1a488 605542", C(G, {physics = "powder", density = 1.5}))
 T("red_sand", "sand", "865238 9a6242 ac7452 5a3424", C(G, {physics = "powder", density = 1.5}))
@@ -169,14 +180,14 @@ end
 -- it showing an amber `>_` prompt. It is alive: the prompt pulses and its cursor blinks, a faint scanline rolls down
 -- the screen, pulses of signal run along the traces and the pads blink like LEDs, each face at its own pace. Only what is lit glows (gGlow
 -- masks a texel's glow: 1 glows fully, 0 not at all). (uTime wraps every hour: every rate here repeats within it.)
-game.pattern{name = "command", roughness = 0.45, metal = 1.0, relief = 1.5, glsl = [[
+game.pattern{name = "command", roughness = 0.45, metal = 0.0, relief = 1.5, glsl = [[
     uint lx = fu & 15u, ly = fv & 15u;
     // read the same way from every side: faces whose u runs right-to-left as seen from outside are flipped
     if (n.z < 0 || n.x > 0) lx = 15u - lx;
     if (n.y > 0) ly = 15u - ly;
     uvec3 face = uvec3(fu >> 4, fv >> 4, fd * 6u + uint(n.x + 2 * n.y + 3 * n.z + 3));
     float ph = float(hsh3(face, s + 11u) & 1023u) / 1024.0;  // this face's own pace
-    // brushed metal: fine streaks along the face
+    // dark anodized metal (its colour is the oxide's, not a bare metal's), brushed: fine streaks along the face
     float streak = hf(uvec3(fv, fd, fu >> 3), s) * 0.5 + hf(uvec3(fv, fd, 7u), s + 3u) * 0.3 + r * 0.2;
     c = mix(tdef(t, 2), tdef(t, 3), streak * 0.7);
     gGlow = 0.0;
@@ -187,7 +198,7 @@ game.pattern{name = "command", roughness = 0.45, metal = 1.0, relief = 1.5, glsl
       gHeight = 0.65;
       gSlope = vec2(eu == 0u ? 0.5 : (eu == 15u ? -0.5 : 0.0), ev == 0u ? 0.5 : (ev == 15u ? -0.5 : 0.0));
     }
-    else if ((lx == 1u || lx == 14u) && (ly == 1u || ly == 14u)) { c = mix(tdef(t, 3), vec4(0.8, 0.8, 0.82, 1.0), 0.35); gRough = 0.3; }  // rivets
+    else if ((lx == 1u || lx == 14u) && (ly == 1u || ly == 14u)) { c = vec4(0.75, 0.76, 0.77, 1.0); gMetal = 1.0; gRough = 0.3; }  // steel rivets
     else if (lx >= 2u && lx <= 13u && ly >= 2u && ly <= 8u) {
       // the screen, set into the panel: a dark glass down inside a frame whose walls slope into it
       if (lx == 2u || lx == 13u || ly == 2u || ly == 8u) {
@@ -240,11 +251,15 @@ game.pattern{name = "command", roughness = 0.45, metal = 1.0, relief = 1.5, glsl
 ]]}
 -- ---------------------------------------------------------------- metal & glass (category 6)
 local M = {category = 6, resist = 3.0}
-T("iron", "metal", "6e6f70 7c7d7e 5a5b5c 3e3f40", M)
-T("steel", "metal", "5a5e62 686c70 44484c 2e3236", M)
-T("copper", "metal", "86523a 945c40 6a3e28 4a2a1c", M)
-T("copper_aged", "metal", "4a6a5e 56786a 3a564c 2c4238", M)
-T("gold", "metal", "a8883e b8964a 7e6428 5e4a1e", M)
+-- A metal's colours are its reflectance at normal incidence (F0) as measured, as sRGB-ish values (the shader squares
+-- them): iron 0.56, chromium-steel 0.55..0.6, copper 0.95 0.64 0.54, gold 1.0 0.78 0.34, titanium 0.54 0.50 0.45,
+-- bismuth 0.65 0.6 0.6. Their c3 is the tarnish: an oxide, not a metal (dark magnetite, cuprite, grime).
+T("iron", "metal", "aeaeaf babbbd c2c3c5 3b3836", C(M, {roughness = 0.45}))
+T("steel", "metal", "b4b7ba c3c6c9 cdd0d3 46494d", C(M, {roughness = 0.3}))
+T("copper", "metal", "e6b5a2 f6c8b8 fad2c2 5a3428", C(M, {roughness = 0.35}))
+-- verdigris: a mineral crust over the copper, not a metal
+T("copper_aged", "metal", "4a6a5e 56786a 3a564c 2c4238", C(M, {metal = 0.0, roughness = 0.85}))
+T("gold", "metal", "f4d68c fde098 ffe5a4 4a3c2a", C(M, {roughness = 0.35}))
 T("command", "command", "2a2d33 3a3e46 15171b ffb020", C(M, {emission = 3.0}))
 T("glass", "glass", "b4c4c0 5a5852", C(M, {params = {0.18}, alpha = "translucent", resist = 0.2}))
 T("glass_blue", "glass", "2c4c86 4a4842", C(M, {params = {0.45}, alpha = "translucent", resist = 0.2}))
@@ -272,7 +287,7 @@ T("fire", "fire", "a01a04 d84a10 f09020 ffe070", C(FX, {alpha = "cutout", physic
 T("smoke", "smoke", "3a3a3e 5a5a60", C(FX, {params = {0.55}, alpha = "translucent", physics = "gas", density = 0.1, decay = 0.02}))
 T("steam", "smoke", "d8dce0 f4f6f8", C(FX, {params = {0.45}, alpha = "translucent", physics = "gas", density = 0.05, decay = 0.03}))
 T("toxic_gas", "smoke", "5a6e30 7a8c44", C(FX, {params = {0.4}, alpha = "translucent", physics = "gas", density = 0.12, decay = 0.005}))
-T("oil", "water", "141210 201c18 3a3630 5a5248", C(FX, {params = {0.95}, alpha = "translucent", physics = "liquid", density = 0.8, speed = 2, flammability = 0.9}))
+T("oil", "water", "141210 201c18 3a3630 5a5248", C(FX, {params = {0.95}, alpha = "translucent", physics = "liquid", density = 0.8, speed = 2, flammability = 0.9, ior = 1.47}))
 
 -- ---------------------------------------------------------------- explosives (category 9)
 -- `explosive` is the energy one voxel sets free (TNT 1): a connected lump goes off as one, as strong as its volume.
@@ -328,14 +343,40 @@ T("nuclear", "trefoil", "b08a1c c09a2a 1a1918 2a2722", C(EX, {explosive = 216, b
 -- what a blast leaves on the surfaces it scorches (mixed into them): charcoal, split into small blocks by deep cracks
 game.pattern{name = "charcoal", roughness = 0.6, relief = 2.0, glsl = [[
     // charred blocks about 3.5 texels across (cells4) split by deep cracks (c3), bevelled, each its own shade
-    // between c0 and c1, the edges catching a silvery sheen (c2)
+    // between c0 and c1; the bevels, glassy where the wood burned through, give charcoal its silvery sheen by
+    // reflection (the texture's index of refraction is graphite-like)
     vec4 w = cells4(fu, fv, fd >> 4u, 0.2857, s);
     c = mix(tdef(t, 2), tdef(t, 3), w.w * 0.6 + r * 0.3);
-    if (w.z < 0.13) { c = tdef(t, 5); gHeight = 0.0; }
-    else if (w.z < 0.32) {
-      gHeight = 0.65; gSlope = normalize(w.xy + 1e-4) * -0.5;
-      if (r > 0.55) c = mix(c, tdef(t, 4), 0.55);
-    }
+    if (w.z < 0.13) { c = tdef(t, 5); gHeight = 0.0; gRough = 0.95; }
+    else if (w.z < 0.32) { gHeight = 0.65; gSlope = normalize(w.xy + 1e-4) * -0.5; gRough = 0.35; }
     c.a = 1.0;
 ]]}
-T("char", "charcoal", "1a1613 2a2420 5a524a 050404", C(EX, {resist = 0.8}))
+T("char", "charcoal", "1a1613 2a2420 5a524a 050404", C(EX, {resist = 0.8, ior = 2.0}))
+-- ---------------------------------------------------------------- iridescent (category 6)
+-- A thin transparent film on a surface (film = thickness in nm, film_ior its index) shows interference colours that
+-- change with the angle of view and the film's thickness, which the patterns vary (hopper by terrace, metal with the
+-- tarnish, glass with its waviness).
+-- bismuth: hopper crystals, square terraces stepping down into a hollow, grown on the metal (its colours the
+-- reflectance, about 0.65 0.6 0.6) under an oxide film (n 2.4) thicker on the outer terraces, 30 to 110 nm: gold,
+-- magenta, blue and green. c3: the risers of the steps.
+game.pattern{name = "hopper", roughness = 0.12, metal = 1.0, relief = 2.5, glsl = [[
+    uint lu = fu & 15u, lv = fv & 15u;
+    vec2 ctr = vec2(7.5) + (vec2(cellRand(p >> 4u, s), cellRand(p >> 4u, s + 1u)) - 0.5) * 4.0;  // off centre a little
+    vec2 d = vec2(float(lu), float(lv)) - ctr;
+    float m = max(abs(d.x), abs(d.y));
+    float k = floor(m * 0.5 + 0.25);  // the terrace, 0 in the hollow
+    c = mix(tdef(t, 2), tdef(t, 3), r * 0.6 + k * 0.08);
+    gHeight = clamp(0.25 + k * 0.17, 0.0, 1.0);
+    if (fract(m * 0.5 + 0.25) < 0.5 && k > 0.0) {
+      // the riser up to the next terrace out, facing into the hollow
+      c = tdef(t, 5);
+      gSlope = abs(d.x) > abs(d.y) ? vec2(sign(d.x) * 0.6, 0.0) : vec2(0.0, sign(d.y) * 0.6);
+    }
+    gFilm *= 0.4 + k * 0.22 + vn(p, 9u, s + 2u) * 0.35;
+    c.a = 1.0;
+]]}
+T("bismuth", "hopper", "cdc5c4 d6cfce e0d9d8 bfb7b6", C(M, {film = 70, film_ior = 2.4}))
+-- titanium heat-tinted: its oxide (n 2.4) 25 to 80 nm thick, straw through bronze and purple to blue
+T("titanium", "metal", "b4aca2 bcb4ab c4bdb5 3c3a38", C(M, {roughness = 0.3, film = 55, film_ior = 2.4}))
+-- iridized glass: clear glass (n 1.52) under a tin oxide coat (n 2.0) 250 to 400 nm thick
+T("glass_iridescent", "glass", "b0bcc0 5a5852", C(M, {params = {0.3}, alpha = "translucent", resist = 0.2, film = 320, film_ior = 2.0}))

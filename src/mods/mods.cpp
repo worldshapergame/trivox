@@ -172,6 +172,10 @@ static int l_texture(lua_State* L) {
   t.blastFire = optBool(L, 1, "blast_fire", false);
   t.resist = (float)optNumber(L, 1, "resist", -1);
   readSurface(L, t.roughness, t.metal, t.relief);
+  // optics (see TextureDef): index of refraction, and a thin film (nanometres) of index film_ior: iridescence
+  t.ior = (float)optNumber(L, 1, "ior", -1);
+  t.film = (float)optNumber(L, 1, "film", 0);
+  t.filmIor = (float)optNumber(L, 1, "film_ior", 1.4);
   lua_getfield(L, 1, "parallax");  // a shape's name or number (see kParallaxNames)
   if (lua_isinteger(L, -1)) t.parallax = std::clamp((int)lua_tointeger(L, -1), 0, PAR_COUNT - 1);
   else if (lua_isstring(L, -1)) {

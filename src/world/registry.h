@@ -40,7 +40,7 @@ enum ConnectKind : uint8_t { CONNECT_NONE = 0, CONNECT_TRUNK, CONNECT_FRAME, CON
 extern const char* kConnectNames[CONNECT_COUNT];
 constexpr int TRUNK_MAX = 8;  // the widest trunk a square of logs makes
 // a pattern's own roughness, metalness, relief (texels), parallax shape and connection
-struct SurfaceDefaults { float roughness, metal, relief; uint8_t parallax, connect; };
+struct SurfaceDefaults { float roughness, metal, relief; uint8_t parallax, connect; float ior = 1.5f; };
 SurfaceDefaults patternSurface(int pattern);
 
 struct TextureDef {
@@ -64,6 +64,10 @@ struct TextureDef {
   // angle, PAR_*). Below 0: the pattern's own (patternSurface), which addTexture fills in.
   float roughness = -1, metal = -1, relief = -1;
   int parallax = -1;
+  // Optics, for its reflections (see the world shader): the index of refraction of a non-metal (how much it reflects
+  // head on: 1.5 about 4%, water's 1.33 2%; below 0: the pattern's), and a thin film on it (an oxide, a skin)
+  // `film` nanometres thick (0: none) of index `filmIor`, whose interference colours it (iridescence)
+  float ior = -1, film = 0, filmIor = 1.4f;
   int connect = -1;              // CONNECT_*; below 0: the pattern's own
   float flammability = 0;        // 0..1 chance per fire tick to ignite
   float density = 1;             // powders/liquids sink through lighter ones
@@ -399,5 +403,5 @@ extern Registry* g_reg;
 
 // A texture's row of the renderer's texture table (8 RGBA8 texels, see the world shader's tdef): 0 pattern, alpha,
 // animation, image layer; 1 params; 2-5 colours; 6 glow; 7 roughness, metal, relief / 4, parallax shape.
-constexpr int TEXDEF_BYTES = 32;
+constexpr int TEXDEF_BYTES = 36;
 void packTexDef(const TextureDef& t, uint8_t out[TEXDEF_BYTES]);

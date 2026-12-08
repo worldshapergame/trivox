@@ -1850,12 +1850,21 @@ static void testSurfaces(Content& c) {
     const TextureDef& t = reg.tex(i);
     inRange &= t.roughness >= 0 && t.roughness <= 1 && t.metal >= 0 && t.metal <= 1 && t.relief >= 0 && t.relief <= 4 &&
                t.parallax >= 0 && t.parallax < PAR_COUNT;
-    if (t.pattern == PAT_METAL && t.metal < 0.9f) metals = false, std::printf("  %s: metal %.2f\n", t.name.c_str(), t.metal);
+    // (aged copper's verdigris is a mineral crust over it, not a metal)
+    if (t.pattern == PAT_METAL && t.metal < 0.9f && t.name != "copper_aged") metals = false, std::printf("  %s: metal %.2f\n", t.name.c_str(), t.metal);
+    // a metal's colour is its reflectance at normal incidence, and no real metal reflects less than about half
+    // the light (the shader squares the colour: linear = c^2)
+    if (t.metal >= 0.9f) {
+      uint32_t k = t.colors[1];
+      float rf = ((k & 255) / 255.0f) * ((k & 255) / 255.0f), gf = (((k >> 8) & 255) / 255.0f) * (((k >> 8) & 255) / 255.0f);
+      float bf = (((k >> 16) & 255) / 255.0f) * (((k >> 16) & 255) / 255.0f);
+      if (0.2126f * rf + 0.7152f * gf + 0.0722f * bf < 0.45f) metals = false, std::printf("  %s: a metal reflecting %.2f\n", t.name.c_str(), 0.2126f * rf + 0.7152f * gf + 0.0722f * bf);
+    }
     if ((t.pattern == PAT_GLASS || t.pattern == PAT_WATER || t.pattern == PAT_ICE) && t.roughness > 0.15f)
       clear = false, std::printf("  %s: roughness %.2f\n", t.name.c_str(), t.roughness);
   }
   CHECK(inRange);
-  CHECK(metals);  // metal blocks are metal
+  CHECK(metals);  // metal blocks are metal, reflecting as real metals do
   CHECK(clear);   // glass, water and ice are smooth
   std::string err;
   bool ok = c.mods.lua.run(R"(
@@ -1893,8 +1902,21 @@ static void testSurfaces(Content& c) {
   uint8_t b[TEXDEF_BYTES];
   packTexDef(t, b);
   CHECK(b[0] == PAT_TILES && b[4] == 77 && b[8] == 0x44 && b[11] == 0x11);
-  CHECK(b[24] == 128 && b[25] == 128 && b[26] == 128 && b[27] == 0);  // glow 8 of 16
+  CHECK(b[24] == 128 && b[25] == 128 && b[26] == 128 && b[27] == 64);  // glow 8 of 16; ior unset: 1.5
+  CHECK(b[32] == 0 && b[33] == 51);  // no film (its index 1.4)
   CHECK(b[28] == 128 && b[29] == 255 && b[30] == 128 && b[31] == PAR_GRID);
+  // optics: index (n - 1) / 2 in byte 27, a film's thickness / 4 nm and (its index - 1) / 2 in texel 8
+  t.ior = 1.33f; t.film = 300; t.filmIor = 2.0f;
+  packTexDef(t, b);
+  CHECK(b[27] == 42 && b[32] == 75 && b[33] == 128);
+  // the textures' optics as the game reads them: defaults by pattern, a mod's own values clamped
+  Registry& r2 = c.reg;
+  CHECK(std::fabs(r2.tex(r2.textureId("water")).ior - 1.33f) < 1e-3f && std::fabs(r2.tex(r2.textureId("glass")).ior - 1.52f) < 1e-3f);
+  CHECK(std::fabs(r2.tex(r2.textureId("stone")).ior - 1.5f) < 1e-3f && r2.tex(r2.textureId("stone")).film == 0);
+  CHECK(r2.tex(r2.textureId("titanium")).film == 55 && std::fabs(r2.tex(r2.textureId("titanium")).filmIor - 2.4f) < 1e-3f);
+  CHECK(c.mods.lua.run("game.texture{ name = \"t_surf_o\", pattern = \"metal\", ior = 9, film = 5000, film_ior = 0.5 }", "test_surfaces3", err));
+  const TextureDef& to = r2.tex(r2.textureId("t_surf_o"));
+  CHECK(to.ior == 3.0f && to.film == 1020.0f && to.filmIor == 1.0f);
 }
 
 // cave culling: chunk face connectivity and the visibility search

@@ -3048,6 +3048,9 @@ What blocks are made of. A name may be written with spaces or `_`, and two-word 
 - `tnt` (also `dynamite`, `explosive` or `explosives`): explodes
 - `nuclear` (also `nuke` or `uranium`): explodes
 - `char` (also `charcoal`, `charred` or `burnt`)
+- `bismuth`
+- `titanium`
+- `glass iridescent`: see-through
 
 ## Models
 

@@ -162,13 +162,12 @@ Render distance 8:
 
 The textures were remade to look real: each one is shaded from its own shadow, base and light tones and has a
 height and a slope at every texel (mortar sits back between bricks, cobbles are domed, boards and panels bevelled),
-plus a roughness and a metalness for lighting to come. Settings > Graphics > **Surface depth** sets how much of that
-depth is drawn, and so what it costs:
+plus a roughness, a metalness and an index of refraction. Settings > Graphics > **Surface depth** sets how much of
+that is drawn, and so what it costs:
 
-- **Flat**: no relief. The shader leaves out everything that only computes height and slope.
-- **Shaded**: one shared step in the world shader, whatever the material, lights each texel by its slope toward a
-  fixed sky direction and darkens it by how deep it lies. It scales the light the texel receives (baked and dynamic),
-  not its glow, and a flat texel comes out exactly as in Flat.
+- **Flat**: no relief and no reflection. The shader leaves out everything that only computes height, slope and optics.
+- **Shaded**: physically based light, one shared step in the world shader whatever the material (see Reflection
+  below): each texel is lit by its own normal and reflects the sun, moving lights and the sky.
 - **Parallax** (the default, on phones too): also shifts the texel along the view by its depth below the face, one
   step of at most 1.5 texels, before the texture is computed. Only textures whose height has an exact cheap shape
   shift: brick bond, tile grid, boards and panels (bricks, tiles, planks, metal, lamps). Noise surfaces would swim, so
@@ -187,6 +186,34 @@ A phone still computes one texture per pixel. Patterns get their height and slop
 - **Stones from 2 × 2 cells, not 3 × 3** (`cells4`): 4 lookups where cobblestone hashed 18 times.
 - **Powers of two** for every cell size, so remainders are masks.
 - **Merged branches**: rock, stone, speckle, strata, ore and marble share one core; so do bark and growth rings.
+
+### Reflection
+
+At Shaded and Parallax the world shader lights and reflects physically, in one shared step after the texture:
+
+- **The light atlas says what each place sees.** Each light texel's alpha (unused before) holds how much of the sun
+  (high four bits) and of the sky (low four) the place sees, from the same shadow and sky rays that baked its light.
+  The shader takes the sun's share out of the baked light (sun colour × cosine × visibility, exactly what the bake
+  added) and lets it fall again on the texel's own normal; the rest (sky, bounced light, lamps) is turned toward the
+  sky by how much of it the texel sees. A flat texel gets exactly the baked light.
+- **Highlights only where light is.** The sun's highlight is GGX microfacets with Smith's height-correlated
+  visibility and Fresnel's reflectance, widened by the sun's disc, and times the sun the texel gets: in a shadow there
+  is none, under stained glass it is tinted. The brightest moving light (a carried torch) gives one too.
+- **The sky only where it is in view.** The rest of the reflection is the sky as the sky shader draws it, in the
+  direction a rough lobe mostly looks, as far as the texel sees the sky (Lagarde's specular occlusion; nothing below
+  the horizon or behind the face), else its surroundings, lit about as the texel is. Karis's fit of the split-sum
+  scale and bias gives how much of it comes back, so glancing angles reflect more (water and glass mirror the sky at a
+  low angle and let you see in from above). Energy is conserved: what a dielectric reflects does not also scatter
+  back in its colour, and a metal's colour is its reflectance and nothing else.
+- **Thin films** (an oxide on titanium or bismuth, a coat on iridized glass): the reflection off the film's top and
+  off what lies under it interfere, Airy's sum for each polarisation at 650, 532 and 450 nm, each averaged over a
+  band of wavelengths so that thick films wash out as real ones do. Only textures with a film run it.
+- **What it does not do**: lamps baked into the light atlas give light but no highlight (the atlas keeps no
+  direction for them), and reflections show the sky and a stand-in for the surroundings, not the actual blocks
+  around (no screen-space or ray-traced reflections).
+
+What it costs is in the tables below (Shaded and Parallax include it). The film and the moving lights count in full
+though they only run where there is a film or a moving light.
 
 ### Connected textures
 
