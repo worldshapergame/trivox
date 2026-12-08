@@ -90,8 +90,9 @@ They are the generator's own: the code that grows a tree in a chunk also writes 
 - They are lit again as the sun moves: every 1.5° for near levels, up to every 6° for far ones.
 
 **When memory runs out**
-- The light of all tiles lives in one texture of a fixed size: 8 MB on phones, 16 MB on computers.
-- A tile column whose tiles find no room there is not shown at all. The coarser level goes on covering its place, so the terrain there is coarser, not missing.
+- The light of the tiles lives in textures of a fixed size, called pages: 8 MB each on phones, 16 MB on computers. One is always there. Another is added when the tiles need it, up to 3 on phones and 4 on computers, and given back when it is empty.
+  - At the default settings the default world needs about 7 MB. Forests of real trees need more: 8 MB in a world that is all taiga, 11 MB in one that is all jungle. A phone adds its second page there.
+- A tile column whose tiles find no room in any page is not shown at all. The coarser level goes on covering its place, so the terrain there is coarser, not missing.
 - The column is made again later, once that much room is free, waiting longer after each failed try (8 seconds, then 16, up to 2 minutes).
 - The statistics line counts these columns: "… coarser for lack of memory".
 - Before, such a column showed the tiles that fitted, counted as made, and left a hole where the others belonged.
@@ -209,4 +210,6 @@ In a forest, a quarter to a half of the rays that should hit something miss it o
 
 **In the game.** `tests/lodcompare.sh` draws four views with chunks ending 3 chunks from the camera, so everything beyond is distant terrain: a village (houses, a well, a tower, and a small house built by hand with walls one block thick) and a taiga forest, each from near and from far. The two near views are drawn again with chunks out to 12, and each pair is written side by side with how much it differs. `BEFORE=<folder of an earlier run>` also puts each view beside that run's.
 
-**A full light texture.** `TRIVOX_LOD_ROWS=300 build/trivox --test tests/lod.txt` runs with a light texture far too small (300 rows of 1,024 texels). The pictures must show coarser terrain and no holes.
+**A full light texture.** `TRIVOX_LOD_ROWS=300 build/trivox --test tests/lod.txt` runs with a single page of light far too small (300 rows of 1,024 texels). The pictures must show coarser terrain and no holes.
+
+**Phone-sized pages.** `TRIVOX_LOD_ROWS=4096 TRIVOX_LOD_PAGES=3` gives a computer the pages a phone has. In a world of jungle alone (`create 42 0 biome=12` in a test script) the test log must then report 0 columns coarser for lack of memory, with the light in two pages.

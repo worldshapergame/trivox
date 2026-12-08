@@ -655,7 +655,7 @@ void LodManager::update(const Camera& cam, const SkyState& sky, bool enabled, in
         Column& c = it->second;
         c.lastWanted = now;
         // (a column that found no room for its tiles waits, and for the room it needs: making it costs a job)
-        if (!c.ready && !c.inflight && d <= R && now >= c.retryAt && (c.needTexels == 0 || ren_->lodLight.freeTexels() >= c.needTexels))
+        if (!c.ready && !c.inflight && d <= R && now >= c.retryAt && (c.needTexels == 0 || ren_->lodLightFree() >= (size_t)c.needTexels))
           wanted_.push_back({(kmax_ - k) * 64 + (int)(d * 8 / T), key});
       }
   }

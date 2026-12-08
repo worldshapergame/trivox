@@ -114,7 +114,7 @@ struct LodGPU {
   uint32_t group[3][LOD_GROUPS + 1] = {};       // per pass: where each group of quads starts (see lodGroup)
   LodLayers layers[2];                          // opaque and cutout: where the layers of the faces up and down end
   int count[3] = {0, 0, 0};
-  int lightBase = -1, lightCount = 0;
+  int lightPage = -1, lightBase = -1, lightCount = 0;  // where its light is (Renderer::lodLight_)
   vec3 origin;     // world position of the tile's corner (voxels)
   float scale = 2;
   ivec3 texel;     // texture origin (coarse cells * 16)
@@ -177,7 +177,11 @@ class Renderer {
   bool hasDepthRange() const { return g_glx.depthRangef || g_glx.depthRange; }
   void beginFrame() { stats = RenderStats(); }
   size_t lodQuadBytes() const { return lodQuadPages_.size() * (size_t)LightAtlas::W * kLodQuadRows * 16; }
-  LightAtlas lodLight;
+  // The light of LOD tiles (sun and sky visibility per coarse face, two bytes a texel) lies in pages: textures of
+  // a size every device has, of which another is made when the tiles need it, up to lodLightMaxPages_.
+  size_t lodLightFree() const;            // texels still to be had, in the pages there are and those that may be made
+  size_t lodLightBytes(bool used) const;  // bytes in use, or of the pages there are
+  int lodLightPages() const { return (int)lodLight_.size(); }
   float exposure = 1.0f;  // auto exposure: light is multiplied by it before tone mapping (world, sky, fog)
   float seaTop = 0;  // height of the sea's surface (voxels): LOD tiles draw it there at every level
   // Where the chunks are, coarse distant terrain (levels 2 and up) is not drawn: a cylinder around the camera
@@ -281,6 +285,10 @@ class Renderer {
   std::unordered_map<uint64_t, LodGPU> lod_;
   static constexpr int kLodQuadRows = 512;          // a page of LOD quads: 512 x 1024 quads (8 MB)
   std::vector<std::unique_ptr<LightAtlas>> lodQuadPages_;
+  std::vector<std::unique_ptr<LightAtlas>> lodLight_;
+  int lodLightRows_ = 4096, lodLightMaxPages_ = 1;
+  bool freeLod(uint64_t key);  // gives a tile's quads and light back; false when there is no such tile
+  void dropEmptyLodLight();    // pages of light at the end that hold nothing are given back (the first one stays)
   Prog lodProg_, lodOpaqueProg_;                    // LOD tiles: quads read from the quad texture
   void lodPass(Prog& p, const Camera& cam, const SkyState& sky, float fogStart, float fogEnd, int pass);
   bool lodClipped(const Camera& cam, const LodDraw& d) const;  // a coarse tile reaching into the chunks' cylinder

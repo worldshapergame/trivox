@@ -1498,9 +1498,10 @@ void App::testStep() {
     if (game && game->lod.active()) {
       const LodStats& L = game->lod.stats();
       logInfo("[test] distant terrain: %d levels to %.1f km, %d columns, %d tiles (%d drawn, %d quads), %.1f ms per column, "
-              "GPU %.1f MB, CPU %.1f MB, %d columns coarser for lack of memory",
+              "GPU %.1f MB, CPU %.1f MB, %d columns coarser for lack of memory, light %.1f MB in %d pages of %.1f MB",
               L.levels, game->lod.reach() / 3000.0f, L.columns, L.tiles, L.drawn, game->ren.stats.lodQuads, L.genMs, L.gpuBytes / 1048576.0,
-              L.cpuBytes / 1048576.0, L.stalled);
+              L.cpuBytes / 1048576.0, L.stalled, game->ren.lodLightBytes(true) / 1048576.0, game->ren.lodLightPages(),
+              game->ren.lodLightBytes(false) / 1048576.0 / std::max(1, game->ren.lodLightPages()));
     }
     waitWorld_ = 0;
   }

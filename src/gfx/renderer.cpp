@@ -544,14 +544,20 @@ bool Renderer::init() {
     // (TRIVOX_DETAIL_ROWS: another size, e.g. a phone's 4096, for tests)
     detail.init(std::max(2048, std::min(getenv("TRIVOX_DETAIL_ROWS") ? atoi(getenv("TRIVOX_DETAIL_ROWS")) : 8192, (int)maxTex)));
 #endif
-    // LOD tiles: sun and sky visibility per coarse face, two bytes a texel
+    // LOD tiles: sun and sky visibility per coarse face, two bytes a texel, in pages of 8 MB on phones (up to 3)
+    // and 16 MB on computers (up to 4). A forest of real trees takes more than one page on a phone.
 #ifdef __ANDROID__
-    lodLight.init(std::max(1024, std::min(4096, (int)maxTex)), true);
+    lodLightRows_ = std::max(1024, std::min(4096, (int)maxTex));
+    lodLightMaxPages_ = 3;
 #else
-    // (TRIVOX_LOD_ROWS: another size, e.g. a phone's 4096, or a few rows to see what happens when it is full)
-    lodLight.init(getenv("TRIVOX_LOD_ROWS") ? std::clamp(atoi(getenv("TRIVOX_LOD_ROWS")), 16, (int)maxTex)
-                                            : std::max(1024, std::min(8192, (int)maxTex)), true);
+    // (TRIVOX_LOD_ROWS: another size, e.g. a phone's 4096, or a few rows to see what happens when it is full: then
+    // one page only, unless TRIVOX_LOD_PAGES says how many, e.g. a phone's 3)
+    lodLightRows_ = getenv("TRIVOX_LOD_ROWS") ? std::clamp(atoi(getenv("TRIVOX_LOD_ROWS")), 16, (int)maxTex) : std::max(1024, std::min(8192, (int)maxTex));
+    lodLightMaxPages_ = getenv("TRIVOX_LOD_PAGES") ? std::clamp(atoi(getenv("TRIVOX_LOD_PAGES")), 1, 16) : getenv("TRIVOX_LOD_ROWS") ? 1 : 4;
 #endif
+    lodLight_.clear();
+    lodLight_.push_back(std::make_unique<LightAtlas>());
+    lodLight_.back()->init(lodLightRows_, true);
   }
   return true;
 }
@@ -1228,7 +1234,7 @@ void Renderer::renderTranslucent(const Camera& cam, const SkyState& sky, float f
 
 // ------------------------------------------------------------------ LOD tiles
 bool Renderer::uploadLod(uint64_t key, const LodMesh& m, vec3 origin, float scale) {
-  removeLod(key);
+  freeLod(key);  // (its page of light is given back, if it is left empty, only once the new tile has its place)
   LodGPU g;
   g.origin = origin;
   g.scale = scale;
@@ -1250,12 +1256,23 @@ bool Renderer::uploadLod(uint64_t key, const LodMesh& m, vec3 origin, float scal
     g.page = (int)lodQuadPages_.size() - 1;
     g.quadBase = lodQuadPages_.back()->alloc(g.quadCount);
   }
-  g.lightBase = lodLight.alloc(g.lightCount);
+  // its light: one block in a page of the light texture (a new page when none has room, while more may be made)
+  for (size_t i = 0; i < lodLight_.size() && g.lightBase < 0; i++) {
+    g.lightBase = lodLight_[i]->alloc(g.lightCount);
+    if (g.lightBase >= 0) g.lightPage = (int)i;
+  }
+  if (g.lightBase < 0 && (int)lodLight_.size() < lodLightMaxPages_) {
+    lodLight_.push_back(std::make_unique<LightAtlas>());
+    lodLight_.back()->init(lodLightRows_, true);
+    g.lightPage = (int)lodLight_.size() - 1;
+    g.lightBase = lodLight_.back()->alloc(g.lightCount);
+  }
   if (g.lightBase < 0) {
     lodQuadPages_[(size_t)g.page]->free(g.quadBase, g.quadCount);
+    dropEmptyLodLight();
     return false;
   }
-  lodLight.uploadRG(g.lightBase, m.light.data(), g.lightCount);
+  lodLight_[(size_t)g.lightPage]->uploadRG(g.lightBase, m.light.data(), g.lightCount);
   std::vector<QuadInst> all;
   all.reserve((size_t)g.quadCount);
   uint32_t off = 0;
@@ -1268,20 +1285,42 @@ bool Renderer::uploadLod(uint64_t key, const LodMesh& m, vec3 origin, float scal
   }
   lodQuadPages_[(size_t)g.page]->uploadQuads(g.quadBase, all.data(), g.quadCount);
   lod_[key] = g;
+  dropEmptyLodLight();
   return true;
 }
 void Renderer::updateLodLight(uint64_t key, const std::vector<uint16_t>& l) {
   auto it = lod_.find(key);
   if (it == lod_.end() || (int)l.size() != it->second.lightCount) return;
-  lodLight.uploadRG(it->second.lightBase, l.data(), (int)l.size());
+  lodLight_[(size_t)it->second.lightPage]->uploadRG(it->second.lightBase, l.data(), (int)l.size());
 }
 void Renderer::removeLod(uint64_t key) {
+  if (freeLod(key)) dropEmptyLodLight();
+}
+bool Renderer::freeLod(uint64_t key) {
   auto it = lod_.find(key);
-  if (it == lod_.end()) return;
+  if (it == lod_.end()) return false;
   LodGPU& g = it->second;
   if (g.page >= 0) lodQuadPages_[(size_t)g.page]->free(g.quadBase, g.quadCount);
-  lodLight.free(g.lightBase, g.lightCount);
+  if (g.lightPage >= 0) lodLight_[(size_t)g.lightPage]->free(g.lightBase, g.lightCount);
   lod_.erase(it);
+  return true;
+}
+void Renderer::dropEmptyLodLight() {
+  // (a page's first row is never given out: one row in use is an empty page)
+  while (lodLight_.size() > 1 && lodLight_.back()->usedRows() <= 1) {
+    glDeleteTextures(1, &lodLight_.back()->tex);
+    lodLight_.pop_back();
+  }
+}
+size_t Renderer::lodLightFree() const {
+  size_t n = (size_t)std::max(0, lodLightMaxPages_ - (int)lodLight_.size()) * (size_t)(lodLightRows_ - 1) * LightAtlas::W;
+  for (const auto& p : lodLight_) n += (size_t)p->freeTexels();
+  return n;
+}
+size_t Renderer::lodLightBytes(bool used) const {
+  size_t rows = 0;
+  for (const auto& p : lodLight_) rows += (size_t)(used ? p->usedRows() : p->H);
+  return rows * LightAtlas::W * 2;
 }
 
 void Renderer::lodPass(Prog& p, const Camera& cam, const SkyState& sky, float fogStart, float fogEnd, int pass) {
@@ -1393,7 +1432,6 @@ void Renderer::setLodClip(Prog& p, const Camera& cam, bool on) {
 void Renderer::renderLod(const Camera& cam, const SkyState& sky, float fogStart, float fogEnd, const std::vector<LodDraw>& draws) {
   if (draws.empty()) return;
   bindWorldCommon(0, cam, sky, fogStart, fogEnd);
-  glActiveTexture(GL_TEXTURE2); glBindTexture(GL_TEXTURE_2D, lodLight.tex);
   glEnable(GL_DEPTH_TEST);
   glDepthFunc(GL_LEQUAL);
   glDisable(GL_BLEND);
@@ -1406,7 +1444,7 @@ void Renderer::renderLod(const Camera& cam, const SkyState& sky, float fogStart,
     const int list = run == 2 ? 1 : 0;
     Prog& p = run == 0 ? lodOpaqueProg_ : lodProg_;
     bool begun = false;
-    int page = -1;
+    int page = -1, lightPage = -1;
     for (const LodDraw& d : draws) {
       if (!d.g->count[list]) continue;
       bool clip = lodClipped(cam, d);
@@ -1416,6 +1454,10 @@ void Renderer::renderLod(const Camera& cam, const SkyState& sky, float fogStart,
       if (d.g->page != page) {
         page = d.g->page;
         glActiveTexture(GL_TEXTURE5); glBindTexture(GL_TEXTURE_2D, lodQuadPages_[(size_t)page]->tex);
+      }
+      if (d.g->lightPage != lightPage) {
+        lightPage = d.g->lightPage;
+        glActiveTexture(GL_TEXTURE2); glBindTexture(GL_TEXTURE_2D, lodLight_[(size_t)lightPage]->tex);
       }
       drawLodTile(p, p.uRuns, d, list, anchor, cam.pos.y);
     }
@@ -1432,7 +1474,6 @@ void Renderer::renderLodTranslucent(const Camera& cam, const SkyState& sky, floa
   for (const LodDraw& d : draws) any |= d.g->count[2] > 0;
   if (!any) return;
   bindWorldCommon(0, cam, sky, fogStart, fogEnd);
-  glActiveTexture(GL_TEXTURE2); glBindTexture(GL_TEXTURE_2D, lodLight.tex);
   glEnable(GL_DEPTH_TEST);
   glEnable(GL_BLEND);
   glBlendFuncSeparate(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA, GL_ONE, GL_ONE_MINUS_SRC_ALPHA);
@@ -1443,12 +1484,16 @@ void Renderer::renderLodTranslucent(const Camera& cam, const SkyState& sky, floa
   lodPass(p, cam, sky, fogStart, fogEnd, 2);
   glUniform1f(p.uZMin, zMin);
   const vec3 anchor = anchored(cam).anchor;
-  int page = -1;
+  int page = -1, lightPage = -1;
   for (auto it = draws.rbegin(); it != draws.rend(); ++it) {  // farthest first
     if (!it->g->count[2]) continue;
     if (it->g->page != page) {
       page = it->g->page;
       glActiveTexture(GL_TEXTURE5); glBindTexture(GL_TEXTURE_2D, lodQuadPages_[(size_t)page]->tex);
+    }
+    if (it->g->lightPage != lightPage) {
+      lightPage = it->g->lightPage;
+      glActiveTexture(GL_TEXTURE2); glBindTexture(GL_TEXTURE_2D, lodLight_[(size_t)lightPage]->tex);
     }
     // water and glass are seen from both sides: every face direction may show (of the eighths in view: the others
     // have none)
