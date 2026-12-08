@@ -158,6 +158,146 @@ Render distance 8:
   - Auto found that implausible and set the timer aside.
   - It lowered the scale by trial, kept 70% because frames got faster, and held it for the rest of the run.
 
+## Surface depth
+
+The textures were remade to look real: each one is shaded from its own shadow, base and light tones and has a
+height and a slope at every texel (mortar sits back between bricks, cobbles are domed, boards and panels bevelled),
+plus a roughness and a metalness for lighting to come. Settings > Graphics > **Surface depth** sets how much of that
+depth is drawn, and so what it costs:
+
+- **Flat**: no relief. The shader leaves out everything that only computes height and slope.
+- **Shaded**: one shared step in the world shader, whatever the material, lights each texel by its slope toward a
+  fixed sky direction and darkens it by how deep it lies. It scales the light the texel receives (baked and dynamic),
+  not its glow, and a flat texel comes out exactly as in Flat.
+- **Parallax** (the default, on phones too): also shifts the texel along the view by its depth below the face, one
+  step of at most 1.5 texels, before the texture is computed. Only textures whose height has an exact cheap shape
+  shift: brick bond, tile grid, boards and panels (bricks, tiles, planks, metal, lamps). Noise surfaces would swim, so
+  they are only shaded. Nothing shifts past 40 voxels, on distant terrain, on model triangles or on turned bodies.
+  Parallax was first left off on phones; measured, it costs them about what Shaded does (below), and the textures
+  only look as deep as they are with it, so it is the default everywhere. Shaded and Flat remain for slower phones.
+
+A phone still computes one texture per pixel. Patterns get their height and slope from what they already compute
+(their cell, their noise), so the new looks paid for themselves by getting cheaper elsewhere:
+
+- **Value noise in floats.** The noise used by most patterns found its lattice cell with integer division, about a
+  hundred instructions on phones. It now works in floats (a seam every 65536 voxels, where the low bits of a texel's
+  coordinate wrap).
+- **Random values per cell from the noise texture** (`cellRand`) instead of integer hashes, whose multiplies are slow
+  on Mali (the noise texture repeats every 64 cells).
+- **Stones from 2 × 2 cells, not 3 × 3** (`cells4`): 4 lookups where cobblestone hashed 18 times.
+- **Powers of two** for every cell size, so remainders are masks.
+- **Merged branches**: rock, stone, speckle, strata, ore and marble share one core; so do bark and growth rings.
+
+### Connected textures
+
+Blocks of the same kind side by side look like one thing: log ends in a square (2 × 2 up to 8 × 8) are the cut of one
+thick trunk, glass is one window and lamps one panel framed around the outside, water foams at the shore, sand is
+wet along it, lava has a cooled rim, and a grass or snow cover runs down the steps of a slope. A pixel cannot look at
+its neighbours (each lookup would be another texture fetch), so the mesher works it out once per face and the face
+carries it:
+
+- **No new vertex outputs.** Phone GPUs, Mali above all, write every vertex's outputs to memory. The 12 bits ride in
+  the spare top bits of the quad's light index (a chunk has fewer than 2^20 block faces), and the vertex shader passes
+  them on in the material id's spare top byte and four spare bits of the packed face word.
+- **Greedy faces still merge**, only with faces that join alike. A trunk's quads carry their place in the square, so
+  a whole square's top stays one quad.
+- **Only where it shows.** A pattern reads the bits in a branch of its own; the rest of the world pays a few
+  instructions to unpack them. A square of logs across a chunk's edge is read from the world past the mesher's
+  one-cell border, which only happens at such squares.
+
+What it costs, against the same textures without it (Adreno 630 instructions, Shaded): water +161, bark and sand
++83, lamps +38, grass +15 to +19 (the slope cover), every other material nothing; the whole program +507. On the
+benchmark below it is within the run-to-run variation.
+
+### Cost of one pixel, by material
+
+Instructions per pixel on the Adreno 630 (Mesa's compiler, counted with nops), before the remake and after it at
+each surface depth, connected textures included:
+
+| material | before | Flat | Shaded | Parallax |
+|---|---|---|---|---|
+| dirt | 1237 | **1220** | 1391 | 1397 |
+| grass, top | 1426 | **1423** | 1496 | 1490 |
+| grass, side | 1424 | 1462 | 1606 | 1608 |
+| sand | 1229 | 1278 | 1358 | 1367 |
+| stone | 1450 | **1246** | **1424** | **1415** |
+| ore | 1240 | **1200** | 1373 | 1380 |
+| gravel | 1364 | **1295** | 1399 | 1391 |
+| cobblestone | 1655 | **1405** | **1535** | **1512** |
+| leaves | 1245 | 1299 | 1370 | 1374 |
+| bark | 1251 | 1497 | 1610 | 1611 |
+| planks | 1269 | 1347 | 1418 | 1579 |
+| bricks | 1153 | 1383 | 1472 | 1634 |
+| tiles | 1341 | **1283** | 1390 | 1537 |
+| metal | 1138 | 1229 | 1303 | 1463 |
+| lamp | 1213 | **1212** | 1299 | 1468 |
+| water | 1186 | 1259 | 1425 | 1411 |
+| stone and noise blended | 1976 | **1524** | **1627** | **1618** |
+
+Estimated cycles per pixel on Mali, before and after:
+
+| material | G52 before | G52 Shaded | G52 Parallax | G57 before | G57 Shaded | G57 Parallax |
+|---|---|---|---|---|---|---|
+| dirt | 27.9 | 32.5 | 32.5 | 9.3 | 9.9 | 9.9 |
+| grass, side | 31.1 | 36.8 | 36.8 | 10.9 | 11.7 | 11.7 |
+| sand | 27.3 | 30.6 | 30.5 | 9.3 | 9.6 | 9.6 |
+| stone | 33.0 | 33.4 | 33.5 | 12.6 | **9.6** | **9.6** |
+| ore | 29.0 | 33.4 | 33.4 | 9.6 | 9.6 | 16.0 |
+| cobblestone | 37.5 | **33.6** | **33.7** | 17.8 | **10.6** | **10.6** |
+| leaves | 27.8 | 30.5 | 30.4 | 9.4 | 10.2 | 10.2 |
+| bark | 28.3 | 38.0 | 37.9 | 8.5 | 12.6 | 12.6 |
+| planks | 28.6 | 32.5 | 36.2 | 10.5 | **10.4** | 11.1 |
+| bricks | 26.0 | 32.1 | 36.0 | 8.4 | 10.1 | 10.9 |
+| metal | 26.1 | 30.6 | 35.0 | 8.5 | 9.2 | 10.8 |
+| lamp | 27.7 | 30.2 | 34.5 | 9.7 | 10.0 | 10.9 |
+| water | 28.2 | 34.7 | 34.5 | 9.4 | 10.9 | 10.9 |
+| stone and noise blended | 44.5 | **39.2** | **39.3** | 17.0 | **11.2** | **11.2** |
+
+- **Shaded costs most materials 2–15% more** than the old textures did. Stone, cobblestone and blended pixels cost
+  less than before.
+- **Bark, bricks and water count more than they run.** A pattern's figure covers all its variants and branches, since
+  which one a pixel takes is only known at run time. Bark holds five barks (furrowed, birch, palm, cactus and cut
+  ends) and the cut of joined trunks; bricks include roof tiles; water and sand include their shore, which only
+  faces at a shore run.
+- **Parallax adds 147–169 instructions** to the five materials that shift (on the Mali-G52, about 4 cycles), and almost
+  nothing to the rest.
+- Each material's part compiles without spilling registers, except on the G57 grass sides (3 spills at Shaded, 4 at
+  Parallax) and, at Parallax, ore (2; its 16 cycles above) and blended pixels (1). These are the parts compiled
+  alone; a phone runs the whole program, whose spills are below.
+
+### The whole world shader
+
+| | before | Flat | Shaded | Parallax |
+|---|---|---|---|---|
+| Adreno 630: instructions | 14,760 | **12,352** | **13,235** | **13,390** |
+| Mali-G52: instructions | 9,938 | **8,561** | **9,805** | 9,999 |
+| Mali-G52: spills : reloads | 378 : 191 | **116 : 78** | **221 : 91** | **209 : 111** |
+| Mali-G57: instructions | 11,526 | **10,474** | 11,936 | 12,214 |
+| Mali-G57: spills : reloads | 408 : 184 | **152 : 100** | **227 : 155** | **240 : 163** |
+
+The program is smaller than before at every depth on the Adreno, and spills fewer registers on both Malis at every
+depth. Its
+spill counts are for the whole program; a pixel runs only its own material's part (see above).
+
+### On the software renderer
+
+`tests/bench/phone.sh` as above (render distance 3, full resolution), the build from before the remake and this one
+run one after the other with nothing else running, average frame time over 6 seconds:
+
+| | wide | down | along the ground |
+|---|---|---|---|
+| before the remake | 101.8 ms | 40.2 ms | 137.4 ms |
+| Flat | 106.6 ms | 44.3 ms | 135.0 ms |
+| Shaded | 118.6 ms | 47.4 ms | 141.4 ms |
+| Parallax | 117.1 ms | 49.1 ms | 143.3 ms |
+
+- **Parallax costs what Shaded does**, within the few percent runs vary by. That, and that the textures only look as
+  deep as they are with it, is why it is the default on phones too.
+- **Shaded and Parallax are about 15% slower than the old textures in the wide view**, 3–4% along the ground.
+  llvmpipe runs every instruction on the CPU, so it shows the added arithmetic in full; on a phone's GPU the counts
+  above are the better guide. Flat costs about what the old textures did, and a lower 3D resolution (or Auto, below)
+  takes back far more than any of this.
+
 ## 3D resolution and Auto
 
 Settings > Graphics > **3D resolution** draws the world at 40–100% of the screen resolution (per side) into an offscreen image and stretches it over the screen. The interface is drawn afterwards at full resolution, so text stays sharp. At 50% the world has a quarter of the pixels.
