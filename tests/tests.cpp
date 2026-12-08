@@ -1917,6 +1917,61 @@ static void testSurfaces(Content& c) {
   CHECK(c.mods.lua.run("game.texture{ name = \"t_surf_o\", pattern = \"metal\", ior = 9, film = 5000, film_ior = 0.5 }", "test_surfaces3", err));
   const TextureDef& to = r2.tex(r2.textureId("t_surf_o"));
   CHECK(to.ior == 3.0f && to.film == 1020.0f && to.filmIor == 1.0f);
+  // light given follows the glow drawn: weighed by each texel's glow once measured, the plain average before
+  {
+    Registry& rg = c.reg;
+    int lt = rg.textureId("lamp_warm");
+    TextureDef keep = rg.tex(lt);
+    rg.setAlbedo(lt, vec3(0.5f, 0.4f, 0.3f), 1.0f);
+    CHECK(std::fabs(rg.tex(lt).emission.x - 0.5f * keep.glow) < 1e-3f);
+    rg.setAlbedo(lt, vec3(0.5f, 0.4f, 0.3f), 1.0f, vec3(0.25f, 0.2f, 0.15f));
+    CHECK(std::fabs(rg.tex(lt).emission.x - 0.25f * keep.glow) < 1e-3f && std::fabs(rg.tex(lt).albedo.x - 0.5f) < 1e-6f);
+    rg.setAlbedo(lt, keep.albedo, keep.opacity, keep.glowAlbedo);
+  }
+}
+
+// the blocks reflections trace (WorldGrid::packChunk): what rays stop at, and the light each sends back
+static void testWorldGrid(Content& c) {
+  Registry& reg = c.reg;
+  uint32_t stone = reg.simple(reg.modelFull, reg.textureId("stone"));
+  uint32_t water = reg.simple(reg.modelFull, reg.textureId("water"));
+  uint32_t glass = reg.simple(reg.modelFull, reg.textureId("glass"));
+  uint32_t lamp = reg.simple(reg.modelFull, reg.textureId("lamp_warm"));
+  std::vector<uint32_t> cells(CS3, 0);
+  cells[(size_t)cidx(1, 0, 0)] = stone;   // lit on its side and top
+  cells[(size_t)cidx(2, 0, 0)] = stone;   // light not known
+  cells[(size_t)cidx(3, 0, 0)] = water;
+  cells[(size_t)cidx(4, 0, 0)] = glass;
+  cells[(size_t)cidx(5, 0, 0)] = lamp;
+  cells[(size_t)cidx(9, 9, 9)] = stone;   // lit on its top only
+  std::vector<WorldGrid::FaceAcc> faces(CS3);
+  faces[(size_t)cidx(1, 0, 0)].side = vec3(0.5f, 0.5f, 0.5f);
+  faces[(size_t)cidx(1, 0, 0)].ns = 1;
+  faces[(size_t)cidx(1, 0, 0)].top = vec3(2.0f, 2.0f, 2.0f);
+  faces[(size_t)cidx(1, 0, 0)].nt = 1;
+  faces[(size_t)cidx(9, 9, 9)].top = vec3(3.0f, 3.0f, 3.0f);
+  faces[(size_t)cidx(9, 9, 9)].nt = 1;
+  std::vector<uint8_t> out((size_t)CS3 * 4), occ(512);
+  WorldGrid::packChunk(reg, cells.data(), &faces, out.data(), occ.data());
+  auto at = [&](int x, int y, int z) { return &out[(size_t)((z * CS + y) * CS + x) * 4]; };
+  vec3 al = reg.state(stone).albedo;
+  CHECK(at(0, 0, 0)[3] == 0 && at(3, 0, 0)[3] == 0 && at(4, 0, 0)[3] == 0);  // air, water and glass: rays go on
+  const uint8_t* a = at(1, 0, 0);
+  float side = (a[0] / 255.0f) * (a[0] / 255.0f) * 8.0f, k = (a[3] - 1) / 253.0f;
+  CHECK(a[3] > 0 && a[3] < 255 && std::fabs(side - al.x * 0.5f) < 0.02f);
+  CHECK(std::fabs(k * k * 8.0f - 4.0f) < 0.1f);  // its top 4 times as bright as its sides
+  const uint8_t* b = at(2, 0, 0);
+  CHECK(b[3] == 255 && std::fabs((b[0] / 255.0f) * (b[0] / 255.0f) - al.x) < 0.01f);
+  const uint8_t* g = at(9, 9, 9);
+  float k9 = (g[3] - 1) / 253.0f;
+  CHECK(std::fabs((g[0] / 255.0f) * (g[0] / 255.0f) * 8.0f - std::min(al.x * 3.0f, 8.0f)) < 0.05f && std::fabs(k9 * k9 * 8.0f - 1.0f) < 0.05f);
+  const uint8_t* l = at(5, 0, 0);
+  vec3 em = reg.state(lamp).emission;
+  CHECK(l[3] > 0 && l[3] < 255 && std::fabs((l[0] / 255.0f) * (l[0] / 255.0f) * 8.0f - std::min(em.x, 8.0f)) < 0.1f);
+  CHECK(occ[0] == 255 && occ[(2 * 8 + 2) * 8 + 2] == 255 && occ[1] == 255 && occ[(7 * 8 + 7) * 8 + 7] == 0);
+  // light not known for the whole chunk: every block shows its own colour, to be lit as the reflecting place is
+  WorldGrid::packChunk(reg, cells.data(), nullptr, out.data(), occ.data());
+  CHECK(at(1, 0, 0)[3] == 255 && at(9, 9, 9)[3] == 255 && at(5, 0, 0)[3] > 0 && at(5, 0, 0)[3] < 255);
 }
 
 // cave culling: chunk face connectivity and the visibility search
@@ -4302,6 +4357,7 @@ int main(int argc, char** argv) {
     testCommands(c, tmp);
     testDocs(c, tmp);
     testSurfaces(c);
+    testWorldGrid(c);
   }
   g_jobs.stop();
   removeTree(tmp);

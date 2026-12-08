@@ -624,6 +624,7 @@ void Lighting::applySub(LightChunk& lc, int ns) {
   if (base >= 0) {
     (ns > 1 ? ren_->detail : ren_->light).upload(base, d.data(), (int)d.size());
     uploaded_ += d.size();
+    lc.shown++;
   }
   lc.cursor = 0;
   lc.converged = false;
@@ -751,6 +752,22 @@ bool Lighting::lightAt(ivec3 c, int face, vec3& out) const {
   if (i < 0) return false;
   out = decodeLight(lc->enc[(size_t)i].load(std::memory_order_relaxed));
   return true;
+}
+
+bool Lighting::faceLights(ivec3 cpos, const std::function<void(int, int, vec3)>& f) const {
+  auto lc = get(cpos);
+  if (!lc || lc->passes.load() == 0 || !lc->enc) return false;
+  for (uint64_t key : lc->lookup) {
+    uint32_t e = lc->enc[(size_t)(key & 0xffffffffu)].load(std::memory_order_relaxed);
+    if ((e >> 24) < 2) continue;  // nothing worked out for it yet
+    f((int)(key >> 35), (int)((key >> 32) & 7), decodeLight(e));
+  }
+  return true;
+}
+
+uint32_t Lighting::lightStamp(ivec3 cpos) const {
+  auto lc = get(cpos);
+  return lc && lc->passes.load() > 0 ? lc->shown.load() + 1 : 0;
 }
 
 std::string Lighting::debugFace(ivec3 c, int face) const {
@@ -2264,6 +2281,7 @@ void Lighting::update(const Camera& cam, const SkyState& sky, float frameDt) {
       buf.resize(tb - ta);
       for (size_t k = ta; k < tb; k++) buf[k - ta] = lc->disp[k].load(std::memory_order_relaxed);
       if (base >= 0) (N > 1 ? ren_->detail : ren_->light).upload(base + (int)ta, buf.data(), (int)buf.size());
+      lc->shown++;
       ub -= (long)buf.size();
       uploaded_ += buf.size();
       runA = runB = 0;

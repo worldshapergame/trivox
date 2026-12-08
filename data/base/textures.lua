@@ -36,8 +36,9 @@
 -- cells4(fu, fv, layer, 1 / size, seed) (stones: xy from the nearest point, z how far in from the edge, w the cell's
 -- random), jointHS(l, size) and setCell(a, b) (bevelled cells of a grid), grain2(bits, k) (a small random tilt),
 -- leafCell(fu, fv, layer, seed, 1 / radii) (oval leaves), texelF(p) (the texel as floats), hsh3 and hf (hashes).
--- emission = N: the texture glows, showing its own colours N times brighter than lit; the light it gives
--- is its average colour (as drawn) times N, so a red lamp lights red and a pale one nearly white.
+-- emission = N: the texture glows, showing its own colours N times brighter than lit (times gGlow, which a
+-- pattern can vary per texel); the light it gives is the average of what it draws glowing, times N (a texel
+-- counts by its gGlow, so a dark frame gives none), so a red lamp lights red and a pale one nearly white.
 -- Behaviour (physics, density, flammability, ...) belongs to the texture: anything built from it behaves
 -- like it, and a mix like the texture covering most of it (half and half: the more static one).
 local function T(name, pattern, colors, opt)
@@ -269,20 +270,20 @@ T("glass_amber", "glass", "a4701e 4a4842", C(M, {params = {0.45}, alpha = "trans
 
 -- ---------------------------------------------------------------- lights (category 7)
 local LI = {category = 7, resist = 0.5}
-T("lamp_warm", "lamp", "ffd890 ffe8b0 3e3630 fff0d0", C(LI, {emission = 9.5}))
-T("lamp_white", "lamp", "e8f0ff f4f8ff 3a3c40 ffffff", C(LI, {emission = 9.2}))
-T("lamp_blue", "lamp", "6ab0ff 9ad0ff 2a3240 d0e8ff", C(LI, {emission = 8.3}))
-T("lamp_red", "lamp", "ff5a4a ff8a7a 402a28 ffd0c8", C(LI, {emission = 8.8}))
-T("lamp_green", "lamp", "6aff7a 9affaa 2a4030 d0ffd8", C(LI, {emission = 9.5}))
-T("glowstone", "crystal", "b08a48 c8a460 dcc088 f0e4c0", C(LI, {emission = 4.5}))
-T("crystal", "crystal", "35808a 4a96a0 68aab2 a8d0d4", C(LI, {emission = 3.3, alpha = "translucent"}))
-T("amethyst", "crystal", "4e3470 64468a 7e60a2 a894c4", C(LI, {emission = 3.3, alpha = "translucent"}))
-T("ember", "lava", "3d0b04 811c08 cb4411 fe8822", C(LI, {emission = 6.8}))
+T("lamp_warm", "lamp", "ffd890 ffe8b0 6a625a fff0d0", C(LI, {emission = 11.0}))
+T("lamp_white", "lamp", "e8f0ff f4f8ff 686c72 ffffff", C(LI, {emission = 10.7}))
+T("lamp_blue", "lamp", "6ab0ff 9ad0ff 4e5a6c d0e8ff", C(LI, {emission = 9.8}))
+T("lamp_red", "lamp", "ff5a4a ff8a7a 6c4e4a ffd0c8", C(LI, {emission = 10.6}))
+T("lamp_green", "lamp", "6aff7a 9affaa 4e6a56 d0ffd8", C(LI, {emission = 11.1}))
+T("glowstone", "crystal", "b08a48 c8a460 dcc088 f0e4c0", C(LI, {emission = 3.8}))
+T("crystal", "crystal", "35808a 4a96a0 68aab2 a8d0d4", C(LI, {emission = 2.8, alpha = "translucent"}))
+T("amethyst", "crystal", "4e3470 64468a 7e60a2 a894c4", C(LI, {emission = 2.5, alpha = "translucent"}))
+T("ember", "lava", "3d0b04 811c08 cb4411 fe8822", C(LI, {emission = 7.9}))
 
 -- ---------------------------------------------------------------- fluids & effects (category 8)
 local FX = {category = 8}
 T("water", "water", "1f3b4a 2a4b5c 557a88 dcdedb", C(FX, {params = {0.62}, alpha = "translucent", physics = "liquid", density = 1.0, speed = 1}))
-T("lava", "lava", "6e1606 c4380a f07a16 ffc040", C(FX, {physics = "liquid", density = 3.0, speed = 4, emission = 8.8}))
+T("lava", "lava", "6e1606 c4380a f07a16 ffc040", C(FX, {physics = "liquid", density = 3.0, speed = 4, emission = 10.7}))
 T("fire", "fire", "a01a04 d84a10 f09020 ffe070", C(FX, {alpha = "cutout", physics = "fire", emission = 7.6, decay = 0.08}))
 T("smoke", "smoke", "3a3a3e 5a5a60", C(FX, {params = {0.55}, alpha = "translucent", physics = "gas", density = 0.1, decay = 0.02}))
 T("steam", "smoke", "d8dce0 f4f6f8", C(FX, {params = {0.45}, alpha = "translucent", physics = "gas", density = 0.05, decay = 0.03}))

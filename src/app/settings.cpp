@@ -23,6 +23,7 @@ void Settings::resetTab(int tab) {
     resAuto = d.resAuto;
     showStats = d.showStats;
     surface = d.surface;
+    reflections = d.reflections;
   } else if (tab == 1) {
     guiScale = d.guiScale;
     sensitivity = d.sensitivity;
@@ -59,6 +60,7 @@ void Settings::load(const std::string& path) {
     resAuto = j["resAuto"].boolean(resAuto);
     showStats = j["showStats"].boolean(showStats);
     surface = std::clamp(j["surface2"].i(surface), 0, 2);  // (since Parallax became the default on phones too)
+    reflections = std::clamp(j["reflections"].i(reflections), 0, 2);
   }
   guiScale = (float)j["guiScale"].num(guiScale);
   sensitivity = (float)j["sensitivity"].num(sensitivity);
@@ -96,6 +98,7 @@ void Settings::save(const std::string& path) const {
   j["lodDetail"] = lodDetail;
   j["lodKm"] = lodKm;
   j["surface2"] = surface;
+  j["reflections"] = reflections;
   j["guiScale"] = guiScale;
   j["fov2"] = fov;
   j["sensitivity"] = sensitivity;

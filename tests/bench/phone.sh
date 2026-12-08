@@ -8,6 +8,8 @@
 #        needs a display at least that large, e.g. Xvfb :98 -screen 0 2560x1440x24 and DISPLAY=:98
 #        SCALES="1 0.7 0.5 auto" picks the runs; DIST=3 a short render distance (fewer vertices, mostly pixels);
 #        SURFACE=0|1|2 the surface depth (Flat, Shaded, Parallax; unset: the default, which is Parallax on computers)
+#        REFLECT=0|1|2 reflections (Sky only, Near, Far; unset: the default). The fourth view looks over a pool behind
+#        the start, with walls and lamps around it (water covers most of the screen: what reflections cost most on)
 set -e
 BIN=$(realpath "${1:-build/trivox}")
 DIR=${2:-/tmp/trivox_phone_bench}
@@ -34,6 +36,12 @@ S
 [ "$2" = 1 ] && echo "shot view_flat.png"
 cat <<S
 framebench flat_$1 6
+look 225 -14
+wait 3
+S
+[ "$2" = 1 ] && echo "shot view_lake.png"
+cat <<S
+framebench lake_$1 6
 S
 }
 {
@@ -45,8 +53,11 @@ setting light 0
 setting detail 1
 setting distance ${DIST:-8}
 ${SURFACE:+setting surface $SURFACE}
+${REFLECT:+setting reflect $REFLECT}
 time 0.4
 fly on
+cmd /rule liquids flow off
+waitcmds 20
 fill 0 -1 -20 14 -1 -6 full stone
 fill 0 0 -20 14 10 -6 full air
 fill 4 0 -10 4 5 -10 full stone
@@ -57,6 +68,18 @@ fill 4 6 -16 10 6 -10 slab stone_bricks
 fill 6 0 -13 6 0 -13 wedge stone
 fill 8 0 -13 8 0 -13 stairs stone
 fill 2 0 -8 2 3 -8 pillar_4 stone
+fill -44 -3 4 -4 -3 44 full stone
+fill -44 -2 4 -4 -1 44 full water
+fill -44 0 4 -4 12 44 full air
+fill -45 -2 44 -4 7 45 full bricks
+fill -45 -2 4 -45 7 44 full stone_bricks
+fill -40 0 43 -36 4 43 full wool_red
+fill -30 0 43 -26 4 43 full wool_yellow
+fill -20 0 43 -16 4 43 full wool_blue
+fill -33 6 43 -33 6 43 full lamp_warm
+fill -23 6 43 -23 6 43 full glowstone
+fill -44 0 20 -44 3 24 full gold
+fill -44 0 30 -44 3 34 full glass
 wait 20
 waitworld 180
 lightbench warm 400 all

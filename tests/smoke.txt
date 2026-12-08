@@ -29,6 +29,17 @@ wait 2
 setting texdebug 0
 setting surface 2
 wait 3
+# reflections: without the world (a build without the march), near and far (the same build, other steps), with
+# water, glass and metal in view so that rays are traced
+fill -3 -1 -6 3 -1 -4 full water
+fill -3 0 -7 3 2 -7 full glass
+fill 4 0 -6 4 1 -6 full gold
+setting reflect 0
+wait 3
+setting reflect 1
+wait 3
+setting reflect 2
+wait 3
 # a block left floating comes loose as a body; none of it may show in the next world opened
 fly on
 fill 3 3 -3 4 4 -3 full stone_bricks

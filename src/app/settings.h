@@ -25,6 +25,13 @@ struct Settings {
   // surface depth of the textures: 0 flat, 1 relief shading, 2 relief shading and parallax (on phones it costs about
   // what shading alone does: docs/phone-performance.md)
   int surface = 2;
+  // reflections of the world on smooth surfaces (water, glass, polished stone, metal): 0 only the sky and the light
+  // around, 1 near (rays follow 24 steps through the blocks around the camera), 2 far (64 steps). Needs surface depth.
+#ifdef __ANDROID__
+  int reflections = 1;
+#else
+  int reflections = 2;
+#endif
   int texDebug = 0;           // not saved: a texture channel shown instead of the lit world (Renderer::setSurface)
   // Controls
   float guiScale = 1.0f;

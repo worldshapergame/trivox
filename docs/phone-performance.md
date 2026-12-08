@@ -208,9 +208,29 @@ At Shaded and Parallax the world shader lights and reflects physically, in one s
 - **Thin films** (an oxide on titanium or bismuth, a coat on iridized glass): the reflection off the film's top and
   off what lies under it interfere, Airy's sum for each polarisation at 650, 532 and 450 nm, each averaged over a
   band of wavelengths so that thick films wash out as real ones do. Only textures with a film run it.
+- **The world itself, on smooth surfaces** (Reflections: Near or Far). Water, glass, ice, polished stone, tiles and
+  metal follow their reflected ray through the blocks around the camera and show what it meets, as that block is
+  lit, or the open sky where it gets out. These are world-space reflections, not screen-space ones: what is behind
+  the camera, off screen or hidden behind something else is reflected too. How it is done cheaply:
+  - **A copy of the blocks on the GPU** (`WorldGrid`, `src/gfx/worldgrid.h`): 128 × 64 × 128 voxels (4 × 2 × 4
+    chunks) around the camera in one RGBA8 3D texture (4 MB). A block's texel holds the light it sends back, its
+    measured colour times the light on its faces as the light atlas has it (its sides, and in alpha how much
+    brighter its top is), a glowing block its own light; open cells (air, water, glass, plants) are 0. A second
+    texture, a byte per 4 × 4 × 4 voxels (16 KB), says where anything is. Chunks are stored wrapped, so moving on
+    writes only the chunks that come into the box, a few a frame (128 KB each); a chunk is written again when its
+    blocks change, and once a second at most while its light refines.
+  - **A short march** (`traceWorld` in `src/gfx/shaders.cpp`): a voxel a step, and four at once across empty
+    4 × 4 × 4 cells, so a ray crosses open air quickly; 24 steps at Near (phones), 64 at Far (computers). One fetch
+    of the small texture a step, a second only where something is. A ray that runs out of steps keeps the average
+    reflection; one that leaves the box going up sees the sky.
+  - **Only where it shows.** A texel traces only when its material is smooth enough for a reflection to show
+    (roughness below 0.5, blending to the average between 0.25 and 0.5), the reflection faces the viewer and it is
+    not distant terrain. Brick, soil, grass, leaves and wood never pay for it beyond one branch. The ray leaves by a
+    quarter of the texel's own tilt: texels are facets of a surface smooth on the whole (waves, polish), so a
+    reflection wavers with the waves instead of scattering into noise.
 - **What it does not do**: lamps baked into the light atlas give light but no highlight (the atlas keeps no
-  direction for them), and reflections show the sky and a stand-in for the surroundings, not the actual blocks
-  around (no screen-space or ray-traced reflections).
+  direction for them); reflected blocks show their average colour as lit, not their texture; what lies beyond the
+  copy (about 60 blocks across, 30 up and down) is not reflected: there the sky or the light around stands in.
 
 What it costs is in the tables below (Shaded and Parallax include it). The film and the moving lights count in full
 though they only run where there is a film or a moving light.

@@ -150,7 +150,7 @@ static int l_texture(lua_State* L) {
   t.physics = ph == "powder" ? Physics::Powder : ph == "liquid" ? Physics::Liquid : ph == "gas" ? Physics::Gas : ph == "fire" ? Physics::Fire : Physics::None;
   std::string an = optString(L, 1, "anim", "none");
   t.anim = an == "flow" ? Anim::Flow : an == "flicker" ? Anim::Flicker : an == "pulse" ? Anim::Pulse : Anim::None;
-  // light: `emission = 6` glows with the texture's own colours (the light is its average colour times 6);
+  // light: `emission = 6` glows with the texture's own colours (the light is its average glowing colour times 6);
   // an old style colour {r, g, b} sets the same brightness, the colour still comes from the texture
   lua_getfield(L, 1, "emission");
   if (lua_istable(L, -1))

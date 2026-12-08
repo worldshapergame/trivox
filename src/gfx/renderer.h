@@ -6,6 +6,7 @@
 #include <functional>
 #include <memory>
 #include "gfx/gl.h"
+#include "gfx/worldgrid.h"
 #include "lod/lodmesh.h"
 #include "gfx/draw2d.h"
 #include "core/math.h"
@@ -131,9 +132,13 @@ class Renderer {
  public:
   bool init();
   bool recompileWorld();  // after mods changed the procedural pattern library
-  // surface depth (0 flat, 1 relief shading, 2 and parallax) and a texture channel to show instead of the lit world
-  // (0 none, 1 colour, 2 roughness, 3 metal, 4 height, 5 normal); recompiles the world programs when either changes
-  void setSurface(int relief, int debug);
+  // surface depth (0 flat, 1 relief shading, 2 and parallax), a texture channel to show instead of the lit world
+  // (0 none, 1 colour, 2 roughness, 3 metal, 4 height, 5 normal) and reflections of the world (0 off, 1 near, 2 far:
+  // how far smooth surfaces follow their reflected rays; with surface depth only); recompiles the world programs
+  void setSurface(int relief, int debug, int reflect = 0);
+  bool reflections() const { return reflect_ > 0 && relief_ > 0 && worldReady_; }
+  // the blocks around the camera that reflections trace (Game brings it up to date before drawing)
+  WorldGrid grid;
   void uploadTexDefs(const Registry& reg);
   // measure the average colour of every texture as drawn (after uploadTexDefs); cached in cachePath
   void measureTextures(Registry& reg, const std::string& cachePath);
@@ -240,12 +245,14 @@ class Renderer {
     GLint uViewProj, uChunkOffset, uChunkTexel, uLightBase, uLightSub, uDetailBase, uFogColor, uFogStart, uFogEnd, uPass, uFlatLight, uFlatDir, uTime, uCamWorld;
     GLint uScale, uLodLight, uSunDir, uSunCol, uAmb, uCamFwd, uZMin, uCamRel, uSeaRel, uRuns, uGreedy, uExposure, uClip, uGhost;
     GLint uZenith = -1, uHorizon = -1;
+    GLint uVoxCam = -1, uVoxFrac = -1, uVoxLo = -1, uVoxHi = -1, uVoxSteps = -1;
     GLint uBodyQ = -1, uPivot = -1, uDynN = -1, uDynPos = -1, uDynCol = -1;
     bool turnSet = false;  // uBodyQ / uPivot hold a turn (set back to none before drawing anything else)
   };
   void setTurn(Prog& p, const ChunkGPU& g);
   void setDyn(Prog& p, vec3 cam);
   void setSky(Prog& p, const SkyState& sky);  // the sun, sky and ambient light a world program lights and reflects
+  void setVox(Prog& p, vec3 cam);             // where the blocks reflections trace are (none: no tracing)
   std::vector<DynLight> dyn_;
   // Meshes are placed relative to an anchor, the camera position snapped to 1024 voxels, instead of the camera
   // itself: every vertex position is then exact, so meshes that share an edge put it on exactly the same pixels
@@ -261,7 +268,7 @@ class Renderer {
   GLuint texDef_ = 0, matTex_ = 0, images_ = 0;
   GLuint noise_ = 0;  // 64^3 random lattice values: value noise in one filtered fetch (see vn in shaders.cpp)
   int matRows_ = 0;
-  int relief_ = 0, texDebug_ = 0;
+  int relief_ = 0, texDebug_ = 0, reflect_ = 0;
   bool worldReady_ = false;
   uint32_t matUploaded_ = 0;
   std::unordered_map<ivec3, ChunkGPU, IVec3Hash> chunks_;

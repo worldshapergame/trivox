@@ -217,15 +217,17 @@ void Registry::clearContent() {
 
 static float lum(vec3 c) { return c.x * 0.2126f + c.y * 0.7152f + c.z * 0.0722f; }
 
-// light given by a texture: its average colour times its glow (an old style colour sets the same brightness)
+// light given by a texture: its average glowing colour (each texel weighed by its gGlow) times its glow (an old
+// style colour sets the same brightness)
 void Registry::finishTexture(TextureDef& t) const {
   if (t.emitLegacy.x + t.emitLegacy.y + t.emitLegacy.z > 0) t.glow = lum(t.emitLegacy) / std::max(lum(t.albedo), 0.02f);
-  t.emission = t.albedo * t.glow;
+  t.emission = (t.glowAlbedo.x >= 0 ? t.glowAlbedo : t.albedo) * t.glow;
 }
 
-void Registry::setAlbedo(int id, vec3 albedo, float opacity) {
+void Registry::setAlbedo(int id, vec3 albedo, float opacity, vec3 glowAlbedo) {
   if (id < 0 || id >= (int)textures_.size()) return;
   textures_[(size_t)id].albedo = albedo;
+  textures_[(size_t)id].glowAlbedo = glowAlbedo;
   textures_[(size_t)id].opacity = textures_[(size_t)id].alpha == AlphaMode::Translucent ? std::clamp(opacity, 0.0f, 1.0f) : 1.0f;
   finishTexture(textures_[(size_t)id]);
 }

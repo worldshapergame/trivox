@@ -19,6 +19,11 @@ Every push to `main` is built for all three platforms. The files are on the [Lat
   sits back between bricks, boards and metal panels are bevelled, cobbles are domed, bark is furrowed, leaves curve and
   tilt, knitted wool has stitches. Each texture also carries roughness, metalness, height and slope, and an index of
   refraction.
+  - Glass is never even: each pane is its own melt, thicker and thinner in broad waves and drawn-out streaks, deeper
+    in colour and less clear where it is thicker, with patches of weathered haze; its reflections waver with it.
+  - Glowing blocks glow unevenly: a lamp is brightest in the middle of its frosted diffuser and dimmer toward its
+    unlit frame and behind its bars, glowstone and crystal facets each glow at their own strength, and molten lava is
+    hotter in some places than others. The light a block gives is the average of what it draws glowing.
 - **Physically based reflection.** Surfaces reflect by their roughness, metalness and index of refraction (GGX
   microfacets, Fresnel, energy conserved), from light that is really there:
   - the light atlas also stores how much of the sun and of the sky each place sees, so the sun's light falls on each
@@ -26,6 +31,10 @@ Every push to `main` is built for all three platforms. The files are on the [Lat
   - the sky is reflected only where it is in view (a covered or cave surface reflects its dim surroundings instead),
     with glancing angles reflecting more, so water and glass mirror the sky at a low angle and let you see in from
     above; moving lights (a carried torch) give highlights too;
+  - smooth surfaces (water, glass, ice, polished stone, tiles, metal) reflect the world itself: their reflected rays
+    run through a copy of the blocks around the camera on the GPU and show the blocks they meet as those are lit,
+    lamps and lava glowing in them, what is behind the camera or off screen too (world-space, not screen-space).
+    Settings > Graphics > *Reflections*: *Sky only*, *Near* (the default on phones) or *Far*;
   - metals' colours are their measured reflectance (iron 56%, copper, gold), tarnish is an oxide, not metal;
   - thin films interfere for real: heat-tinted titanium (straw, bronze, purple, blue with the oxide's thickness),
     bismuth crystals, iridized glass, at red, green and blue wavelengths, washing out as real thick films do.

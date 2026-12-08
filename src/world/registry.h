@@ -58,6 +58,9 @@ struct TextureDef {
   vec3 emitLegacy{0, 0, 0};      // `emission = {r, g, b}` from a mod (converted to glow)
   vec3 emission{0, 0, 0};        // light given (linear, = albedo * glow, computed)
   vec3 albedo{0.5f, 0.5f, 0.5f}; // average linear colour of the face as drawn (measured by the renderer)
+  // the same, each texel weighed by how brightly it glows (a pattern's gGlow: a lamp's frame gives no light, its
+  // middle the most), so the light it gives is what it shows; -1 until measured (then albedo stands for it)
+  vec3 glowAlbedo{-1.0f, -1.0f, -1.0f};
   float opacity = 1;             // average opacity as drawn (translucent textures; measured by the renderer)
   // Surface, for shading now and for lighting later (see gfx/shaders.cpp): roughness and metalness (0..1), relief (how
   // deep its crevices are, in texels, 0..4) and parallax (the height shape its texels shift with when seen at an
@@ -332,7 +335,7 @@ class Registry {
   // the cells a layer's block reaches, relative to the cell of its piece 0 (lo..hi inclusive)
   void blockCells(const Layer& l, ivec3& lo, ivec3& hi);
   // the renderer measured a texture's average colour as drawn: its light and every mix using it follow
-  void setAlbedo(int tex, vec3 albedo, float opacity);
+  void setAlbedo(int tex, vec3 albedo, float opacity, vec3 glowAlbedo = vec3(-1.0f, -1.0f, -1.0f));
   // recompute what materials and states derive from textures (after setAlbedo; no world may be running)
   void refreshDerived();
   // The light a block gives: the average colour of its glowing faces. For a mix this depends on the block's

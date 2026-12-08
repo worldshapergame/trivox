@@ -77,6 +77,7 @@ void avatarTris(const Game::Avatar& a, std::vector<Renderer::SolidVert>& out) {
 }
 
 Game::Game(Registry& r, Renderer& rn) : reg(r), ren(rn) {
+  ren.grid.clear();  // (the blocks reflections trace are another world's)
   creative = std::make_unique<CreativeMenu>();
   sim = std::make_unique<Sim>();
 }
@@ -1857,6 +1858,7 @@ void Game::frame(float dt, UI& ui) {
   glClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT);
   ren.syncMaterials(reg);
   ren.beginFrame();
+  if (ren.reflections()) ren.grid.update(*world, reg, lighting, cam.pos);
   gatherDynLights();
   bool nearRange = false;  // the near half of the depth buffer is in use (lines drawn later must use it too)
   if (lod.active()) {

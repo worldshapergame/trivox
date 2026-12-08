@@ -278,7 +278,7 @@ bool App::reloadContent(std::string& errors) {
   setModPatterns(reg);
   static bool rendererReady = false;
   if (!rendererReady) {
-    ren.setSurface(g_settings.surface, g_settings.texDebug);
+    ren.setSurface(g_settings.surface, g_settings.texDebug, g_settings.reflections);
     if (!ren.init()) { errors += "renderer init failed\n"; return false; }
     rendererReady = true;
   } else {
@@ -518,7 +518,7 @@ bool App::iterate() {
   ui.beginFrame(pw, ph, safeArea(), now);
   glViewport(0, 0, pw, ph);
   ren.syncMaterials(reg);  // new block states (icons, mixing) need their material rows on the GPU
-  ren.setSurface(g_settings.surface, g_settings.texDebug);
+  ren.setSurface(g_settings.surface, g_settings.texDebug, g_settings.reflections);
 
   if (game) game->pcControls = pcControls_;
   {
@@ -949,6 +949,16 @@ void App::drawSettings() {
                                        : "Shaded relief, and the gaps of bricks, tiles and boards look deep when seen at an angle",
                       ui.theme.textDim) +
          gap;
+    if (s.surface > 0) {
+      ui.cycle(ui.id("s_refl"), {list.x, y, w, rowH}, "Reflections", s.reflections, {"Sky only", "Near", "Far"});
+      y += rowH + ui.u(2);
+      y += ui.paragraph(list.x, y, w,
+                        s.reflections == 0   ? "Smooth surfaces reflect the sky, and the light around them where it is covered"
+                        : s.reflections == 1 ? "Water, glass, ice, polished stone and metal reflect the blocks around them, as they are lit"
+                                             : "Water, glass, ice, polished stone and metal reflect the world up to about 60 blocks away",
+                        ui.theme.textDim) +
+           gap;
+    }
     ui.toggle(ui.id("s_lod"), {list.x, y, w, rowH}, "Unlimited view distance", s.lod);
     y += rowH + gap;
     if (s.lod) {
@@ -1877,6 +1887,7 @@ void App::testStep() {
       if (k == "lightguard") g_settings.lightGuard = f(2) != 0;
       if (k == "gpulight") g_settings.gpuLight = f(2) != 0;
       if (k == "surface") g_settings.surface = std::clamp((int)f(2), 0, 2);
+      if (k == "reflect") g_settings.reflections = std::clamp((int)f(2), 0, 2);
       if (k == "texdebug") g_settings.texDebug = std::clamp((int)f(2), 0, 5);
       if (k == "daycycle") {  // (the world's own: applies to the next world created or opened, and the one open)
         testCycle_ = f(2) != 0 ? 1 : 0;

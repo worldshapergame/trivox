@@ -404,6 +404,11 @@ void Renderer::loadProg(Prog& p, GLuint id) {
   p.uAmb = glGetUniformLocation(id, "uAmb");
   p.uZenith = glGetUniformLocation(id, "uZenith");
   p.uHorizon = glGetUniformLocation(id, "uHorizon");
+  p.uVoxCam = glGetUniformLocation(id, "uVoxCam");
+  p.uVoxFrac = glGetUniformLocation(id, "uVoxFrac");
+  p.uVoxLo = glGetUniformLocation(id, "uVoxLo");
+  p.uVoxHi = glGetUniformLocation(id, "uVoxHi");
+  p.uVoxSteps = glGetUniformLocation(id, "uVoxSteps");
   p.uCamFwd = glGetUniformLocation(id, "uCamFwd");
   p.uZMin = glGetUniformLocation(id, "uZMin");
   p.uCamRel = glGetUniformLocation(id, "uCamRel");
@@ -425,6 +430,9 @@ void Renderer::loadProg(Prog& p, GLuint id) {
   glUniform1i(glGetUniformLocation(id, "uNoise"), 4);
   glUniform1i(glGetUniformLocation(id, "uQuads"), 5);
   glUniform1i(glGetUniformLocation(id, "uDetail"), 6);
+  glUniform1i(glGetUniformLocation(id, "uVox"), 7);
+  glUniform1i(glGetUniformLocation(id, "uVoxC"), 8);
+  glUniform1i(p.uVoxSteps, 0);  // (until a pass says where the blocks are)
 }
 
 bool Renderer::init() {
@@ -546,28 +554,35 @@ bool Renderer::init() {
   return true;
 }
 
-void Renderer::setSurface(int relief, int debug) {
+void Renderer::setSurface(int relief, int debug, int reflect) {
   relief = std::clamp(relief, 0, 2);
   debug = std::clamp(debug, 0, 5);
-  if (relief == relief_ && debug == texDebug_) return;
-  int r0 = relief_, d0 = texDebug_;
+  reflect = std::clamp(reflect, 0, 2);
+  bool same = relief == relief_ && debug == texDebug_ && (reflect > 0) == (reflect_ > 0);
+  int r0 = relief_, d0 = texDebug_, f0 = reflect_;
   relief_ = relief;
   texDebug_ = debug;
+  reflect_ = reflect;  // (near and far are the same programs: only the steps differ)
+  if (same) return;
   if (worldReady_ && !recompileWorld()) {
     relief_ = r0;
     texDebug_ = d0;
-    logError("surface depth %d: the world shaders did not compile, keeping %d", relief, r0);
+    reflect_ = f0;
+    logError("surface depth %d, reflections %d: the world shaders did not compile, keeping %d, %d", relief, reflect, r0, f0);
   }
 }
 
 bool Renderer::recompileWorld() {
   // (chunks get parallax; model triangles and distant terrain only relief shading)
   int r1 = std::min(relief_, 1);
-  std::string fs = worldFS(false, relief_, texDebug_), fso = worldFS(true, relief_, texDebug_);
+  // (reflections: chunks and their model triangles, not distant terrain, which lies beyond the blocks they trace)
+  bool rf = reflect_ > 0;
+  std::string fs = worldFS(false, relief_, texDebug_, rf), fso = worldFS(true, relief_, texDebug_, rf);
   std::string fs1 = worldFS(false, r1, texDebug_), fso1 = worldFS(true, r1, texDebug_);
+  std::string fst = rf ? worldFS(false, r1, texDebug_, true) : fs1;
   GLuint q = glCompileProgram("world_quads", worldQuadVS().c_str(), fs.c_str());
   GLuint o = glCompileProgram("world_opaque", worldQuadVS().c_str(), fso.c_str());
-  GLuint t = glCompileProgram("world_tris", worldTriVS().c_str(), fs1.c_str());
+  GLuint t = glCompileProgram("world_tris", worldTriVS().c_str(), fst.c_str());
   GLuint lq = glCompileProgram("lod_quads", lodVS().c_str(), fs1.c_str());
   GLuint lo = glCompileProgram("lod_opaque", lodVS().c_str(), fso1.c_str());
   if (!q || !o || !t || !lq || !lo) {
@@ -607,9 +622,10 @@ void Renderer::uploadTexDefs(const Registry& r) {
   clearIconCache();
 }
 
-// The average colour of every texture as the world shader draws it: the colour of its light when it glows
-// and of the light it passes on. Drawn once (one pixel per texel, 32 textures per pass) and read back; kept in
-// a file under a hash of everything the pattern library reads, so later starts skip it.
+// The average colour of every texture as the world shader draws it: the colour of the light it passes on, and
+// (weighed by how brightly each texel glows) of its light when it glows. Drawn once (one pixel per texel, 32
+// textures per pass, then again for the glow) and read back; kept in a file under a hash of everything the
+// pattern library reads, so later starts skip it.
 void Renderer::measureTextures(Registry& r, const std::string& cachePath) {
   int n = r.textureCount();
   if (n == 0) return;
@@ -623,17 +639,24 @@ void Renderer::measureTextures(Registry& r, const std::string& cachePath) {
     key = hash64(h, sizeof h, key);
   }
   for (auto& im : r.images) key = hash64(im.data(), im.size() * 4, key);
-  // per texture: its average colour (rgb) and opacity
-  std::vector<float> means((size_t)n * 4);
+  // per texture: its average colour (rgb) and opacity, then the colour weighed by glow (rgb, and 0)
+  const size_t K = 8;
+  std::vector<float> means((size_t)n * K);
+  auto apply = [&]() {
+    for (int i = 0; i < n; i++) {
+      const float* m = &means[(size_t)i * K];
+      r.setAlbedo(i, vec3(m[0], m[1], m[2]), m[3], vec3(m[4], m[5], m[6]));
+    }
+  };
   std::vector<uint8_t> file;
-  if (!cachePath.empty() && readFile(cachePath, file) && file.size() == 12 + (size_t)n * 16) {
+  if (!cachePath.empty() && readFile(cachePath, file) && file.size() == 12 + (size_t)n * K * 4) {
     uint64_t k;
     uint32_t cnt;
     memcpy(&k, file.data(), 8);
     memcpy(&cnt, file.data() + 8, 4);
     if (k == key && (int)cnt == n) {
-      memcpy(means.data(), file.data() + 12, (size_t)n * 16);
-      for (int i = 0; i < n; i++) r.setAlbedo(i, vec3(means[(size_t)i * 4], means[(size_t)i * 4 + 1], means[(size_t)i * 4 + 2]), means[(size_t)i * 4 + 3]);
+      memcpy(means.data(), file.data() + 12, (size_t)n * K * 4);
+      apply();
       return;
     }
   }
@@ -667,37 +690,42 @@ void Renderer::measureTextures(Registry& r, const std::string& cachePath) {
     glDisable(GL_CULL_FACE);
     glBindVertexArray(skyVao_);
     std::vector<uint8_t> px((size_t)W * H * 4);
-    for (int t0 = 0; t0 < n; t0 += PER) {
-      int cnt = std::min(PER, n - t0);
-      glViewport(0, 0, W, 64 * cnt);
-      glUniform1i(uTex0, t0);
-      glDrawArrays(GL_TRIANGLES, 0, 3);
-      glReadPixels(0, 0, W, 64 * cnt, GL_RGBA, GL_UNSIGNED_BYTE, px.data());
-      for (int k = 0; k < cnt; k++) {
-        // faces: top, two sides, bottom (a block shows one top, four sides and one bottom)
-        const float wFace[4] = {1, 2, 2, 1};
-        vec3 total(0, 0, 0);
-        float opacity = 0;
-        for (int f = 0; f < 4; f++) {
-          double sr = 0, sg = 0, sb = 0, sa = 0, pr = 0, pg = 0, pb = 0;
-          for (int y = 0; y < 64; y++)
-            for (int x = 0; x < 64; x++) {
-              const uint8_t* q = &px[(((size_t)(k * 64 + y)) * W + (size_t)(f * 64 + x)) * 4];
-              double cr = q[0] / 255.0, cg = q[1] / 255.0, cb = q[2] / 255.0, a = q[3] / 255.0;
-              cr *= cr; cg *= cg; cb *= cb;  // the shader lights c * c
-              sr += cr * a; sg += cg * a; sb += cb * a; sa += a;
-              pr += cr; pg += cg; pb += cb;
-            }
-          // what is drawn of the face: texels weighted by their opacity (cut out holes show nothing)
-          vec3 m = sa > 1.0 ? vec3((float)(sr / sa), (float)(sg / sa), (float)(sb / sa)) : vec3((float)(pr / 4096), (float)(pg / 4096), (float)(pb / 4096));
-          total += m * (wFace[f] / 6.0f);
-          opacity += (float)(sa / 4096) * (wFace[f] / 6.0f);
+    GLint uGlow = glGetUniformLocation(prog, "uGlowPass");
+    for (int pass = 0; pass < 2; pass++) {
+      glUniform1i(uGlow, pass);
+      for (int t0 = 0; t0 < n; t0 += PER) {
+        int cnt = std::min(PER, n - t0);
+        glViewport(0, 0, W, 64 * cnt);
+        glUniform1i(uTex0, t0);
+        glDrawArrays(GL_TRIANGLES, 0, 3);
+        glReadPixels(0, 0, W, 64 * cnt, GL_RGBA, GL_UNSIGNED_BYTE, px.data());
+        for (int k = 0; k < cnt; k++) {
+          // faces: top, two sides, bottom (a block shows one top, four sides and one bottom)
+          const float wFace[4] = {1, 2, 2, 1};
+          vec3 total(0, 0, 0);
+          float opacity = 0;
+          for (int f = 0; f < 4; f++) {
+            double sr = 0, sg = 0, sb = 0, sa = 0, pr = 0, pg = 0, pb = 0;
+            for (int y = 0; y < 64; y++)
+              for (int x = 0; x < 64; x++) {
+                const uint8_t* q = &px[(((size_t)(k * 64 + y)) * W + (size_t)(f * 64 + x)) * 4];
+                double cr = q[0] / 255.0, cg = q[1] / 255.0, cb = q[2] / 255.0, a = q[3] / 255.0;
+                cr *= cr; cg *= cg; cb *= cb;  // the shader lights c * c
+                sr += cr * a; sg += cg * a; sb += cb * a; sa += a;
+                pr += cr; pg += cg; pb += cb;
+              }
+            // what is drawn of the face: texels weighted by their opacity (cut out holes show nothing)
+            vec3 m = sa > 1.0 ? vec3((float)(sr / sa), (float)(sg / sa), (float)(sb / sa)) : vec3((float)(pr / 4096), (float)(pg / 4096), (float)(pb / 4096));
+            total += m * (wFace[f] / 6.0f);
+            opacity += (float)(sa / 4096) * (wFace[f] / 6.0f);
+          }
+          float* out = &means[(size_t)(t0 + k) * K + (size_t)pass * 4];
+          float sc = pass == 1 ? 4.0f : 1.0f;  // (the glow pass drew a quarter)
+          out[0] = total.x * sc;
+          out[1] = total.y * sc;
+          out[2] = total.z * sc;
+          out[3] = pass == 1 ? 0.0f : opacity;
         }
-        float* out = &means[(size_t)(t0 + k) * 4];
-        out[0] = total.x;
-        out[1] = total.y;
-        out[2] = total.z;
-        out[3] = opacity;
       }
     }
     glBindVertexArray(0);
@@ -708,13 +736,13 @@ void Renderer::measureTextures(Registry& r, const std::string& cachePath) {
   glDeleteTextures(1, &tex);
   glDeleteProgram(prog);
   if (!ok) { logError("texture colours: render target incomplete, using palette estimates"); return; }
-  for (int i = 0; i < n; i++) r.setAlbedo(i, vec3(means[(size_t)i * 4], means[(size_t)i * 4 + 1], means[(size_t)i * 4 + 2]), means[(size_t)i * 4 + 3]);
+  apply();
   if (!cachePath.empty()) {
-    file.assign(12 + (size_t)n * 16, 0);
+    file.assign(12 + (size_t)n * K * 4, 0);
     uint32_t cnt = (uint32_t)n;
     memcpy(file.data(), &key, 8);
     memcpy(file.data() + 8, &cnt, 4);
-    memcpy(file.data() + 12, means.data(), (size_t)n * 16);
+    memcpy(file.data() + 12, means.data(), (size_t)n * K * 4);
     writeFile(cachePath, file.data(), file.size());
   }
 }
@@ -905,6 +933,20 @@ void Renderer::setSky(Prog& p, const SkyState& sky) {
   glUniform3f(p.uZenith, sky.skyZenith.x, sky.skyZenith.y, sky.skyZenith.z);
   glUniform3f(p.uHorizon, sky.skyHorizon.x, sky.skyHorizon.y, sky.skyHorizon.z);
 }
+// Reflections trace the blocks around the camera (WorldGrid); positions relative to the camera's cell keep them exact
+// far from the world's origin. Near: 24 steps a ray (a voxel each, four across open air), far: 64.
+void Renderer::setVox(Prog& p, vec3 cam) {
+  if (p.uVoxSteps < 0) return;
+  if (!reflections() || !grid.ready()) { glUniform1i(p.uVoxSteps, 0); return; }
+  ivec3 cc(ifloor(cam.x), ifloor(cam.y), ifloor(cam.z));
+  ivec3 lo = grid.lo() - cc, hi = grid.hi() - cc;
+  glUniform3i(p.uVoxCam, (cc.x & (WorldGrid::SX - 1)) + 2 * WorldGrid::SX, (cc.y & (WorldGrid::SY - 1)) + 2 * WorldGrid::SY,
+              (cc.z & (WorldGrid::SZ - 1)) + 2 * WorldGrid::SZ);
+  glUniform3f(p.uVoxFrac, cam.x - (float)cc.x, cam.y - (float)cc.y, cam.z - (float)cc.z);
+  glUniform3i(p.uVoxLo, lo.x, lo.y, lo.z);
+  glUniform3i(p.uVoxHi, hi.x, hi.y, hi.z);
+  glUniform1i(p.uVoxSteps, reflect_ >= 2 ? 64 : 24);
+}
 // a turned body's part is drawn turned; everything else with no turn (the uniforms stay as they are until then)
 void Renderer::setTurn(Prog& p, const ChunkGPU& g) {
   if (!g.turned && !p.turnSet) return;
@@ -939,6 +981,8 @@ void Renderer::bindWorldCommon(GLuint, const Camera&, const SkyState&, float, fl
   glActiveTexture(GL_TEXTURE3); glBindTexture(GL_TEXTURE_2D_ARRAY, images_);
   glActiveTexture(GL_TEXTURE4); glBindTexture(GL_TEXTURE_3D, noise_);
   glActiveTexture(GL_TEXTURE6); glBindTexture(GL_TEXTURE_2D, detail.tex);
+  glActiveTexture(GL_TEXTURE7); glBindTexture(GL_TEXTURE_3D, grid.tex());
+  glActiveTexture(GL_TEXTURE8); glBindTexture(GL_TEXTURE_3D, grid.coarse());
   glActiveTexture(GL_TEXTURE0);
 }
 
@@ -1012,6 +1056,7 @@ void Renderer::render(const Camera& cam, const SkyState& sky, float fogStart, fl
     glUniform1f(p.uTime, t);
     setDyn(p, cam.pos);
     setSky(p, sky);
+    setVox(p, cam.pos);
   };
   auto setChunk2 = [&](Prog& p, ChunkGPU* g) {
     setTurn(p, *g);
@@ -1153,6 +1198,7 @@ void Renderer::renderTranslucent(const Camera& cam, const SkyState& sky, float f
   glUniform1i(p.uPass, 2);
   setDyn(p, cam.pos);
   setSky(p, sky);
+  setVox(p, cam.pos);
   for (auto& v : vis) {
     setTurn(p, *v.g);
     vec3 off = v.g->origin - an.anchor;

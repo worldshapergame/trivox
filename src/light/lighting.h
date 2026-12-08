@@ -23,6 +23,7 @@
 //
 // All tracing happens on worker threads; rays test the exact shapes of the cells they cross (boxes and
 // polygons of every model) and of nearby rigid bodies.
+#include <functional>
 #include <memory>
 #include "core/util.h"
 #include <unordered_map>
@@ -146,6 +147,7 @@ struct LightChunk {
   std::atomic<int64_t> pendingSince{0};          // when its oldest change not applied yet came (ms)
   std::atomic<bool> busy{false};
   std::atomic<bool> uploadPending{false};
+  std::atomic<uint32_t> shown{0};                // bumped whenever its light went up to the GPU
   std::atomic<bool> converged{false};
   std::atomic<int> passes{0};                    // completed sweeps
   uint64_t sceneStamp = 0;   // lighting environment version this chunk converged for
@@ -232,6 +234,10 @@ class Lighting {
   void update(const Camera& cam, const SkyState& sky, float frameDt);
   // the light falling on face `face` of cell c (0 when nothing is known there): auto exposure measures with it
   bool lightAt(ivec3 c, int face, vec3& out) const;
+  // The light on the faces of a chunk's cells as last shown, for reflections (see WorldGrid): f(cell index, face,
+  // light) for each face of a cell that is lit; false while the chunk has no light yet. stamp: changes when it does.
+  bool faceLights(ivec3 cpos, const std::function<void(int, int, vec3)>& f) const;
+  uint32_t lightStamp(ivec3 cpos) const;  // (0 while it has none)
   std::string debugFace(ivec3 c, int face) const;  // what is known about one face (tests)
   std::string debugUnsettled(int max) const;
   std::string debugCell(ivec3 cell) const;  // the light faces of one cell and what they hold (tests)       // chunks in view that are not lit yet, and why (tests)

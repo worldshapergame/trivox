@@ -78,6 +78,9 @@ float gGlow;
 #ifndef RELIEF
 #define RELIEF 0
 #endif
+#ifndef REFLECT
+#define REFLECT 0
+#endif
 #ifndef TEX_DEBUG
 #define TEX_DEBUG 0
 #endif
@@ -544,34 +547,45 @@ vec4 texColor(int t, uvec3 p, ivec3 n, vec3 lp){
     if (gHeight == 0.0) { c = mix(c, tdef(t, 5), 0.6); gMetal *= 0.4; }  // grime in the seam
   }
   else if (pat == 17) {
-    // glass: a pane (c0, prm.x its opacity), faintly wavy like old glass (its reflections waver), set a little below
-    // a thin frame (c1) at the voxel's edges
+    // glass: a pane (c0; prm.x its opacity where it is of average thickness) set a little below a thin frame (c1) at
+    // the voxel's edges. Glass is never even. Each pane is its own melt (a little thicker or thinner, more or less
+    // tinted); within it the thickness swells and thins in broad waves and in faint streaks (cords) drawn along it
+    // as it was pulled, and where it is thicker it is deeper in colour and less clear (light goes through more of
+    // it: Beer's law); its surface waves with it (its reflections waver). A weathered haze lies on it in patches.
     // Panes side by side (connected, gConn) are one window, framed only around the outside.
     uint lu = fu & 15u, lv = fv & 15u;
     if (connKind() == 2u ? connFrame(1u) : (lu == 0u || lv == 0u || lu == 15u || lv == 15u)) { c = tdef(t, 3); gRough = 0.5; }
     else {
-      float f = vn(p, 8u, s);
-      c = tdef(t, 2) * (0.95 + f * 0.1);
-      c.a = prm.x;
-      gHeight = 0.85; gSlope = (f - 0.5) * vec2(0.3, -0.2);
+      float f = vn(p, 8u, s), cord = vn(uvec3(p.x, p.y >> 3u, p.z), 2u, s + 5u), pane = cellRand(p >> 4u, s);
+      float th = clamp(0.15 + f * 0.7 + (cord - 0.5) * 0.45 + (pane - 0.5) * 0.5, 0.0, 1.0);  // thickness, 0..1
+      vec4 g = tdef(t, 2);
+      c = vec4(pow(g.rgb, vec3(0.75 + th * 0.6)), prm.x * (0.55 + th * 0.9));
+      gHeight = 0.85; gSlope = (f - 0.5) * vec2(0.3, -0.2) + (cord - 0.5) * vec2(0.25, 0.0);
+      float haze = smoothstep(0.72, 0.95, vn(p, 5u, s + 9u));
+      c = mix(c, vec4(0.72, 0.72, 0.7, min(1.0, c.a + 0.2)), haze * 0.3);
+      gRough += haze * 0.2;
       gFilm *= 0.75 + f * 0.5;  // (a coat on it as uneven as the glass)
     }
   }
   else if (pat == 19) {
-    // lamp: a frosted diffuser (c0 to c1), brightest in its middle, behind a cross of bars (c3), in a bevelled, painted
-    // metal frame (c2) two texels wide. Lamps side by side (connected, gConn) are one panel, framed around the outside, its
-    // diffuser evenly bright.
+    // lamp: a frosted diffuser (c0 to c1) behind a cross of bars (c3), in a bevelled, painted metal frame (c2) two
+    // texels wide. The light behind it is brightest in the middle and falls off toward the frame, the frosting
+    // spreads it unevenly (its own grain glows brighter and dimmer), the bars shade it, and the frame gives none.
+    // Lamps side by side (connected, gConn) are one panel, framed around the outside, lit by tubes along it: bright
+    // bands a voxel apart.
     uint lu = fu & 15u, lv = fv & 15u;
     bool jn = connKind() == 2u;
     uvec2 l = jn ? connL() : uvec2(lu, lv);
     setCell(jointHS(l.x, 16u), jointHS(l.y, 16u));
-    if (jn ? connFrame(2u) : (lu < 2u || lv < 2u || lu > 13u || lv > 13u)) { c = tdef(t, 4); gRough = 0.4; }
+    if (jn ? connFrame(2u) : (lu < 2u || lv < 2u || lu > 13u || lv > 13u)) { c = tdef(t, 4); gRough = 0.4; gGlow = 0.0; }
     else {
       vec2 cc = vec2(float(lu), float(lv)) - 7.5;
-      float g = vn(p, 3u, s) * 0.5 + 0.5;
+      float g = vn(p, 3u, s) * 0.5 + 0.5, fr = vn(p, 2u, s + 4u);
+      float hot = jn ? 0.6 + 0.55 * (1.0 - abs(cc.y) * (1.0 / 7.5)) : max(0.0, 1.0 - dot(cc, cc) * (1.0 / 60.0));
       c = mix(tdef(t, 2), tdef(t, 3), clamp(g * (0.8 + 0.2 * r) + 0.2 - (jn ? 0.14 : dot(cc, cc) * 0.006), 0.0, 1.0));
+      gGlow = 0.45 + hot * 0.95 + (fr - 0.5) * 0.35;
       gHeight = 0.8; gRough = 0.3;
-      if (lu == 8u || lv == 8u) { c = mix(c, tdef(t, 5), 0.35); gHeight = 1.0; }
+      if (lu == 8u || lv == 8u) { c = mix(c, tdef(t, 5), 0.35); gHeight = 1.0; gGlow *= 0.35; }
     }
   }
   else if (pat == 20) {
@@ -582,9 +596,14 @@ vec4 texColor(int t, uvec3 p, ivec3 n, vec3 lp){
     uint b = uint(w.w * 255.0 + 0.5);
     gSlope = (vec2(float(b & 15u), float(b >> 4u)) * (1.0 / 15.0) - 0.5) * 1.2;
     c = tone3(t, w.w * 0.8 + 0.1 + (r - 0.5) * 0.1);
-    if (w.z < 0.08) { c = mix(c, tdef(t, 5), 0.7); gSlope = vec2(0.0); }
+    // glowing crystal: each facet its own brightness, and light caught inside them escapes most at their edges
+    // (light guided by total internal reflection, as in a glowing block of acrylic); see-through ones vary in
+    // clarity with it
+    gGlow = 0.45 + w.w * 0.9 + (r - 0.5) * 0.2;
+    float cl = 0.85 + (w.w - 0.5) * 0.2;
+    if (w.z < 0.08) { c = mix(c, tdef(t, 5), 0.7); gSlope = vec2(0.0); gGlow = 1.7; cl = 0.95; }
     gFilm *= 0.35 + w.w * 1.3;
-    c.a = 0.85;
+    c.a = cl;
   }
   else if (pat == 21) {
     // water: two swells drifting different ways, whose slopes catch the light; foam (c2) where both crest. prm.x is
@@ -622,6 +641,7 @@ vec4 texColor(int t, uvec3 p, ivec3 n, vec3 lp){
     } else {
       c = ramp(t, 0.33 + (v - 0.4) * 1.3);
       gHeight = 0.3;
+      gGlow = 0.55 + (v - 0.4) * 1.9;  // hotter (brighter) the further from the crust
     }
   }
   else if (pat == 23) { // fire (cutout, flickers upward)
@@ -1089,10 +1109,56 @@ vec3 specular(vec3 N, vec3 V, vec3 l, float NoV, float a2, vec3 Fn, float sch){
   float vis = 0.5 / (mix(2.0 * NoL * NoV, NoL + NoV, sqrt(a2)) + 1e-5);
   return (Fn + (1.0 - Fn) * (sch * pow5(1.0 - VoH))) * (a2 / (d * d) * vis * NoL);
 }
+#if REFLECT > 0
+// The blocks around the camera (see worldgrid.h): smooth surfaces follow their reflected ray through them.
+uniform highp sampler3D uVox;     // a voxel a texel, wrapped: a = 0 open, else rgb what it sends back (see below)
+uniform mediump sampler3D uVoxC;  // a texel per 4 x 4 x 4 voxels: anything there
+uniform ivec3 uVoxCam;            // the camera's cell, wrapped into the grid (and two grids on: never negative)
+uniform vec3 uVoxFrac;            // where the camera is in its cell
+uniform ivec3 uVoxLo, uVoxHi;     // the cells rays may use, relative to the camera's cell: [lo, hi)
+uniform int uVoxSteps;            // steps a ray takes at most
+// Follow a ray from p (relative to the camera's cell) along d, a voxel a step (four across open air). Returns the
+// light coming back from the block it meets (a = 1), or a = -1 when it left the copy, 0 when it ran out of steps.
+// Lh: the light here, for a block whose own light is not known yet. (The cell it starts in is its own surface's.)
+vec4 traceWorld(vec3 p, vec3 d, vec3 Lh){
+  vec3 st = step(0.0, d);
+  vec3 inv = (st * 2.0 - 1.0) / max(abs(d), vec3(1e-5));
+  const ivec3 msk = ivec3(127, 63, 127);
+  // where it leaves the copy (a place outside it starts out of it)
+  vec3 lo0 = vec3(uVoxLo), hi0 = vec3(uVoxHi);
+  if (any(lessThan(p, lo0)) || any(greaterThanEqual(p, hi0))) return vec4(0.0, 0.0, 0.0, -1.0);
+  vec3 tx = (mix(lo0, hi0, st) - p) * inv;
+  float tEnd = min(min(tx.x, tx.y), tx.z) - 1e-3, t = 0.0;
+  for (int i = 0; i < uVoxSteps; i++) {
+    if (t >= tEnd) return vec4(0.0, 0.0, 0.0, -1.0);
+    ivec3 c = ivec3(floor(p + d * t));
+    ivec3 w = c + uVoxCam;
+    vec3 lo = vec3(c);
+    float sz = 1.0;
+    if (texelFetch(uVoxC, (w >> 2) & (msk >> 2), 0).r == 0.0) {
+      lo = vec3(c - (w & 3)); sz = 4.0;  // nothing in these 4 x 4 x 4: across at once
+    } else if (i > 0) {
+      vec4 v = texelFetch(uVox, w & msk, 0);
+      if (v.a > 0.0) {
+        vec3 rad = v.rgb * v.rgb;
+        if (v.a > 0.999) return vec4(rad * Lh, 1.0);
+        // rgb: its sides' light (/ 8); a top (a ray going down came in through it) is brighter by q = 8 k^2
+        vec3 te = (lo + 1.0 - st - p) * inv;
+        float k = (v.a * 255.0 - 1.0) * (1.0 / 253.0);
+        return vec4(rad * (d.y < 0.0 && te.y >= max(te.x, te.z) ? k * k * 64.0 : 8.0), 1.0);
+      }
+    }
+    vec3 tb = (lo + sz * st - p) * inv;
+    t = min(min(tb.x, tb.y), tb.z) + 1e-3;
+  }
+  return vec4(0.0);
+}
+#endif
 #endif
 void main(){
-#if RELIEF >= 1 && !defined(WORLD_OPAQUE)
-  // texels per pixel (before anything is discarded: derivatives need the whole quad of pixels)
+#if RELIEF >= 1
+  // texels per pixel (before anything is discarded: derivatives need the whole quad of pixels; and here, not where it
+  // is used, even with nothing to discard: Mali spills registers for every material when it is taken late)
   vec3 fq = fwidth(vLocal) * 16.0;
   float tpp = max(fq.x, max(fq.y, fq.z));
 #endif
@@ -1223,6 +1289,7 @@ void main(){
 #endif
   vec3 lin = c.rgb * c.rgb, col;
   float alpha = uGhost > 0.0 ? c.a * uGhost : c.a;
+  float dist = length(vView);  // (for the fog: here, so that vView need not be kept through the light below)
 #if RELIEF >= 1
   // Physically based light (Shaded and Parallax). The light atlas holds the light reaching each place and how much
   // of the sun and of the sky it sees. The sun's share is taken out and falls again on the texel's own normal, and
@@ -1238,17 +1305,13 @@ void main(){
     if (((rc >> kv) & 4u) != 0u) tv = -tv;
     // where a pixel covers several texels their slopes average out: the surface looks flatter, and rougher by
     // what was lost (the texture's own slope spread)
-#ifdef WORLD_OPAQUE
-    vec3 fq = fwidth(vLocal) * 16.0;  // (texels per pixel: nothing was discarded, so here is as good as the start)
-    float tpp = max(fq.x, max(fq.y, fq.z));
-#endif
     float far = smoothstep(0.4, 1.6, tpp);
     vec2 tl = gSlope * (gDepth * (1.0 - far));
     vec3 N0 = normalize(nf - tl.x * tu - tl.y * tv);
     // the bottom of a crevice sees less of what lights it
     float ao = 1.0 - (1.0 - gHeight) * min(0.5, gDepth * 0.14);
     if (uFlatLight > 0.0) {
-      col = lin * (uFlatLight * ao * (0.55 + 0.45 * max(0.0, dot(N0, normalize(uFlatDir)))));  // icons: lit from one side
+      col = lin * (uFlatLight * ao * (0.55 + 0.45 * max(0.0, dot(N0, normalize(uFlatDir)))) + emis);  // icons: lit from one side
     } else {
       vec3 nW = bodyTurn(nf), N = bodyTurn(N0), V = -normalize(vView);
       // moving lights: their light on the texel's normal; the brightest also gives a highlight below (exact for one
@@ -1306,23 +1369,48 @@ void main(){
       vec3 R = reflect(-V, N), Rd = normalize(mix(N, R, (1.0 - r) * (sqrt(1.0 - r) + r)));
       float so = clamp(pow(NoV + vis.y, exp2(-16.0 * r - 1.0)) - 1.0 + vis.y, 0.0, 1.0) * clamp(1.0 + 4.0 * Rd.y, 0.0, 1.0);
       float hz = min(1.0 + dot(R, nW), 1.0);
-      vec3 env = mix(L * 0.2, mix(uHorizon, uZenith, sqrt(max(Rd.y, 0.0))), so) * (hz * hz);
-      spec += Fv * env;
+      vec3 sky = mix(uHorizon, uZenith, sqrt(max(Rd.y, 0.0)));
+      vec3 env = mix(L * 0.2, sky, so);
+      spec += Fv * env * (hz * hz);
       // what the surface does not reflect goes in: a dielectric scatters it back in its colour, a metal absorbs it
       vec3 diff = lin * ((1.0 - gMetal) * (1.0 - Fv) * Ld);
       // see-through surfaces (glass, water, ice) let through only what they neither scatter nor reflect
+      float a1 = 1.0;
       if (uPass == 2 && alpha < 1.0) {
-        float a1 = 1.0 - (1.0 - alpha) * (1.0 - dot(Fv, vec3(0.3, 0.59, 0.11)));
-        col = (diff * alpha + spec) / max(a1, 1e-3);
+        a1 = max(1.0 - (1.0 - alpha) * (1.0 - dot(Fv, vec3(0.3, 0.59, 0.11))), 1e-3);
+        col = (diff * alpha + spec) / a1;
         alpha = a1;
       } else col = diff + spec;
+      col += lin * emis;  // (glow: here, so that nothing but the light so far is kept through the march below)
+#if REFLECT > 0
+      // A smooth surface sees the world itself: its reflected ray followed through the blocks around the camera,
+      // to the block it meets (as that block is lit) or out to the open sky, in place of the average above. A
+      // rougher material blurs it back toward that average (its lobe is wider than a block), and past a roughness
+      // of 0.5 only the average is left. (By the material's own roughness: far away, where its normals average
+      // out, the lobe widens but still looks the same way, and a block there is narrower than it anyway.)
+      // The ray leaves by a quarter of the texel's tilt: texels are facets of a surface that is smooth on the whole
+      // (waves, polish), and a facet's full tilt would scatter rays all over. It stays above the surface.
+      // (Last, so that little else is held while it runs: what it adds to or takes from the light is worked out
+      // before it, and the sky it may see after.)
+      float wr = 1.0 - smoothstep(0.25, 0.5, gRough);
+      if (wr > 0.0 && front > 0.0 && uLodLight == 0 && uVoxSteps > 0) {
+        float rg = max(gRough, 0.03);
+        vec3 Nt = normalize(nW * 3.0 + N), Rt = reflect(-V, Nt);
+        Rt = normalize(mix(Nt, Rt, (1.0 - rg) * (sqrt(1.0 - rg) + rg)));
+        Rt += nW * max(0.0, 0.03 - dot(Rt, nW));  // (the march needs no unit length)
+        vec3 k = Fv * (wr * hz * hz / a1), ke = k * env;
+        vec4 h = traceWorld(uVoxFrac + vView + nW * 0.01, Rt, L);
+        // out of the copy, going up: the open sky
+        if (h.a < 0.0 && Rt.y > 0.0) h = vec4(mix(uHorizon, uZenith, sqrt(Rt.y / length(Rt))), 1.0);
+        if (h.a > 0.0) col += k * h.rgb - ke;
+      }
+#endif
     }
   }
 #else
-  col = lin * L;
+  col = lin * (L + emis);
 #endif
-  col = toneMap((col + lin * emis) * uExposure);
-  float dist = length(vView);
+  col = toneMap(col * uExposure);
   float fog = clamp((dist - uFogStart) / max(1.0, uFogEnd - uFogStart), 0.0, 1.0);
   col = mix(col, uFogColor, fog * fog);
   oColor = vec4(col, alpha);
@@ -1348,9 +1436,10 @@ static std::string common() {
   c.replace(at, 13, mp);
   return c;
 }
-std::string worldFS(bool opaque, int relief, int debug) {
+std::string worldFS(bool opaque, int relief, int debug, bool reflect) {
   std::string d = opaque ? "#define WORLD_OPAQUE 1\n" : "";
   if (relief > 0) d += "#define RELIEF " + std::to_string(relief) + "\n";
+  if (relief > 0 && reflect) d += "#define REFLECT 1\n";
   if (debug > 0) d += "#define TEX_DEBUG " + std::to_string(debug) + "\n";
   return d + common() + kWorldFS;
 }
@@ -1361,6 +1450,7 @@ std::string worldCommon() { return common(); }
 // blocks, so every position inside a block is seen equally often and noise patterns are seen at many places.
 static const char* kMeasureFS = R"(
 uniform int uTex0;
+uniform int uGlowPass;  // 1: the colour times the pattern's glow at each texel (gGlow), / 4
 out vec4 oColor;
 void main(){
   ivec2 px = ivec2(gl_FragCoord.xy);
@@ -1371,6 +1461,7 @@ void main(){
   uvec3 p = face == 0 ? b + uvec3(u, 15u, v) : face == 1 ? b + uvec3(15u, v, u) : face == 2 ? b + uvec3(u, v, 15u) : b + uvec3(u, 0u, v);
   vec3 lp = (vec3(p - uvec3(OFS)) + 0.5 + vec3(n) * 0.5) / 16.0;
   oColor = texColor(t, p, n, lp);
+  if (uGlowPass != 0) oColor.rgb = sqrt(min(oColor.rgb * oColor.rgb * (gGlow * 0.25), vec3(1.0)));
 }
 )";
 std::string measureFS() { return common() + kMeasureFS; }
