@@ -4,7 +4,8 @@
 #include <vector>
 
 struct Settings {
-  // Defaults are the same on phones and PCs (Auto picks resolution and light detail for each device).
+  // Defaults are the same on phones and PCs (Auto picks resolution and light detail for each device), but for
+  // reflections and distant detail.
   // Graphics
   int renderDistance = 5;     // chunks (1 chunk = 32 voxels = 10.7 m)
   int lightMode = 1;          // 0 shadows, 1 path traced
@@ -16,8 +17,15 @@ struct Settings {
   bool lightCull = true, lightGuard = true;
   bool caveCull = true;          // skip chunks hidden behind solid ground (off only to measure it)
   bool lod = true;            // unlimited view distance: terrain past the chunks as coarser and coarser voxels
-  int lodDetail = 2;          // 0 low .. 3 ultra: how big a distant voxel may look (see lod/lod.h)
-  int lodKm = 4;              // how far distant terrain reaches (km)
+  // 0 low .. 3 ultra: how big a distant voxel may look, in pixels of the 3D picture: 12, 8, 6, 4 (see lod/lod.h).
+  // Phones start a step lower: with their small picture that is the detail High gave before detail went by pixels.
+#ifdef __ANDROID__
+  int lodDetail = 1;
+#else
+  int lodDetail = 2;
+#endif
+  int lodKm = 4;              // how far distant terrain reaches (km), up to kLodKmMax
+  static constexpr int kLodKmMax = 256;
   float fov = 50;
   float resScale = 1.0f;      // 3D render resolution scale (0.4-1 per axis)
   bool resAuto = true;        // pick the scale that keeps 60 fps

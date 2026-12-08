@@ -2377,16 +2377,60 @@ static void testLod(Content& c, const std::string& tmp) {
     CHECK(layers);
     CHECK(facesUpDown > 1000 && leftOut * 3 > facesUpDown);  // (over all heights of the camera, half are left out)
   }
-  // 3) levels nest: each reaches past the one inside it, level 1 past the chunks, coarser voxels look no bigger
-  for (int detail = 0; detail < 4; detail++) {
-    bool nest = true;
-    float prev = 0;
-    for (int k = 1; k <= 12; k++) {
-      float r = LodManager::levelRadius(detail, k, 8 * CS);
-      nest &= r > prev && r >= (k == 1 ? 8 * CS + 96 : prev + (LOD_N << k) * 0.5f - 0.01f);
-      prev = r;
+  // 3) levels nest: each reaches past the one inside it, level 1 past the chunks, and coarser voxels look no
+  //    smaller, for every detail a picture can ask for and under every pressure of the memory budget
+  {
+    bool nest = true, order = true;
+    for (int step = 0; step <= 20; step++) {
+      LodRings r;
+      r.q = LodRings::step(step);
+      for (r.pressure = 0; r.pressure <= r.maxPressure(); r.pressure++) {
+        float prev = 0;
+        for (int k = 1; k <= LOD_MAX_LEVELS; k++) {
+          const float rad = r.radius(k, 8 * CS);
+          nest &= rad > prev && rad >= (k == 1 ? 8 * CS + 96 : prev + (float)(LOD_N << k) * 0.4999f);
+          order &= r.qAt(k) >= LodRings::kMinQ && (k == 1 || r.qAt(k) <= r.qAt(k - 1));
+          prev = rad;
+        }
+      }
+      r.pressure = r.maxPressure();
+      order &= r.qAt(1) == LodRings::kMinQ;  // (under the most pressure nothing can get coarser)
     }
     CHECK(nest);
+    CHECK(order);
+    // the steps of detail: a picture whose size wavers between two of them does not move the levels
+    CHECK(LodRings::stepOf(64) == 0 && LodRings::stepOf(128) == 4 && LodRings::stepOf(1e9f) == 20 && LodRings::stepOf(1) == 0);
+    const int st = LodRings::nextStep(-1, 150);
+    CHECK(st == 5 && LodRings::nextStep(st, 135) == 5 && LodRings::nextStep(st, 170) == 5);
+    CHECK(LodRings::nextStep(st, 200) == 7 && LodRings::nextStep(st, 120) == 4);
+    // the farthest view at the least detail still ends within the levels there are
+    LodRings low;
+    low.q = LodRings::kMinQ;
+    CHECK(low.levels(256000.0f * 3, 6 * CS) < LOD_MAX_LEVELS && low.radius(low.levels(256000.0f * 3, 6 * CS), 6 * CS) >= 256000.0f * 3);
+    // the memory budget: with less room far levels get coarser, never finer; what the tiles take then fits, down
+    // to where nothing can get coarser
+    double per[LOD_MAX_LEVELS + 1];
+    for (double& v : per) v = 100e3;
+    const float reach = 12000, nearV = 6 * CS;
+    double g0 = 0, c0 = 0;
+    CHECK(LodManager::fitPressure(192, reach, nearV, per, per, 1e12, 1e12, &g0, &c0) == 0);
+    CHECK(g0 == c0 && g0 > 150 * 100e3 && g0 < 400 * 100e3);  // (about 250 columns, as the game has them there)
+    LodRings r192;
+    r192.q = 192;
+    int prevP = 0;
+    bool mono = true, fits = true;
+    for (double b = g0; b > g0 / 64; b *= 0.8) {
+      double g = 0, c = 0;
+      const int pr = LodManager::fitPressure(192, reach, nearV, per, per, b, b, &g, &c);
+      mono &= pr >= prevP;
+      fits &= g <= b || pr == r192.maxPressure();
+      prevP = pr;
+    }
+    CHECK(mono);
+    CHECK(fits);
+    CHECK(prevP == r192.maxPressure() && prevP > LodRings::kPressureFar);
+    // (one of the two budgets alone is enough to ask for it)
+    CHECK(LodManager::fitPressure(192, reach, nearV, per, per, 1e12, g0 * 0.5) > 0);
   }
   // 4) an edited chunk shows in the coarse voxels: a pit dug through the ground is open in the level-1 tile
   {

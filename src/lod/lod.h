@@ -2,8 +2,9 @@
 // Distant terrain with no end: rings of LOD tiles around the full-detail chunks, each level made of coarse voxels
 // twice as big as the one inside it (2, 4, 8 ... voxels), so the cost grows with the logarithm of the distance.
 //
-// A level-k tile is 64^3 coarse voxels of 2^k voxels each. Level k covers a sphere of radius detail * 2^k voxels
-// around the camera, so a coarse voxel always looks about as big on screen. Each eighth of a tile is drawn only
+// A level-k tile is 64^3 coarse voxels of 2^k voxels each. Level k covers a sphere of radius q * 2^k voxels around
+// the camera, so a coarse voxel looks about as big on screen wherever its level begins: q is worked out from the
+// size of the 3D picture so that this is a set number of pixels (LodRings). Each eighth of a tile is drawn only
 // where nothing finer is: the eighth of a level-1 tile is a 2x2x2 group of chunks, the eighth of a level-k tile is
 // a level-(k-1) tile column. Faces on those seams are kept near the surface so no cracks open between levels.
 //
@@ -15,6 +16,7 @@
 #include <unordered_set>
 #include <atomic>
 #include <vector>
+#include <cmath>
 #include "core/math.h"
 #include "gfx/renderer.h"
 #include "lod/lodmesh.h"
@@ -32,11 +34,45 @@ void lodOverlayEdits(World& w, Registry& reg, CoarseGrid& G);
 void lodOverlayChunks(Registry& reg, uint32_t seed, CoarseGrid& G, const std::vector<ivec3>& list,
                       const std::function<bool(ivec3, uint32_t*)>& voxelsOf);
 
+constexpr int LOD_MAX_LEVELS = 20;  // (cells of a million voxels: a level reaches twice as far as the one before)
+
+// How far each level reaches.
+//   q: the radius of a level over the size of its cells. A cell of level k is 2^k voxels and its level begins at
+//      q * 2^(k-1) voxels, so there it looks 2 / q of the focal length big: q = 2 * focal length / pixels makes that
+//      a set number of pixels. q moves in steps of a fourth of a doubling (step()), so that a window pulled a little
+//      wider or a resolution going up and down does not move every level.
+//   pressure: 0 as set. When the tiles would take more memory than the budget, far levels are made coarser: each
+//      step up to kPressureFar makes the cells of a level look 2^(1/8) bigger than those of the level before it;
+//      steps beyond make all levels coarser by a fourth of a doubling each. No level's q goes below kMinQ.
+struct LodRings {
+  static constexpr float kMinQ = 64;
+  static constexpr int kPressureFar = 6;
+  float q = 192;
+  int pressure = 0;
+  static float step(int n) { return kMinQ * std::pow(2.0f, (float)n * 0.25f); }  // the n-th q there is
+  static int stepOf(float q);                                // the step nearest to a q
+  static int nextStep(int now, float q);                      // the step to use for a q wanted, coming from step `now`
+  int maxPressure() const;                                    // beyond it nothing gets coarser
+  float coarser() const;                                      // how much bigger the cells of each level look than the one before
+  float qAt(int level) const;                                 // q of a level
+  // the radius of level k (voxels); level 1 also reaches past the loaded chunks (nearVoxels), and each level at
+  // least half a tile past the one inside it
+  float radius(int level, float nearVoxels = 0) const;
+  int levels(float reachVoxels, float nearVoxels) const;      // how many levels it takes to reach that far
+  // Tile columns a level holds: those its radius touches, and a few more behind a moving camera.
+  double columns(int level, float nearVoxels) const;
+};
+
 struct LodStats {
   int columns = 0, tiles = 0, drawn = 0, jobs = 0, queued = 0, levels = 0;
   int stalled = 0;   // columns made but not shown: no room on the GPU (the coarser level shows there; tried again)
   size_t gpuBytes = 0, cpuBytes = 0;
   double genMs = 0;  // average time to make one tile column (generate, mesh, light)
+  float pixels = 0;  // how big a cell looks where its level begins, in pixels of the 3D picture (near levels)
+  float coarser = 1; // far levels: how much bigger the cells of each level look than those of the level before
+  int pressure = 0;  // steps taken to stay within the memory budget (LodRings)
+  size_t gpuBudget = 0, cpuBudget = 0;
+  bool settling = false;  // the levels are about to move: the picture changed its size, or memory has room again
 };
 
 class LodManager {
@@ -45,9 +81,20 @@ class LodManager {
   void init(World* w, Renderer* r, WorldView* v);
   void shutdown();  // waits for jobs, drops all tiles
   // main thread, every frame: pick the tiles, start jobs, work out what is drawn
-  //   detail: 0 low .. 3 ultra (how big a coarse voxel may look); reachVoxels: how far tiles go;
+  //   pixels: how big a coarse voxel may look (detailPixels); focalPx: the focal length of the 3D picture in its
+  //   pixels (half its height over the tangent of half the field of view); reachVoxels: how far tiles go;
   //   nearVoxels: how far full-detail chunks are loaded (level 1 reaches past them)
-  void update(const Camera& cam, const SkyState& sky, bool enabled, int detail, float reachVoxels, float nearVoxels);
+  void update(const Camera& cam, const SkyState& sky, bool enabled, float pixels, float focalPx, float reachVoxels, float nearVoxels);
+  // the Distant detail setting (0 low .. 3 ultra) in pixels a coarse voxel may look
+  static float detailPixels(int detail);
+  // The memory the tiles may take (bytes in use on the GPU and on the CPU). Over it, far levels get coarser.
+  void setBudget(size_t gpuBytes, size_t cpuBytes) { gpuBudget_ = gpuBytes; cpuBudget_ = cpuBytes; }
+  // The least pressure at which the tiles fit the budgets: gpuPerColumn and cpuPerColumn are what a tile column of
+  // each level takes (index: level, up to LOD_MAX_LEVELS). gpu and cpu: what they take then.
+  static int fitPressure(float q, float reachVoxels, float nearVoxels, const double* gpuPerColumn, const double* cpuPerColumn,
+                         double gpuBudget, double cpuBudget, double* gpu = nullptr, double* cpu = nullptr);
+  // tests: of points all around the camera out to the reach, those no level draws and those more than one draws
+  void coverage(const vec3& p, int& points, int& holes, int& doubles) const;
   bool active() const { return enabled_; }
   float reach() const { return reach_; }
   // the tiles to draw, nearest first, for a frame drawn in two depth ranges: `far` for farCam (from just before
@@ -57,8 +104,7 @@ class LodManager {
   // a world chunk is drawn when its whole group of 2x2x2 chunks is meshed, or no LOD tile is there yet
   bool chunkVisible(ivec3 c) const;
   const LodStats& stats() const { return stats_; }
-  // the radius of level k (voxels) for a detail setting (0 low .. 3 ultra), at least `nearVoxels` for level 1
-  static float levelRadius(int detail, int level, float nearVoxels = 0);
+  const LodRings& rings() const { return rings_; }
 
  private:
   struct Column {
@@ -98,8 +144,19 @@ class LodManager {
   Renderer* ren_ = nullptr;
   WorldView* view_ = nullptr;
   bool enabled_ = false;
-  int detail_ = -1, kmax_ = 0;
+  int kmax_ = 0;
   float reach_ = 0, near_ = 0;
+  LodRings rings_;
+  int qStep_ = -1;             // the step q is at (LodRings::step); -1: none yet
+  double qWantedSince_ = 0;    // since when another step is wanted (it is taken after a moment)
+  int qWanted_ = -1;
+  size_t gpuBudget_ = (size_t)256 << 20, cpuBudget_ = (size_t)192 << 20;
+  double governAt_ = 0, easeAt_ = 0;  // when the budget is looked at next, and when pressure may next be let off
+  float pixels_ = 0;                   // the setting at the last update
+  bool easing_ = false;                // the budget lets far levels get finer again, a step at a time
+  double lvGpu_[LOD_MAX_LEVELS + 1] = {}, lvCpu_[LOD_MAX_LEVELS + 1] = {};  // bytes the columns of each level take
+  int lvN_[LOD_MAX_LEVELS + 1] = {};                                        // ...and how many there are
+  bool covered(int level, int tx, int tz) const;
   std::unordered_map<uint64_t, Column> cols_;
   std::unordered_map<uint64_t, float> heightEst_;
   std::atomic<int> inflight_{0};

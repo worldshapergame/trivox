@@ -117,6 +117,17 @@ bool Game::start(const std::string& d, const std::string& n, const GenParams& pa
   lighting.setQuality(g_settings.lightQuality);
   view.init(world.get(), &ren, &lighting, &bodies, &occlusion);
   lod.init(world.get(), &ren, &view);
+  {
+    // What distant terrain may take of memory: phones have little to spare. (TRIVOX_LOD_BUDGET_MB: another budget,
+    // for both, to see far levels get coarser on any machine.)
+#ifdef __ANDROID__
+    size_t gpuMb = 64, cpuMb = 48;
+#else
+    size_t gpuMb = 256, cpuMb = 192;
+    if (const char* e = getenv("TRIVOX_LOD_BUDGET_MB")) gpuMb = cpuMb = (size_t)std::clamp(atoi(e), 1, 4096);
+#endif
+    lod.setBudget(gpuMb << 20, cpuMb << 20);
+  }
   ren.seaTop = (float)world->gen().seaLevelVox() + 0.875f;  // as chunks draw it: the top of the sea's cells, 1/8 low
   ren.chunkVisible = [this](ivec3 c) { return lod.chunkVisible(c); };
   ren.occlusion = &occlusion;
@@ -1839,8 +1850,12 @@ void Game::frame(float dt, UI& ui) {
   lighting.update(cam, sky, dt);
   meterExposure(dt);
   ren.exposure = exposure;
-  lod.update(cam, sky, g_settings.lod, g_settings.lodDetail, (float)g_settings.lodKm * 1000.0f * VOXELS_PER_METER,
-             (float)(R + 1) * CS);
+  {
+    // (the 3D picture may be smaller than the window: its height counts, not the window's)
+    const float focalPx = (float)ui.fh * resAuto_.scale * 0.5f / std::tan(cam.fovDeg * PI / 360.0f);
+    lod.update(cam, sky, g_settings.lod, LodManager::detailPixels(g_settings.lodDetail), focalPx,
+               (float)g_settings.lodKm * 1000.0f * VOXELS_PER_METER, (float)(R + 1) * CS);
+  }
   if (g_settings.lightDetailAuto) g_settings.lightDetail = lighting.stats.autoDetail;  // the slider shows Auto's pick
 
   // where the chunks are (loaded around the player's chunk: R across, max(3, R / 2) up and down), coarse distant
@@ -2438,10 +2453,12 @@ void Game::drawHUD(UI& ui) {
       line(pf, ui.theme.textDim);
       if (lod.active()) {
         const LodStats& L = lod.stats();
-        std::string ls2 = strFormat("distant terrain: %d levels to %.1f km, %d columns, %d tiles (%d drawn, %dk quads), %d jobs, %d waiting, "
-                                    "%.0f ms per column, GPU %.1f MB, CPU %.1f MB",
-                                    L.levels, lod.reach() / VOXELS_PER_METER / 1000, L.columns, L.tiles, L.drawn, rs.lodQuads / 1000,
-                                    L.jobs, L.queued, L.genMs, L.gpuBytes / 1048576.0, L.cpuBytes / 1048576.0);
+        std::string ls2 = strFormat("distant terrain: %d levels to %.0f km, voxels up to %.1f px, %d columns, %d tiles (%d drawn, %dk quads), "
+                                    "%d jobs, %d waiting, %.0f ms per column, GPU %.0f of %.0f MB, CPU %.0f of %.0f MB",
+                                    L.levels, lod.reach() / VOXELS_PER_METER / 1000, L.pixels, L.columns, L.tiles, L.drawn,
+                                    rs.lodQuads / 1000, L.jobs, L.queued, L.genMs, L.gpuBytes / 1048576.0, L.gpuBudget / 1048576.0,
+                                    L.cpuBytes / 1048576.0, L.cpuBudget / 1048576.0);
+        if (L.pressure) ls2 += strFormat(", far levels coarser to fit (step %d)", L.pressure);
         if (L.stalled) ls2 += strFormat(", %d coarser for lack of memory", L.stalled);
         line(ls2, ui.theme.textDim);
       }

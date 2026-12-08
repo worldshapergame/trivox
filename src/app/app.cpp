@@ -963,15 +963,19 @@ void App::drawSettings() {
     y += rowH + gap;
     if (s.lod) {
       // past the chunks, the terrain is drawn as voxels twice as big every time the distance doubles
-      static const int kKm[6] = {2, 4, 8, 16, 32, 64};
+      static const int kKm[8] = {2, 4, 8, 16, 32, 64, 128, 256};
       int ki = 0;
-      while (ki < 5 && kKm[ki] < s.lodKm) ki++;
-      ui.cycle(ui.id("s_lodkm"), {list.x, y, w, rowH}, "View distance", ki, {"2 km", "4 km", "8 km", "16 km", "32 km", "64 km"});
+      while (ki < 7 && kKm[ki] < s.lodKm) ki++;
+      ui.cycle(ui.id("s_lodkm"), {list.x, y, w, rowH}, "View distance", ki,
+               {"2 km", "4 km", "8 km", "16 km", "32 km", "64 km", "128 km", "256 km"});
       s.lodKm = kKm[ki];
       y += rowH + gap;
       ui.cycle(ui.id("s_loddet"), {list.x, y, w, rowH}, "Distant detail", s.lodDetail, {"Low", "Medium", "High", "Ultra"});
       y += rowH + ui.u(2);
-      y += ui.paragraph(list.x, y, w, "Render distance sets the full-detail chunks; past them the terrain continues in coarser voxels",
+      y += ui.paragraph(list.x, y, w,
+                        strFormat("A distant voxel looks up to %.0f pixels big. Render distance sets the full-detail chunks; past them "
+                                  "the terrain continues in coarser voxels",
+                                  LodManager::detailPixels(s.lodDetail)),
                         ui.theme.textDim) +
            gap;
     }
@@ -1488,7 +1492,10 @@ void App::testStep() {
   if (waitWorld_ > 0) {
     double now = SDL_GetTicks() / 1000.0;
     int cnt = game ? game->view.meshedCount() + game->lod.stats().tiles * 100000 : -1;
-    bool lodBusy = game && game->lod.active() && (game->lod.stats().jobs > 0 || game->lod.stats().queued > 0);
+    // (distant terrain is busy too while its levels are about to move: the picture changed its size, or the memory
+    // budget lets far levels get finer again)
+    bool lodBusy = game && game->lod.active() &&
+                   (game->lod.stats().jobs > 0 || game->lod.stats().queued > 0 || game->lod.stats().settling);
     if (cnt != worldCount_ || !game || !game->ready || game->view.pending() > 0 || lodBusy) {
       worldCount_ = cnt;
       worldChanged_ = now;
@@ -1498,10 +1505,11 @@ void App::testStep() {
     if (game && game->lod.active()) {
       const LodStats& L = game->lod.stats();
       logInfo("[test] distant terrain: %d levels to %.1f km, %d columns, %d tiles (%d drawn, %d quads), %.1f ms per column, "
-              "GPU %.1f MB, CPU %.1f MB, %d columns coarser for lack of memory, light %.1f MB in %d pages of %.1f MB",
+              "GPU %.1f MB, CPU %.1f MB, %d columns coarser for lack of memory, light %.1f MB in %d pages of %.1f MB, "
+              "voxels up to %.1f px, budget step %d",
               L.levels, game->lod.reach() / 3000.0f, L.columns, L.tiles, L.drawn, game->ren.stats.lodQuads, L.genMs, L.gpuBytes / 1048576.0,
               L.cpuBytes / 1048576.0, L.stalled, game->ren.lodLightBytes(true) / 1048576.0, game->ren.lodLightPages(),
-              game->ren.lodLightBytes(false) / 1048576.0 / std::max(1, game->ren.lodLightPages()));
+              game->ren.lodLightBytes(false) / 1048576.0 / std::max(1, game->ren.lodLightPages()), L.pixels, L.pressure);
     }
     waitWorld_ = 0;
   }
@@ -1877,6 +1885,18 @@ void App::testStep() {
       bench_.up0 = ls.uploaded;
       return;
     }
+    if (c == "lodcover" && game) {
+      // lodcover: every place around the camera, out to the view distance, is drawn by one level of distant terrain:
+      // by none would be a hole, by two a coarse level showing through a finer one
+      int points = 0, holes = 0, doubles = 0;
+      game->lod.coverage(game->cam.pos, points, holes, doubles);
+      logInfo("[test] distant terrain: of %d places around, %d are drawn by no level and %d by more than one", points, holes, doubles);
+      if (points == 0 || holes || doubles) {
+        logError("[test] FAILED: lodcover");
+        testFailed_ = true;
+      }
+      return;
+    }
     if (c == "lodsame" && game) {
       // lodsame [SECS]: the distant terrain drawn with only the quads that can show is the same picture as with every
       // quad of the tiles in view. The clock of the animations stands still meanwhile, and two frames drawn alike
@@ -1938,7 +1958,7 @@ void App::testStep() {
       if (k == "distance") g_settings.renderDistance = (int)f(2);
       if (k == "stats") g_settings.showStats = f(2) != 0;
       if (k == "lod") g_settings.lod = f(2) != 0;
-      if (k == "lodkm") g_settings.lodKm = std::clamp((int)f(2), 1, 64);
+      if (k == "lodkm") g_settings.lodKm = std::clamp((int)f(2), 1, Settings::kLodKmMax);
       if (k == "loddetail") g_settings.lodDetail = std::clamp((int)f(2), 0, 3);
       if (k == "detail") g_settings.lightDetail = std::clamp((int)f(2), 1, Lighting::kMaxDetail), g_settings.lightDetailAuto = false;
       if (k == "detailauto") g_settings.lightDetailAuto = f(2) != 0;

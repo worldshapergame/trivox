@@ -53,8 +53,8 @@ void Settings::load(const std::string& path) {
     lightDetailAuto = j["lightDetailAuto"].boolean(lightDetailAuto);
     gpuLight = j["gpuLight"].boolean(gpuLight);
     lod = j["lod2"].boolean(lod);
-    lodDetail = std::clamp(j["lodDetail"].i(lodDetail), 0, 3);
-    lodKm = std::clamp(j["lodKm"].i(lodKm), 1, 64);
+    lodDetail = std::clamp(j["lodDetail2"].i(lodDetail), 0, 3);  // (since detail goes by pixels)
+    lodKm = std::clamp(j["lodKm"].i(lodKm), 1, kLodKmMax);
     fov = (float)j["fov2"].num(fov);
     resScale = std::clamp((float)j["resScale"].num(resScale), 0.4f, 1.0f);
     resAuto = j["resAuto"].boolean(resAuto);
@@ -95,7 +95,7 @@ void Settings::save(const std::string& path) const {
   j["lightDetailAuto"] = lightDetailAuto;
   j["gpuLight"] = gpuLight;
   j["lod2"] = lod;
-  j["lodDetail"] = lodDetail;
+  j["lodDetail2"] = lodDetail;
   j["lodKm"] = lodKm;
   j["surface2"] = surface;
   j["reflections"] = reflections;
