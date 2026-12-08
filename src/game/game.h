@@ -53,6 +53,7 @@ class Game {
   // PC controls: the mouse looks around and acts at the crosshair (left breaks, right places, Z held with right
   // places inside, middle held carries). The app turns them on for a mouse and off when a finger touches the screen.
   bool pcControls = false;
+  bool hudHidden = false;  // (test scripts: pictures of the world alone)
   bool wantsMouseCapture() const;  // playing with no menu, chat or pause in the way
   void mouseMotion(float dx, float dy);
   void mouseButton(int button, bool down);  // SDL_BUTTON_LEFT / MIDDLE / RIGHT

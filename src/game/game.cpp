@@ -1969,7 +1969,7 @@ void Game::frame(float dt, UI& ui) {
   scene_.end();
   gpuTimer_.end();
   ui.d.restoreState();
-  drawHUD(ui);
+  if (!hudHidden) drawHUD(ui);
 
   if (nowSeconds() - lastSave_ > 60) { lastSave_ = nowSeconds(); save(); }
   while (!toasts.empty() && toasts.front().until < sessionTime) toasts.pop_front();

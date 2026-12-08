@@ -1886,6 +1886,7 @@ void App::testStep() {
       if (pauseTab_ == 2) tutorials_.show(line.size() > 16 ? line.substr(16) : "");
       continue;
     }
+    if (c == "hud" && game) { game->hudHidden = a.size() > 1 && a[1] == "off"; continue; }  // hud on|off
     if (c == "controls") { pcControls_ = a.size() > 1 && a[1] == "pc"; if (game) game->pcControls = pcControls_; continue; }
     // multiplayer between two test runs: "host FILE" opens the world and writes its code to FILE, "join FILE"
     // waits for that file and joins; "netwait playing|players N [seconds]" waits for the game to be joined
@@ -2116,6 +2117,17 @@ void App::testStep() {
       continue;
     }
     if (c == "save" && game) { game->save(); continue; }
+    if (c == "texdump") {  // texdump FILE: every texture's measured colour, opacity and light, as CSV (in --shots)
+      std::string out = "name,pattern,albedo_r,albedo_g,albedo_b,luminance,opacity,glow,emit_r,emit_g,emit_b\n";
+      for (int i = 0; i < reg.textureCount(); i++) {
+        const TextureDef& t = reg.tex(i);
+        float lum = 0.2126f * t.albedo.x + 0.7152f * t.albedo.y + 0.0722f * t.albedo.z;
+        out += strFormat("%s,%d,%.4f,%.4f,%.4f,%.4f,%.3f,%.2f,%.4f,%.4f,%.4f\n", t.name.c_str(), (int)t.pattern, t.albedo.x,
+                         t.albedo.y, t.albedo.z, lum, t.opacity, t.glow, t.emission.x, t.emission.y, t.emission.z);
+      }
+      if (!writeTextFile(pathJoin(shotDir_, a.size() > 1 ? a[1] : "textures.csv"), out)) logError("[test] texdump: can't write");
+      continue;
+    }
     if (c == "probe" && game) {  // probe dx dy dz face: the light of one face, relative to the player's feet
       ivec3 o(ifloor(game->player.pos.x), ifloor(game->player.pos.y), ifloor(game->player.pos.z));
       ivec3 p = o + ivec3((int)f(1), (int)f(2), (int)f(3));

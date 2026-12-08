@@ -1,0 +1,113 @@
+# Every texture in the game, family by family, to compare looks before and after a change (pictures in --shots).
+# Each family stands as 2x2x2 cubes on rising rows (static, with the world's rules off so nothing moves or burns).
+# For each family: tex_<family>.png from the front, tex_<family>_top.png from above at 45 degrees, and
+# tex_<family>_near.png close to the front row at a grazing angle. Then texdump writes textures.csv.
+#   build/trivox --test tests/textures.txt --data DIR --shots DIR        (add --gles for the phone path)
+# Before the shots, `setting surface N` / `setting texdebug N` lines may be added to see other variants.
+setting daycycle 0
+create 42 4
+waitready 180
+fly on
+hud off
+time 0.4
+cmd /rule sand falls off
+cmd /rule liquids flow off
+cmd /rule gas rises off
+cmd /rule fire burns off
+cmd /rule explosives off
+waitcmds 20
+lua FAM = { {"masonry", "bricks stone_bricks sandstone_bricks dark_bricks roof_tiles tiles_white tiles_dark tiles_terracotta polished_stone"}, {"ground", "dirt podzol mud peat grass grass_forest grass_dry grass_lush grass_cold sand red_sand moss lily"}, {"rock", "stone deepstone basalt bedrock granite diorite andesite tuff mushroom_red slate limestone sandstone red_sandstone terracotta calcite obsidian clay snow ash plaster concrete mushroom_brown mushroom_stem marble ore_coal ore_copper ore_iron ore_gold ore_gem ore_ruby"}, {"fluids", "water oil lava ember fire smoke steam toxic_gas ice packed_ice"}, {"foliage", "leaves leaves_birch leaves_pine leaves_jungle leaves_acacia blossom palm_leaf vine leaf_litter plant_grass plant_dry dead_bush reed flower_red flower_yellow flower_blue flower_white flower_purple flower_orange"}, {"wood", "planks_oak planks_birch planks_pine planks_dark planks_red thatch bark_oak bark_birch bark_pine bark_jungle bark_acacia bark_palm cactus wood_rings"}, {"cells", "cobble mossy_cobble gravel char"}, {"metal", "iron steel copper copper_aged gold glass glass_blue glass_green glass_red glass_amber lamp_warm lamp_white lamp_blue lamp_red lamp_green glowstone crystal amethyst command"}, {"colours", "wool_white wool_light_gray wool_gray wool_black wool_red wool_orange wool_yellow wool_lime wool_green wool_cyan wool_light_blue wool_blue wool_purple wool_magenta wool_pink wool_brown paint_white paint_light_gray paint_gray paint_black paint_red paint_orange paint_yellow paint_lime paint_green paint_cyan paint_light_blue paint_blue paint_purple paint_magenta paint_pink paint_brown tnt nuclear"} }; GY = 200; while GY > -60 and game.get(0, GY, -20) == 0 do GY = GY - 1 end; OZ = -20
+lua function G(f) for x = -2, 22 do for y = GY + 1, GY + 18 do for z = OZ - 24, OZ + 2 do game.set(x, y, z, 0) end end end; local i = 0; for name in FAM[f][2]:gmatch("%S+") do local s = game.state{tex = name, static = true}; local c, r = i % 6, i // 6; for dx = 0, 1 do for dy = 0, 1 do for dz = 0, 1 do game.set(c * 3 + dx, GY + 1 + r * 2 + dy, OZ - r * 3 - dz, s) end end end; i = i + 1 end; ROWS = (i + 5) // 6 end
+lua function CAM(k) local yc = GY + 1 + ROWS; if k == 1 then game.teleport(8.5 / 3, (yc + 1) / 3, (OZ + 9 + ROWS * 2) / 3) elseif k == 2 then game.teleport(8.5 / 3, (GY + 1 + ROWS * 2 + 12) / 3, (OZ + 9) / 3) else game.teleport(-2 / 3, (GY + 1.2) / 3, (OZ + 4) / 3) end end
+lua G(1); CAM(1)
+waitworld 120
+look 0 -12
+shot tex_masonry.png
+lua CAM(2)
+look 0 -45
+shot tex_masonry_top.png
+lua CAM(3)
+look 35 -6
+shot tex_masonry_near.png
+lua G(2); CAM(1)
+waitworld 120
+look 0 -12
+shot tex_ground.png
+lua CAM(2)
+look 0 -45
+shot tex_ground_top.png
+lua CAM(3)
+look 35 -6
+shot tex_ground_near.png
+lua G(3); CAM(1)
+waitworld 120
+look 0 -12
+shot tex_rock.png
+lua CAM(2)
+look 0 -45
+shot tex_rock_top.png
+lua CAM(3)
+look 35 -6
+shot tex_rock_near.png
+lua G(4); CAM(1)
+waitworld 120
+look 0 -12
+shot tex_fluids.png
+lua CAM(2)
+look 0 -45
+shot tex_fluids_top.png
+lua CAM(3)
+look 35 -6
+shot tex_fluids_near.png
+lua G(5); CAM(1)
+waitworld 120
+look 0 -12
+shot tex_foliage.png
+lua CAM(2)
+look 0 -45
+shot tex_foliage_top.png
+lua CAM(3)
+look 35 -6
+shot tex_foliage_near.png
+lua G(6); CAM(1)
+waitworld 120
+look 0 -12
+shot tex_wood.png
+lua CAM(2)
+look 0 -45
+shot tex_wood_top.png
+lua CAM(3)
+look 35 -6
+shot tex_wood_near.png
+lua G(7); CAM(1)
+waitworld 120
+look 0 -12
+shot tex_cells.png
+lua CAM(2)
+look 0 -45
+shot tex_cells_top.png
+lua CAM(3)
+look 35 -6
+shot tex_cells_near.png
+lua G(8); CAM(1)
+waitworld 120
+look 0 -12
+shot tex_metal.png
+lua CAM(2)
+look 0 -45
+shot tex_metal_top.png
+lua CAM(3)
+look 35 -6
+shot tex_metal_near.png
+lua G(9); CAM(1)
+waitworld 120
+look 0 -12
+shot tex_colours.png
+lua CAM(2)
+look 0 -45
+shot tex_colours_top.png
+lua CAM(3)
+look 35 -6
+shot tex_colours_near.png
+texdump textures.csv
+quit
