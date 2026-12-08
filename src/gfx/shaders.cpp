@@ -242,9 +242,9 @@ vec4 texColor(int t, uvec3 p, ivec3 n, vec3 lp){
     float q = float((rh >> 8u) & 255u) * (1.0 / 255.0);  // a second random value per texel
     vec3 nr = pat == 27 ? vec3(0.5, 0.0, 0.0) : noiseRelief(p, n, pat == 1 ? 3u + uint(prm.x * 6.0) : 5u, s);
     float mac = vn(p, 13u, s + 7u);
-    float h = clamp(nr.x * 1.5 - 0.25 + (r - 0.5) * 0.25, 0.0, 1.0);
-    vec2 sl = nr.yz * 2.5 + grain2(rh, 0.15);
-    float v = mac * 0.45 + nr.x * 0.35 + r * 0.2;
+    float h = clamp(nr.x * 1.5 - 0.25 + (r - 0.5) * 0.15, 0.0, 1.0);
+    vec2 sl = nr.yz * 2.5 + grain2(rh, 0.12);
+    float v = mac * 0.5 + nr.x * 0.38 + r * 0.12;
     if (pat == 1) {
       v = 0.5 + (v - 0.5) * (0.6 + prm.y * 1.6);
       if (prm.z > 0.55 && q > 1.0 - (prm.z - 0.5) * 0.12) { h = 0.1; v -= 0.3; }  // a pore
@@ -305,9 +305,9 @@ vec4 texColor(int t, uvec3 p, ivec3 n, vec3 lp){
   else if (pat == 6) {
     // grass: a mat of blades in clumps and patches, their tips lighter, the ground between dark; dry tips (c3)
     float clump = vn(p, 3u, s + 1u);
-    float h = clamp(clump * 0.7 + r * 0.6 - 0.15, 0.0, 1.0);
+    float h = clamp(clump * 0.85 + r * 0.4 - 0.12, 0.0, 1.0);
     gHeight = h;
-    gSlope = grain2(rh, 0.45);
+    gSlope = grain2(rh, 0.35);
     c = tone3(t, h * 0.6 + vn(p, 9u, s) * 0.4 - 0.05 + (r - 0.5) * prm.y * 0.2);
     if (r > 0.975 && h > 0.6) c = mix(c, tdef(t, 5), 0.75);
   }
@@ -325,7 +325,7 @@ vec4 texColor(int t, uvec3 p, ivec3 n, vec3 lp){
       gSlope += vec2(0.9, 0.35) * ((up ? 1.0 / 0.7 : -1.0 / 0.3) * 0.09 * 2.5);
     }
     gHeight = 0.35 + 0.65 * h;
-    c = tone3(t, h * 0.3 + w * 0.35 + r * 0.35);
+    c = tone3(t, h * 0.3 + w * 0.42 + r * 0.24);
     if (r > 0.985) c = tdef(t, 5);
     if (connKind() == 3u) {
       // beside water (connected, gConn): wet, darker and glossy, in a band a few texels wide, wavering
@@ -424,7 +424,7 @@ vec4 texColor(int t, uvec3 p, ivec3 n, vec3 lp){
       v = 0.35 + f * 0.35 + r * 0.2;
       gSlope = grain2(rh, 0.1);
       if (k > 0.93) { v = -1.0; gHeight = 0.5; }  // a lenticel
-      else if (f > 0.68) { v = -0.6; gHeight = 0.8; }
+      else if (f > 0.74) { v = -0.25; gHeight = 0.8; }
     } else if (kind <= 3) {
       // grooved: palm's rings of leaf scars across, cactus' ribs along
       vec2 g = jointHS((kind == 2 ? p.y : fu) & 3u, 4u);
@@ -441,7 +441,7 @@ vec4 texColor(int t, uvec3 p, ivec3 n, vec3 lp){
     // below 0: toward c3 (the dark of cracks, furrows and bark)
     c = tone3(t, v < 0.0 ? 0.2 + r * 0.2 : v);
     if (v < 0.0) c = mix(c, tdef(t, 5), min(-v, 1.0));
-    if (kind == 3 && (fu & 3u) == 2u && ((fv + (fu & 4u)) & 7u) == 1u) c = mix(tdef(t, 4), vec4(0.92, 0.9, 0.78, 1.0), 0.6);  // a spine
+    if (kind == 3 && (fu & 3u) == 2u && ((fv + (fu & 4u)) & 7u) == 1u) c = mix(tdef(t, 4), vec4(0.72, 0.7, 0.6, 1.0), 0.3);  // a spine
   }
   else if (pat == 12) {
     // leaves: two layers of small oval leaves across a face, each turned and tilted its own way (so lit its own way)
@@ -477,7 +477,8 @@ vec4 texColor(int t, uvec3 p, ivec3 n, vec3 lp){
       if (lv == 3u) c = mix(c, tdef(t, 5), 0.5);  // grime under the lip
     } else {
       // bricks: a running bond, rows of 4 texels (3 of brick, 1 of mortar), bricks 8 long, every other row half a
-      // brick along. Each brick its own firing (some darker, some lighter), its ends a little darker, weathered.
+      // brick along. Each brick its own firing (some darker, some lighter, a few burnt dark, a few dusty with lime from
+      // the mortar), its ends a little darker, weathered, now and then a corner chipped off.
       uint lu = uu & 7u;
       setCell(jointHS(lu, 8u), jointHS(lv, 4u));
       gSlope += grain2(rh, 0.12);
@@ -487,7 +488,14 @@ vec4 texColor(int t, uvec3 p, ivec3 n, vec3 lp){
       } else {
         float bt = cellRand(uvec3(uu >> 3u, fv >> 2u, fd >> 4u), s);
         float ends = float(min(lu, 8u - lu)) * 0.25;  // 0.25 at the ends .. 1 in the middle
+        float fire = fract(bt * 7.31);  // a second random per brick
         c = tone3(t, 0.12 + bt * 0.55 + ends * 0.12 + (wear - 0.5) * 0.45 + r * 0.16);
+        c = mix(c, tdef(t, 5), max(0.0, fire - 0.7) * 0.8) * (1.0 - max(0.0, 0.15 - fire) * 2.0);
+        // a chipped corner: each corner of a brick one time in four, down to the mortar's colour
+        uint bb = uint(bt * 255.0 + 0.5);
+        if ((lu == 1u || lu == 7u) && (lv == 1u || lv == 3u) && ((bb >> (((lu >> 2u) + (lv & 2u)) * 2u)) & 3u) == 0u) {
+          c = mix(tdef(t, 5), c, 0.45); gHeight = 0.25;
+        }
       }
     }
   }
@@ -509,11 +517,13 @@ vec4 texColor(int t, uvec3 p, ivec3 n, vec3 lp){
   }
   else if (pat == 16) {
     // metal: a panel a voxel wide, bevelled down into a seam (c3) at the voxel's edges, brushed (c0 to c1) along the
-    // face's v (up the sides), with a domed rivet (c2) near each corner and a faint tarnish, rougher where it gathers
+    // face's v (up the sides), with a domed rivet (c2) near each corner and a tarnish in patches, darker (toward
+    // c3) and rougher where it gathers
     uint lu = fu & 15u, lv = fv & 15u;
     setCell(jointHS(lu, 16u), jointHS(lv, 16u));
     float tn = vn(p, 11u, s + 5u);
-    c = mix(tdef(t, 2), tdef(t, 3), vn(uvec3(fu, fv >> 3u, fd), 2u, s) * 0.6 + r * 0.15 + (tn - 0.5) * 0.2);
+    c = mix(tdef(t, 2), tdef(t, 3), vn(uvec3(fu, fv >> 3u, fd), 2u, s) * 0.6 + r * 0.12 + (tn - 0.5) * 0.4);
+    c = mix(c, tdef(t, 5), max(0.0, 0.4 - tn) * 1.2);
     gRough = clamp(gRough + (tn - 0.5) * 0.3, 0.0, 1.0);
     uint au = lu < 8u ? lu : 15u - lu, av = lv < 8u ? lv : 15u - lv;  // (from the nearer edge)
     if (au - 2u < 2u && av - 2u < 2u) {  // a rivet, 2 x 2 texels
@@ -533,7 +543,7 @@ vec4 texColor(int t, uvec3 p, ivec3 n, vec3 lp){
       c.a = prm.x;
       gHeight = 0.85; gSlope = (f - 0.5) * vec2(0.3, -0.2);
       int d = int(lu + lv) - 11;
-      if (d * d <= 1 && lu > 2u && lu < 10u) c = mix(c, vec4(1.0), d == 0 ? 0.5 : 0.25);
+      if (d * d <= 1 && lu > 2u && lu < 10u) c = mix(c, vec4(1.0), d == 0 ? 0.12 : 0.06);
     }
   }
   else if (pat == 19) {
@@ -572,7 +582,7 @@ vec4 texColor(int t, uvec3 p, ivec3 n, vec3 lp){
     float w1 = vn(a, 6u, s), w2 = vn(b, 4u, s + 1u);
     gSlope = vec2(vn(a + du, 6u, s) - w1, vn(b + dv, 4u, s + 1u) - w2) * 3.0;
     c = mix(tdef(t, 2), tdef(t, 3), w1 * 0.6 + w2 * 0.4);
-    if (w1 * w2 > 0.55) { c = mix(c, tdef(t, 4), 0.6); gRough = 0.5; }
+    if (w1 * w2 > 0.55) { c = mix(c, tdef(t, 4), 0.3); gRough = 0.5; }
     c.a = prm.x;
     if (connKind() == 3u) {
       // at the shore (connected, gConn): foam (c3) lapping at the land, a bubbly band 1 to 4 texels wide that comes
