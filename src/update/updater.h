@@ -4,16 +4,21 @@
 //
 // Every CI build carries a build number: the run number of the Build workflow, which also is the APK's versionCode.
 // Every release carries update.json (tools/update_manifest.py): the build it was made from, and the size and
-// SHA-256 of each of its files. A game checks the newest release's update.json when it starts and every few hours;
-// when that build is newer than its own, it downloads its platform's file, checks it, and then:
+// SHA-256 of each of its files. A game looks at two releases when it starts and every few hours: "latest" (the
+// pre-release CI refreshes with every push to main) and the newest proper release (a v* tag). When the newer of
+// their builds is newer than its own, it downloads its platform's file, checks it, and then:
 //  - Windows and Linux: puts the new version in place of this one on disk at once. The running game carries on;
 //    the next start runs the new version, and the title screen's Restart button starts it now.
 //  - Android: hands the APK to Android's installer, which asks the player to confirm. That happens when the game
 //    starts (nothing is lost then), or at once with the title screen's Install button.
-// Releases are https://github.com/<TRIVOX_UPDATE_REPO>/releases; the newest one is the one GitHub marks "Latest"
-// (never a pre-release such as "Latest build").
+// Releases are read through GitHub's API (api.github.com/repos/<TRIVOX_UPDATE_REPO>/releases), which serves a
+// private repository's too, to whoever has a token that may read it. The token (a read-only one the player makes
+// and pastes in Settings) is kept apart from the settings: sealed to the Windows user with DPAPI on Windows, and
+// elsewhere in a file only this user (on Android: this app) may read. It is sent to the API's host only, never to
+// the host GitHub sends downloads on to.
 //
-// For tests: TRIVOX_UPDATE_URL replaces the releases' address, and TRIVOX_UPDATE_BUILD this copy's build number.
+// For tests: TRIVOX_UPDATE_URL replaces the API's address (…/repos/owner/name), TRIVOX_UPDATE_BUILD this copy's
+// build number, and TRIVOX_GITHUB_TOKEN the token kept.
 #include <atomic>
 #include <condition_variable>
 #include <cstdint>
@@ -39,7 +44,13 @@ struct Manifest {
 bool parseManifest(const std::string& text, Manifest& m, std::string& err);
 
 int currentBuild();         // this copy's build number (0: not a CI build, so it never updates itself)
-std::string releasesUrl();  // where the releases are; empty when this copy has no repository to update from
+std::string releasesUrl();  // where the releases are, for people; empty when this copy has no repository to update from
+std::string apiUrl();       // the repository in GitHub's API (https://api.github.com/repos/owner/name)
+// a GitHub token as pasted (spaces around it trimmed): letters, digits and _ only, as GitHub makes them
+bool tokenLooksRight(const std::string& token);
+// keeping the token: false when it could not be written (an empty token removes it)
+bool saveToken(const std::string& path, const std::string& token);
+std::string loadToken(const std::string& path);  // (empty when there is none, or it can't be read)
 const char* packageName();  // this platform's file in a release (nullptr: there is none)
 bool supported();           // this copy updates itself: a numbered build, a repository, a package for this platform
 
@@ -74,6 +85,11 @@ class Updater {
   // automatic checks (and, on Android, installing a downloaded update when the game starts) on or off
   void setEnabled(bool on);
   void checkNow();
+  // the GitHub token, for a private repository (empty: none). setToken keeps it (and checks again); false when it
+  // could not be kept. tokenHint shows which one is kept without showing it: "github_pat_…x1Yz".
+  bool setToken(const std::string& token);
+  bool hasToken();
+  std::string tokenHint();
   void stop();  // before quitting: ends the checks and any download
   Status status();
   // what the title screen's button does: Android installs the downloaded APK; a PC asks to restart (the game then
@@ -90,7 +106,11 @@ class Updater {
   void installApk();
   void setStatus(State s, const std::string& release, const std::string& detail);
   void say(const char* fmt, ...);
+  std::string token();
   std::string dir_;            // <data>/update
+  std::string tokenPath_;      // <data>/github-token
+  std::string token_;          // (as kept there, read once)
+  bool tokenLoaded_ = false;
   std::vector<std::string> args_;
   std::thread th_;
   std::mutex mu_;

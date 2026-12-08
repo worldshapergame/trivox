@@ -27,6 +27,9 @@
 #include "cmd/vocab.h"
 #include "app/tutorials.h"
 #include <set>
+#if !defined(_WIN32)
+#include <sys/stat.h>
+#endif
 #include "game/scenes.h"
 #include "ui/markdown.h"
 #include "game/blast.h"
@@ -193,6 +196,29 @@ static void testUpdate() {
   CHECK(!update::parseManifest("not json", m, err));
   CHECK(update::parseManifest("{\"format\": 1, \"build\": 7, \"tag\": \"latest\", \"new\": {\"field\": 1}, \"files\": []}", m, err) &&
         m.label() == "build 7");  // (fields a game doesn't know are left alone)
+
+  // the GitHub token for a private repository: only what GitHub makes, kept apart, for this user only
+  const std::string tok = "ghp_0123456789abcdefABCDEF0123456789abcd";
+  CHECK(update::tokenLooksRight(tok) && update::tokenLooksRight("github_pat_11ABCDEFG0123456789_abcdefghijklmnop"));
+  CHECK(!update::tokenLooksRight("short") && !update::tokenLooksRight("ghp_0123456789abcdef 0123456789") &&
+        !update::tokenLooksRight("ghp_0123456789abcdefABCDEF\r\nX-Other: 1"));  // (nothing that breaks a header)
+  {
+    std::string dir = "trivox_test_token", path = pathJoin(dir, "github-token");
+    removeTree(dir);
+    makeDirs(dir);
+    CHECK(update::loadToken(path).empty());
+    CHECK(update::saveToken(path, tok) && update::loadToken(path) == tok);
+#if !defined(_WIN32)
+    struct stat st;
+    CHECK(stat(path.c_str(), &st) == 0 && (st.st_mode & 0777) == 0600);
+#else
+    std::string raw;
+    CHECK(readTextFile(path, raw) && raw.find(tok) == std::string::npos);  // (sealed with DPAPI)
+#endif
+    CHECK(!update::saveToken(path, "not a token") && update::loadToken(path) == tok);  // (the kept one stays)
+    CHECK(update::saveToken(path, "") && !fileExists(path) && update::loadToken(path).empty());
+    removeTree(dir);
+  }
 
   CHECK(archivePathSafe("trivox") && archivePathSafe("licenses/01-SDL.txt"));
   CHECK(!archivePathSafe("") && !archivePathSafe("/etc/x") && !archivePathSafe("a/../../x") && !archivePathSafe("..") &&

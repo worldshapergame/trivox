@@ -860,7 +860,7 @@ static const char* kPrivacy =
 static const char* kUpdatePrivacy =
     " This copy also checks github.com for new versions of Trivox when it starts and every few hours, and downloads "
     "them from there (Settings > Other > Automatic updates). GitHub sees the device's internet address, as with any "
-    "download.";
+    "download. A GitHub token you paste there is kept on this device and sent only to GitHub.";
 
 // The rules everyone agrees to before playing together (Play's rules for content users make require them, apart
 // from the privacy policy). A change that matters gets a new version, and everyone is asked again.
@@ -1063,6 +1063,32 @@ void App::drawSettings() {
       if (act && ui.button(ui.id("s_updact"), {list.x + bw + gap, y, bw, rowH}, act)) {
         g_settings.save(pathJoin(dataDir, "settings.json"));
         update::Updater::get().act();
+      }
+      y += rowH + gap;
+      // A private repository's releases need a GitHub token that may read them. It is pasted, not typed (it is long),
+      // and never shown again whole.
+      update::Updater& up = update::Updater::get();
+      std::string hint = up.tokenHint();
+      std::string about = hint.empty() ? "GitHub token: none. While the game's repository on GitHub is private, updates need a "
+                                         "token that may read it: Make one (read-only access to its contents), copy it, then Paste token."
+                                       : "GitHub token: " + hint + ". It is kept on this device and goes only to GitHub.";
+      if (!tokenMsg_.empty()) about += " " + tokenMsg_;
+      y += ui.paragraph(list.x, y, w, about, ui.theme.textDim) + ui.u(2);
+      float tb = std::min((w - 2 * gap) / 3, ui.u(140)), tx = list.x;
+      if (ui.button(ui.id("s_tokpaste"), {tx, y, tb, rowH}, "Paste token")) {
+        char* c = SDL_GetClipboardText();
+        std::string t = strTrim(c ? c : "");
+        SDL_free(c);
+        tokenMsg_ = !update::tokenLooksRight(t) ? "The clipboard holds no GitHub token: copy it first."
+                    : !up.setToken(t)            ? "The token could not be kept on this device."
+                                                 : "";
+      }
+      tx += tb + gap;
+      if (ui.button(ui.id("s_toknew"), {tx, y, tb, rowH}, "Make one")) SDL_OpenURL("https://github.com/settings/personal-access-tokens/new");
+      tx += tb + gap;
+      if (!hint.empty() && ui.button(ui.id("s_tokdel"), {tx, y, tb, rowH}, "Remove token")) {
+        up.setToken("");
+        tokenMsg_.clear();
       }
       y += rowH + gap;
     }

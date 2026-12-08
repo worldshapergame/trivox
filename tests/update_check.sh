@@ -3,6 +3,9 @@
 # (tests/release_server.py), with certificates checked for real. A copy of the game is put in a folder of its own
 # and updated with `trivox --update`; its "new version" is a small script that says which build it is.
 #  - no release yet, or one that is not newer: nothing changes;
+#  - the newer of the "Latest build" pre-release (every build on main) and the newest proper release is the one taken;
+#  - a private repository: refused without a token or with a wrong one, and updated with the one kept in the data
+#    folder, which never goes to the host the downloads come from; GitHub's limit on checks is said as such;
 #  - refused, and nothing changes: a download that doesn't match the release, one cut short, a missing file, a
 #    server whose certificate nobody trusts;
 #  - a newer release (sent plainly, in chunks, and until the connection closes): the executable and the files
@@ -21,14 +24,20 @@ mkdir -p "$W"
 P=${UPDATE_PORT:-17460}
 REL="$W/releases"
 mkdir -p "$REL"
-python3 "$HERE/release_server.py" $P "$W/ca/server.pem" "$W/ca/server.key" "$REL" > "$W/server.log" 2>&1 &
+# the API, and the host its downloads are sent on to
+python3 "$HERE/release_server.py" $P $((P + 1)) "$W/ca/server.pem" "$W/ca/server.key" "$REL" > "$W/server.log" 2>&1 &
 PID=$!
-trap 'kill $PID 2>/dev/null' EXIT
+python3 "$HERE/release_server.py" $P $((P + 1)) "$W/ca/server.pem" "$W/ca/server.key" "$REL" files > "$W/files.log" 2>&1 &
+PID2=$!
+trap 'kill $PID $PID2 2>/dev/null' EXIT
 sleep 1
-export SSL_CERT_FILE="$W/ca/ca.pem" TRIVOX_UPDATE_URL="https://localhost:$P/releases" TRIVOX_UPDATE_BUILD=100
+export SSL_CERT_FILE="$W/ca/ca.pem" TRIVOX_UPDATE_URL="https://localhost:$P/api" TRIVOX_UPDATE_BUILD=100
+unset TRIVOX_GITHUB_TOKEN
+TOKEN=ghp_testToken0123456789abcdefABCDEF
 fail=0
 
-# a release TAG of build BUILD: the package, and its update.json
+# a release TAG of build BUILD: the package, and its update.json (TAG "latest": the "Latest build" pre-release; any
+# other is then the newest proper release)
 release() {
   local tag=$1 build=$2 d="$W/pkg/trivox-linux-x86_64"
   rm -rf "$W/pkg"
@@ -40,7 +49,7 @@ release() {
   (cd "$W/pkg" && tar -czf "$REL/$tag/trivox-linux-x86_64.tar.gz" trivox-linux-x86_64)
   python3 "$HERE/../tools/update_manifest.py" --build "$build" --tag "$tag" --out "$REL/$tag/update.json" \
     "$REL/$tag/trivox-linux-x86_64.tar.gz" > /dev/null || exit 1
-  echo "$tag" > "$REL/latest"
+  [ "$tag" = latest ] || echo "$tag" > "$REL/newest"
 }
 # the game as a player has it: unpacked, with its read-me and licences beside it
 fresh_copy() {
@@ -95,7 +104,7 @@ rm -f "$REL/behavior"
 
 echo "-- a release without this platform's file in place"
 rm "$REL/v1.0.1/trivox-linux-x86_64.tar.gz"
-expect failed "a missing file" "not found"
+expect failed "a missing file" "in its release yet"
 unchanged "missing file"
 
 echo "-- a server whose certificate nobody trusts"
@@ -127,6 +136,44 @@ echo "-- a build that was installed but starts as the old one is not installed a
 cp "$BIN" "$W/game/trivox"
 expect ok "not installed again" "not installed again"
 cmp -s "$BIN" "$W/game/trivox" || { echo "FAILED: build 101 was installed again"; fail=1; }
+
+echo "-- the Latest build (every build on main), when it is newer than the newest release"
+fresh_copy
+release latest 103
+expect ok "updated to the latest build" "installed"
+[ "$("$W/game/trivox")" = "new trivox, build 103" ] || { echo "FAILED: the latest build is in place"; fail=1; }
+
+echo "-- the newest release, when it is newer than the Latest build"
+fresh_copy
+release v1.0.2 104
+expect ok "updated to the newest release" "installed"
+[ "$("$W/game/trivox")" = "new trivox, build 104" ] || { echo "FAILED: the newest release is in place"; fail=1; }
+rm -rf "$REL/latest"
+
+echo "-- a private repository, without a token"
+fresh_copy
+echo "$TOKEN" > "$REL/token"
+expect failed "refused without a token" "repository is private"
+unchanged "no token"
+
+echo "-- a private repository, with a wrong token"
+TRIVOX_GITHUB_TOKEN=ghp_wrongToken0123456789abcdefABCD expect failed "a wrong token" "refused the token"
+unchanged "wrong token"
+
+echo "-- a private repository, with the token kept in the data folder (the files' host refuses any token)"
+mkdir -p "$W/data"
+printf '%s\n' "$TOKEN" > "$W/data/github-token"
+expect ok "updated with the kept token" "installed"
+[ "$("$W/game/trivox")" = "new trivox, build 104" ] || { echo "FAILED: the update came with the token"; fail=1; }
+grep -q "/files/.*\" 200" "$W/files.log" || { echo "FAILED: the download came from the files' host"; fail=1; }
+rm -f "$REL/token"
+
+echo "-- GitHub's limit on checks"
+fresh_copy
+touch "$REL/ratelimit"
+expect failed "the limit is said as such" "limits checks"
+unchanged "limit"
+rm -f "$REL/ratelimit"
 
 if [ "$(id -u)" != 0 ]; then  # (root may write anywhere)
   echo "-- a folder this copy may not write"

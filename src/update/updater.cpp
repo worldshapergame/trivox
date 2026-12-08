@@ -19,6 +19,8 @@
 #define NOMINMAX
 #endif
 #include <windows.h>
+#include <wincrypt.h>
+#include <dpapi.h>
 #else
 #include <dirent.h>
 #include <fcntl.h>
@@ -46,6 +48,7 @@ namespace update {
 namespace {
 constexpr double kFirstCheck = 3;           // seconds after the game starts
 constexpr double kInterval = 6 * 3600.0;    // between checks while it runs
+constexpr double kRetry = 1800.0;           // after a check that failed
 constexpr uint64_t kMaxPackage = 512ull << 20;
 
 // a release's tag or file name: it goes into a download address and a file name
@@ -328,11 +331,70 @@ int currentBuild() {
   return TRIVOX_BUILD;
 }
 
-std::string releasesUrl() {
+std::string apiUrl() {
   const char* e = getenv("TRIVOX_UPDATE_URL");
-  std::string u = e && *e ? e : (std::string(TRIVOX_UPDATE_REPO).empty() ? "" : "https://github.com/" TRIVOX_UPDATE_REPO "/releases");
+  std::string u = e && *e ? e : (std::string(TRIVOX_UPDATE_REPO).empty() ? "" : "https://api.github.com/repos/" TRIVOX_UPDATE_REPO);
   while (!u.empty() && u.back() == '/') u.pop_back();
   return u;
+}
+
+std::string releasesUrl() {
+  const char* e = getenv("TRIVOX_UPDATE_URL");
+  if (e && *e) return apiUrl();
+  return std::string(TRIVOX_UPDATE_REPO).empty() ? "" : "https://github.com/" TRIVOX_UPDATE_REPO "/releases";
+}
+
+// ------------------------------------------------------------------ the token
+bool tokenLooksRight(const std::string& t) {
+  if (t.size() < 20 || t.size() > 255) return false;
+  for (char c : t)
+    if (!((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '_')) return false;
+  return true;
+}
+
+bool saveToken(const std::string& path, const std::string& token) {
+  if (token.empty()) {
+    removeFile(path);
+    return !fileExists(path);
+  }
+  if (!tokenLooksRight(token)) return false;
+  std::string tmp = path + ".new";
+  bool ok;
+#if defined(_WIN32)
+  // sealed to this Windows user: the file is no use copied elsewhere, or read by another user
+  DATA_BLOB in{(DWORD)token.size(), (BYTE*)token.data()}, out{0, nullptr};
+  if (!CryptProtectData(&in, L"Trivox GitHub token", nullptr, nullptr, nullptr, CRYPTPROTECT_UI_FORBIDDEN, &out)) return false;
+  SDL_IOStream* io = SDL_IOFromFile(tmp.c_str(), "wb");
+  ok = io && SDL_WriteIO(io, out.pbData, out.cbData) == out.cbData;
+  if (io) ok = SDL_CloseIO(io) && ok;
+  LocalFree(out.pbData);
+#else
+  // only this user may read it (on Android the app's own storage already keeps it from other apps)
+  removeFile(tmp);
+  int fd = open(tmp.c_str(), O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC, 0600);
+  if (fd < 0) return false;
+  ok = fchmod(fd, 0600) == 0 && write(fd, token.data(), token.size()) == (ssize_t)token.size();
+  ok = close(fd) == 0 && ok;
+#endif
+  if (ok) ok = renameFile(tmp, path);
+  if (!ok) removeFile(tmp);
+  return ok;
+}
+
+std::string loadToken(const std::string& path) {
+  std::vector<uint8_t> d;
+  if (path.empty() || !readFile(path, d) || d.empty()) return "";
+#if defined(_WIN32)
+  DATA_BLOB in{(DWORD)d.size(), d.data()}, out{0, nullptr};
+  if (!CryptUnprotectData(&in, nullptr, nullptr, nullptr, nullptr, CRYPTPROTECT_UI_FORBIDDEN, &out)) return "";
+  std::string t((const char*)out.pbData, out.cbData);
+  SecureZeroMemory(out.pbData, out.cbData);
+  LocalFree(out.pbData);
+#else
+  std::string t(d.begin(), d.end());
+#endif
+  t = strTrim(t);
+  return tokenLooksRight(t) ? t : "";
 }
 
 const char* packageName() {
@@ -347,7 +409,7 @@ const char* packageName() {
 #endif
 }
 
-bool supported() { return TRIVOX_SELF_UPDATE && currentBuild() > 0 && !releasesUrl().empty() && packageName(); }
+bool supported() { return TRIVOX_SELF_UPDATE && currentBuild() > 0 && !apiUrl().empty() && packageName(); }
 
 // ------------------------------------------------------------------ the updater
 Updater& Updater::get() {
@@ -394,6 +456,7 @@ void Updater::init(const std::string& dataDir, int argc, char** argv) {
   inited_ = true;
   for (int i = 0; i < argc; i++) args_.push_back(argv[i]);
   dir_ = pathJoin(dataDir, "update");
+  tokenPath_ = pathJoin(dataDir, "github-token");  // (not in dir_: that is cleared after an update)
   if (!supported()) return;
   makeDirs(dir_);
   st_.state = State::Idle;
@@ -467,6 +530,37 @@ void Updater::checkNow() {
   cv_.notify_all();
 }
 
+std::string Updater::token() {
+  const char* e = getenv("TRIVOX_GITHUB_TOKEN");
+  if (e && *e) return strTrim(e);
+  std::lock_guard<std::mutex> l(mu_);
+  if (!tokenLoaded_) {
+    token_ = loadToken(tokenPath_);
+    tokenLoaded_ = true;
+  }
+  return token_;
+}
+
+bool Updater::setToken(const std::string& t) {
+  if (tokenPath_.empty() || !saveToken(tokenPath_, t)) return false;
+  {
+    std::lock_guard<std::mutex> l(mu_);
+    token_ = t;
+    tokenLoaded_ = true;
+  }
+  if (!t.empty()) checkNow();
+  return true;
+}
+
+bool Updater::hasToken() { return !token().empty(); }
+
+std::string Updater::tokenHint() {
+  std::string t = token();
+  if (t.empty()) return "";
+  size_t pre = t.rfind("github_pat_", 0) == 0 ? 11 : t.size() > 4 && t[3] == '_' ? 4 : 0;
+  return t.substr(0, pre) + "\xE2\x80\xA6" + t.substr(t.size() - 4);
+}
+
 void Updater::act() {
   std::lock_guard<std::mutex> l(mu_);
 #if defined(__ANDROID__)
@@ -525,9 +619,9 @@ void Updater::loop() {
     if (due) {
       checkAsked_ = false;
       l.unlock();
-      cycle();
+      bool good = cycle();
       l.lock();
-      next = nowSeconds() + kInterval;
+      next = nowSeconds() + (good ? kInterval : kRetry);
       continue;
     }
     double wait = st_.state == State::Installing ? 1.0 : enabled_ ? std::clamp(next - nowSeconds(), 0.05, 60.0) : 60.0;
@@ -561,26 +655,99 @@ bool Updater::cycle() {
     return true;
   };
 
-  std::string base = releasesUrl(), text;
+  // GitHub's API: the releases (newest first; drafts are not shown to a token that only reads), then the files
+  std::string api = apiUrl(), tok = token(), text, err;
+  auto request = [&](HttpGet& g, bool file) {
+    g.cancel = &cancel_;
+    g.accept = file ? "application/octet-stream" : "application/vnd.github+json";
+    g.headers = {{"X-GitHub-Api-Version", "2022-11-28"}};
+    if (!tok.empty()) g.headers.push_back({"Authorization", "Bearer " + tok});
+  };
+  // why a request failed, in words a player can act on
+  auto refused = [&](const HttpGet& g, const std::string& what) -> std::string {
+    if (g.status == 401) return "GitHub refused the token (has it expired, or was it copied wrongly?). Paste a new one in Settings > Other.";
+    if ((g.status == 403 || g.status == 429) && g.replyHeader("x-ratelimit-remaining") == "0")
+      return tok.empty() ? "GitHub limits checks without a token from one network: trying again later."
+                         : "GitHub limits how often a token checks: trying again later.";
+    if (g.status == 403) {
+      std::string msg = Json::parse(g.errorBody)["message"].str();
+      return "GitHub refused" + (msg.empty() ? std::string(".") : ": " + msg + ".") +
+             (tok.empty() ? "" : " The token needs read access to the contents of the game's repository.");
+    }
+    return "Could not " + what + ": " + g.error;
+  };
   HttpGet g;
-  g.cancel = &cancel_;
-  g.maxBytes = 1 << 20;
-  if (!g.fetch(base + "/latest/download/update.json", text)) {
+  request(g, false);
+  g.maxBytes = 8 << 20;
+  if (!g.fetch(api + "/releases?per_page=30", text)) {
     if (cancel_) return true;
-    // no release yet, or the newest one is still being built (its files come when CI is done)
-    if (g.status == 404) return settle("No release to update from yet.");
-    return fail("Could not check for updates: " + g.error);
+    // (GitHub answers 404 for a private repository to whoever may not see it)
+    if (g.status == 404 && tok.empty())
+      return fail("Can't see the game's releases: its repository is private, so updates need a GitHub token that may "
+                  "read it (Settings > Other).");
+    if (g.status == 404) return fail("The token can't see the game's releases: it needs read access to the contents of its repository.");
+    return fail(refused(g, "check for updates"));
   }
+  bool parsed = false;
+  Json list = Json::parse(text, &parsed);
+  if (!parsed || list.type != Json::Arr) return fail("GitHub's list of releases can't be read.");
+  // the two releases a game follows: "latest" (every build on main) and the newest proper one (a v* tag)
+  const Json *latest = nullptr, *proper = nullptr;
+  for (size_t i = 0; i < list.size(); i++) {
+    const Json& r = list[i];
+    if (r["draft"].boolean(false)) continue;
+    if (r["tag_name"].str() == "latest") {
+      if (!latest) latest = &r;
+    } else if (!r["prerelease"].boolean(false) && !proper) {
+      proper = &r;
+    }
+  }
+  // a file of a release: its address in the API (where the token may go), or empty
+  HttpUrl apiAt;
+  apiAt.parse(api);
+  auto assetUrl = [&](const Json& r, const std::string& name) -> std::string {
+    const Json& as = r["assets"];
+    for (size_t i = 0; i < as.size(); i++) {
+      if (as[i]["name"].str() != name) continue;
+      std::string u = as[i]["url"].str();
+      HttpUrl at;
+      if (!at.parse(u) || at.tls != apiAt.tls || strLower(at.host) != strLower(apiAt.host) || at.port != apiAt.port) return "";
+      return u;
+    }
+    return "";
+  };
   Manifest m;
-  std::string err;
-  if (!parseManifest(text, m, err)) return fail(err);
-  say("the newest release is %s (build %d); this is build %d", m.label().c_str(), m.build, currentBuild());
+  const Json* rel = nullptr;
+  for (const Json* r : {latest, proper}) {
+    if (!r) continue;
+    std::string u = assetUrl(*r, "update.json");
+    if (u.empty()) continue;  // (still being built: CI puts update.json in last)
+    HttpGet mg;
+    request(mg, true);
+    mg.maxBytes = 1 << 20;
+    std::string mt;
+    if (!mg.fetch(u, mt)) {
+      if (cancel_) return true;
+      return fail(refused(mg, "check for updates"));
+    }
+    Manifest rm;
+    if (!parseManifest(mt, rm, err)) return fail(err);
+    if (rm.build > m.build) {
+      m = rm;
+      rel = r;
+    }
+  }
+  if (!rel) return settle("No release to update from yet.");
+  std::string newest = m.label() == strFormat("build %d", m.build) ? m.label() : m.label() + strFormat(" (build %d)", m.build);
+  say("the newest release is %s; this is build %d", newest.c_str(), currentBuild());
   if (m.build <= haveBuild_) return settle("");
   if (m.build == skipBuild_) return settle(strFormat("Build %d is not installed again (it did not start as itself).", m.build));
   const Manifest::File* f = m.find(packageName());
   if (!f) return settle(std::string("The newest release has no ") + packageName() + ".");
   if (f->size > kMaxPackage) return fail("The update is too big.");
-  std::string page = base + "/tag/" + m.tag;
+  std::string fileUrl = assetUrl(*rel, f->name);
+  if (fileUrl.empty()) return fail(m.label() + " has no " + f->name + " in its release yet.");
+  std::string page = (*rel)["html_url"].str();
   {
     std::lock_guard<std::mutex> l(mu_);
     st_.pageUrl = page;
@@ -601,7 +768,7 @@ bool Updater::cycle() {
   if (!io) return fail("Can't write the update into " + dir_ + ".");
   Sha256 hash;
   HttpGet d;
-  d.cancel = &cancel_;
+  request(d, true);
   d.timeoutMs = 30000;
   d.maxBytes = f->size;
   d.progress = [&](uint64_t got, uint64_t) {
@@ -609,7 +776,7 @@ bool Updater::cycle() {
     st_.progress = (float)((double)got / (double)f->size);
   };
   uint64_t got = 0;
-  bool ok = d.fetchTo(base + "/download/" + m.tag + "/" + f->name, [&](const uint8_t* p, size_t n) {
+  bool ok = d.fetchTo(fileUrl, [&](const uint8_t* p, size_t n) {
     hash.add(p, n);
     got += n;
     if (SDL_WriteIO(io, p, n) == n) return true;
@@ -621,7 +788,7 @@ bool Updater::cycle() {
   if (!ok) {
     removeFile(part);
     if (cancel_) return true;
-    return fail(d.tooBig ? mismatch : "Could not download the update: " + d.error);
+    return fail(d.tooBig ? mismatch : refused(d, "download the update"));
   }
   if (got != f->size || hash.hex() != f->sha256) {
     removeFile(part);
@@ -738,7 +905,7 @@ int Updater::runOnce() {
     say("This copy of Trivox does not update itself.");
     return 1;
   }
-  if (currentBuild() <= 0 || releasesUrl().empty()) {
+  if (currentBuild() <= 0 || apiUrl().empty()) {
     say("This copy of Trivox was not built by the project's CI (it has no build number), so it does not update itself.");
     return 1;
   }

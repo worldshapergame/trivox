@@ -1,5 +1,6 @@
 #include "net/http.h"
 #include <SDL3/SDL.h>
+#include <algorithm>
 #include <cstdlib>
 #include <memory>
 #include <vector>
@@ -99,12 +100,20 @@ struct Reader {
 bool HttpGet::fetchTo(const std::string& startUrl, const std::function<bool(const uint8_t*, size_t)>& sink) {
   status = 0;
   error.clear();
+  errorBody.clear();
+  replyHeaders.clear();
   tooBig = false;
+  for (auto& h : headers)
+    for (char c : h.first + h.second)
+      if (c == '\r' || c == '\n' || c == 0) { error = "a bad request header"; return false; }
   std::string url = startUrl;
+  HttpUrl first;
+  if (!first.parse(url)) { error = "a bad address: " + url; return false; }
   for (int hop = 0;; hop++) {
     finalUrl = url;
     HttpUrl u;
     if (!u.parse(url)) { error = "a bad address: " + url; return false; }
+    bool sameOrigin = u.tls == first.tls && strLower(u.host) == strLower(first.host) && u.port == first.port;
     std::unique_ptr<Stream> s;
     if (u.tls) s = std::make_unique<TlsConn>();
     else s = std::make_unique<TcpConn>();
@@ -118,7 +127,10 @@ bool HttpGet::fetchTo(const std::string& startUrl, const std::function<bool(cons
     std::string hostHeader = u.host.find(':') != std::string::npos ? "[" + u.host + "]" : u.host;
     if (!defaultPort) hostHeader += ":" + std::to_string(u.port);
     std::string req = "GET " + u.path + " HTTP/1.1\r\nHost: " + hostHeader + "\r\nUser-Agent: " TRIVOX_NAME "/" TRIVOX_VERSION
-                      "\r\nAccept: */*\r\nAccept-Encoding: identity\r\nConnection: close\r\n\r\n";
+                      "\r\nAccept: " + accept + "\r\nAccept-Encoding: identity\r\nConnection: close\r\n";
+    if (sameOrigin)
+      for (auto& h : headers) req += h.first + ": " + h.second + "\r\n";
+    req += "\r\n";
     if (!s->sendAll((const uint8_t*)req.data(), req.size())) { error = "can't send to " + u.host; return false; }
 
     Reader r(*s, *this, error);
@@ -130,6 +142,7 @@ bool HttpGet::fetchTo(const std::string& startUrl, const std::function<bool(cons
     std::string location, encoding;
     long long length = -1;
     size_t headerBytes = 0;
+    replyHeaders.clear();
     while (true) {
       if (!r.line(line, 16384)) { error = u.host + ": " + error; return false; }
       if (line.empty()) break;
@@ -138,6 +151,7 @@ bool HttpGet::fetchTo(const std::string& startUrl, const std::function<bool(cons
       size_t c = line.find(':');
       if (c == std::string::npos) continue;
       std::string name = strLower(strTrim(line.substr(0, c))), value = strTrim(line.substr(c + 1));
+      replyHeaders.emplace_back(name, value);
       if (name == "location") location = value;
       else if (name == "transfer-encoding") encoding = strLower(value);
       else if (name == "content-length") length = atoll(value.c_str());
@@ -150,6 +164,12 @@ bool HttpGet::fetchTo(const std::string& startUrl, const std::function<bool(cons
     }
     if (status != 200) {
       error = status == 404 ? "not found" : strFormat("the server answered %d", status);
+      // (the start of what it said, when that comes with a length: GitHub explains its refusals)
+      if (length > 0 && encoding.empty()) {
+        size_t want = (size_t)std::min<long long>(length, 4096);
+        while (r.avail() < want && r.fill()) {}
+        errorBody.assign((const char*)r.buf.data() + r.pos, std::min(want, r.avail()));
+      }
       return false;
     }
     if (length >= 0 && (uint64_t)length > maxBytes) { error = "the download is too big"; tooBig = true; return false; }
@@ -204,6 +224,12 @@ bool HttpGet::fetchTo(const std::string& startUrl, const std::function<bool(cons
     }
     return true;
   }
+}
+
+std::string HttpGet::replyHeader(const std::string& lowerName) const {
+  for (auto& h : replyHeaders)
+    if (h.first == lowerName) return h.second;
+  return "";
 }
 
 bool HttpGet::fetch(const std::string& url, std::string& body) {

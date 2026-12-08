@@ -13,8 +13,10 @@ Every push to `main` is built for all three platforms. The files are on the [Lat
 - **Linux:** `trivox-linux-x86_64.tar.gz`. Unpack it and run `./trivox`.
 
 Proper releases (versions such as v0.2.0) are on the [Releases](https://github.com/worldshapergame/trivox/releases)
-page, with the same three files. Every copy downloaded from GitHub then **updates itself** to each new release: it
-checks when it starts and every few hours, and downloads the new version in the background. On Windows and Linux the
+page, with the same three files. Every copy downloaded from GitHub then **updates itself** to each new build: to
+the "Latest build" (every push to main) or a new release, whichever is newer. It checks when it starts and every
+few hours, and downloads the new version in the background. While the repository is private, each copy needs a
+GitHub token that may read it, pasted once in Settings > Other (see below). On Windows and Linux the
 new version replaces the old one on disk at once and runs from the next start (the title screen's **Restart** starts
 it now). On Android the next start installs it (Android asks to confirm, and the first time to allow Trivox to
 install apps), or the title screen's **Install** does it at once. Settings > Other > **Automatic updates** turns this
@@ -478,17 +480,26 @@ There are two Android builds:
 
 ### Releases and updates
 
-Games downloaded from GitHub update themselves from this repository's releases (`src/update/updater.h`). To make a
-release, push a tag that starts with `v` (`git tag v0.2.0 && git push origin v0.2.0`), or create the release on
-GitHub's Releases page with a new `v` tag. CI builds it for all three platforms and puts the files in the release,
-with `update.json` beside them. Players get it within a few hours, or at their next start.
+Games downloaded from GitHub update themselves from this repository's releases (`src/update/updater.h`): every
+push to `main` refreshes the "Latest build" pre-release, and a tag that starts with `v` makes a proper release
+(`git tag v0.2.0 && git push origin v0.2.0`, or a new `v` tag on GitHub's Releases page). CI builds it for all three
+platforms and puts the files in the release, then `update.json` beside them. Players get it within a few hours, or
+at their next start.
 
 - **Which builds update, and to what.** CI gives every build a number, the Build workflow's run number (also the
   APK's `versionCode`), and the repository it updates from (`-DTRIVOX_BUILD=`, `-DTRIVOX_UPDATE_REPO=` for CMake,
-  `-PtrivoxVersionCode=`, `-PtrivoxUpdateRepo=` for Gradle). A game updates to the release GitHub marks *Latest*
-  when that release's build number is higher than its own. Pre-releases, such as "Latest build", are never
-  followed, so builds from `main` move to the next proper release once it is out. Builds made by hand have no number
-  and never update themselves.
+  `-PtrivoxVersionCode=`, `-PtrivoxUpdateRepo=` for Gradle). A game looks at the "Latest build" pre-release and the
+  newest proper release, and updates to the newer of the two when its build number is higher than its own. Other
+  pre-releases are not followed. Builds made by hand have no number and never update themselves.
+- **A private repository.** Games read the releases through GitHub's API (`api.github.com`), which shows a private
+  repository's releases only to a token that may read them. In each copy, Settings > Other > **Make one** opens
+  GitHub's page for a fine-grained token: give it access to this repository only, with *Contents: Read-only*, then
+  copy it and press **Paste token**. The token is kept apart from the settings, in `github-token` in the game's data
+  folder: sealed to the Windows user (DPAPI) on Windows, readable by this user only on Linux, and in the app's own
+  storage on Android. It goes only to `api.github.com`; the downloads GitHub sends on to another host go without it.
+  When it expires or is wrong, the settings say so and a new one can be pasted. A public repository needs no token
+  (GitHub then allows 60 checks an hour from one network). For tests and `trivox --update`, `TRIVOX_GITHUB_TOKEN`
+  takes the place of the kept one.
 - **`update.json`** (`tools/update_manifest.py`, written by the Publish job) names the release's build and the size
   and SHA-256 of each file. A download that does not match it is thrown away. Until CI has put it in a new
   release, games simply find nothing to update to.
