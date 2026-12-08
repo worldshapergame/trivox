@@ -1,7 +1,8 @@
 name: Build
 
-# No builds for pull requests: in a public repository, a pull request from a fork runs the fork's own version of
-# this file and can read the build cache, which holds the key that signs the test APKs.
+# No builds for pull requests: the code of a pull request would run with the build cache in reach, which holds the
+# key that signs the test APKs. (A pull request from a fork can still bring a workflow of its own. GitHub asks the
+# owner before it runs anything for someone who has not contributed before: do not approve that for a stranger.)
 on:
   push:
     branches: [main]
@@ -131,23 +132,43 @@ jobs:
           yes | "$ANDROID_SDK_ROOT/cmdline-tools/latest/bin/sdkmanager" --licenses > /dev/null || true
           "$ANDROID_SDK_ROOT/cmdline-tools/latest/bin/sdkmanager" --install "ndk;29.0.14206865" "cmake;4.1.2" \
             "platforms;android-36" "build-tools;36.1.0" > /dev/null
-      # The same signing key every build, so a new test APK installs over the old one (Android refuses an APK signed
-      # with another key). The repository secret TRIVOX_DEV_KEYSTORE_B64 (a debug keystore, base64) when it is set;
-      # otherwise a cached key, which GitHub drops after 7 days without a build, and a new one then signs the builds
-      # after it.
+      # The same signing key every build, so a new test APK installs over the old one: Android refuses an APK signed
+      # with another key, and uninstalling the old app deletes its worlds. The key is kept in ~/.trivox-signing and
+      # handed to Gradle, which would otherwise sign with the build tools' own debug key (a new one on every fresh
+      # machine). It is the repository secret TRIVOX_DEV_KEYSTORE_B64 (a debug keystore, base64) when that is set;
+      # otherwise a key that the first build makes and the build cache keeps. GitHub drops a cache entry that nobody
+      # has read for 7 days, so keep-signing-key.yml reads it twice a week. If it is lost all the same, the next
+      # build makes a new key and says so in a warning: the old app must then be uninstalled once.
       - name: Signing key (repository secret)
         if: env.HAS_DEV_KEY == 'true'
         env:
           DEV_KEYSTORE_B64: ${{ secrets.TRIVOX_DEV_KEYSTORE_B64 }}
         run: |
-          mkdir -p ~/.android
-          echo "$DEV_KEYSTORE_B64" | base64 -d > ~/.android/debug.keystore
-      - name: Signing key cache
+          mkdir -p ~/.trivox-signing
+          echo "$DEV_KEYSTORE_B64" | base64 -d > ~/.trivox-signing/debug.keystore
+      - name: Signing key (build cache)
+        id: devkey
         if: env.HAS_DEV_KEY != 'true'
-        uses: actions/cache@v4
+        uses: actions/cache/restore@v4
         with:
-          path: ~/.android/debug.keystore
-          key: trivox-debug-keystore-v1
+          path: ~/.trivox-signing/debug.keystore
+          key: trivox-dev-signing-key-v2
+      - name: Signing key (a new one, when the cache has none)
+        if: env.HAS_DEV_KEY != 'true' && steps.devkey.outputs.cache-hit != 'true'
+        run: |
+          mkdir -p ~/.trivox-signing
+          rm -f ~/.trivox-signing/debug.keystore
+          keytool -genkeypair -keystore ~/.trivox-signing/debug.keystore -storetype PKCS12 -storepass android \
+            -keypass android -alias androiddebugkey -keyalg RSA -keysize 2048 -sigalg SHA256withRSA -validity 10950 \
+            -dname "CN=Android Debug,O=Android,C=US"
+          echo "::warning::A new key signs the test builds from this one on. Uninstall the old Trivox (dev) before installing this APK (that deletes its worlds)."
+      # saved at once, not at the end of the job: the key must not be lost when a later step fails
+      - name: Keep the new signing key
+        if: env.HAS_DEV_KEY != 'true' && steps.devkey.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: ~/.trivox-signing/debug.keystore
+          key: trivox-dev-signing-key-v2
       # We never run a Gradle wrapper jar: Gradle itself is installed below. SDL's sample project ships one
       # that wrapper validation does not recognise; it is unused, so it is removed rather than trusted.
       - name: Remove SDL's unused Gradle wrapper
@@ -160,8 +181,11 @@ jobs:
         working-directory: android
         run: |
           gradle --no-daemon assembleRelease -PtrivoxVersionCode=${{ github.run_number }} -PtrivoxVersionName=0.1.${{ github.run_number }} \
-            -PtrivoxSupportEmail="${{ vars.TRIVOX_SUPPORT_EMAIL }}"
+            -PtrivoxSupportEmail="${{ vars.TRIVOX_SUPPORT_EMAIL }}" -PtrivoxDevKeystore="$HOME/.trivox-signing/debug.keystore"
           cp app/build/outputs/apk/release/app-release.apk ../trivox-android.apk
+      # the APK must carry the kept key's certificate, or it would not install over the build before it
+      - name: Check the signing key
+        run: tools/check_signing.sh ~/.trivox-signing/debug.keystore trivox-android.apk
       - name: Check 16 KB page support
         run: python3 tools/check_16k.py trivox-android.apk
       - uses: actions/upload-artifact@v4

@@ -496,12 +496,16 @@ There are two Android builds:
 
 - **Test builds:** every build is one unless asked otherwise, including CI's "Latest build". Its id is
   `io.github.worldshapergame.trivox.dev` and its name "Trivox (dev)", so it installs beside the Play Store version.
-  It is signed with the debug key. A new test APK installs over an old one only when both are signed with the same
-  key, so CI signs every one with the repository secret `TRIVOX_DEV_KEYSTORE_B64` when it is set: a debug keystore
-  in base64 (store password and key password `android`, alias `androiddebugkey`), for example from
-  `keytool -genkeypair -keystore debug.keystore -storepass android -keypass android -alias androiddebugkey -keyalg RSA -validity 10000 -dname "CN=Android Debug,O=Android,C=US"`.
-  Without it CI keeps a cached key, which GitHub drops after 7 days without a build; the APKs after that need the
-  old one uninstalled first (which deletes its worlds).
+  It is signed with a debug key: the keystore given with `-PtrivoxDevKeystore=<file>` (store password and key
+  password `android`, alias `androiddebugkey`), or else the build tools' own, which differs from machine to machine.
+  A new test APK installs over an old one only when both are signed with the same key, so CI signs every one with
+  one kept key and checks that the APK carries it (`tools/check_signing.sh`). That key is:
+  - the repository secret `TRIVOX_DEV_KEYSTORE_B64` when it is set: such a keystore in base64, for example from
+    `keytool -genkeypair -keystore debug.keystore -storepass android -keypass android -alias androiddebugkey -keyalg RSA -validity 10000 -dname "CN=Android Debug,O=Android,C=US"`;
+  - otherwise a key that the first build makes and the build cache keeps. GitHub drops a cache entry that nobody has
+    read for 7 days, so the workflow "Keep the test signing key" reads it twice a week.
+
+  When the key is lost or replaced, the next APK needs the old app uninstalled first, which deletes its worlds.
 - **The Play Store build:** `gradle bundleRelease -PtrivoxStore=true` makes the bundle (`.aab`) for Google Play, with
   id `io.github.worldshapergame.trivox`. It must be signed with the upload key: set `TRIVOX_KEYSTORE`,
   `TRIVOX_KEYSTORE_PASSWORD`, `TRIVOX_KEY_ALIAS` and `TRIVOX_KEY_PASSWORD`. Without them the build stops.

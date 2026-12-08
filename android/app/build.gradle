@@ -6,12 +6,19 @@ plugins {
 // - the store build (-PtrivoxStore=true), uploaded to Google Play: signed with the upload key from the environment
 //   (CI secrets), never with a debug key;
 // - every other build is a test build: its id ends in ".dev" and its name in "(dev)", so it installs beside the
-//   store version, and it is signed with the debug key.
+//   store version, and it is signed with a debug key.
 def isStore = (project.findProperty('trivoxStore') ?: 'false').toBoolean()
 def ksFile = System.getenv('TRIVOX_KEYSTORE')
 def hasKeystore = ksFile != null && !ksFile.isEmpty() && new File(ksFile).exists()
 if (isStore && !hasKeystore) {
     throw new GradleException('A store build needs the upload key: set TRIVOX_KEYSTORE and its passwords.')
+}
+// A test build is signed with the debug keystore given with -PtrivoxDevKeystore=<file> (both passwords "android",
+// alias "androiddebugkey"). CI gives the one it keeps, so that every test APK installs over the one before it.
+// Without it the build tools' own debug key signs: a different one on every machine.
+def devKs = project.findProperty('trivoxDevKeystore')
+if (devKs && !file(devKs).exists()) {
+    throw new GradleException("The test signing key ${devKs} (trivoxDevKeystore) does not exist.")
 }
 
 android {
@@ -41,6 +48,14 @@ android {
     }
 
     signingConfigs {
+        debug {
+            if (devKs) {
+                storeFile file(devKs)
+                storePassword 'android'
+                keyAlias 'androiddebugkey'
+                keyPassword 'android'
+            }
+        }
         release {
             if (isStore) {
                 storeFile file(ksFile)
