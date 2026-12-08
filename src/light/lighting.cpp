@@ -577,26 +577,21 @@ void Lighting::applySub(LightChunk& lc, int ns) {
         smp[d] = (uint16_t)(pt ? std::max(std::min(ps, keep(2)), (int)((long)ps * (long)oss / (long)nss)) : 0);
       }
     }
-  // what is drawn, resampled: block faces read the old corners at the new corners' places, model faces their texels
+  // what is drawn, resampled: the old corners read at the new corners' places
   const size_t bs = lc.blockSize(ns);
   std::vector<uint32_t> d(bs);
   const int om = os + 1, nm = ns + 1;
   for (size_t i = 0; i < n; i++) {
-    size_t no = lc.blockOffset(i, ns);
-    if (i < lc.greedy) {
-      size_t oo = lc.blockOffset(i, os);
-      for (int gy = 0; gy <= ns; gy++)
-        for (int gx = 0; gx <= ns; gx++) {
-          float fx = (float)gx * os / ns, fy = (float)gy * os / ns;
-          int x0 = std::min((int)fx, os - 1), y0 = std::min((int)fy, os - 1);
-          float tx = fx - x0, ty = fy - y0;
-          auto c = [&](int x, int y) { return decodeLight(lc.disp[oo + (size_t)(y * om + x)].load(std::memory_order_relaxed)); };
-          vec3 v = (c(x0, y0) * (1 - tx) + c(x0 + 1, y0) * tx) * (1 - ty) + (c(x0, y0 + 1) * (1 - tx) + c(x0 + 1, y0 + 1) * tx) * ty;
-          d[no + (size_t)(gy * nm + gx)] = encodeLight(v);
-        }
-    } else {
-      for (size_t k = 0; k < nss; k++) d[no + k] = encodeLight(acc[i * nss + k]);
-    }
+    size_t no = lc.blockOffset(i, ns), oo = lc.blockOffset(i, os);
+    for (int gy = 0; gy <= ns; gy++)
+      for (int gx = 0; gx <= ns; gx++) {
+        float fx = (float)gx * os / ns, fy = (float)gy * os / ns;
+        int x0 = std::min((int)fx, os - 1), y0 = std::min((int)fy, os - 1);
+        float tx = fx - x0, ty = fy - y0;
+        auto c = [&](int x, int y) { return decodeLight(lc.disp[oo + (size_t)(y * om + x)].load(std::memory_order_relaxed)); };
+        vec3 v = (c(x0, y0) * (1 - tx) + c(x0 + 1, y0) * tx) * (1 - ty) + (c(x0, y0 + 1) * (1 - tx) + c(x0 + 1, y0 + 1) * tx) * ty;
+        d[no + (size_t)(gy * nm + gx)] = encodeLight(v);
+      }
   }
   releaseDetail(lc);
   lc.acc = std::move(acc);
@@ -759,7 +754,7 @@ std::string Lighting::debugFace(ivec3 c, int face) const {
     auto it = lc->priors.find((uint32_t)i);
     if (it != lc->priors.end()) r += strFormat(" prior k0 %d", it->second.k.empty() ? -1 : it->second.k[0]);
   }
-  if ((size_t)i < lc->greedy) {
+  {
     size_t o = lc->blockOffset((size_t)i, lc->sub);
     r += " corners";
     for (size_t k = 0; k < 4; k++) {
@@ -909,7 +904,7 @@ std::shared_ptr<LightChunk> Lighting::makeLC(const MeshData& md, int lightBase, 
     lc->enc[i].store(g & 0x00ffffffu, std::memory_order_relaxed);
     vec3 v = decodeLight(g);
     for (size_t k = 0; k < ss; k++) lc->acc[i * ss + k] = v;
-    size_t o = lc->blockOffset(i, sub), cnt = i < lc->greedy ? (size_t)((sub + 1) * (sub + 1)) : ss;
+    size_t o = lc->blockOffset(i, sub), cnt = (size_t)((sub + 1) * (sub + 1));
     for (size_t k = 0; k < cnt; k++) d[o + k] = g;
   }
   if (old) {
@@ -932,9 +927,8 @@ std::shared_ptr<LightChunk> Lighting::makeLC(const MeshData& md, int lightBase, 
           auto it = old->priors.find((uint32_t)o);
           if (it != old->priors.end()) lc->priors[ni] = it->second;
         }
-        bool sameKind = (ni < lc->greedy) == (o < old->greedy);
-        if (sameKind) {
-          size_t cnt = ni < lc->greedy ? (size_t)((sub + 1) * (sub + 1)) : ss;
+        {
+          size_t cnt = (size_t)((sub + 1) * (sub + 1));
           size_t no = lc->blockOffset(ni, sub), oo = old->blockOffset(o, sub);
           for (size_t k = 0; k < cnt; k++) d[no + k] = old->disp[oo + k].load(std::memory_order_relaxed);
           continue;
@@ -947,8 +941,8 @@ std::shared_ptr<LightChunk> Lighting::makeLC(const MeshData& md, int lightBase, 
           lc->samples[ni * ss + k] = (uint16_t)((e >> 24) ? keep(2) : 0);
         }
       }
-      size_t no = lc->blockOffset(ni, sub), cnt = ni < lc->greedy ? (size_t)((sub + 1) * (sub + 1)) : ss;
-      for (size_t k = 0; k < cnt; k++) d[no + k] = ni < lc->greedy ? e : encodeLight(lc->acc[ni * ss + k]);
+      size_t no = lc->blockOffset(ni, sub), cnt = (size_t)((sub + 1) * (sub + 1));
+      for (size_t k = 0; k < cnt; k++) d[no + k] = e;
     }
     lc->passes = old->passes.load();
     lc->refine = old->refine;
@@ -1783,6 +1777,12 @@ void Lighting::gpuFinish(std::shared_ptr<GpuSlice> sl, std::shared_ptr<GpuBatch>
 // is (its samples). Texels of the neighbouring chunks count as settled. Faces that have no light of their own yet
 // (the first pass skips every other one) take the average of their corners for bounce rays.
 // onlySides: recompute only the faces on these chunk sides (a neighbour changed), 0 = all.
+// a model face in a block face plane: direction, slice (as the block faces of that plane have it), cell across it
+static inline uint32_t modelPlaneKey(int f, int s, int u, int v) {
+  return (((uint32_t)f * 64u + (uint32_t)(s + 1)) * 32u + (uint32_t)u) * 32u + (uint32_t)v;
+}
+static void buildModelNeighbours(LightChunk& lc);
+
 void Lighting::computePlane(LightChunk& lc, const LightChunk::Plane& P, int tgt, uint8_t* sidesTouched, uint8_t onlySides) {
   const int N = lc.sub, M = N + 1;
   const size_t ss = (size_t)(N * N);
@@ -1800,6 +1800,15 @@ void Lighting::computePlane(LightChunk& lc, const LightChunk::Plane& P, int tgt,
   for (uint32_t i = P.start; i < P.end; i++) {
     FaceGeo g = blockFaceGeo(lc.faces[i]);
     grid[(size_t)((g.v + 2) * 36 + g.u + 2)] = (int32_t)i;
+  }
+  // the model faces that lie in this plane (a stair's top step in a floor) count where no block face is
+  if (!lc.mnBuilt) buildModelNeighbours(lc);
+  auto mLo = std::lower_bound(lc.mPlane.begin(), lc.mPlane.end(), std::make_pair(modelPlaneKey(f, P.s, 0, 0), 0u));
+  auto mHi = std::lower_bound(lc.mPlane.begin(), lc.mPlane.end(), std::make_pair(modelPlaneKey(f, P.s + 1, 0, 0), 0u));
+  for (auto it = mLo; it != mHi; ++it) {
+    const int u = (int)((it->first >> 5) & 31u), v = (int)(it->first & 31u);
+    int32_t& e = grid[(size_t)((v + 2) * 36 + u + 2)];
+    if (e == -1) e = (int32_t)it->second;
   }
   std::shared_ptr<LightChunk> nbs[9];
   bool fetched[9] = {};
@@ -1905,15 +1914,23 @@ void Lighting::computePlane(LightChunk& lc, const LightChunk::Plane& P, int tgt,
     }
     markDirty(lc, i);
   }
+  if (!onlySides)
+    for (auto it = mLo; it != mHi; ++it) {  // (they average this plane's block faces: the two meet without a seam)
+      displayModelFace(lc, it->second, tgt);
+      markDirty(lc, it->second);
+    }
 }
 
-// The model faces in the same plane around each model face, for displayModelFace: same dominant axis and side,
-// normals within ~14 degrees, planes within 0.1 voxel, cells next to each other across that axis.
+// The faces in the same plane around each model face, for displayModelFace: model faces of the same main axis and
+// side, normals within ~14 degrees, planes within 0.1 voxel; and, for a model face that lies in a block face plane
+// (axis-aligned, within 0.1 of it), the block faces of that plane. Cells up to two away across the axis (the
+// denoiser looks that far while few samples are in). Also the model faces in block face planes (LightChunk::mPlane).
 static void buildModelNeighbours(LightChunk& lc) {
   lc.mnBuilt = true;
   const size_t g0 = lc.greedy, m = lc.faces.size() - g0;
   lc.mnStart.assign(m + 1, 0);
   lc.mnList.clear();
+  lc.mPlane.clear();
   if (m == 0) return;
   struct K { uint64_t key; uint32_t t; };
   auto keyOf = [](int axs, int cu, int cv) {
@@ -1922,7 +1939,7 @@ static void buildModelNeighbours(LightChunk& lc) {
   std::vector<K> keys(m);
   std::vector<vec3> nrm(m);
   std::vector<float> plane(m);
-  std::vector<int> axs(m), cu(m), cv(m);
+  std::vector<int> axs(m), cu(m), cv(m), slice(m);  // slice: the block face plane it lies in (-2: none)
   for (size_t t = 0; t < m; t++) {
     const FaceFrame g = faceFrame(lc.faces[g0 + t], vec3(0, 0, 0));
     nrm[t] = g.nrm;
@@ -1931,20 +1948,43 @@ static void buildModelNeighbours(LightChunk& lc) {
     cu[t] = (int)g.cellU;
     cv[t] = (int)g.cellV;
     keys[t] = {keyOf(axs[t], cu[t], cv[t]), (uint32_t)t};
+    slice[t] = -2;
+    const float at = g.lc0[g.ax], k = std::round(at);
+    if (std::fabs(g.nrm[g.ax]) > 0.999f && std::fabs(at - k) <= 0.1f && k >= 0 && k <= CS && cu[t] >= 0 && cu[t] < CS &&
+        cv[t] >= 0 && cv[t] < CS) {
+      slice[t] = (axs[t] & 1) == 0 ? (int)k - 1 : (int)k;  // (as a block face's: the cell whose face it is)
+      lc.mPlane.push_back({modelPlaneKey(axs[t], slice[t], cu[t], cv[t]), (uint32_t)(g0 + t)});
+    }
   }
   std::sort(keys.begin(), keys.end(), [](const K& a, const K& b) { return a.key < b.key || (a.key == b.key && a.t < b.t); });
-  lc.mnList.reserve(m * 2);
+  std::sort(lc.mPlane.begin(), lc.mPlane.end());
+  lc.mnList.reserve(m * 4);
   for (size_t t = 0; t < m; t++) {
     lc.mnStart[t] = (uint32_t)lc.mnList.size();
-    for (int dv = -1; dv <= 1; dv++)
-      for (int du = -1; du <= 1; du++) {
+    const int ax = axs[t] >> 1, U = kAxU[axs[t]], V = kAxV[axs[t]];
+    for (int dv = -2; dv <= 2; dv++)
+      for (int du = -2; du <= 2; du++) {
         if (!du && !dv) continue;
+        const uint32_t tag = ((uint32_t)(du + 2) << 26) | ((uint32_t)(dv + 2) << 29);
+        if (slice[t] != -2) {  // a block face there in the same plane
+          int c[3];
+          c[ax] = slice[t];
+          c[U] = cu[t] + du;
+          c[V] = cv[t] + dv;
+          if (c[0] >= 0 && c[0] < CS && c[1] >= 0 && c[1] < CS && c[2] >= 0 && c[2] < CS) {
+            const int32_t j = lc.find(cidx(c[0], c[1], c[2]), axs[t]);
+            if (j >= 0 && (size_t)j < g0) {
+              lc.mnList.push_back((uint32_t)j | tag);
+              continue;
+            }
+          }
+        }
         const uint64_t k = keyOf(axs[t], cu[t] + du, cv[t] + dv);
         auto it = std::lower_bound(keys.begin(), keys.end(), k, [](const K& a, uint64_t v) { return a.key < v; });
         for (; it != keys.end() && it->key == k; ++it) {
           const size_t o = it->t;
           if (dot(nrm[o], nrm[t]) < 0.97f || std::fabs(plane[o] - plane[t]) > 0.1f) continue;
-          lc.mnList.push_back((uint32_t)(g0 + o) | ((uint32_t)(du + 1) << 28) | ((uint32_t)(dv + 1) << 30));
+          lc.mnList.push_back((uint32_t)(g0 + o) | tag);
           break;
         }
       }
@@ -1952,51 +1992,64 @@ static void buildModelNeighbours(LightChunk& lc) {
   lc.mnStart[m] = (uint32_t)lc.mnList.size();
 }
 
-// What a model face shows: each of its N x N texels is the tent-weighted average of the 3 x 3 texels around it on
-// the voxel face grid, on this face and on the model faces next to it in the same plane, each weighted by how sure
-// it is (as the corners of block faces are, see computePlane). A diagonal texel counts only when one of the two
-// texels between is there (no light around a corner through a wall).
+// What a model face shows: its (N+1) x (N+1) light corners on the voxel face grid across its main axis, each the
+// weighted average of the texels around it, on this face and on the faces next to it in the same plane (see
+// buildModelNeighbours), exactly as the corners of block faces are (see computePlane): the 2 x 2 texels around the
+// corner, or 4 x 4 while one of those has few samples, each weighted by how sure it is; an outer texel counts only
+// when the texel between it and the corner is there (no light around a corner through a wall).
 void Lighting::displayModelFace(LightChunk& lc, size_t i, int tgt) {
-  const int N = lc.sub;
+  const int N = lc.sub, M = N + 1;
   const size_t ss = (size_t)(N * N);
   const bool pt = mode_ == 1;
+  const int thr = pt ? std::max(3, tgt / 3) : 1;
   const float tgtHalf = pt ? std::max(1.0f, tgt * 0.5f) : 1.0f;
-  int32_t tab[9];
+  int32_t tab[25];
   for (int32_t& x : tab) x = -1;
-  tab[4] = (int32_t)i;
+  tab[12] = (int32_t)i;
   const size_t t = i - lc.greedy;
   for (uint32_t e = lc.mnStart[t]; e < lc.mnStart[t + 1]; e++) {
     const uint32_t v = lc.mnList[e];
-    const int slot = (int)(v >> 30) * 3 + (int)((v >> 28) & 3u);
-    if (tab[slot] < 0) tab[slot] = (int32_t)(v & 0x0fffffffu);
+    const int slot = (int)(v >> 29) * 5 + (int)((v >> 26) & 7u);
+    if (tab[slot] < 0) tab[slot] = (int32_t)(v & 0x03ffffffu);
   }
-  auto at = [&](int U, int V, vec3& val, float& conf) -> bool {
+  auto at = [&](int U, int V, vec3& val, float& conf, int& smp) -> bool {
     const int cu = floorDiv(U, N), cv = floorDiv(V, N);
-    const int32_t f = tab[(cv + 1) * 3 + cu + 1];
+    if (cu < -2 || cu > 2 || cv < -2 || cv > 2) return false;
+    const int32_t f = tab[(cv + 2) * 5 + cu + 2];
     if (f < 0) return false;
     const size_t k = (size_t)f * ss + (size_t)((V - cv * N) * N + (U - cu * N));
     val = lc.acc[k];
-    const int s = lc.samples[k];
-    conf = s == 0 ? 0.08f : std::min(1.0f, 0.25f + s / tgtHalf);
+    smp = lc.samples[k];
+    conf = smp == 0 ? 0.08f : std::min(1.0f, 0.25f + smp / tgtHalf);
     return true;
   };
   const size_t o = lc.blockOffset(i, N);
-  for (int sy = 0; sy < N; sy++)
-    for (int sx = 0; sx < N; sx++) {
+  for (int Y = 0; Y <= N; Y++)
+    for (int X = 0; X <= N; X++) {
+      vec3 v, v2;
+      float c, c2;
+      int sm, s2;
+      int r = 1;
+      if (pt)
+        for (int b = Y - 1; b <= Y && r == 1; b++)
+          for (int a = X - 1; a <= X; a++)
+            if (at(a, b, v, c, sm) && sm < thr) { r = 2; break; }
       vec3 sum(0, 0, 0);
-      float ws = 0;
-      for (int dv = -1; dv <= 1; dv++)
-        for (int du = -1; du <= 1; du++) {
-          vec3 v, v2;
-          float c, c2;
-          if (!at(sx + du, sy + dv, v, c)) continue;
-          if (du && dv && !at(sx + du, sy, v2, c2) && !at(sx, sy + dv, v2, c2)) continue;
-          const float w = (du ? 1.0f : 2.0f) * (dv ? 1.0f : 2.0f) * c;
+      float wsum = 0;
+      for (int b = Y - r; b < Y + r; b++) {
+        const float wb = (b == Y - 1 || b == Y) ? 2.0f : 1.0f;
+        for (int a = X - r; a < X + r; a++) {
+          const float wa = (a == X - 1 || a == X) ? 2.0f : 1.0f;
+          if (!at(a, b, v, c, sm)) continue;
+          if (r == 2 && (wa < 2 || wb < 2) && !at(std::clamp(a, X - 1, X), std::clamp(b, Y - 1, Y), v2, c2, s2)) continue;
+          const float w = wa * wb * c;
           sum += v * w;
-          ws += w;
+          wsum += w;
         }
-      const vec3 val = ws > 0 ? sum / ws : lc.acc[i * ss + (size_t)(sy * N + sx)];
-      lc.disp[o + (size_t)(sy * N + sx)].store(encodeLight(val), std::memory_order_relaxed);
+      }
+      const int sx = std::min(X, N - 1), sy = std::min(Y, N - 1);
+      const vec3 val = wsum > 0 ? sum / wsum : lc.acc[i * ss + (size_t)(sy * N + sx)];
+      lc.disp[o + (size_t)(Y * M + X)].store(encodeLight(val), std::memory_order_relaxed);
     }
 }
 
@@ -2010,11 +2063,12 @@ void Lighting::updateDisplay(LightChunk& lc, uint32_t lo, uint32_t hi, int tgt, 
     for (size_t i = std::max<size_t>(lo, lc.greedy); i < hi; i++) {
       todo.push_back((uint32_t)i);
       const size_t t = i - lc.greedy;
-      for (uint32_t e = lc.mnStart[t]; e < lc.mnStart[t + 1]; e++) todo.push_back(lc.mnList[e] & 0x0fffffffu);
+      for (uint32_t e = lc.mnStart[t]; e < lc.mnStart[t + 1]; e++) todo.push_back(lc.mnList[e] & 0x03ffffffu);
     }
     std::sort(todo.begin(), todo.end());
     todo.erase(std::unique(todo.begin(), todo.end()), todo.end());
     for (uint32_t i : todo) {
+      if (i < lc.greedy) continue;  // (a block face beside it: its plane does it)
       displayModelFace(lc, i, tgt);
       markDirty(lc, i);
     }

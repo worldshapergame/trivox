@@ -15,9 +15,11 @@
 // the same plane (in this chunk and the chunks beside it). The shader blends the four corners around each pixel,
 // so light changes smoothly from face to face and no face shows as a flat square. Averaging is also the
 // denoiser: while a texel has few samples, its corners average a wider area (4 x 4 texels instead of 2 x 2), and
-// texels weigh by how many samples they hold. Model faces (slopes, slabs, stairs, plants) have no corners: each
-// texel is drawn flat, as the same kind of average of the texels around it, on this face and on the model faces next
-// to it in the same plane (a row of slopes is smoothed like a flat floor).
+// texels weigh by how many samples they hold. Model faces (slopes, slabs, stairs, plants) have corners too, on the
+// voxel face grid across their main axis: the same kind of average of the texels around each corner, on this face,
+// on the model faces near it in the same plane (a row of slopes is smoothed like a flat floor) and on the block
+// faces in that plane (the top step of a stair blends into the floor beside it), out to two cells while few samples
+// are in. Block faces count the model faces in their plane the same way, so the two meet without a seam.
 //
 // All tracing happens on worker threads; rays test the exact shapes of the cells they cross (boxes and
 // polygons of every model) and of nearby rigid bodies.
@@ -59,11 +61,9 @@ struct LightEvent {
   float reach = 0;  // light reaches this far from the box (emitters: their whole range)
 };
 
-// the light block layout: block faces first, (N+1)^2 corners each, then model faces, N^2 texels each
-inline size_t lightBlockSize(size_t faces, size_t greedy, int n) { return greedy * (size_t)((n + 1) * (n + 1)) + (faces - greedy) * (size_t)(n * n); }
-inline size_t lightBlockOffset(size_t i, size_t greedy, int n) {
-  return i < greedy ? i * (size_t)((n + 1) * (n + 1)) : greedy * (size_t)((n + 1) * (n + 1)) + (i - greedy) * (size_t)(n * n);
-}
+// the light block layout: every face (block faces first, then model faces) has (N+1)^2 corners
+inline size_t lightBlockSize(size_t faces, size_t /*greedy*/, int n) { return faces * (size_t)((n + 1) * (n + 1)); }
+inline size_t lightBlockOffset(size_t i, size_t /*greedy*/, int n) { return i * (size_t)((n + 1) * (n + 1)); }
 
 struct LightChunk {
   ivec3 cpos;
@@ -83,10 +83,13 @@ struct LightChunk {
   struct Plane { uint32_t start, end; uint8_t f; uint8_t s; };
   std::vector<Plane> planes;
   std::vector<uint16_t> planeOf;  // per block face
-  // model faces: the model faces in the same plane in the 8 cells around each one across it (the denoiser averages
-  // them, see Lighting::displayModelFace). Per model face (index - greedy) a run of mnList, entries
-  // face | (dU + 1) << 28 | (dV + 1) << 30. Made by the chunk's first job.
+  // model faces: the faces in the same plane in the 24 cells around each one across it, model faces and block faces
+  // (the denoiser averages them, see Lighting::displayModelFace). Per model face (index - greedy) a run of mnList,
+  // entries face | (dU + 2) << 26 | (dV + 2) << 29. Made by the chunk's first job.
   std::vector<uint32_t> mnStart, mnList;
+  // the model faces that lie in a block face plane (axis-aligned, within 0.1 of it), for computePlane:
+  // key (direction, slice + 1, u, v) (see modelPlaneKey), sorted
+  std::vector<std::pair<uint32_t, uint32_t>> mPlane;
   bool mnBuilt = false;
   int lightBase = -1;   // the renderer's block for N = 1
   // face light (the average of its texels, without priors), atlas format, read by bounce rays. Alpha 0: nothing

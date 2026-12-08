@@ -804,7 +804,7 @@ bool Renderer::buildGPU(ChunkGPU& g, const MeshData& md) {
   // the light block: (N+1)^2 = 4 corners for each block face (they come first), one texel for each model face
   g.greedy = 0;
   while ((size_t)g.greedy < md.faces.size() && md.faces[(size_t)g.greedy].kind == 0) g.greedy++;
-  g.lightCount = (int)md.faces.size() + 3 * g.greedy;
+  g.lightCount = (int)md.faces.size() * 4;  // (2 x 2 light corners a face: see lightBlockSize)
   g.lightBase = light.alloc(g.lightCount, true);
   if (g.lightBase < 0 && light.failed < 4) logInfo("light atlas full (%d rows): a chunk is drawn without its light", light.usedRows());
   return true;
