@@ -26,19 +26,19 @@ SurfaceDefaults patternSurface(int pattern) {
       {0.9f, 0, 1.5f, PAR_NONE},   // grass
       {0.95f, 0, 1.0f, PAR_NONE},  // sand
       {0.9f, 0, 2.5f, PAR_NONE},   // gravel
-      {0.7f, 0, 1.5f, PAR_NONE},   // planks
+      {0.7f, 0, 1.5f, PAR_BOARDS}, // planks
       {0.9f, 0, 3.0f, PAR_NONE},   // bark
       {0.7f, 0, 1.0f, PAR_NONE},   // rings
       {0.6f, 0, 2.0f, PAR_NONE},   // leaves
-      {0.85f, 0, 2.5f, PAR_NONE},  // bricks
+      {0.85f, 0, 2.5f, PAR_BOND},  // bricks
       {0.85f, 0, 3.0f, PAR_NONE},  // cobble
-      {0.35f, 0, 1.5f, PAR_NONE},  // tiles
+      {0.35f, 0, 1.5f, PAR_GRID},  // tiles
       {0.35f, 1, 1.5f, PAR_NONE},  // metal
       {0.05f, 0, 1.0f, PAR_NONE},  // glass
       {0.8f, 0, 1.5f, PAR_NONE},   // ore
       {0.4f, 0, 1.5f, PAR_NONE},   // lamp
       {0.1f, 0, 2.0f, PAR_NONE},   // crystal
-      {0.05f, 0, 0.5f, PAR_NONE},  // water
+      {0.05f, 0, 1.0f, PAR_NONE},  // water
       {0.6f, 0, 2.0f, PAR_NONE},   // lava
       {1.0f, 0, 0.0f, PAR_NONE},   // fire
       {1.0f, 0, 0.0f, PAR_NONE},   // smoke

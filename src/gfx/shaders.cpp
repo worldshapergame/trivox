@@ -44,13 +44,17 @@ float hf(uvec3 p, uint s){ return hu(hb(p) + s); }
 // Smooth value noise on the integer texel lattice with cell size S (texels); p is offset-positive.
 // Random values at the lattice points, interpolated with smoothstep weights. The values come from uNoise,
 // whose linear filter blends the 8 corners in one fetch at the smoothstep-warped position, instead of 8
-// hashes. The lattice wraps every 64 cells (64 * S texels); each seed shifts it.
+// hashes. The lattice wraps every 64 cells (64 * S texels); each seed shifts it. In floats: an integer division
+// costs phones about a hundred instructions. (The low 20 bits of p, exact in a float: where they wrap, every 65536
+// voxels, the noise has a seam.)
 float vn(uvec3 p, uint S, uint s){
-  uvec3 c = p / S; vec3 f = (vec3(p - c * S) + 0.5) / float(S);
+  vec3 q = (vec3(p & uvec3(1048575u)) + 0.5) * (1.0 / float(S));
+  vec3 c = floor(q), f = q - c;
   f = f * f * (3.0 - 2.0 * f);
   uint o = s * 0x9e3779b9u;
-  vec3 q = vec3((c + uvec3(o >> 26u, o >> 20u, o >> 14u)) & 63u) + f + 0.5;
-  return texture(uNoise, q * (1.0 / 64.0)).r;
+  c += vec3(uvec3(o >> 26u, o >> 20u, o >> 14u) & 63u);
+  c -= floor(c * (1.0 / 64.0)) * 64.0;  // (small coordinates: phones' samplers are not exact far from 0)
+  return texture(uNoise, (c + f + 0.5) * (1.0 / 64.0)).r;
 }
 vec4 tdef(int t, int k){ return texelFetch(uTexDef, ivec2(k, t), 0); }
 vec4 ramp(int t, float v){
@@ -104,6 +108,49 @@ float proxyHeight(int rk, uvec3 p, ivec3 n, vec4 prm){
   return min(hv, jointH(fu & m, m + 1u));
 }
 
+// ---- for patterns (mods' too)
+// a texel's place as floats: the low 16 bits (texel coordinates carry OFS, too big for a float), so a pattern
+// using it repeats every 4096 voxels
+vec3 texelF(uvec3 p){ return vec3(p & uvec3(65535u)); }
+// a random value 0..1 per integer cell: a lookup in the noise lattice (repeats every 64 cells), cheaper on phones
+// than a hash (whose integer multiplies are slow there)
+float cellRand(uvec3 c, uint s){
+  uint o = s * 0x9e3779b9u;
+  return texelFetch(uNoise, ivec3((c + uvec3(o >> 26u, o >> 20u, o >> 14u)) & 63u), 0).r;
+}
+// the texture's shade ramp: c0 shadow, c1 base, c2 light (v 0..1; 0.5 is c1). c3 is a second material.
+vec4 tone3(int t, float v){
+  v = clamp(v, 0.0, 1.0) * 2.0;
+  return v < 1.0 ? mix(tdef(t, 2), tdef(t, 3), v) : mix(tdef(t, 3), tdef(t, 4), v - 1.0);
+}
+// height and slope across a cell of a joint grid along one axis (see jointH): l the texel's place, S the cell size
+vec2 jointHS(uint l, uint S){
+  uint e = min(l, S - l);
+  float sl = e == 1u ? 0.5 : (e == 2u && S > 4u ? 0.175 : 0.0);  // (the central difference of jointH)
+  return vec2(e == 0u ? 0.0 : (e == 1u ? 0.65 : 1.0), l + l > S ? -sl : sl);
+}
+// a texel of a cell with joints along u (a) and v (b): the lower of the two is its height, and its slope
+void setCell(vec2 a, vec2 b){ gHeight = min(a.x, b.x); gSlope = vec2(a.x <= b.x ? a.y : 0.0, b.x <= a.x ? b.y : 0.0); }
+// a small random tilt per texel (the grain of a rough surface) from a hash's low bits, up to +-k
+vec2 grain2(uint h, float k){ return (vec2(float(h & 15u), float((h >> 4u) & 15u)) * (1.0 / 15.0) - 0.5) * (2.0 * k); }
+// leaves (see leafCell): a leaf's direction across the face from its random byte (45 or 22 degrees, up or down)
+vec2 leafDir(uint b){ vec2 d = (b & 4u) != 0u ? vec2(0.7071, 0.7071) : vec2(0.9285, 0.3714); return (b & 16u) != 0u ? vec2(d.x, -d.y) : d; }
+// an oval leaf in a 4-texel cell of a face (u, v the texel, d a layer, ir 1 / its half length and half width): x, y the
+// texel's place along and across it (-1..1 inside), z the leaf's random byte, w how far out (below 1 inside)
+vec4 leafCell(uint u, uint v, uint d, uint s, vec2 ir){
+  uint b = uint(cellRand(uvec3(u >> 2u, v >> 2u, d), s) * 255.0 + 0.5);
+  vec2 q = vec2(uvec2(u, v) & 3u) - 1.5 - (vec2(uvec2(b, b >> 2u) & 3u) - 1.5) * 0.3;
+  vec2 dir = leafDir(b);
+  vec2 a = vec2(dot(q, dir), q.x * dir.y - q.y * dir.x) * ir;
+  return vec4(a, float(b), dot(a, a));
+}
+// smooth relief from value noise of cell size S: height 0..1 and its rise along the face's u and v per texel
+vec3 noiseRelief(uvec3 p, ivec3 n, uint S, uint s){
+  uvec3 du = n.x != 0 ? uvec3(0u, 0u, 1u) : uvec3(1u, 0u, 0u), dv = n.y != 0 ? uvec3(0u, 0u, 1u) : uvec3(0u, 1u, 0u);
+  float h = vn(p, S, s);
+  return vec3(h, vn(p + du, S, s) - h, vn(p + dv, S, s) - h);
+}
+
 @MODPATTERNS@
 // Evaluate texture t at model-space texel p (offset positive), axis normal n.
 vec4 texColor(int t, uvec3 p, ivec3 n, vec3 lp){
@@ -113,42 +160,105 @@ vec4 texColor(int t, uvec3 p, ivec3 n, vec3 lp){
   vec4 h0 = tdef(t, 0); vec4 prm = tdef(t, 1);
   int pat = int(h0.r * 255.0 + 0.5);
   uint s = uint(t) * 7919u + 13u;
-  float r = hf(p, s);
+  uint rh = hsh3(p, s);  // this texel's random bits: r is the top 24, grain2 takes the low 8
+  float r = float(rh >> 8) * (1.0 / 16777216.0);
   uint fu, fv, fd; faceUV(p, n, fu, fv, fd);
   vec4 c;
   if (pat == 0) { c = mix(tdef(t,2), tdef(t,3), r * prm.x); }
-  else if (pat == 1) { c = ramp(t, vn(p, 4u + uint(prm.x * 8.0), s) * 0.65 + r * 0.35 * (0.3 + prm.y)); }
-  else if (pat == 2) { // stone
-    float v = vn(p, 7u, s) * 0.5 + vn(p, 3u, s + 1u) * 0.3 + r * 0.2;
-    c = ramp(t, v);
-    float cr = abs(vn(p, 11u, s + 2u) - 0.5);
-    if (cr < 0.025 * (0.5 + prm.x)) c = mix(c, tdef(t,5), 0.7);
+  else if (pat <= 4 || pat == 18 || pat == 27) {
+    // Rock and its kin share one core: lumps and hollows from noise (the relief), tone from broad and fine noise and
+    // the grain of single texels. Then each its own: noise (plain; prm.x its scale, prm.y its contrast, prm.z above
+    // 0.5 pitted like concrete), stone (fractures of c3), speckle (crystals of c2 and c3 in a c0..c1 ground), strata
+    // (layers along model Y, grooved between), ore (lodes of c2..c3 in c0..c1 rock; prm.y how metallic) and marble
+    // (polished, veined with c3).
+    float q = float((rh >> 8u) & 255u) * (1.0 / 255.0);  // a second random value per texel
+    vec3 nr = pat == 27 ? vec3(0.5, 0.0, 0.0) : noiseRelief(p, n, pat == 1 ? 3u + uint(prm.x * 6.0) : 5u, s);
+    float mac = vn(p, 13u, s + 7u);
+    float h = clamp(nr.x * 1.5 - 0.25 + (r - 0.5) * 0.25, 0.0, 1.0);
+    vec2 sl = nr.yz * 2.5 + grain2(rh, 0.15);
+    float v = mac * 0.45 + nr.x * 0.35 + r * 0.2;
+    if (pat == 1) {
+      v = 0.5 + (v - 0.5) * (0.6 + prm.y * 1.6);
+      if (prm.z > 0.55 && q > 1.0 - (prm.z - 0.5) * 0.12) { h = 0.1; v -= 0.3; }  // a pore
+      c = tone3(t, v);
+    } else if (pat == 2) {
+      c = tone3(t, v);
+      if (abs(vn(p, 11u, s + 2u) - 0.5) < 0.02 * (0.5 + prm.x)) { c = mix(c, tdef(t, 5), 0.75); h *= 0.2; sl *= 0.3; }
+    } else if (pat == 3) {
+      c = mix(tdef(t, 2), tdef(t, 3), v);
+      if (q > 1.0 - prm.x * 0.35) {
+        c = q > 1.0 - prm.x * 0.12 ? tdef(t, 5) : tdef(t, 4);
+        h = max(h, 0.8); gRough *= 0.6;
+      }
+    } else if (pat == 4) {
+      float y = float(p.y & 1048575u) + vn(p, 12u, s) * 6.0;
+      float bh = 3.0 + floor(prm.x * 10.0);
+      float bi = floor(y / bh), by = y - bi * bh;  // which layer, and where in it
+      float bc = cellRand(uvec3(uint(bi), 7u, 3u), s);
+      c = tone3(t, bc * 0.75 + (v - 0.5) * (0.3 + prm.y * 0.5) + 0.1);
+      h = mix(h, 0.4 + bc * 0.6, 0.6);  // harder layers stand out
+      if (by < 1.0) { h *= 0.3; c *= 0.85; }
+      else if (n.y == 0 && by < 2.0) sl.y += 0.4;
+      else if (n.y == 0 && by > bh - 1.0) sl.y -= 0.4;
+    } else if (pat == 18) {
+      c = mix(tdef(t, 2), tdef(t, 3), v);
+      float o = vn(p, 2u, s + 11u) + q * 0.12, th = 0.76 - prm.x * 0.2;
+      gGlow = 0.0;
+      if (o > th) {
+        c = mix(tdef(t, 4), tdef(t, 5), r);
+        h = min(1.0, 0.75 + (o - th) * 3.0); sl = grain2(rh, 0.45);
+        gMetal = prm.y; gRough = 0.45; gGlow = 1.0;
+      } else if (o > th - 0.05) c *= 0.8;  // its dark rim
+    } else {
+      float d = abs(vn(p, 13u, s) - vn(p, 5u, s + 1u) * 0.5 - 0.25), w = 0.035 + prm.x * 0.05;
+      float vein = 1.0 - smoothstep(w * 0.4, w, d);
+      float faint = 1.0 - smoothstep(0.0, w * 0.5, abs(vn(p, 7u, s + 2u) - 0.5));
+      c = mix(tone3(t, 0.5 + (mac - 0.5) * 0.6 + (r - 0.5) * 0.1), tdef(t, 5), max(vein * 0.85, faint * 0.25));
+      h = 1.0 - vein * 0.25; sl = grain2(rh, 0.04);
+    }
+    gHeight = h; gSlope = sl;
   }
-  else if (pat == 3) { // speckle (granite)
-    c = mix(tdef(t,2), tdef(t,3), vn(p, 5u, s) * 0.8 + r * 0.2);
-    float q = hf(p, s + 9u);
-    if (q > 1.0 - prm.x * 0.35) c = (q > 1.0 - prm.x * 0.12) ? tdef(t,5) : tdef(t,4);
+  else if (pat == 5) {
+    // soil: crumbly clods, drier and lighter on top, darker down between them; pebbles (c3, prm.x how many); wet
+    // (prm.y above 0.5): the low places dark and glistening
+    vec3 nr = noiseRelief(p, n, 3u, s);
+    float h = clamp(nr.x * 1.7 - 0.35 + r * 0.3, 0.0, 1.0);
+    gHeight = h;
+    gSlope = nr.yz * 2.5 + grain2(rh, 0.2);
+    float wet = max(0.0, prm.y - 0.5) * 2.0 * (1.0 - h);
+    c = tone3(t, h * 0.55 + vn(p, 11u, s + 2u) * 0.35 + r * 0.12 - 0.04 - wet * 0.3);
+    gRough = mix(gRough, 0.25, wet);
+    if (cellRand(p >> 1u, s + 9u) > 1.0 - prm.x * 0.05) {  // a pebble, 2 texels across
+      c = tdef(t, 5) * (0.85 + r * 0.3);
+      gHeight = 1.0; gRough = 0.6;
+      gSlope = vec2(fu & 1u, fv & 1u) * 0.8 - 0.4;
+    }
   }
-  else if (pat == 4) { // strata: horizontal bands in model Y
-    float wob = vn(p, 12u, s) * 6.0;
-    uint bh = 3u + uint(prm.x * 10.0);
-    uint band = (p.y + uint(wob)) / bh;
-    float bc = hf(uvec3(band, 7u, 3u), s);
-    c = ramp(t, bc * 0.85 + r * 0.15 * prm.y);
+  else if (pat == 6) {
+    // grass: a mat of blades in clumps and patches, their tips lighter, the ground between dark; dry tips (c3)
+    float clump = vn(p, 3u, s + 1u);
+    float h = clamp(clump * 0.7 + r * 0.6 - 0.15, 0.0, 1.0);
+    gHeight = h;
+    gSlope = grain2(rh, 0.45);
+    c = tone3(t, h * 0.6 + vn(p, 9u, s) * 0.4 - 0.05 + (r - 0.5) * prm.y * 0.2);
+    if (r > 0.975 && h > 0.6) c = mix(c, tdef(t, 5), 0.75);
   }
-  else if (pat == 5) { // dirt
-    c = ramp(t, vn(p, 3u, s) * 0.55 + r * 0.45);
-    if (hf(p, s + 4u) > 0.985) c = tdef(t,5);
-  }
-  else if (pat == 6) { // grass
-    float patchN = vn(p, 9u, s);
-    c = ramp(t, patchN * 0.5 + r * 0.5 * (0.5 + prm.y));
-    if (hf(p, s + 5u) > 0.97) c = tdef(t,5);
-  }
-  else if (pat == 7) { // sand
-    c = mix(tdef(t,2), tdef(t,3), vn(p, 6u, s) * 0.5 + r * 0.5);
-    if (r > 0.94) c = tdef(t,4);
-    if (hf(p, s+3u) > 0.992) c = tdef(t,5);
+  else if (pat == 7) {
+    // sand: fine grains, dark specks of other minerals (c3); on top, wind ripples (a gentle side to the wind, a steep
+    // one away from it) about 11 texels apart, wavering
+    float w = vn(p, 6u, s);
+    float h = w;
+    gSlope = grain2(rh, 0.2);
+    if (n.y > 0) {
+      float d = (float(fu & 65535u) * 0.9 + float(fv & 65535u) * 0.35) * 0.09 + w * 0.8;
+      float ft = fract(d);
+      bool up = ft < 0.7;
+      h = up ? ft / 0.7 : (1.0 - ft) / 0.3;
+      gSlope += vec2(0.9, 0.35) * ((up ? 1.0 / 0.7 : -1.0 / 0.3) * 0.09 * 2.5);
+    }
+    gHeight = 0.35 + 0.65 * h;
+    c = tone3(t, h * 0.3 + w * 0.35 + r * 0.35);
+    if (r > 0.985) c = tdef(t, 5);
   }
   else if (pat == 8) { // gravel: pebble cells
     uvec3 q = (p + uvec3(uint(vn(p, 5u, s) * 3.0))) / 3u;
@@ -157,42 +267,134 @@ vec4 texColor(int t, uvec3 p, ivec3 n, vec3 lp){
     uvec3 m = (p + uvec3(uint(vn(p, 5u, s) * 3.0))) % 3u;
     if (m.x == 0u && m.y == 0u) c *= 0.75;
   }
-  else if (pat == 9) { // planks: boards along model X, 4 texels wide
-    uint by = p.y / 4u, bz = p.z / 4u;
-    uint boff = hsh3(uvec3(by, bz, 1u), s) % 32u;
-    uint seg = (p.x + boff) / 24u;
-    float bcol = hf(uvec3(by, bz, seg), s);
-    float grain = vn(uvec3(p.x / 6u, p.y, p.z), 2u, s + 3u);
-    c = ramp(t, bcol * 0.45 + grain * 0.4 + r * 0.15);
-    bool seam = (n.x == 0) && ((n.y == 0 && p.y % 4u == 0u) || (n.y != 0 && p.z % 4u == 0u));
-    if (seam || ((p.x + boff) % 24u == 0u && n.x == 0)) c = tdef(t,5);
-  }
-  else if (pat == 10) { // bark: vertical furrows along model Y
-    float f = vn(uvec3(p.x, p.y / 5u, p.z), 2u, s);
-    c = ramp(t, f * 0.7 + r * 0.3);
-    if (f < 0.3) c = mix(c, tdef(t,5), 0.6);
-    if (n.y != 0) { // cut end: rings
-      vec2 cc = fract(lp.xz) - 0.5; float rr = length(cc) * 16.0;
-      c = ramp(t, fract(rr * 0.33) * 0.6 + r * 0.2);
+  else if (pat == 9) {
+    // planks: boards along model X, 4 texels wide (in rows up the sides, side by side on top), in lengths of 32 with
+    // their butt joints staggered; each board its own tone, a wavy grain along it (darker latewood lines), now and
+    // then a knot; on the x faces the boards' ends, darker end grain. prm.x above 0.7: thatch instead, courses of
+    // straw 4 texels tall, each one's thick lower edge standing out over the one below.
+    uint row = n.y != 0 ? p.z : p.y;  // across the boards
+    uvec2 bid = uvec2(p.y >> 2u, p.z >> 2u);
+    uint ax = p.x + ((bid.x * 11u + bid.y * 19u) & 31u);  // butt joints staggered from board to board
+    bool th = prm.x > 0.7;
+    float bt = cellRand(th ? uvec3(p.x, row >> 2u, n.y != 0 ? p.y >> 4u : p.z >> 4u) : uvec3(bid, ax >> 5u), s + 1u);
+    float v;
+    if (th) {
+      uint lr = row & 3u;
+      float h = 1.0 - float(lr) * 0.2;
+      gHeight = lr == 3u ? 0.35 : h;
+      gSlope = vec2(0.0, n.y != 0 || lr == 3u ? 0.0 : -0.35) + grain2(rh, 0.15);
+      v = bt * 0.75 + h * 0.3 - 0.15 + (r - 0.5) * 0.15;
+      if (lr == 0u && r > 0.5) v += 0.25;  // the cut ends of the straw
+    } else {
+      float g = vn(uvec3(p.x >> 3u, p.y, p.z), 2u, s + 3u);  // grain, drawn out along X
+      v = 0.5 + (bt - 0.5) * 0.55 + (g - 0.5) * 0.35 + (r - 0.5) * 0.08;
+      if (fract(g * 6.0 + bt * 3.0) < 0.22) v -= 0.16;
+      if (n.x != 0) {  // the ends
+        setCell(jointHS(fu & 3u, 4u), jointHS(fv & 3u, 4u));
+        v = v * 0.75 - 0.08 - (((fu ^ fv) & 1u) == 0u ? 0.04 : 0.0);
+      } else {
+        setCell(jointHS(ax & 31u, 32u), jointHS(row & 3u, 4u));
+        vec2 kd = vec2((float(ax & 31u) - 15.5) * 0.45, float(row & 3u) - 1.5);
+        if (fract(bt * 17.0) > 0.85 && dot(kd, kd) < 1.6) { v = 0.05 + dot(kd, kd) * 0.12; gSlope = kd * 0.3; }
+      }
+      gSlope += grain2(rh, 0.08);
     }
+    c = tone3(t, v);
+    if (gHeight < 0.4) c = mix(c, tdef(t, 5), th ? 0.5 : 0.8);  // the gaps
   }
-  else if (pat == 11) { // rings
-    vec2 cc = (n.y != 0) ? fract(lp.xz) - 0.5 : fract(lp.xy) - 0.5;
-    float rr = length(cc) * 16.0 + vn(p, 4u, s) * 1.5;
-    c = ramp(t, fract(rr * 0.3) * 0.7 + r * 0.3);
+  else if (pat == 10 || pat == 11) {
+    // wood seen across the grain: growth rings around the voxel's vertical axis (circles on top and bottom, stripes
+    // on the sides), each light earlywood turning to dark latewood, the heart darker, a radial drying crack (c3).
+    // Bark (10) shows that only where cut (top and bottom), in a rim of bark; on the sides, prm.x picks the bark:
+    // 0.5 (or 0) ridges and furrows along model Y, broken into plates; 0.25 cactus (ribs, spines); 0.8 palm (rings
+    // of leaf scars); 1 birch (smooth, with dark lenticels across and dark patches).
+    int kind = (pat == 11 || n.y != 0) ? 0 : (prm.x > 0.9 ? 1 : (prm.x > 0.7 ? 2 : (prm.x > 0.15 && prm.x < 0.35 ? 3 : 4)));
+    uvec3 q = kind == 4 ? uvec3(p.x, p.y >> 2u, p.z) : p;  // furrows: drawn out along model Y
+    float f = vn(q, kind == 4 ? 3u : 5u, s);
+    float k = cellRand(kind == 0 ? p >> 4u : uvec3(p.x >> 2u, p.y, p.z >> 2u), s + 4u);
+    float v;
+    if (kind == 0) {
+      vec2 cc = fract(lp.xz) - 0.5;
+      float rr = length(cc) * 16.0;
+      float ring = fract(rr * 0.3 + f * 0.45);
+      float late = clamp((ring - 0.6) * 4.0, 0.0, 1.0);
+      v = 0.8 - ring * 0.3 - late * 0.3 - max(0.0, 3.0 - rr) * 0.07 + (r - 0.5) * 0.08;
+      gHeight = 0.85 + 0.15 * late;
+      vec2 cd = vec2(k > 0.5 ? 0.7071 : -0.7071, fract(k * 2.0) > 0.5 ? 0.7071 : -0.7071);  // the crack: one of 4 ways
+      if (n.y != 0 && abs(cc.x * cd.y - cc.y * cd.x) * 16.0 < 0.55 && dot(cc, cd) * 16.0 > 1.0 && rr < 6.5) {
+        gHeight = 0.0; v = -1.0;
+      }
+      if (pat == 10 && rr > 6.5) { v = -1.0 + r * 0.6; gHeight = 0.6 + r * 0.4; gSlope = grain2(rh, 0.4); }  // bark
+    } else if (kind == 1) {
+      v = 0.35 + f * 0.35 + r * 0.2;
+      gSlope = grain2(rh, 0.1);
+      if (k > 0.93) { v = -1.0; gHeight = 0.5; }  // a lenticel
+      else if (f > 0.68) { v = -0.6; gHeight = 0.8; }
+    } else if (kind <= 3) {
+      // grooved: palm's rings of leaf scars across, cactus' ribs along
+      vec2 g = jointHS((kind == 2 ? p.y : fu) & 3u, 4u);
+      gHeight = g.x; gSlope = (kind == 2 ? vec2(0.0, g.y) : vec2(g.y, 0.0)) + grain2(rh, 0.15);
+      v = g.x == 0.0 ? -0.5 : g.x * 0.5 + f * 0.3 + r * 0.12;
+    } else {
+      uvec3 du = n.x != 0 ? uvec3(0u, 0u, 1u) : uvec3(1u, 0u, 0u);
+      float h = clamp(f * 2.0 - 0.45, 0.0, 1.0);
+      if (((p.y + uint(f * 9.0)) & 7u) == 0u && h > 0.4) h = 0.3;  // the cracks between plates
+      gHeight = h;
+      gSlope = vec2((vn(q + du, 3u, s) - f) * 4.0, 0.0) + grain2(rh, 0.2);
+      v = h < 0.35 ? -0.7 + h : h * 0.6 + k * 0.25 + r * 0.15;
+    }
+    // below 0: toward c3 (the dark of cracks, furrows and bark)
+    c = tone3(t, v < 0.0 ? 0.2 + r * 0.2 : v);
+    if (v < 0.0) c = mix(c, tdef(t, 5), min(-v, 1.0));
+    if (kind == 3 && (fu & 3u) == 2u && ((fv + (fu & 4u)) & 7u) == 1u) c = mix(tdef(t, 4), vec4(0.92, 0.9, 0.78, 1.0), 0.6);  // a spine
   }
-  else if (pat == 12) { // leaves (cutout)
-    float v = vn(p, 3u, s) * 0.6 + r * 0.4;
-    c = ramp(t, v);
-    c.a = (hf(p, s + 7u) > 0.62 + prm.x * 0.3) ? 0.0 : 1.0;
+  else if (pat == 12) {
+    // leaves: two layers of small oval leaves across a face, each turned and tilted its own way (so lit its own way)
+    // and curved, the inner layer in shade, holes where neither covers; prm.x the density (bigger leaves, fewer
+    // holes). A few young leaves of c3.
+    uint d = fd >> 3u;  // (the two opposite faces of a voxel differ)
+    vec2 ir = 1.0 / vec2(1.6 + prm.x * 0.5, 0.8 + prm.x * 0.5);
+    vec4 lf = leafCell(fu, fv, d, s, ir);
+    bool inner = lf.w >= 1.0;
+    if (inner) lf = leafCell(fu + 2u, fv + 2u, d + 1u, s, ir);
+    uint b = uint(lf.z);
+    bool gap = lf.w >= 1.0;
+    // curved across, tilted along
+    vec2 dir = leafDir(b);
+    gSlope = gap ? vec2(0.0) : -lf.y * 0.6 * vec2(dir.y, -dir.x) + (float(b >> 5u) * (1.2 / 7.0) - 0.6) * dir;
+    gHeight = gap ? 0.0 : (inner ? 0.45 : 0.85) + 0.15 * (1.0 - lf.w);
+    c = tone3(t, gap ? r * 0.15 : (inner ? 0.2 : 0.5) + float(b >> 5u) * (0.35 / 7.0) - lf.w * 0.15 + (r - 0.5) * 0.1);
+    if (!inner && b >= 224u) c = mix(c, tdef(t, 5), 0.6);
+    c.a = gap && r > 0.15 + prm.x * 0.8 ? 0.0 : 1.0;
   }
-  else if (pat == 13) { // bricks
-    uint row = fv / 4u;
-    uint off = (row % 2u) * 4u;
-    uint col = (fu + off) / 8u;
-    bool mortar = (fv % 4u == 0u) || ((fu + off) % 8u == 0u);
-    float bc = hf(uvec3(row, col, fd / 16u), s);
-    c = mortar ? tdef(t,5) : ramp(t, bc * 0.6 + r * 0.25);
+  else if (pat == 13) {
+    uint lv = fv & 3u, uu = fu + (fv & 4u);
+    float wear = vn(uvec3(p.x, p.y >> 2u, p.z), 3u, s + 5u);  // weathering, streaked down the wall
+    if (prm.x > 0.7) {
+      // roof tiles: clay barrels 8 texels wide (half a tile along each row), rows of 4 overlapping downward: each row's
+      // lip stands over the top of the row below, which lies in its shadow
+      float x = (float(uu & 7u) + 0.5) * 0.3926991;  // across the barrel, 0..pi
+      float hu = 0.2 + 0.8 * sin(x), hv = 1.0 - float(lv) * 0.17;
+      gHeight = hu * hv;
+      gSlope = vec2(0.3 * cos(x) * hv, -0.17 * hu);
+      float tt = cellRand(uvec3(uu >> 3u, fv >> 2u, fd >> 4u), s);
+      c = tone3(t, 0.05 + hu * 0.5 + tt * 0.3 + (wear - 0.5) * 0.4 + r * 0.1 - float(lv) * 0.06);
+      if (lv == 3u) c = mix(c, tdef(t, 5), 0.5);  // grime under the lip
+    } else {
+      // bricks: a running bond, rows of 4 texels (3 of brick, 1 of mortar), bricks 8 long, every other row half a
+      // brick along. Each brick its own firing (some darker, some lighter), its ends a little darker, weathered.
+      uint lu = uu & 7u;
+      setCell(jointHS(lu, 8u), jointHS(lv, 4u));
+      gSlope += grain2(rh, 0.12);
+      if (gHeight == 0.0) {
+        c = mix(tdef(t, 5), tdef(t, 5) * 0.8, r * 0.7 + (1.0 - wear) * 0.3);  // mortar, set back
+        gRough = 0.95; gSlope = vec2(0.0);
+      } else {
+        float bt = cellRand(uvec3(uu >> 3u, fv >> 2u, fd >> 4u), s);
+        float ends = float(min(lu, 8u - lu)) * 0.25;  // 0.25 at the ends .. 1 in the middle
+        c = tone3(t, 0.12 + bt * 0.55 + ends * 0.12 + (wear - 0.5) * 0.45 + r * 0.16);
+      }
+    }
   }
   else if (pat == 14) { // cobble: worley on face plane
     vec2 fp = vec2(float(fu & 65535u), float(fv & 65535u)) / 5.0;  // (texel coordinates carry OFS: too big for a float)
@@ -209,11 +411,21 @@ vec4 texColor(int t, uvec3 p, ivec3 n, vec3 lp){
     c = ramp(t, cc * 0.75 + r * 0.25);
     if (d2 - d1 < 0.14) c = tdef(t,5);
   }
-  else if (pat == 15) { // tiles
-    uint sz = 4u + uint(prm.x * 12.0);
-    bool gap = (fu % sz == 0u) || (fv % sz == 0u);
-    float tc = hf(uvec3(fu / sz, fv / sz, fd / 16u), s);
-    c = gap ? tdef(t,5) : ramp(t, tc * 0.5 + r * 0.15 + 0.2);
+  else if (pat == 15) {
+    // tiles: a square grid (gridSize(prm.x) texels) set in grout (c3). Each tile its own shade (prm.y how much), the
+    // glaze pooled a little lighter toward one corner; prm.z clouds it like stone (polished stone).
+    uint sh = 2u + uint(prm.x * 2.99), m = (1u << sh) - 1u;
+    uint lu = fu & m, lv = fv & m;
+    setCell(jointHS(lu, m + 1u), jointHS(lv, m + 1u));
+    if (gHeight == 0.0) {
+      c = mix(tdef(t, 5), tdef(t, 5) * 0.85, r);
+      gRough = 0.95;
+    } else {
+      float tt = cellRand(uvec3(fu >> sh, fv >> sh, fd >> 4u), s);
+      float pool = float(lu + lv) / float(2u * m) - 0.5;
+      float cloud = prm.z > 0.55 ? (vn(p, 5u, s + 3u) * 0.7 + vn(p, 13u, s + 4u) * 0.3 - 0.5) * (prm.z - 0.5) * 2.4 : 0.0;
+      c = tone3(t, 0.5 + (tt - 0.5) * prm.y * 1.2 + pool * 0.16 + cloud + (r - 0.5) * 0.08);
+    }
   }
   else if (pat == 16) { // metal
     float br = vn(uvec3(fu, fv / 8u, fd), 2u, s);
@@ -231,11 +443,6 @@ vec4 texColor(int t, uvec3 p, ivec3 n, vec3 lp){
       if ((lu + lv) % 11u == 0u && lu > 3u && lu < 9u) c = mix(c, vec4(1.0), 0.5);
     }
   }
-  else if (pat == 18) { // ore blobs
-    c = ramp(t, vn(p, 5u, s) * 0.5 + r * 0.2);
-    float o = vn(p, 2u, s + 11u);
-    if (o > 0.72 - prm.x * 0.2) c = (r > 0.5) ? tdef(t,4) : tdef(t,5);
-  }
   else if (pat == 19) { // lamp
     uint lu = fu % 16u, lv = fv % 16u;
     bool frame = lu < 2u || lv < 2u || lu > 13u || lv > 13u;
@@ -248,18 +455,30 @@ vec4 texColor(int t, uvec3 p, ivec3 n, vec3 lp){
     c = ramp(t, hf(uvec3(dg, fd / 4u, 1u), s) * 0.8 + r * 0.2);
     c.a = 0.85;
   }
-  else if (pat == 21) { // water (animated)
+  else if (pat == 21) {
+    // water: two swells drifting different ways, whose slopes catch the light; foam (c2) where both crest. prm.x is
+    // its opacity. (It moves a texel at a time, as the world's texels are.)
     uint tt = uint(uTime * 6.0);
-    float w1 = vn(p + uvec3(tt, 0u, tt / 2u), 6u, s);
-    float w2 = vn(p + uvec3(0u, tt / 3u, tt), 4u, s + 1u);
-    c = mix(tdef(t,2), tdef(t,3), w1 * 0.6 + w2 * 0.4);
-    if (w1 * w2 > 0.55) c = mix(c, tdef(t,4), 0.6);
+    uvec3 a = p + uvec3(tt, 0u, tt / 2u), b = p + uvec3(0u, tt / 3u, tt);
+    uvec3 du = n.x != 0 ? uvec3(0u, 0u, 1u) : uvec3(1u, 0u, 0u), dv = n.y != 0 ? uvec3(0u, 0u, 1u) : uvec3(0u, 1u, 0u);
+    float w1 = vn(a, 6u, s), w2 = vn(b, 4u, s + 1u);
+    gSlope = vec2(vn(a + du, 6u, s) - w1, vn(b + dv, 4u, s + 1u) - w2) * 3.0;
+    c = mix(tdef(t, 2), tdef(t, 3), w1 * 0.6 + w2 * 0.4);
+    if (w1 * w2 > 0.55) { c = mix(c, tdef(t, 4), 0.6); gRough = 0.5; }
     c.a = prm.x;
   }
-  else if (pat == 22) { // lava
+  else if (pat == 22) {
+    // lava: molten rock (c1..c3, glowing) under plates of cooling crust (c0..c1, raised, barely glowing) that drift
+    // slowly and break apart
     uint tt = uint(uTime * 2.0);
     float v = vn(p + uvec3(tt, 0u, tt), 5u, s) * 0.7 + vn(p, 2u, s + 3u) * 0.3;
-    c = ramp(t, v);
+    if (v < 0.4) {
+      c = mix(tdef(t, 2), tdef(t, 3), v * 1.25 + r * 0.2);
+      gSlope = grain2(rh, 0.35); gGlow = 0.15; gRough = 0.9;
+    } else {
+      c = ramp(t, 0.33 + (v - 0.4) * 1.3);
+      gHeight = 0.3;
+    }
   }
   else if (pat == 23) { // fire (cutout, flickers upward)
     uint tt = uint(uTime * 24.0);
@@ -280,39 +499,65 @@ vec4 texColor(int t, uvec3 p, ivec3 n, vec3 lp){
     bool weave = ((fu / 2u) + (fv / 2u)) % 2u == 0u;
     c = mix(tdef(t,2), tdef(t,3), (weave ? 0.25 : 0.0) + vn(p, 6u, s) * 0.3 + r * 0.25);
   }
-  else if (pat == 26) { // ice
-    c = mix(tdef(t,2), tdef(t,3), vn(p, 8u, s) * 0.7 + r * 0.3);
-    float cr = abs(vn(p, 10u, s + 4u) - 0.5);
-    if (cr < 0.02) c = tdef(t,4);
+  else if (pat == 26) {
+    // ice: clear depths clouding paler, fracture planes inside (c2), trapped bubbles; smooth. prm.x its opacity
+    c = mix(tdef(t, 2), tdef(t, 3), vn(p, 8u, s) * 0.7 + vn(p, 3u, s + 2u) * 0.2 + r * 0.1);
+    if (abs(vn(p, 10u, s + 4u) - 0.5) < 0.02) { c = mix(c, tdef(t, 4), 0.85); gHeight = 0.6; }
+    else if (((rh >> 8u) & 255u) > 251u) c = mix(c, vec4(1.0), 0.45);
+    gSlope = grain2(rh, 0.06);
     c.a = prm.x;
   }
-  else if (pat == 27) { // marble veins
-    float v = abs(vn(p, 13u, s) - vn(p, 5u, s + 1u) * 0.5 - 0.25);
-    c = mix(tdef(t,2), tdef(t,3), r * 0.2);
-    if (v < 0.04 + prm.x * 0.05) c = tdef(t,4);
+  else if (pat == 28) {
+    // moss: soft cushions, lighter and yellower (c3) where they rise into the light
+    vec3 nr = noiseRelief(p, n, 4u, s);
+    float h = clamp(nr.x * 1.6 - 0.3 + r * 0.25, 0.0, 1.0);
+    gHeight = h;
+    gSlope = nr.yz * 3.0 + grain2(rh, 0.3);
+    c = tone3(t, h * 0.45 + vn(p, 12u, s + 1u) * 0.35 + r * 0.15);
+    if (r > 0.88 && h > 0.55) c = mix(c, tdef(t, 5), 0.5);
   }
-  else if (pat == 28) { // moss
-    float v = vn(p, 4u, s) * 0.6 + vn(p, 2u, s + 1u) * 0.2 + r * 0.2;
-    c = ramp(t, v);
+  else if (pat == 29) {
+    // plant: blades of grass (or reed, or twigs), leaning together with the wind and bending more toward the tip, in
+    // the shade of the tuft at the base and lighter up to the tip; a few in seed (c3)
+    uint ly = p.y & 15u;
+    int off = int((cellRand(p >> 4u, s + 3u) - 0.5) * 1.2 * float(ly * ly) * (1.0 / 16.0));
+    uvec3 lq = p & 15u;
+    int oz = (lq.x >= 8u) == (lq.z >= 8u) ? off : -off;  // along whichever of the two crossed planes this is
+    uint bh = hsh3(uvec3(uint(int(p.x) - off), 0u, uint(int(p.z) - oz)), s);
+    float tip = (float(ly) + 0.5) / (float(bh & 255u) * (12.0 / 255.0) + 3.5);
+    c = tone3(t, tip * 0.8 + float((bh >> 16u) & 255u) * (0.3 / 255.0) - 0.15 + (r - 0.5) * 0.1);
+    if (tip > 0.75 && (bh >> 24u) > 210u) c = mix(c, tdef(t, 5), 0.75);
+    c.a = (((bh >> 8u) & 255u) < 180u && tip < 1.0) ? 1.0 : 0.0;
+    gHeight = 0.3 + 0.7 * min(tip, 1.0);
+    gSlope = vec2(float((bh >> 24u) & 15u) * (1.0 / 15.0) - 0.5, 0.0);
   }
-  else if (pat == 29) { // plant blades (cutout)
-    uint bx = p.x, bz = p.z;
-    float bh = hf(uvec3(bx, 0u, bz), s) * 12.0 + 3.0;
-    uint ly = p.y % 16u;
-    float tip = float(ly) / bh;
-    c = ramp(t, tip * 0.7 + r * 0.3);
-    c.a = float(ly) < bh && hf(uvec3(bx, 1u, bz), s) < 0.7 ? 1.0 : 0.0;
-  }
-  else if (pat == 30) { // flower: stem + petals
-    uint ly = p.y % 16u;
-    vec2 cc = fract(lp.xz) - 0.5;
-    float rad = length(cc) * 16.0;
+  else if (pat == 30) {
+    // flower, seen from the side: a head of petals (c0 their shaded undersides, c1 their tops, paler at the rims) with
+    // creases between, its centre (c2) rising from the middle; a stem and a leaf (c3), darker toward the ground
+    uint ly = p.y & 15u;
+    float y = float(ly) + 0.5, rad = length(fract(lp.xz) - 0.5) * 16.0;
+    float hb = cellRand(p >> 4u, s + 1u);
+    float sx = (fract(lp.x) - 0.5) * 22.6 * (hb > 0.5 ? 1.0 : -1.0);  // across the plane (texels), signed
+    float dy = y - 10.5, pr = 5.0 - dy * dy * 0.35;
     c = vec4(0.0);
-    if (ly >= 9u && ly <= 13u && rad < 4.5) {
-      c = (rad < 1.5) ? tdef(t,4) : mix(tdef(t,2), tdef(t,3), r);
-      c.a = 1.0;
-    } else if (ly < 10u && rad < 1.2) { c = tdef(t,5); c.a = 1.0; }
-    else if (ly < 5u && hf(uvec3(p.x, 0u, p.z), s) > 0.75) { c = tdef(t,5) * 0.9; c.a = 1.0; }
+    if (rad < 1.6 && dy > 0.0 && dy < 2.0) {
+      c = tdef(t, 4) * (r > 0.6 ? 0.85 : 1.0);
+      gSlope = vec2(0.0, -dy * 0.4); c.a = 1.0;
+    } else if (rad < pr && dy > -2.5 && dy < 2.0) {
+      c = mix(tdef(t, 2), tdef(t, 3), clamp(0.45 + dy * 0.3, 0.0, 1.0));
+      if (rad > pr - 1.0) c = mix(c, vec4(1.0), 0.15);
+      gHeight = fract(rad * 0.55 + hb * 3.0) < 0.18 ? 0.4 : 1.0;
+      gSlope = vec2(0.0, 0.4 - dy * 0.3); c.a = 1.0;
+    } else if (rad < 0.9 && dy < 0.0) {
+      c = tdef(t, 5) * (0.8 + y * 0.02); c.a = 1.0;
+    } else {
+      float w = 1.4 * (1.0 - (sx - 2.5) * (sx - 2.5) * (1.0 / 4.4));
+      float e = y - 2.5 - sx * 0.8;
+      if (abs(e) < w) {
+        c = tdef(t, 5) * (1.08 + sx * 0.03 + (e > 0.0 ? 0.1 : 0.0)); c.a = 1.0;
+        gSlope = vec2(0.0, -e * 0.5);
+      }
+    }
   }
   else if (pat == 31) { // image from mod PNG
     int layer = int(h0.a * 255.0 + 0.5);
@@ -759,7 +1004,7 @@ void main(){
     float sn = dot(nf, SKY);
     vec2 tl = gSlope * gDepth;  // the normal is (-tl, 1) in the face's frame
     float ndl = (sn - tl.x * su - tl.y * sv) * inversesqrt(1.0 + dot(tl, tl));
-    float rs = (1.0 + 0.7 * (ndl - sn)) * (1.0 - (1.0 - gHeight) * min(0.6, gDepth * 0.18));
+    float rs = (1.0 + 0.7 * (ndl - sn)) * (1.0 - (1.0 - gHeight) * min(0.5, gDepth * 0.14));
     L *= clamp(rs, 0.25, 1.6);
   }
 #endif
