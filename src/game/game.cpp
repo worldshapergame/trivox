@@ -9,6 +9,7 @@
 #include "audio/audio.h"
 #include <SDL3/SDL.h>
 #include <algorithm>
+#include <cstring>
 #include <unordered_map>
 #include <unordered_set>
 #include "app/settings.h"
@@ -119,12 +120,15 @@ bool Game::start(const std::string& d, const std::string& n, const GenParams& pa
   lod.init(world.get(), &ren, &view);
   {
     // What distant terrain may take of memory: phones have little to spare. (TRIVOX_LOD_BUDGET_MB: another budget,
-    // for both, to see far levels get coarser on any machine.)
+    // "64" for both or "64,48" for GPU and CPU, to see far levels get coarser on any machine.)
 #ifdef __ANDROID__
     size_t gpuMb = 64, cpuMb = 48;
 #else
     size_t gpuMb = 256, cpuMb = 192;
-    if (const char* e = getenv("TRIVOX_LOD_BUDGET_MB")) gpuMb = cpuMb = (size_t)std::clamp(atoi(e), 1, 4096);
+    if (const char* e = getenv("TRIVOX_LOD_BUDGET_MB")) {
+      gpuMb = cpuMb = (size_t)std::clamp(atoi(e), 1, 4096);
+      if (const char* c = strchr(e, ',')) cpuMb = (size_t)std::clamp(atoi(c + 1), 1, 4096);
+    }
 #endif
     lod.setBudget(gpuMb << 20, cpuMb << 20);
   }
@@ -1851,8 +1855,10 @@ void Game::frame(float dt, UI& ui) {
   meterExposure(dt);
   ren.exposure = exposure;
   {
-    // (the 3D picture may be smaller than the window: its height counts, not the window's)
-    const float focalPx = (float)ui.fh * resAuto_.scale * 0.5f / std::tan(cam.fovDeg * PI / 360.0f);
+    // (the 3D picture may be smaller than the window: its height counts, not the window's; a resolution that is
+    // picked automatically moves with the view, and the levels follow it slowly)
+    lodScale_ = g_settings.resAuto ? LodManager::followScale(lodScale_, resAuto_.scale, (float)std::min(interval, 0.5)) : resAuto_.scale;
+    const float focalPx = (float)ui.fh * lodScale_ * 0.5f / std::tan(cam.fovDeg * PI / 360.0f);
     lod.update(cam, sky, g_settings.lod, LodManager::detailPixels(g_settings.lodDetail), focalPx,
                (float)g_settings.lodKm * 1000.0f * VOXELS_PER_METER, (float)(R + 1) * CS);
   }
@@ -2455,7 +2461,8 @@ void Game::drawHUD(UI& ui) {
         const LodStats& L = lod.stats();
         std::string ls2 = strFormat("distant terrain: %d levels to %.0f km, voxels up to %.1f px, %d columns, %d tiles (%d drawn, %dk quads), "
                                     "%d jobs, %d waiting, %.0f ms per column, GPU %.0f of %.0f MB, CPU %.0f of %.0f MB",
-                                    L.levels, lod.reach() / VOXELS_PER_METER / 1000, L.pixels, L.columns, L.tiles, L.drawn,
+                                    L.levels, lod.reach() / VOXELS_PER_METER / 1000,
+                                    lodScale_ > 0 ? L.pixels * resAuto_.scale / lodScale_ : L.pixels, L.columns, L.tiles, L.drawn,
                                     rs.lodQuads / 1000, L.jobs, L.queued, L.genMs, L.gpuBytes / 1048576.0, L.gpuBudget / 1048576.0,
                                     L.cpuBytes / 1048576.0, L.cpuBudget / 1048576.0);
         if (L.pressure) ls2 += strFormat(", far levels coarser to fit (step %d)", L.pressure);

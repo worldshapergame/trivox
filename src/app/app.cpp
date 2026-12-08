@@ -1506,10 +1506,10 @@ void App::testStep() {
       const LodStats& L = game->lod.stats();
       logInfo("[test] distant terrain: %d levels to %.1f km, %d columns, %d tiles (%d drawn, %d quads), %.1f ms per column, "
               "GPU %.1f MB, CPU %.1f MB, %d columns coarser for lack of memory, light %.1f MB in %d pages of %.1f MB, "
-              "voxels up to %.1f px, budget step %d",
+              "voxels up to %.1f px, budget step %d, %d columns made so far",
               L.levels, game->lod.reach() / 3000.0f, L.columns, L.tiles, L.drawn, game->ren.stats.lodQuads, L.genMs, L.gpuBytes / 1048576.0,
               L.cpuBytes / 1048576.0, L.stalled, game->ren.lodLightBytes(true) / 1048576.0, game->ren.lodLightPages(),
-              game->ren.lodLightBytes(false) / 1048576.0 / std::max(1, game->ren.lodLightPages()), L.pixels, L.pressure);
+              game->ren.lodLightBytes(false) / 1048576.0 / std::max(1, game->ren.lodLightPages()), L.pixels, L.pressure, L.made);
     }
     waitWorld_ = 0;
   }
@@ -1975,6 +1975,7 @@ void App::testStep() {
       }
       if (k == "res") g_settings.resScale = std::clamp((float)f(2), 0.4f, 1.0f), g_settings.resAuto = false;
       if (k == "resauto") g_settings.resAuto = f(2) != 0;
+      if (k == "fov") g_settings.fov = std::clamp((float)f(2), 50.0f, 110.0f);
       if (k == "settingstab") settingsTab_ = (int)f(2);
       continue;
     }

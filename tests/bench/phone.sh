@@ -8,6 +8,7 @@
 #        needs a display at least that large, e.g. Xvfb :98 -screen 0 2560x1440x24 and DISPLAY=:98
 #        SCALES="1 0.7 0.5 auto" picks the runs; DIST=3 a short render distance (fewer vertices, mostly pixels);
 #        SURFACE=0|1|2 the surface depth (Flat, Shaded, Parallax; unset: the default, which is Parallax on computers)
+#        LODDETAIL=0..3 distant detail (Low to Ultra; unset: the default, which is Medium on phones and High here)
 #        REFLECT=0|1|2 reflections (Sky only, Near, Far; unset: the default). The fourth view looks over a pool behind
 #        the start, with walls and lamps around it (water covers most of the screen: what reflections cost most on).
 #        The pool is built once every chunk around is there: built earlier, parts of its walls were left out, other
@@ -56,6 +57,7 @@ setting detail 1
 setting distance ${DIST:-8}
 ${SURFACE:+setting surface $SURFACE}
 ${REFLECT:+setting reflect $REFLECT}
+${LODDETAIL:+setting loddetail $LODDETAIL}
 time 0.4
 fly on
 cmd /rule liquids flow off

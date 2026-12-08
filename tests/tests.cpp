@@ -2431,6 +2431,22 @@ static void testLod(Content& c, const std::string& tmp) {
     CHECK(prevP == r192.maxPressure() && prevP > LodRings::kPressureFar);
     // (one of the two budgets alone is enough to ask for it)
     CHECK(LodManager::fitPressure(192, reach, nearV, per, per, 1e12, g0 * 0.5) > 0);
+    // automatic resolution: the scale the levels go by starts at the picture's; a dip of two seconds moves it
+    // less than what moves the levels a step (14%); a lasting fall is followed within 15 seconds; a rise takes
+    // most of a minute for a step and minutes for twice the scale, whatever the frame rate
+    float f = LodManager::followScale(0, 0.8f, 0.016f);
+    CHECK(f == 0.8f);
+    for (int i = 0; i < 120; i++) f = LodManager::followScale(f, 0.6f, 1.0f / 60);
+    CHECK(f > 0.8f / 1.139f && f < 0.8f);
+    for (int i = 0; i < 780; i++) f = LodManager::followScale(f, 0.6f, 1.0f / 60);
+    CHECK(f >= 0.6f && f < 0.6f * 1.05f);
+    int secs = 0;
+    for (f = 0.5f; f < 1.0f && secs < 3600; secs++) f = LodManager::followScale(f, 1.0f, 1.0f);
+    CHECK(secs > 120 && secs < 600 && f == 1.0f);
+    float fa = 0.5f, fb = 0.5f;
+    for (int i = 0; i < 30; i++) fa = LodManager::followScale(fa, 1.0f, 1.0f);
+    for (int i = 0; i < 1800; i++) fb = LodManager::followScale(fb, 1.0f, 1.0f / 60);
+    CHECK(fa > 0.5f && fa < 0.5f * 1.139f && std::fabs(fa - fb) < 0.002f);
   }
   // 4) an edited chunk shows in the coarse voxels: a pit dug through the ground is open in the level-1 tile
   {
@@ -3282,6 +3298,33 @@ static void lodTimes(Content& c) {
       all += (tg + tm + tl) * 1000 / n;
     }
     std::printf("  all six levels: %.1f ms  (meshes %016llx)\n", all, (unsigned long long)meshHash);
+    // the far levels (a view of hundreds of kilometres): what a column costs there, and the heights it spans
+    if (sc.biome != -1) continue;
+    for (int level = 8; level <= LOD_MAX_LEVELS; level += 2) {
+      double tg = 0, tm = 0;
+      size_t quads = 0;
+      int n = 0, lo = INT32_MAX, hi = INT32_MIN;
+      for (int tz = -1; tz <= 0; tz++)
+        for (int tx = -1; tx <= 0; tx++) {
+          const double t0 = now();
+          CoarseGrid G;
+          g.generateCoarse(level, tx, tz, G);
+          const double t1 = now();
+          int ty0 = floordiv(G.y0, LOD_N), ty1 = floordiv(G.y0 + G.ny - 1, LOD_N);
+          for (int ty = ty0; ty <= ty1; ty++) {
+            LodMesh m;
+            meshLodTile(c.reg, G, ty, m);
+            for (int pass = 0; pass < 3; pass++) quads += m.quads[pass].size();
+          }
+          tg += t1 - t0;
+          tm += now() - t1;
+          lo = std::min(lo, G.y0);
+          hi = std::max(hi, G.y0 + G.ny);
+          n++;
+        }
+      std::printf("  level %2d: %6.1f = %6.1f + %5.1f (generate + mesh)   %7zu quads   cells %d to %d high (%lld to %lld voxels)\n", level,
+                  (tg + tm) * 1000 / n, tg * 1000 / n, tm * 1000 / n, quads / n, lo, hi, (long long)lo << level, (long long)hi << level);
+    }
   }
 }
 

@@ -406,6 +406,15 @@ void lodOverlayChunks(Registry& reg, uint32_t worldSeed, CoarseGrid& G, const st
 
 float LodManager::detailPixels(int detail) { return kDetailPixels[std::clamp(detail, 0, 3)]; }
 
+float LodManager::followScale(float follow, float scale, float dt) {
+  if (follow <= 0) return scale;
+  if (dt <= 0) return follow;
+  // (down: most of the way in 5 s, so a dip of a second or two moves nothing; up: 14%, which is what moves the
+  // levels a step, takes most of a minute)
+  if (scale < follow) return follow + (scale - follow) * (1.0f - std::exp(-dt / 5.0f));
+  return std::min(scale, follow * (1.0f + 0.0025f * dt));
+}
+
 int LodRings::stepOf(float q) { return std::clamp((int)std::lround(4.0f * std::log2(std::max(q, 1.0f) / kMinQ)), 0, kMaxStep); }
 int LodRings::nextStep(int now, float q) {
   // (three quarters of a step away before it moves: a q that wavers between two steps stays where it is)
@@ -468,6 +477,8 @@ void LodManager::init(World* w, Renderer* r, WorldView* v) {
   ren_ = r;
   view_ = v;
   alive_ = std::make_shared<int>(1);
+  genMsSum_ = 0;
+  genCount_ = 0;
 }
 
 void LodManager::shutdown() {
@@ -859,6 +870,7 @@ void LodManager::update(const Camera& cam, const SkyState& sky, bool enabled, fl
   stats_.gpuBytes = gpu;
   stats_.cpuBytes = cpu;
   stats_.genMs = genCount_ ? genMsSum_ / genCount_ : 0;
+  stats_.made = genCount_;
   stats_.pixels = 2.0f * focalPx / rings_.qAt(1);
   stats_.coarser = rings_.coarser();
   stats_.pressure = rings_.pressure;

@@ -68,6 +68,7 @@ struct LodStats {
   int stalled = 0;   // columns made but not shown: no room on the GPU (the coarser level shows there; tried again)
   size_t gpuBytes = 0, cpuBytes = 0;
   double genMs = 0;  // average time to make one tile column (generate, mesh, light)
+  int made = 0;      // tile columns made since the world was opened
   float pixels = 0;  // how big a cell looks where its level begins, in pixels of the 3D picture (near levels)
   float coarser = 1; // far levels: how much bigger the cells of each level look than those of the level before
   int pressure = 0;  // steps taken to stay within the memory budget (LodRings)
@@ -87,6 +88,11 @@ class LodManager {
   void update(const Camera& cam, const SkyState& sky, bool enabled, float pixels, float focalPx, float reachVoxels, float nearVoxels);
   // the Distant detail setting (0 low .. 3 ultra) in pixels a coarse voxel may look
   static float detailPixels(int detail);
+  // The resolution scale the levels go by while the 3D resolution is automatic. That scale moves with the view
+  // (finer over near ground, coarser towards the horizon); the levels follow it down within seconds and up by a
+  // quarter of a percent a second, so that looking around does not make the tiles anew. follow: the value so far
+  // (0: none yet); dt: seconds since.
+  static float followScale(float follow, float scale, float dt);
   // The memory the tiles may take (bytes in use on the GPU and on the CPU). Over it, far levels get coarser.
   void setBudget(size_t gpuBytes, size_t cpuBytes) { gpuBudget_ = gpuBytes; cpuBudget_ = cpuBytes; }
   // The least pressure at which the tiles fit the budgets: gpuPerColumn and cpuPerColumn are what a tile column of

@@ -312,6 +312,7 @@ class Game {
   GpuTimer gpuTimer_;
   ResolutionAuto resAuto_;
   bool resAutoInit_ = false;
+  float lodScale_ = 0;  // the resolution scale the levels of distant terrain go by (LodManager::followScale)
   double cpuMs_ = -1;  // CPU time of the last frame, without waiting for the display
   double lastFrameT0_ = 0;  // when the last frame started: Auto measures the real interval
 };
