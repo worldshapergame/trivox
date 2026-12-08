@@ -1530,6 +1530,9 @@ void App::testStep() {
     logInfo("[bench] %s: drawn %d chunks, %d draw calls, %dk quads, %dk tris | cave culling %s: %d hidden, search %d chunks %.3f ms",
             bench_.label.c_str(), rs.chunksDrawn, rs.drawCalls, rs.quads / 1000, rs.tris / 1000,
             g_settings.caveCull ? "on" : "off", rs.occluded, game->occlusion.reached(), game->occlusion.searchMs());
+    if (game->lod.active())
+      logInfo("[bench] %s: distant terrain %d tile draws in %d draw calls of %d runs, %d quads", bench_.label.c_str(), rs.lodTiles, rs.lodDraws,
+              rs.lodRuns, rs.lodQuads);
     logInfo("[bench] %s: 3D view %dx%d (%.0f%% %s), GPU %s", bench_.label.c_str(), game->viewWidth(), game->viewHeight(),
             g_settings.resScale * 100, g_settings.resAuto ? "auto" : "fixed",
             bench_.gpuN ? strFormat("%.2f ms avg over %d frames", bench_.gpuSum / bench_.gpuN, bench_.gpuN).c_str() : "not measured");
@@ -1872,6 +1875,60 @@ void App::testStep() {
       bench_.rays0 = ls.rays;
       bench_.up0 = ls.uploaded;
       return;
+    }
+    if (c == "lodsame" && game) {
+      // lodsame [SECS]: the distant terrain drawn with only the quads that can show is the same picture as with every
+      // quad of the tiles in view. The clock of the animations stands still meanwhile, and two frames drawn alike
+      // have to come out alike before and after: while they do not (light or tiles still arriving, the exposure
+      // settling after a turn), it is tried again on a later frame, for SECS real seconds.
+      auto grab = [&](bool whole, int& quads) {
+        game->lod.drawWhole = game->ren.lodWhole = whole;
+        ui.beginFrame(pw, ph, safeArea(), SDL_GetTicks() / 1000.0);
+        drawScreen(0.0001f);
+        ui.endFrame();
+        quads = game->ren.stats.lodQuads;
+        std::vector<uint8_t> px((size_t)pw * ph * 4);
+        glPixelStorei(GL_PACK_ALIGNMENT, 1);
+        glReadPixels(0, 0, pw, ph, GL_RGBA, GL_UNSIGNED_BYTE, px.data());
+        return px;
+      };
+      auto differ = [](const std::vector<uint8_t>& x, const std::vector<uint8_t>& y) {
+        size_t n = 0;
+        for (size_t i = 0; i + 3 < x.size(); i += 4) n += x[i] != y[i] || x[i + 1] != y[i + 1] || x[i + 2] != y[i + 2];
+        return n;
+      };
+      int qAll = 0, qShown = 0, q = 0;
+      const bool stats = g_settings.showStats;
+      g_settings.showStats = false;  // (its numbers change every frame)
+      game->ren.testClock = std::fmod(nowSeconds(), 3600.0);
+      const auto first = grab(true, qAll), whole = grab(true, q), shown = grab(false, qShown), last = grab(true, q);
+      game->ren.testClock = -1;
+      game->lod.drawWhole = game->ren.lodWhole = false;
+      g_settings.showStats = stats;
+      const size_t unsteady = differ(first, whole) + differ(whole, last), diff = differ(whole, shown);
+      if (unsteady) {
+        if (realWaitUntil_ == 0) realWaitUntil_ = SDL_GetTicks() / 1000.0 + f(1, 30);
+        if (SDL_GetTicks() / 1000.0 < realWaitUntil_) { scriptPos_--; return; }
+      }
+      realWaitUntil_ = 0;
+      if (unsteady || diff) {  // the two pictures that differ, to look at
+        const std::vector<uint8_t>* px[2] = {differ(first, whole) ? &first : &whole, differ(first, whole) ? &whole : unsteady ? &last : &shown};
+        const char* names[2] = {"lodsame_a.png", "lodsame_b.png"};
+        for (int k = 0; k < 2; k++) {
+          std::vector<uint8_t> flipped(px[k]->size());
+          for (int y = 0; y < ph; y++) memcpy(&flipped[(size_t)y * pw * 4], &(*px[k])[(size_t)(ph - 1 - y) * pw * 4], (size_t)pw * 4);
+          for (size_t i = 3; i < flipped.size(); i += 4) flipped[i] = 255;
+          stbi_write_png(pathJoin(shotDir_, names[k]).c_str(), pw, ph, 4, flipped.data(), pw * 4);
+        }
+      }
+      if (unsteady) {
+        logError("[test] FAILED: lodsame: the picture does not hold still (%zu pixels change by themselves)", unsteady);
+        testFailed_ = true;
+      } else if (diff) {
+        logError("[test] FAILED: lodsame: %zu pixels differ with %d of the %d quads drawn", diff, qShown, qAll);
+        testFailed_ = true;
+      } else logInfo("[test] distant terrain: the same picture with %d of %d quads drawn", qShown, qAll);
+      continue;
     }
     if (c == "setting") {
       std::string k = a.size() > 1 ? a[1] : "";

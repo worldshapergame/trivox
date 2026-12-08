@@ -2317,7 +2317,8 @@ static void testLod(Content& c, const std::string& tmp) {
     g.generateCoarse(2, 0, 0, G);
     static const int kFaceOf[6] = {2, 0, 1, 4, 5, 3};
     int ty0 = floordiv(G.y0, LOD_N), ty1 = floordiv(G.y0 + G.ny - 1, LOD_N), meshed = 0;
-    bool order = true, inGroup = true, inside = true, texels = true, sea = true;
+    bool order = true, inGroup = true, inside = true, texels = true, sea = true, layers = true;
+    size_t facesUpDown = 0, leftOut = 0;
     for (int ty = ty0; ty <= ty1; ty++) {
       LodMesh m;
       meshLodTile(reg, G, ty, m);
@@ -2341,6 +2342,29 @@ static void testLod(Content& c, const std::string& tmp) {
             if ((q.b >> 29) & 1) sea &= f == 2 && pass == 2;
           }
         }
+        // the layers of the faces up and down: of them a draw takes the tops up to the camera's layer and the
+        // undersides above it (Renderer::drawLodTile). Nothing it leaves out may be able to face a camera anywhere
+        // in that layer, wherever the camera is, under and over the tile too
+        if (pass == 2) continue;
+        for (int k = 0; k < LOD_GROUPS; k++) {
+          int t;
+          if (!LodLayers::index(k, t)) continue;
+          const uint32_t a = gs[k], b = gs[k + 1];
+          const bool up = t < 16;
+          const int half = ((k & 7) >> 1) & 1;
+          for (int camLayer = -2; camLayer <= LOD_N + 1; camLayer++) {
+            const uint32_t n = m.layers[pass].upTo(t, camLayer - half * (LOD_N / 2), b - a);
+            layers &= n <= b - a;
+            for (uint32_t i = a; i < b && i < m.quads[pass].size(); i++) {
+              const bool drawn = up ? i < a + n : i >= a + n;
+              const int y8 = (int)((m.quads[pass][i].a >> 10) & 1023);  // the face's height, in eighths of a cell
+              const bool canShow = up ? y8 < (camLayer + 1) * 8 : y8 > camLayer * 8;
+              layers &= drawn || !canShow;
+              facesUpDown++;
+              leftOut += !drawn;
+            }
+          }
+        }
       }
       texels &= cells == m.faces.size() && m.light.empty();
     }
@@ -2350,6 +2374,8 @@ static void testLod(Content& c, const std::string& tmp) {
     CHECK(inside);
     CHECK(texels);
     CHECK(sea);
+    CHECK(layers);
+    CHECK(facesUpDown > 1000 && leftOut * 3 > facesUpDown);  // (over all heights of the camera, half are left out)
   }
   // 3) levels nest: each reaches past the one inside it, level 1 past the chunks, coarser voxels look no bigger
   for (int detail = 0; detail < 4; detail++) {
@@ -2639,11 +2665,13 @@ static LodSceneResult lodScene(Content& c, const GenParams& p, const char* name,
   return R;
 }
 
-// A taiga forest: dense trees, where coarse cells lose the most. The numbers are the errors measured when this
-// test was written (majority cells: thin trunks vanish, crowns snap to the grid, no houses); a change that makes
-// distant terrain worse than them fails here. Smaller is better: they are lowered as the terrain gets better.
+// A taiga forest: dense trees, where coarse cells lose the most. The numbers are the errors measured with every
+// tree grown by the generator's own code and shrunk by the outline rule; a change that makes distant terrain worse
+// than them fails here. Smaller is better: they are lowered as the terrain gets better. (With majority cells, where
+// thin trunks vanished and crowns snapped to the grid: cover 0.0364 0.0293 0.0373 0.0478, leak 0.2286 0.2955 0.3265
+// 0.2396.)
 static void testLodFidelity(Content& c) {
-  static const double kCover[5] = {0, 0.0364, 0.0293, 0.0373, 0.0478}, kLeak[5] = {0, 0.2286, 0.2955, 0.3265, 0.2396};
+  static const double kCover[5] = {0, 0.0069, 0.0095, 0.0154, 0.0234}, kLeak[5] = {0, 0.0098, 0.0232, 0.0324, 0.0338};
   GenParams p;
   p.seed = 4242;
   p.biome = B_TAIGA;
@@ -5340,6 +5368,8 @@ int main(int argc, char** argv) {
   } else if (c.ok && only && std::string(only) == "lod") {
     testLod(c, tmp);
     testLodFidelity(c);
+    lodCrowns(c, false);
+    lodTruths(c, false);
   } else if (c.ok && only && std::string(only) == "lodscenes") {  // (working on distant terrain: every scene, six views)
     lodScenes(c);
   } else if (c.ok && only && std::string(only) == "lodtime") {  // (what making it costs, per level)
@@ -5364,6 +5394,8 @@ int main(int argc, char** argv) {
     testOcclusion(c);
     testLod(c, tmp);
     testLodFidelity(c);
+    lodCrowns(c, false);
+    lodTruths(c, false);
     testTransforms(c, tmp);
     testCommands(c, tmp);
     testDocs(c, tmp);

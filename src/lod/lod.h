@@ -53,6 +53,7 @@ class LodManager {
   // the tiles to draw, nearest first, for a frame drawn in two depth ranges: `far` for farCam (from just before
   // nearCam.zfar out), `near` for nearCam (up to its zfar)
   void drawLists(const Camera& nearCam, const Camera* farCam, float fogEnd, std::vector<LodDraw>& far, std::vector<LodDraw>& near) const;
+  bool drawWhole = false;  // tests: every eighth of a tile in view is drawn, with the faces of all directions
   // a world chunk is drawn when its whole group of 2x2x2 chunks is meshed, or no LOD tile is there yet
   bool chunkVisible(ivec3 c) const;
   const LodStats& stats() const { return stats_; }

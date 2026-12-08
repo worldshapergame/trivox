@@ -9,7 +9,9 @@
 #        SCALES="1 0.7 0.5 auto" picks the runs; DIST=3 a short render distance (fewer vertices, mostly pixels);
 #        SURFACE=0|1|2 the surface depth (Flat, Shaded, Parallax; unset: the default, which is Parallax on computers)
 #        REFLECT=0|1|2 reflections (Sky only, Near, Far; unset: the default). The fourth view looks over a pool behind
-#        the start, with walls and lamps around it (water covers most of the screen: what reflections cost most on)
+#        the start, with walls and lamps around it (water covers most of the screen: what reflections cost most on).
+#        The pool is built once every chunk around is there: built earlier, parts of its walls were left out, other
+#        parts in every run, and the fourth view's time varied by a fifth.
 set -e
 BIN=$(realpath "${1:-build/trivox}")
 DIR=${2:-/tmp/trivox_phone_bench}
@@ -58,6 +60,7 @@ time 0.4
 fly on
 cmd /rule liquids flow off
 waitcmds 20
+waitworld 180
 fill 0 -1 -20 14 -1 -6 full stone
 fill 0 0 -20 14 10 -6 full air
 fill 4 0 -10 4 5 -10 full stone

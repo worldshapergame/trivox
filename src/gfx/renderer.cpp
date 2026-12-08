@@ -1013,8 +1013,10 @@ namespace {
 struct Vis { ChunkGPU* g; float d; };
 }
 
+double Renderer::clock() const { return testClock >= 0 ? testClock : nowSeconds(); }
+
 void Renderer::render(const Camera& cam, const SkyState& sky, float fogStart, float fogEnd) {
-  time_ = nowSeconds();
+  time_ = clock();
   bindWorldCommon(0, cam, sky, fogStart, fogEnd);
   glEnable(GL_DEPTH_TEST);
   glDepthFunc(GL_LEQUAL);
@@ -1081,7 +1083,7 @@ void Renderer::render(const Camera& cam, const SkyState& sky, float fogStart, fl
     if (!v.g->count[0]) continue;
     setChunk2(opaqueProg_, v.g);
     glBindVertexArray(v.g->vao[0]);
-    glDrawArraysInstanced(GL_TRIANGLES, 0, 6, v.g->count[0]);
+    glDrawArraysInstanced(GL_TRIANGLE_STRIP, 0, 4, v.g->count[0]);
     stats.quads += v.g->count[0];
     stats.drawCalls++;
   }
@@ -1092,7 +1094,7 @@ void Renderer::render(const Camera& cam, const SkyState& sky, float fogStart, fl
     if (!v.g->count[1]) continue;
     setChunk2(quadProg_, v.g);
     glBindVertexArray(v.g->vao[1]);
-    glDrawArraysInstanced(GL_TRIANGLES, 0, 6, v.g->count[1]);
+    glDrawArraysInstanced(GL_TRIANGLE_STRIP, 0, 4, v.g->count[1]);
     stats.quads += v.g->count[1];
     stats.drawCalls++;
   }
@@ -1196,7 +1198,7 @@ void Renderer::renderTranslucent(const Camera& cam, const SkyState& sky, float f
   glUniform1f(p.uFogEnd, fogEnd);
   glUniform1f(p.uFlatLight, 0);
   glUniform1f(p.uExposure, exposure);
-  glUniform1f(p.uTime, (float)std::fmod(nowSeconds(), 3600.0));
+  glUniform1f(p.uTime, (float)std::fmod(clock(), 3600.0));
   glUniform1i(p.uPass, 2);
   setDyn(p, cam.pos);
   setSky(p, sky);
@@ -1214,7 +1216,7 @@ void Renderer::renderTranslucent(const Camera& cam, const SkyState& sky, float f
     glUniform1ui(p.uDetailBase, det ? (unsigned)v.g->detailBase : 0u);
     glUniform1ui(p.uGreedy, (unsigned)v.g->greedy);
     glBindVertexArray(v.g->vao[2]);
-    glDrawArraysInstanced(GL_TRIANGLES, 0, 6, v.g->count[2]);
+    glDrawArraysInstanced(GL_TRIANGLE_STRIP, 0, 4, v.g->count[2]);
     stats.drawCalls++;
   }
   setTurn(p, ChunkGPU());
@@ -1261,6 +1263,7 @@ bool Renderer::uploadLod(uint64_t key, const LodMesh& m, vec3 origin, float scal
     g.count[p] = (int)m.quads[p].size();
     all.insert(all.end(), m.quads[p].begin(), m.quads[p].end());
     for (int k = 0; k <= LOD_GROUPS; k++) g.group[p][k] = off + m.groupStart[p][k];
+    if (p < 2) g.layers[p] = m.layers[p];
     off += (uint32_t)m.quads[p].size();
   }
   lodQuadPages_[(size_t)g.page]->uploadQuads(g.quadBase, all.data(), g.quadCount);
@@ -1304,12 +1307,14 @@ void Renderer::lodPass(Prog& p, const Camera& cam, const SkyState& sky, float fo
 }
 
 // one tile, one pass: the groups of quads that can show (visible eighth, facing the camera, seams only where
-// another level is drawn next to them), merged into runs where they follow each other, up to 16 runs a draw
-void Renderer::drawLodTile(Prog& p, GLint runsLoc, const LodDraw& d, int pass, const vec3& anchor) {
+// another level is drawn next to them), merged into runs where they follow each other, up to 16 runs a draw.
+// camY: the camera's height (of the faces up and down, only the layers that can face it are taken)
+void Renderer::drawLodTile(Prog& p, GLint runsLoc, const LodDraw& d, int pass, const vec3& anchor, float camY) {
   const LodGPU& g = *d.g;
   if (!g.count[pass]) return;
   static const int kFaceOf[6] = {2, 0, 1, 4, 5, 3};  // face order -> DIRS face
-  GLuint runs[16 * 4];
+  constexpr int kRuns = 16;  // (as kLodVS has them)
+  GLuint runs[kRuns * 4];
   int nr = 0;
   uint32_t total = 0, runStart = 0, runEnd = 0;
   bool open = false;
@@ -1324,10 +1329,12 @@ void Renderer::drawLodTile(Prog& p, GLint runsLoc, const LodDraw& d, int pass, c
       glUniform2f(p.uScale, 2.0f, g.scale);
       uniformsSet = true;
     }
-    for (int k = nr; k < 16; k++) { runs[k * 4] = 0; runs[k * 4 + 1] = 0; runs[k * 4 + 2] = 0xffffffffu; runs[k * 4 + 3] = 0; }
-    glUniform4uiv(runsLoc, 16, runs);
-    glDrawArraysInstanced(GL_TRIANGLES, 0, 6, (GLsizei)total);
+    for (int k = nr; k < kRuns; k++) { runs[k * 4] = 0; runs[k * 4 + 1] = 0; runs[k * 4 + 2] = 0xffffffffu; runs[k * 4 + 3] = 0; }
+    glUniform4uiv(runsLoc, kRuns, runs);
+    glDrawArraysInstanced(GL_TRIANGLE_STRIP, 0, 4, (GLsizei)total);
     stats.lodQuads += (int)total;
+    stats.lodRuns += nr;
+    stats.lodDraws++;
     stats.drawCalls++;
     nr = 0;
     total = 0;
@@ -1336,7 +1343,7 @@ void Renderer::drawLodTile(Prog& p, GLint runsLoc, const LodDraw& d, int pass, c
     if (!open) return;
     open = false;
     if (runEnd == runStart) return;
-    if (nr == 16) flush();
+    if (nr == kRuns) flush();
     runs[nr * 4] = (GLuint)g.quadBase + runStart;
     runs[nr * 4 + 1] = total;
     total += runEnd - runStart;
@@ -1344,12 +1351,23 @@ void Renderer::drawLodTile(Prog& p, GLint runsLoc, const LodDraw& d, int pass, c
     runs[nr * 4 + 3] = 0;
     nr++;
   };
+  // the layer of the tile the camera is in (it may lie under or over the tile)
+  const int camLayer = (int)std::floor((camY - g.origin.y) / g.scale);
   for (int k = 0; k < LOD_GROUPS; k++) {
-    const uint32_t a = g.group[pass][k], b = g.group[pass][k + 1];
+    uint32_t a = g.group[pass][k], b = g.group[pass][k + 1];
     if (a == b) continue;  // empty: does not break a run
     const int oct = k & 7, seam = (k >> 3) & 1, f = kFaceOf[k >> 4];
     const bool want = ((d.octMask >> oct) & 1) && ((d.faces[oct] >> f) & 1) && (!seam || ((d.seams[oct] >> f) & 1));
     if (!want) { closeRun(); continue; }
+    int t;
+    if (pass < 2 && !lodWhole && LodLayers::index(k, t)) {
+      // A top shows from above its plane, an underside from below. Tops: the layers up to the camera's own (its
+      // top lies over the camera, but the sea's surface lies inside its cell). Undersides: the layers above it.
+      const uint32_t n = g.layers[pass].upTo(t, camLayer - ((oct >> 1) & 1) * (LOD_N / 2), b - a);
+      if (t < 16) b = a + n;
+      else a += n;
+      if (a == b) continue;  // (the run goes on only if the next group starts where it ended, which it does not)
+    }
     if (open && runEnd == a) { runEnd = b; continue; }
     closeRun();
     open = true;
@@ -1399,7 +1417,7 @@ void Renderer::renderLod(const Camera& cam, const SkyState& sky, float fogStart,
         page = d.g->page;
         glActiveTexture(GL_TEXTURE5); glBindTexture(GL_TEXTURE_2D, lodQuadPages_[(size_t)page]->tex);
       }
-      drawLodTile(p, p.uRuns, d, list, anchor);
+      drawLodTile(p, p.uRuns, d, list, anchor, cam.pos.y);
     }
     if (begun && run > 0) setLodClip(p, cam, false);
   }
@@ -1432,11 +1450,12 @@ void Renderer::renderLodTranslucent(const Camera& cam, const SkyState& sky, floa
       page = it->g->page;
       glActiveTexture(GL_TEXTURE5); glBindTexture(GL_TEXTURE_2D, lodQuadPages_[(size_t)page]->tex);
     }
-    // water and glass are seen from both sides: every face direction may show
+    // water and glass are seen from both sides: every face direction may show (of the eighths in view: the others
+    // have none)
     LodDraw d = *it;
-    for (int o = 0; o < 8; o++) d.faces[o] = 63;
+    for (int o = 0; o < 8; o++) d.faces[o] = d.faces[o] ? 63 : 0;
     setLodClip(p, cam, lodClipped(cam, d));
-    drawLodTile(p, p.uRuns, d, 2, anchor);
+    drawLodTile(p, p.uRuns, d, 2, anchor, cam.pos.y);
   }
   setLodClip(p, cam, false);
   glUniform1f(p.uZMin, -1e30f);
@@ -1591,7 +1610,7 @@ void Renderer::drawCellsIcon(Draw2D& d2, Rect r, const CellList& list, const Ico
     glUniform3f(p.uFogColor, 0, 0, 0);
     glUniform1f(p.uFogStart, 1e6f);
     glUniform1f(p.uFogEnd, 2e6f);
-    glUniform1f(p.uTime, (float)std::fmod(nowSeconds(), 3600.0));
+    glUniform1f(p.uTime, (float)std::fmod(clock(), 3600.0));
     glUniform1i(p.uPass, pass);
     glUniform1f(p.uGhost, 0.0f);
   };
@@ -1599,7 +1618,7 @@ void Renderer::drawCellsIcon(Draw2D& d2, Rect r, const CellList& list, const Ico
   glDisable(GL_BLEND);
   drawWith(quadProg_, 1);
   for (int i = 0; i < 2; i++)
-    if (m.count[i]) { glBindVertexArray(m.vao[i]); glDrawArraysInstanced(GL_TRIANGLES, 0, 6, m.count[i]); }
+    if (m.count[i]) { glBindVertexArray(m.vao[i]); glDrawArraysInstanced(GL_TRIANGLE_STRIP, 0, 4, m.count[i]); }
   if (m.nTris) {
     drawWith(triProg_, 1);
     glBindVertexArray(m.triVao);
@@ -1610,7 +1629,7 @@ void Renderer::drawCellsIcon(Draw2D& d2, Rect r, const CellList& list, const Ico
     glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
     drawWith(quadProg_, 2);
     glBindVertexArray(m.vao[2]);
-    glDrawArraysInstanced(GL_TRIANGLES, 0, 6, m.count[2]);
+    glDrawArraysInstanced(GL_TRIANGLE_STRIP, 0, 4, m.count[2]);
   }
   glBindVertexArray(0);
   // lines over everything: the one-voxel frame and the facing arrow
@@ -1642,7 +1661,7 @@ void Renderer::drawGhost(const Camera& cam, const CellList& list, ivec3 at, floa
     glUniform1f(p.uFogEnd, 2e6f);
     glUniform1f(p.uZMin, -1e30f);
     glUniform4f(p.uClip, 0, 0, 0, 0);
-    glUniform1f(p.uTime, (float)std::fmod(nowSeconds(), 3600.0));
+    glUniform1f(p.uTime, (float)std::fmod(clock(), 3600.0));
     glUniform1i(p.uPass, pass);
     glUniform1f(p.uGhost, alpha);
   };
@@ -1653,7 +1672,7 @@ void Renderer::drawGhost(const Camera& cam, const CellList& list, ivec3 at, floa
   glEnable(GL_CULL_FACE);
   drawWith(quadProg_, 2);
   for (int i = 0; i < 3; i++)
-    if (m.count[i]) { glBindVertexArray(m.vao[i]); glDrawArraysInstanced(GL_TRIANGLES, 0, 6, m.count[i]); }
+    if (m.count[i]) { glBindVertexArray(m.vao[i]); glDrawArraysInstanced(GL_TRIANGLE_STRIP, 0, 4, m.count[i]); }
   glDisable(GL_CULL_FACE);
   if (m.nTris) {
     drawWith(triProg_, 2);
@@ -1709,7 +1728,7 @@ void Renderer::drawStateIcon(Draw2D& d2, Rect r, uint32_t state, float angle, fl
     glUniform3f(p.uFogColor, 0, 0, 0);
     glUniform1f(p.uFogStart, 1e6f);
     glUniform1f(p.uFogEnd, 2e6f);
-    glUniform1f(p.uTime, (float)std::fmod(nowSeconds(), 3600.0));
+    glUniform1f(p.uTime, (float)std::fmod(clock(), 3600.0));
     glUniform1i(p.uPass, pass);
     glUniform1f(p.uGhost, 0.0f);
   };
@@ -1717,7 +1736,7 @@ void Renderer::drawStateIcon(Draw2D& d2, Rect r, uint32_t state, float angle, fl
   glDisable(GL_BLEND);
   drawWith(quadProg_, 1);
   for (int i = 0; i < 2; i++)
-    if (m.count[i]) { glBindVertexArray(m.vao[i]); glDrawArraysInstanced(GL_TRIANGLES, 0, 6, m.count[i]); }
+    if (m.count[i]) { glBindVertexArray(m.vao[i]); glDrawArraysInstanced(GL_TRIANGLE_STRIP, 0, 4, m.count[i]); }
   if (m.nTris) {
     drawWith(triProg_, 1);
     glBindVertexArray(m.triVao);
@@ -1728,7 +1747,7 @@ void Renderer::drawStateIcon(Draw2D& d2, Rect r, uint32_t state, float angle, fl
     glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
     drawWith(quadProg_, 2);
     glBindVertexArray(m.vao[2]);
-    glDrawArraysInstanced(GL_TRIANGLES, 0, 6, m.count[2]);
+    glDrawArraysInstanced(GL_TRIANGLE_STRIP, 0, 4, m.count[2]);
   }
   glBindVertexArray(0);
   glDisable(GL_DEPTH_TEST);

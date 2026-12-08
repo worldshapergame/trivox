@@ -323,7 +323,7 @@ bool Game::start(const std::string& d, const std::string& n, const GenParams& pa
 // The exposure brings the log average of the last 96 readings toward what a sunny day gives, partly (eyes do
 // not make night into day): a sealed room has no light at all and stays black at any exposure.
 void Game::meterExposure(float dt) {
-  if (!world) return;
+  if (!world || ren.testClock >= 0) return;  // (tests comparing frames: it stands still with the clock)
   const int kRays = 8;
   for (int i = 0; i < kRays; i++) {
     uint32_t n = expSeq_++;

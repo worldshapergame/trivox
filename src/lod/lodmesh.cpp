@@ -113,8 +113,10 @@ void meshLodTile(const Registry& reg, const CoarseGrid& g, int ty, LodMesh& out)
   mseam.assign((size_t)N * N, 0);
   ivec3 bmin(N, N, N), bmax(0, 0, 0);
   uint32_t lightCount = 0;
-  static thread_local std::vector<uint8_t> keys[3];  // the group of each quad (see lodGroup)
+  static thread_local std::vector<uint8_t> keys[3];    // the group of each quad (see lodGroup)
+  static thread_local std::vector<uint8_t> layerOf[3];  // ...and the layer it lies in along its normal
   for (auto& k : keys) k.clear();
+  for (auto& k : layerOf) k.clear();
   for (int f = 0; f < 6; f++) {
     const int n = f >> 1;
     const bool pos = (f & 1) == 0;
@@ -203,6 +205,7 @@ void meshLodTile(const Registry& reg, const CoarseGrid& g, int ty, LodMesh& out)
           const int pass = alpha == 0 ? 0 : alpha == 1 ? 1 : 2;
           out.quads[pass].push_back(q);
           keys[pass].push_back((uint8_t)lodGroup(f, sm != 0, (int)oct));
+          layerOf[pass].push_back((uint8_t)sl);
           for (int hh = 0; hh < h; hh++)
             for (int k = 0; k < w; k++) {
               int c[3];
@@ -237,6 +240,29 @@ void meshLodTile(const Registry& reg, const CoarseGrid& g, int ty, LodMesh& out)
     std::copy(gs, gs + LOD_GROUPS, at);
     for (size_t i = 0; i < out.quads[p].size(); i++) sorted[at[keys[p][i]]++] = out.quads[p][i];
     out.quads[p].assign(sorted.begin(), sorted.end());
+  }
+  // where the layers of the faces up and down end in their groups (the slices were meshed from the lowest up, and
+  // the sort above keeps that order)
+  for (int p = 0; p < 2; p++) {
+    LodLayers& L = out.layers[p];
+    L = LodLayers();
+    uint16_t count[32][32] = {};
+    bool any[32] = {};
+    for (size_t i = 0; i < keys[p].size(); i++) {
+      int t;
+      if (!LodLayers::index(keys[p][i], t)) continue;
+      count[t][layerOf[p][i] & (H - 1)]++;
+      any[t] = true;
+    }
+    for (int t = 0; t < 32; t++) {
+      if (!any[t]) continue;
+      L.at[t] = (uint8_t)(L.ends.size() / 32);
+      uint32_t sum = 0;
+      for (int l = 0; l < 32; l++) {
+        sum += count[t][l];
+        L.ends.push_back((uint16_t)sum);
+      }
+    }
   }
 }
 

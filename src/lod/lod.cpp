@@ -791,26 +791,32 @@ void LodManager::drawLists(const Camera& nearCam, const Camera* farCam, float fo
     bool inFar = farCam && zmax > farCam->znear && farCam->frustum.boxVisible(mn, mx);
     bool inNear = zmin < split && nearCam.frustum.boxVisible(mn, mx);
     if (!inFar && !inNear) continue;
-    // per eighth, the face directions that can face the camera (a +x face at x = X shows when the camera's x > X)
-    LodDraw d;
-    d.g = v.g;
-    d.octMask = v.mask;
-    d.dist = dmin;
-    const float half = LOD_N / 2 * v.g->scale;
-    for (int o = 0; o < 8; o++) {
-      d.seams[o] = v.seams[o];
-      d.faces[o] = 0;
-      if (!((v.mask >> o) & 1)) continue;
-      vec3 lo = v.g->origin + vec3((o & 1) * half, ((o >> 1) & 1) * half, ((o >> 2) & 1) * half);
-      vec3 hi = lo + vec3(half, half, half);
-      lo = vec3(std::max(lo.x, v.g->bmin.x), std::max(lo.y, v.g->bmin.y), std::max(lo.z, v.g->bmin.z));
-      hi = vec3(std::min(hi.x, v.g->bmax.x), std::min(hi.y, v.g->bmax.y), std::min(hi.z, v.g->bmax.z));
-      const vec3 c = nearCam.pos;
-      d.faces[o] = (uint8_t)((c.x > lo.x ? 1 : 0) | (c.x < hi.x ? 2 : 0) | (c.y > lo.y ? 4 : 0) | (c.y < hi.y ? 8 : 0) |
-                             (c.z > lo.z ? 16 : 0) | (c.z < hi.z ? 32 : 0));
-    }
-    if (inFar) far.push_back(d);
-    if (inNear) near.push_back(d);
+    // Per eighth: nothing of it where it lies outside the view (most tiles in view are so only in part); else the
+    // face directions that can face the camera (a +x face at x = X shows when the camera's x > X)
+    auto make = [&](const Camera& cam) {
+      LodDraw d;
+      d.g = v.g;
+      d.octMask = v.mask;
+      d.dist = dmin;
+      const float half = LOD_N / 2 * v.g->scale;
+      for (int o = 0; o < 8; o++) {
+        d.seams[o] = v.seams[o];
+        d.faces[o] = 0;
+        if (!((v.mask >> o) & 1)) continue;
+        if (drawWhole) { d.faces[o] = 63; continue; }
+        vec3 lo = v.g->origin + vec3((o & 1) * half, ((o >> 1) & 1) * half, ((o >> 2) & 1) * half);
+        vec3 hi = lo + vec3(half, half, half);
+        lo = vec3(std::max(lo.x, v.g->bmin.x), std::max(lo.y, v.g->bmin.y), std::max(lo.z, v.g->bmin.z));
+        hi = vec3(std::min(hi.x, v.g->bmax.x), std::min(hi.y, v.g->bmax.y), std::min(hi.z, v.g->bmax.z));
+        const vec3 c = nearCam.pos;
+        if (lo.x > hi.x || lo.y > hi.y || lo.z > hi.z || !cam.frustum.boxVisible(lo - c, hi - c)) continue;
+        d.faces[o] = (uint8_t)((c.x > lo.x ? 1 : 0) | (c.x < hi.x ? 2 : 0) | (c.y > lo.y ? 4 : 0) | (c.y < hi.y ? 8 : 0) |
+                               (c.z > lo.z ? 16 : 0) | (c.z < hi.z ? 32 : 0));
+      }
+      return d;
+    };
+    if (inFar) far.push_back(make(*farCam));
+    if (inNear) near.push_back(make(nearCam));
     drawn++;
   }
   auto byDist = [](const LodDraw& a, const LodDraw& b) { return a.dist < b.dist; };

@@ -1,19 +1,31 @@
 # Distant terrain: a new world, settled chunks and LOD tiles, views from the ground and from high up.
+# lodsame: each view drawn with only the quads that can show is the same picture, pixel for pixel, as with every
+# quad of the tiles in view (the script fails if not).
 setting stats 1
 create 42
 waitready 180
 waitworld 400
 look 30 -2
 shot lod_ground.png
+lodsame
 look 210 -2
 shot lod_ground2.png
+lodsame
+look 120 40
+lodsame
+look 300 -35
+lodsame
 fly on
 tp 0 400 0
 waitworld 400
 look 30 -25
 shot lod_high.png
+lodsame
+look 200 -70
+lodsame
 tp 0 2500 0
 waitworld 400
 look 30 -40
 shot lod_space.png
+lodsame
 quit

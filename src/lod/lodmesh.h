@@ -2,6 +2,7 @@
 // Meshes and lights one LOD tile: 64^3 coarse voxels as greedy quads (the same 16-byte instances chunks use, in
 // 1/8 cell units), split at the octants so each eighth of a tile can be hidden where finer terrain is drawn.
 #include <vector>
+#include <algorithm>
 #include <cstdint>
 #include "core/math.h"
 #include "gen/coarse.h"
@@ -24,6 +25,29 @@ struct LodFace {
 constexpr int LOD_GROUPS = 6 * 2 * 8;
 inline int lodFaceOrder(int f) { static const int o[6] = {1, 2, 0, 5, 3, 4}; return o[f]; }  // DIRS face -> order
 inline int lodGroup(int f, bool seam, int oct) { return (lodFaceOrder(f) * 2 + (seam ? 1 : 0)) * 8 + oct; }
+// The faces up and down of a group lie in the order of their layers, and of them a draw takes only the layers that
+// can face the camera: tops under it, undersides over it. (Most of the land in view lies in eighths the camera is
+// level with, where neither direction can be left out as a whole.) LodLayers tells where each layer ends: per such
+// group (index: 16 for faces down, + 8 for seam faces, + the eighth) at[] gives its row in ends (0xff: it has no
+// quads), and the row's 32 numbers how many of its quads lie in its first layer, its first two, ...
+struct LodLayers {
+  uint8_t at[32];
+  std::vector<uint16_t> ends;
+  LodLayers() { std::fill(at, at + 32, (uint8_t)0xff); }
+  // group: as lodGroup gives it. Returns false for the groups of faces to the sides.
+  static bool index(int group, int& t) {
+    const int order = group >> 4;
+    if (order != 0 && order != 5) return false;
+    t = (order ? 16 : 0) + (group & 15);
+    return true;
+  }
+  // how many quads of the group lie in its layers 0..layer (layer: in the group's eighth, 0..31; below 0: none)
+  uint32_t upTo(int t, int layer, uint32_t all) const {
+    if (layer < 0) return 0;
+    if (at[t] == 0xff) return all;
+    return ends[(size_t)at[t] * 32 + (size_t)std::min(layer, 31)];
+  }
+};
 
 struct LodMesh {
   int level = 0;
@@ -33,6 +57,7 @@ struct LodMesh {
   std::vector<uint16_t> light;     // per light texel: sun visibility (low byte) and sky visibility (high byte)
   ivec3 bmin{0, 0, 0}, bmax{0, 0, 0};  // cells with faces (tile-local, bmax exclusive)
   uint32_t groupStart[3][LOD_GROUPS + 1] = {};  // per pass: where each group's quads start (and the end)
+  LodLayers layers[2];                          // opaque and cutout: the layers of the faces up and down
   bool empty() const { return quads[0].empty() && quads[1].empty() && quads[2].empty(); }
 };
 

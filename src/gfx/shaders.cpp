@@ -931,14 +931,14 @@ uniform vec4 uBodyQ;         // a turned body: its turn (a quaternion; all zero:
 uniform vec3 uPivot;
 out vec3 vLocal; out vec2 vCells;
 flat out uint vMat; flat out uint vLight; flat out uint vPack;
-const int CORN[12] = int[12](0,1,2,0,2,3, 0,2,1,0,3,2);
+const int CORN[8] = int[8](0,1,3,2, 0,3,1,2);  // a strip of two triangles: 4 vertices a quad
 void main(){
   uint a = aQuad.x, b = aQuad.y;
   vec3 p = vec3(float(a & 1023u), float((a >> 10u) & 1023u), float((a >> 20u) & 1023u)) / 16.0;
   float w = float(b & 1023u) / 16.0, h = float((b >> 10u) & 1023u) / 16.0;
   uint face = (b >> 20u) & 7u;
   bool flipW = face == 0u || face == 2u || face == 5u;
-  int corner = CORN[gl_VertexID + (flipW ? 6 : 0)];
+  int corner = CORN[gl_VertexID + (flipW ? 4 : 0)];
   float cu = (corner == 1 || corner == 2) ? 1.0 : 0.0;
   float cv = (corner >= 2) ? 1.0 : 0.0;
   vec3 U = face < 2u ? vec3(0,0,1) : vec3(1,0,0);
@@ -972,7 +972,7 @@ uniform vec2 uScale;         // x: quad units to cells (2: positions in 1/8 cell
 uniform float uSeaRel;       // the height of the sea's surface relative to the anchor (voxels)
 out vec3 vLocal; out vec2 vCells;
 flat out uint vMat; flat out uint vLight; flat out uint vPack;
-const int CORN[12] = int[12](0,1,2,0,2,3, 0,2,1,0,3,2);
+const int CORN[8] = int[8](0,1,3,2, 0,3,1,2);  // a strip of two triangles: 4 vertices a quad
 void main(){
   uint inst = uint(gl_InstanceID);
   int r = 0;
@@ -984,7 +984,7 @@ void main(){
   float w = float(b & 1023u) / 16.0, h = float((b >> 10u) & 1023u) / 16.0;
   uint face = (b >> 20u) & 7u;
   bool flipW = face == 0u || face == 2u || face == 5u;
-  int corner = CORN[gl_VertexID + (flipW ? 6 : 0)];
+  int corner = CORN[gl_VertexID + (flipW ? 4 : 0)];
   float cu = (corner == 1 || corner == 2) ? 1.0 : 0.0;
   float cv = (corner >= 2) ? 1.0 : 0.0;
   vec3 U = face < 2u ? vec3(0,0,1) : vec3(1,0,0);

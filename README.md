@@ -138,9 +138,9 @@ Every push to `main` is built for all three platforms. The files are on the [Lat
   - **Light that moves.** A glowing thing you carry, or one that falls or slides, lights what is around it as it moves, every frame, in its own colour; so do explosions, with a flash that fades. Up to 8 of the brightest such lights near you are drawn at once, without shadows, so it costs the same on a phone.
 - **Unlimited view distance.**
   - Past the full-detail chunks, the terrain carries on as real voxels that double in size each time the distance doubles (2, 4, 8 … blocks). Each step outwards costs about the same, so seeing 16 km costs little more than seeing 2 km.
-  - Distant terrain comes straight from the world generator, in the same shapes and materials, forests included. It has sun shadows and sky light, and your edits show in it. Nothing is a painted backdrop or a smooth stand-in surface.
+  - Distant terrain comes straight from the world generator, in the same shapes and materials. Trees stand where they really are, trunks included, and houses, towers, ruins and wells show out to about 1 km. It has sun shadows and sky light, and your edits show in it, walls one block thick included. Nothing is a painted backdrop or a smooth stand-in surface.
   - Settings > Graphics:
-    - *View distance*: 2 to 64 km. The default is 16 km on computers and 8 km on phones.
+    - *View distance*: 2 to 64 km. The default is 4 km.
     - *Distant detail*: Low to Ultra, which sets how big a distant voxel may look.
     - *Render distance*: still sets how far the full-detail chunks go.
   - How it works, and the measurements: [docs/distant-terrain.md](docs/distant-terrain.md).

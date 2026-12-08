@@ -106,12 +106,13 @@ struct ChunkGPU {
   vec3 toMesh(vec3 w) const { return turned ? qrot(qinv(q), w - origin) + pivot : w - origin; }
 };
 
-struct RenderStats { int chunksDrawn = 0, quads = 0, tris = 0, drawCalls = 0, occluded = 0, lodTiles = 0, lodQuads = 0; };
+struct RenderStats { int chunksDrawn = 0, quads = 0, tris = 0, drawCalls = 0, occluded = 0, lodTiles = 0, lodQuads = 0, lodDraws = 0, lodRuns = 0; };
 
 // one LOD tile on the GPU: coarse voxels of size `scale` drawn by the world shaders, its quads in a quad texture
 struct LodGPU {
   int page = -1, quadBase = -1, quadCount = 0;  // where its quads are (Renderer::lodQuads_)
   uint32_t group[3][LOD_GROUPS + 1] = {};       // per pass: where each group of quads starts (see lodGroup)
+  LodLayers layers[2];                          // opaque and cutout: where the layers of the faces up and down end
   int count[3] = {0, 0, 0};
   int lightBase = -1, lightCount = 0;
   vec3 origin;     // world position of the tile's corner (voxels)
@@ -214,6 +215,10 @@ class Renderer {
   // is the detail budget. Kept apart so detail can never take the room a chunk needs for its light at all.
   LightAtlas light, detail;
   RenderStats stats;
+  // tests: the clock the animations run by stands at this (below 0: it runs), and of a distant tile every quad of
+  // the eighths wanted is drawn, also those that cannot face the camera (the picture has to be the same)
+  double testClock = -1;
+  bool lodWhole = false;
   const Registry* reg = nullptr;
   std::unordered_map<ivec3, ChunkGPU, IVec3Hash>& chunks() { return chunks_; }
   std::vector<uint64_t> partKeys() const {
@@ -280,7 +285,7 @@ class Renderer {
   void lodPass(Prog& p, const Camera& cam, const SkyState& sky, float fogStart, float fogEnd, int pass);
   bool lodClipped(const Camera& cam, const LodDraw& d) const;  // a coarse tile reaching into the chunks' cylinder
   void setLodClip(Prog& p, const Camera& cam, bool on);
-  void drawLodTile(Prog& p, GLint runsLoc, const LodDraw& d, int pass, const vec3& anchor);
+  void drawLodTile(Prog& p, GLint runsLoc, const LodDraw& d, int pass, const vec3& anchor, float camY);
   bool buildGPU(ChunkGPU& g, const MeshData& md);
   void freeGPU(ChunkGPU& g);
   struct IconMesh { GLuint vbo = 0, vao[3] = {0, 0, 0}, triVbo = 0, triVao = 0; int count[3] = {0, 0, 0}; int nTris = 0; };
@@ -297,4 +302,5 @@ class Renderer {
   size_t partInstCap_ = 0;
   void drawParticleSet(GLuint vao, GLint first, GLsizei verts, const std::vector<ParticleInst>& v);
   double time_ = 0;
+  double clock() const;  // the time the animations run by (seconds)
 };
