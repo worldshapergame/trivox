@@ -5,6 +5,7 @@
 // The parser also notes what each word means (Spans: its colour while typing), the errors, and what could be typed at
 // each place (Expects: the suggestions).
 #include <memory>
+#include <set>
 #include <string>
 #include <vector>
 #include <cstdint>
@@ -161,6 +162,7 @@ struct Script {
   std::vector<Diag> diags;
   std::vector<Expect> expects;
   int areas = 0;  // how many area phrases it has (numbered in order)
+  std::set<std::string> taught;  // names it defines (define, alias): the statements after them may use them
   bool ok() const {
     for (auto& d : diags)
       if (d.error) return false;

@@ -46,6 +46,17 @@ struct ModHooks {
   std::function<void(int, uint32_t)> hotbarSet;
   // commands: run a line as the local player; a command block's data (CmdBlock::toJson) at a cell, read or set
   std::function<void(const std::string&)> runCommand;
+  // ...and what became of it (game.run): whether it could be read (the mistake, its column from 1), and done once it
+  // has finished (blocks changed, the first error). undoGroup: one undo takes back all the lines of that group
+  struct Job {
+    bool ok = true;
+    std::string error;
+    int column = 0;
+    int task = 0;  // (0: nothing to run, or not run here: a visitor's lines run where the world is)
+  };
+  std::function<Job(const std::string& line, const std::string& undoGroup,
+                    std::function<void(bool ok, int64_t blocks, const std::string& err)> done)>
+      runJob;
   std::function<bool(ivec3, Json&)> cmdBlockGet;
   std::function<bool(ivec3, const Json&)> cmdBlockSet;
 };
@@ -74,8 +85,26 @@ class LuaHost {
   bool pointer(const char* kind, float x, float y);  // true: consumed
   void chunkGenerated(ivec3 cpos, uint32_t* cells);  // CS^3 cells; called from worker threads
   void netMessage(const std::string& from, const std::string& channel, const std::string& data);
-  void worldLoaded();
+  void worldLoaded();  // the world was opened (its ground may not be there yet: bookkeeping only)
+  void worldReady();   // the ground around the player is there and they stand on it (build from here)
+  void worldClosed();  // game.after's timers and game.run's jobs go with the world
   std::vector<std::string> log;  // recent mod log lines
+
+  // game.run's jobs that ended and game.after's timers: run from tick (on the main thread, never inside game.run)
+  struct JobEnd {
+    int jobRef, fnRef;
+    bool ok;
+    int64_t blocks;
+    std::string error;
+  };
+  std::vector<JobEnd> jobsEnded;
+  struct Timer {
+    double at;
+    int fnRef;
+  };
+  std::vector<Timer> timers;
+  double clock = 0;  // seconds of tick so far
+  uint32_t generation = 0;  // (a new Lua state: what the old one waited for is dropped)
 
  private:
   int eventsRef_ = -1;

@@ -215,6 +215,7 @@ struct BodyTurn {
 
 struct UndoRec {
   std::string label;
+  std::string group;  // what it undoes with: one line of commands (all it changed), or a mod's job (game.run)
   std::vector<ivec3> cells;
   std::vector<uint32_t> was, now;
   // command blocks' commands before and after (null: none)
@@ -398,6 +399,11 @@ struct Task {
   bool dead = false;
   bool quiet = false;   // (background: no "done" lines)
   double startedAt = 0;
+  // what it did, for whoever waits for it (a mod's game.run): blocks changed, the first error; told once it ends
+  int64_t changed = 0;
+  std::string error;
+  std::string undoGroup;  // its edits undo together with others of this group ("": with those of this task only)
+  std::function<void(const Task&)> onEnd;
 };
 
 // what a line being written would touch, to draw in the world while it is typed
@@ -435,6 +441,17 @@ class CommandHost {
   // run a line (chat: it may start with /); what it says goes to the player who typed it
   void run(const std::string& line, int player, bool chat = true);
   void run(const std::string& line, const Ctx& ctx, bool chat);
+  // ...and what became of it: whether it could be read (the first mistake and where it is), and the task running it
+  // (0: nothing to run). undoGroup: its edits undo together with the others of that group (a mod's whole build);
+  // onEnd: told once it has finished (what it changed, the first error), unless it could not be read
+  struct RunResult {
+    bool ok = true;
+    std::string error;
+    int pos = -1, len = 0;  // the mistake in the line
+    int task = 0;
+  };
+  RunResult run(const std::string& line, const Ctx& ctx, bool chat, const std::string& undoGroup,
+                std::function<void(const Task&)> onEnd);
   // carry on with running commands and edits for up to budgetMs (every frame, where the world is simulated)
   void update(double budgetMs);
   bool busy() const { return !tasks_.empty() || !ops_.empty() || !runs_.empty() || !later_.empty(); }
@@ -504,6 +521,7 @@ class CommandHost {
   void stepTask(Task& t, double deadline);
   int runStmt(Task& t, const Stmt& st);
   void report(Task& t, const std::string& msg, int kind);
+  void reapTasks();
   struct BlockRun {
     ivec3 cell{0, 0, 0};
     int player = -1, depth = 0, reportTo = -1;
@@ -524,6 +542,7 @@ class CommandHost {
   std::map<std::string, bool> rules_;
   int nextId_ = 1;
   int stepping_ = 0;  // (inside stepTask)
+  bool reaping_ = false;  // (inside reapTasks)
   uint32_t wantedVersion_ = 0;
   std::vector<ivec3> wanted_;
 };

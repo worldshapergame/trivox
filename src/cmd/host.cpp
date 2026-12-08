@@ -1522,8 +1522,16 @@ void CommandHost::run(const std::string& line, int player, bool chat) {
   c.session = player;
   run(line, c, chat);
 }
-void CommandHost::run(const std::string& line, const Ctx& ctx, bool chat) {
-  if (allowLine && !allowLine(ctx, line)) return;
+void CommandHost::run(const std::string& line, const Ctx& ctx, bool chat) { run(line, ctx, chat, "", nullptr); }
+
+CommandHost::RunResult CommandHost::run(const std::string& line, const Ctx& ctx, bool chat, const std::string& undoGroup,
+                                        std::function<void(const Task&)> onEnd) {
+  RunResult res;
+  if (allowLine && !allowLine(ctx, line)) {
+    res.ok = false;
+    res.error = "not allowed here";
+    return res;
+  }
   ParseOpts o;
   o.chat = chat;
   o.isDefinition = isDefinition;
@@ -1537,16 +1545,42 @@ void CommandHost::run(const std::string& line, const Ctx& ctx, bool chat) {
       msg += "?)";
     }
     tellerOf(this, ctx)(msg, 2);
-    return;
+    res.ok = false;
+    res.error = msg;
+    res.pos = d->pos;
+    res.len = d->len;
+    return res;
   }
-  if (sc->stmts.empty()) return;
+  if (sc->stmts.empty()) return res;
   Session& s = session(ctx.session);
   s.history.push_back(line);
   if (s.history.size() > 200) s.history.erase(s.history.begin());
   Task& t = spawn(ctx, sc, &sc->stmts, 0, false);
+  t.undoGroup = undoGroup;
+  t.onEnd = std::move(onEnd);
+  res.task = t.id;
   stepTask(t, env.wall() + 0.0015);  // (what is left goes on in the next frames)
-  if (!stepping_)
-    tasks_.erase(std::remove_if(tasks_.begin(), tasks_.end(), [](const std::unique_ptr<Task>& x) { return x->dead; }), tasks_.end());
+  if (!stepping_) reapTasks();
+  return res;
+}
+
+// tasks that have ended go, after whoever waits for them is told
+void CommandHost::reapTasks() {
+  if (reaping_) return;  // (a line run by whoever was told: its task is reaped later)
+  struct Guard {
+    bool& b;
+    explicit Guard(bool& x) : b(x) { b = true; }
+    ~Guard() { b = false; }
+  } guard(reaping_);
+  for (size_t k = 0; k < tasks_.size(); k++) {
+    Task& t = *tasks_[k];
+    if (!t.dead || !t.onEnd) continue;
+    auto fn = std::move(t.onEnd);
+    t.onEnd = nullptr;
+    fn(t);  // (it may run more lines: tasks_ may grow, so by index)
+  }
+  tasks_.erase(std::remove_if(tasks_.begin(), tasks_.end(), [](const std::unique_ptr<Task>& x) { return x->dead && !x->onEnd; }),
+               tasks_.end());
 }
 
 Task& CommandHost::spawn(const Ctx& ctx, ScriptP script, const std::vector<StmtP>* list, double wakeAt, bool quiet) {
@@ -1576,7 +1610,10 @@ void CommandHost::push(Task& t, const NodeP& group, Task::Frame::Kind kind, int6
   t.stack.push_back(f);
 }
 
-void CommandHost::report(Task& t, const std::string& msg, int kind) { tellerOf(this, t.ctx)(msg, kind); }
+void CommandHost::report(Task& t, const std::string& msg, int kind) {
+  if (kind == 2 && t.error.empty()) t.error = msg;
+  tellerOf(this, t.ctx)(msg, kind);
+}
 
 int CommandHost::runStmt(Task& t, const Stmt& st) {
   if (!st.def.empty() && defs.count(st.def)) {  // a command the world was taught (define, alias)
@@ -1696,6 +1733,8 @@ int CommandHost::startOp(std::unique_ptr<EditOp> op, Task& t, double budgetMs) {
   if (op->record) {
     op->undo = std::make_shared<UndoRec>();
     op->undo->label = op->verb;
+    // (a line's edits undo together: undo takes back all of fill ...; fill ...; a mod names a group for a build)
+    op->undo->group = t.undoGroup.empty() ? "task " + std::to_string(t.id) : t.undoGroup;
   }
   if (op->area) chunksOf(*op->area, op->chunks);
   bool idle = ops_.empty();
@@ -1916,11 +1955,36 @@ bool CommandHost::work(EditOp& op, double deadline) {
 
 void CommandHost::finishOp(EditOp& op) {
   op.finished = true;
+  for (auto& t : tasks_)
+    if (t->id == op.task) {
+      t->changed += op.changed;
+      if (!op.error.empty() && t->error.empty()) t->error = op.error;
+    }
   if (op.undo && op.changed > 0) {
     Session& s = session(op.session);
-    s.undo.push_back(op.undo);
-    s.undoBytes += op.undo->bytes();
-    s.redo.clear();
+    UndoRec* back = s.undo.empty() ? nullptr : s.undo.back().get();
+    const UndoRec& r = *op.undo;
+    if (back && back->group == r.group && !back->body && !r.body && !back->selMoved && !r.selMoved &&
+        back->bytes() + r.bytes() <= undoBytesMax / 2) {
+      // the same line (or mod build) as the last record: one undo takes back both
+      size_t before = back->bytes();
+      back->cells.insert(back->cells.end(), r.cells.begin(), r.cells.end());
+      back->was.insert(back->was.end(), r.was.begin(), r.was.end());
+      back->now.insert(back->now.end(), r.now.begin(), r.now.end());
+      for (auto& c : r.cbWas) {  // (undo gives a command block what it had first)
+        bool had = false;
+        for (auto& b : back->cbWas) had |= b.first == c.first;
+        if (!had) back->cbWas.push_back(c);
+      }
+      back->cbNow.insert(back->cbNow.end(), r.cbNow.begin(), r.cbNow.end());
+      if (back->label.size() < 4 || back->label.compare(back->label.size() - 4, 4, " ...") != 0) back->label += " ...";
+      s.undoBytes += back->bytes() - before;
+      s.redo.clear();
+    } else {
+      s.undo.push_back(op.undo);
+      s.undoBytes += op.undo->bytes();
+      s.redo.clear();
+    }
     while (!s.undo.empty() && (s.undo.size() > undoMax || (s.undoBytes > undoBytesMax && s.undo.size() > 1))) {
       s.undoBytes -= s.undo.front()->bytes();
       s.undo.pop_front();
@@ -2134,7 +2198,7 @@ void CommandHost::update(double budgetMs) {
     stepTask(*tasks_[k], deadline);
     drainRuns();  // (blocks it ran start now and run in this tick too, after it)
   }
-  tasks_.erase(std::remove_if(tasks_.begin(), tasks_.end(), [](const std::unique_ptr<Task>& x) { return x->dead; }), tasks_.end());
+  reapTasks();
   if (parsed_.size() > blocks.size() + 256)  // (texts of blocks that are gone)
     for (auto it = parsed_.begin(); it != parsed_.end();) it = blocks.get(it->first) ? std::next(it) : parsed_.erase(it);
 }

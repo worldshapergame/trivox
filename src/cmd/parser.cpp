@@ -2685,7 +2685,7 @@ struct Parser {
       else if (wd(i + 1, "time")) { c = command("time"); n = 2; }
     }
     if (!c) {
-      if (isWord(i) && o.isDefinition && o.isDefinition(w[i])) {
+      if (isWord(i) && ((o.isDefinition && o.isDefinition(w[i])) || sc.taught.count(w[i]))) {
         st->def = w[i];
         st->verbPos = t[i].pos;
         st->verbLen = t[i].len;
@@ -2739,6 +2739,7 @@ struct Parser {
     auto nm = mk(N::Word, i);
     nm->s = isWord(i) ? w[i] : t[i].text;
     const std::string shown = isWord(i) ? t[i].raw : nm->s;  // (as written: big_tree)
+    if (!command(nm->s)) sc.taught.insert(nm->s);  // (define tower {...}; tower 20: one line, or a pasted build)
     mark(i, Cat::Definition);
     i++;
     st.object = fin(nm);

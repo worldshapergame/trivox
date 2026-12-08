@@ -366,7 +366,7 @@ static void readLayer(lua_State* L, int t, Registry* reg, Layer& l) {
   lua_pop(L, 1);
 }
 
-// game.state{model=,tex=,...}  or  game.state{{...},{...}}
+// game.state{model=,tex=,...}  or  game.state{{...},{...}}  (static = true: a static block)
 static int l_state(lua_State* L) {
   LuaHost* h = host(L);
   luaL_checktype(L, 1, LUA_TTABLE);
@@ -385,7 +385,11 @@ static int l_state(lua_State* L) {
       lua_pop(L, 1);
     }
   }
-  lua_pushinteger(L, n ? h->reg->internLayers(layers, n) : 0);
+  uint32_t s = n ? h->reg->internLayers(layers, n) : 0;
+  lua_getfield(L, 1, "static");  // (a static block: stays where it is put, whatever is around it)
+  if (s && lua_toboolean(L, -1)) s = h->reg->withFixed(s, true);
+  lua_pop(L, 1);
+  lua_pushinteger(L, s);
   return 1;
 }
 
@@ -408,6 +412,10 @@ static int l_layers(lua_State* L) {
     for (int k = 0; k < 4; k++) { lua_pushinteger(L, l.p[k]); lua_rawseti(L, -2, k + 1); }
     lua_setfield(L, -2, "p");
     lua_rawseti(L, -2, i + 1);
+  }
+  if (st.fixed) {
+    lua_pushboolean(L, 1);
+    lua_setfield(L, -2, "static");
   }
   return 1;
 }
@@ -688,9 +696,92 @@ static int l_command(lua_State* L) {
   return 0;
 }
 
-// game.run("fill selection with stone; say done"): runs commands as you (what they say goes to the chat)
+// game.run("fill selection with stone; say done" [, on_done | {on_done = fn, undo = "name"}]) -> job: runs commands as
+// you (what they say goes to the chat). job.ok: whether the line could be read (job.error, job.column: the mistake);
+// once it has finished, job.done, job.blocks (blocks changed) and job.error (what went wrong) are set and on_done(job)
+// is called (in a later frame, never inside game.run). Lines with the same undo name undo together.
 static int l_run(lua_State* L) {
-  if (g_modHooks.runCommand) g_modHooks.runCommand(luaL_checkstring(L, 1));
+  std::string line = luaL_checkstring(L, 1);
+  LuaHost* h = host(L);
+  int fnArg = 0;
+  std::string group;
+  if (lua_isfunction(L, 2)) {
+    fnArg = 2;
+  } else if (lua_istable(L, 2)) {
+    lua_getfield(L, 2, "undo");
+    if (lua_isstring(L, -1)) group = std::string("mod ") + h->currentMod + ": " + lua_tostring(L, -1);
+    lua_pop(L, 1);
+    lua_getfield(L, 2, "on_done");
+    if (lua_isfunction(L, -1)) fnArg = lua_gettop(L);
+    else lua_pop(L, 1);
+  } else if (!lua_isnoneornil(L, 2)) {
+    return luaL_error(L, "game.run(line [, on_done | {on_done = function, undo = name}])");
+  }
+  lua_createtable(L, 0, 6);  // the job
+  int job = lua_gettop(L);
+  lua_pushstring(L, line.c_str());
+  lua_setfield(L, job, "line");
+  if (!g_modHooks.runJob) {
+    if (g_modHooks.runCommand) g_modHooks.runCommand(line);
+    lua_pushboolean(L, 1);
+    lua_setfield(L, job, "ok");
+    return 1;
+  }
+  int jobRef = LUA_NOREF, fnRef = LUA_NOREF;
+  lua_pushvalue(L, job);
+  jobRef = luaL_ref(L, LUA_REGISTRYINDEX);
+  if (fnArg) {
+    lua_pushvalue(L, fnArg);
+    fnRef = luaL_ref(L, LUA_REGISTRYINDEX);
+  }
+  uint32_t gen = h->generation;
+  auto endedP = std::make_shared<bool>(false);  // (told later, or at once when it ran to the end inside game.run)
+  auto r = g_modHooks.runJob(line, group, [h, gen, jobRef, fnRef, endedP](bool ok, int64_t blocks, const std::string& err) {
+    std::lock_guard<std::recursive_mutex> lk(h->mu);
+    *endedP = true;
+    if (h->generation != gen || !h->L) return;
+    h->jobsEnded.push_back({jobRef, fnRef, ok, blocks, err});
+  });
+  lua_pushboolean(L, r.ok);
+  lua_setfield(L, job, "ok");
+  if (!r.ok) {
+    lua_pushstring(L, r.error.c_str());
+    lua_setfield(L, job, "error");
+    if (r.column > 0) {
+      lua_pushinteger(L, r.column);
+      lua_setfield(L, job, "column");
+    }
+  }
+  if (r.task) {
+    lua_pushinteger(L, r.task);
+    lua_setfield(L, job, "task");
+  }
+  bool ended = *endedP;
+  if (!r.ok || (!r.task && !ended)) {
+    // nothing will run (a mistake in it, an empty line, or it runs where the world is): done now, on_done not called
+    // when it could not be read
+    if (r.ok && !ended) h->jobsEnded.push_back({jobRef, fnRef, true, 0, ""});
+    else {
+      lua_pushboolean(L, 1);
+      lua_setfield(L, job, "done");
+      lua_pushinteger(L, 0);
+      lua_setfield(L, job, "blocks");
+      luaL_unref(L, LUA_REGISTRYINDEX, jobRef);
+      if (fnRef != LUA_NOREF) luaL_unref(L, LUA_REGISTRYINDEX, fnRef);
+    }
+  }
+  lua_settop(L, job);
+  return 1;
+}
+
+// game.after(seconds, fn): fn runs once that much time has passed (in a frame of its own)
+static int l_after(lua_State* L) {
+  double s = luaL_checknumber(L, 1);
+  luaL_checktype(L, 2, LUA_TFUNCTION);
+  LuaHost* h = host(L);
+  lua_pushvalue(L, 2);
+  int ref = luaL_ref(L, LUA_REGISTRYINDEX);
+  h->timers.push_back({h->clock + std::max(0.0, s), ref});
   return 0;
 }
 
@@ -745,17 +836,35 @@ static const luaL_Reg kGameFns[] = {
     {"player", l_player}, {"teleport", l_teleport}, {"fly", l_fly}, {"hotbar", l_hotbar},
     {"chat", l_chat}, {"toast", l_toast}, {"send", l_send}, {"text", l_text}, {"rect", l_rect},
     {"setting", l_setting}, {"time", l_time}, {"log", l_log}, {"read", l_read}, {"require", l_require},
-    {"on", l_on}, {"command", l_command}, {"run", l_run}, {"command_block", l_commandBlock}, {nullptr, nullptr}};
+    {"on", l_on}, {"command", l_command}, {"run", l_run}, {"after", l_after}, {"command_block", l_commandBlock},
+    {nullptr, nullptr}};
 
 // ====================================================================== LuaHost
 LuaHost::~LuaHost() { close(); }
 void LuaHost::close() {
   std::lock_guard<std::recursive_mutex> lk(mu);
+  generation++;  // (jobs still running and timers belong to the state that goes)
+  jobsEnded.clear();
+  timers.clear();
   if (L) {
     cmd::retireModCommands();  // (their functions go with this Lua state)
     lua_close(L);
   }
   L = nullptr;
+}
+
+void LuaHost::worldClosed() {
+  std::lock_guard<std::recursive_mutex> lk(mu);
+  generation++;  // (the jobs of that world will not end: their commands went with it)
+  if (L) {
+    for (auto& e : jobsEnded) {
+      luaL_unref(L, LUA_REGISTRYINDEX, e.jobRef);
+      if (e.fnRef != LUA_NOREF) luaL_unref(L, LUA_REGISTRYINDEX, e.fnRef);
+    }
+    for (auto& t : timers) luaL_unref(L, LUA_REGISTRYINDEX, t.fnRef);
+  }
+  jobsEnded.clear();
+  timers.clear();
 }
 
 void LuaHost::reset(Registry* r) {
@@ -847,7 +956,68 @@ static bool fire(LuaHost& h, const char* ev, F push, bool* consumed = nullptr) {
   return ok;
 }
 
-void LuaHost::tick(float dt) { fire(*this, "tick", [&](lua_State* L) { lua_pushnumber(L, dt); return 1; }); }
+void LuaHost::tick(float dt) {
+  if (!L) return;
+  std::lock_guard<std::recursive_mutex> lk(mu);
+  clock += dt;
+  // game.run's jobs that ended: the job table filled in, then on_done(job)
+  if (!jobsEnded.empty()) {
+    std::vector<JobEnd> ended;
+    ended.swap(jobsEnded);
+    for (auto& e : ended) {
+      lua_rawgeti(L, LUA_REGISTRYINDEX, e.jobRef);
+      int job = lua_gettop(L);
+      lua_pushboolean(L, 1);
+      lua_setfield(L, job, "done");
+      lua_pushinteger(L, (lua_Integer)e.blocks);
+      lua_setfield(L, job, "blocks");
+      if (!e.ok) {
+        lua_pushboolean(L, 0);
+        lua_setfield(L, job, "ok");
+        lua_pushstring(L, e.error.c_str());
+        lua_setfield(L, job, "error");
+      }
+      if (e.fnRef != LUA_NOREF) {
+        lua_rawgeti(L, LUA_REGISTRYINDEX, e.fnRef);
+        lua_pushvalue(L, job);
+        if (lua_pcall(L, 1, 0, 0) != LUA_OK) {
+          std::string m = lua_tostring(L, -1) ? lua_tostring(L, -1) : "?";
+          logError("mod on_done: %s", m.c_str());
+          log.push_back("error in on_done: " + m);
+          if (log.size() > 100) log.erase(log.begin());
+          lua_pop(L, 1);
+        }
+        luaL_unref(L, LUA_REGISTRYINDEX, e.fnRef);
+      }
+      lua_settop(L, job - 1);
+      luaL_unref(L, LUA_REGISTRYINDEX, e.jobRef);
+    }
+  }
+  // game.after's timers that are due
+  if (!timers.empty()) {
+    std::vector<Timer> due;
+    for (size_t i = 0; i < timers.size();) {
+      if (timers[i].at <= clock) {
+        due.push_back(timers[i]);
+        timers.erase(timers.begin() + (std::ptrdiff_t)i);
+      } else {
+        i++;
+      }
+    }
+    for (auto& t : due) {
+      lua_rawgeti(L, LUA_REGISTRYINDEX, t.fnRef);
+      luaL_unref(L, LUA_REGISTRYINDEX, t.fnRef);
+      if (lua_pcall(L, 0, 0, 0) != LUA_OK) {
+        std::string m = lua_tostring(L, -1) ? lua_tostring(L, -1) : "?";
+        logError("mod game.after: %s", m.c_str());
+        log.push_back("error in game.after: " + m);
+        if (log.size() > 100) log.erase(log.begin());
+        lua_pop(L, 1);
+      }
+    }
+  }
+  fire(*this, "tick", [&](lua_State* L) { lua_pushnumber(L, dt); return 1; });
+}
 bool LuaHost::place(ivec3 p, uint32_t s) {
   return fire(*this, "place", [&](lua_State* L) {
     lua_pushinteger(L, p.x); lua_pushinteger(L, p.y); lua_pushinteger(L, p.z); lua_pushinteger(L, s);
@@ -885,6 +1055,7 @@ void LuaHost::netMessage(const std::string& from, const std::string& ch, const s
   });
 }
 void LuaHost::worldLoaded() { fire(*this, "world_loaded", [&](lua_State*) { return 0; }); }
+void LuaHost::worldReady() { fire(*this, "world_ready", [&](lua_State*) { return 0; }); }
 
 // ====================================================================== ModManager
 static const char* kBaseId = "base";

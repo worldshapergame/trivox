@@ -198,6 +198,7 @@ class Game {
   uint32_t orientedState(uint32_t item, const RayHit& h, vec3 lookDir, ivec3 target) const;  // the tapped cell's piece
   bool previewPlacement(vec3 origin, vec3 dir, uint32_t item, ToolMode m, std::vector<Piece>& out, ivec3& at);
   PlacePad pad;                 // the rotation pad (Place and Inside modes)
+  bool worldReadyTold_ = false;  // the mods heard world_ready
   bool padMenu = false;         // its settings (holding the pad's centre): turn step, size, offset
 
  private:

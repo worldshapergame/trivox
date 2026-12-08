@@ -360,10 +360,38 @@ game.command{
     return "greeted " .. #args.object  -- what the command says (false, "why" for an error)
   end,
 }
-game.run("fill from 0 40 0 to 4 44 4 with glass")       -- runs a line of commands
 game.on("command", function(who, line) return not line:find("nuke") end)  -- false: the line does not run
 game.command_block(8, 13, -8, {text = "say tick", trigger = "every", param = 2})  -- reads or changes one
 ```
+
+`game.run(line)` runs a line of commands as the player and gives back a job: `job.ok` says whether the line could be
+read (if not, `job.error` says why and `job.column` where), and once it has finished `job.done` is true and
+`job.blocks` says how many blocks it changed (`job.ok` false and `job.error` if it failed on the way). Big edits take
+a few frames, so `game.run` returns before they are done; to go on afterwards, pass a function, called with the job.
+Lines given the same `undo` name come off with one `/undo` (each line on its own otherwise; a line of several
+commands always undoes as one):
+
+```
+game.on("world_ready", function()   -- the ground around the player is there (world_loaded comes earlier)
+  local job = game.run("fill from 0 40 0 to 4 44 4 with glass", {undo = "tower", on_done = function(job)
+    if not job.ok then game.chat("tower: " .. job.error) return end
+    game.run("place lamp at 2 45 2", {undo = "tower"})
+  end})
+  if not job.ok then game.log("line " .. job.column .. ": " .. job.error) end
+end)
+game.after(2, function() game.chat("two seconds later") end)   -- once, after that many seconds
+game.on("tick", function(dt) end)                               -- every frame
+local s = game.get(2, 45, 2)          -- the block there (0: air)
+local layers = game.layers(s)         -- what it is: {{model = "full", tex = "lamp_warm", ...}} (and static = true)
+game.set(2, 46, 2, game.state{model = "full", tex = "stone", static = true})  -- static: stays put
+```
+
+**Check a build before you paste it.** `trivox --check build.txt` reads a file of commands the way the game does
+(with the mods installed, so their commands, textures and models count; `--data DIR` for another data folder) and
+prints each mistake as `file:line:column: error: ...` with a suggestion when one is near, without opening a window or
+running anything. It exits with 1 when something does not read, so it fits in CI. A `define` counts from where it is
+made, as it does when the same text is pasted into the chat or a command block. The full reference of every command
+is [data/docs/commands.md](data/docs/commands.md) (the same text as the game's built-in help).
 
 ## World time
 

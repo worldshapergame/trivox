@@ -273,6 +273,32 @@ bool Game::start(const std::string& d, const std::string& n, const GenParams& pa
   g_modHooks.hotbarGet = [this](int i) { return (i >= 0 && i < 9) ? hotbar[i] : 0u; };
   g_modHooks.hotbarSet = [this](int i, uint32_t s) { if (i >= 0 && i < 9) hotbar[i] = s; };
   g_modHooks.runCommand = [this](const std::string& line) { runCommand(line); };
+  g_modHooks.runJob = [this](const std::string& line, const std::string& group,
+                             std::function<void(bool, int64_t, const std::string&)> done) {
+    ModHooks::Job j;
+    if (!simulate || !cmds) {  // (a visitor: the host runs it, and says nothing back)
+      runCommand(line);
+      return j;
+    }
+    addChat(line, 4);
+    cmd::Ctx c;
+    c.player = 0;
+    c.session = 0;
+    auto r = cmds->run(line, c, true, group, [done](const cmd::Task& t) {
+      if (done) done(t.error.empty(), t.changed, t.error);
+    });
+    j.ok = r.ok;
+    j.error = r.error;
+    j.task = r.task;
+    if (r.pos >= 0) {  // (its column on its line, a letter at a time, from 1)
+      size_t from = line.rfind('\n', r.pos > 0 ? (size_t)r.pos - 1 : 0);
+      from = from == std::string::npos || r.pos == 0 ? 0 : from + 1;
+      j.column = 1;
+      for (size_t k = from; k < (size_t)r.pos && k < line.size(); k++)
+        if (((unsigned char)line[k] & 0xC0) != 0x80) j.column++;
+    }
+    return j;
+  };
   g_modHooks.cmdBlockGet = [this](ivec3 p, Json& out) {
     const cmd::CmdBlock* b = cmds ? cmds->blocks.get(p) : nullptr;
     if (!b) return false;
@@ -356,6 +382,7 @@ void Game::stop() {
   world->onChange = nullptr;
   world.reset();
   g_modHooks = ModHooks();
+  if (g_mods) g_mods->lua.worldClosed();
 }
 
 void Game::save() {
@@ -1648,6 +1675,10 @@ void Game::frame(float dt, UI& ui) {
       }
       ready = true;
       if (simulate && cmds) cmds->worldOpened();  // (command blocks that run when the world is opened)
+      if (!worldReadyTold_) {  // (once: a teleport far away waits for the ground again, but the world was ready)
+        worldReadyTold_ = true;
+        if (g_mods) g_mods->lua.worldReady();
+      }
     }
   }
 

@@ -2853,6 +2853,13 @@ static void testScriptCommands(Content& c, World& w, TestCmdEnv& env, cmd::Comma
   CHECK(env.said("palais_shell {"));
   run("undefine palais_shell");
   CHECK(env.said("Forgot /palais_shell") && host.defs.empty() == false && !host.isDefinition("palais shell"));
+  // a definition used in the same line, or further down a pasted build (it is known from where it is made)
+  CHECK(parse(reg, "define zq_post $h { place stone at there }; zq_post 3")->ok());
+  CHECK(parse(reg, "define zq_post $h {\n  place stone at there\n}\nzq_post 3\nzq_post 4")->ok());
+  CHECK(!parse(reg, "zq_post 3; define zq_post $h { place stone at there }")->ok());
+  run("define pal_wall $h { fill from -47 " + Y(0) + " -47 to -47 " + Y(0) + " -47 + $h up with glass }\npal_wall 2");
+  CHECK(!env.failed() && w.get(-47, y1 + 2, -47) == glass);
+  run("undefine pal_wall");
   // what does not fit is named, with where it is in a long line
   run("define broken $h stone { place stone at there }");
   CHECK(env.failed() && env.said("`stone` does not fit here"));
@@ -3085,8 +3092,9 @@ static void testNatureCommands(Content& c, World& w, TestCmdEnv& env, cmd::Comma
 
 // commands mods add (game.command): found, coloured and run like the built-in ones, with their values worked out;
 // game.run, game.on("command") stopping a line, and a reload taking them away
-template <class RunFn>
-static void testModCommands(Content& c, World& w, TestCmdEnv& env, cmd::CommandHost& host, RunFn& run, int gy) {
+template <class RunFn, class PumpFn>
+static void testModCommands(Content& c, World& w, TestCmdEnv& env, cmd::CommandHost& host, RunFn& run, PumpFn& pump,
+                            int gy) {
   using namespace cmd;
   Registry& reg = c.reg;
   const int y1 = gy + 1;
@@ -3126,6 +3134,68 @@ static void testModCommands(Content& c, World& w, TestCmdEnv& env, cmd::CommandH
     bool verb = false;
     for (auto& sp : sc->spans) verb |= sp.cat == Cat::Verb && sp.pos == 1;
     CHECK(verb);
+  }
+  // game.run gives back a job: whether the line could be read (the mistake and its column), then once it has finished
+  // what it changed (on_done); a mod's lines with the same undo name come off with one undo; game.after; world_ready
+  {
+    auto prevJob = g_modHooks.runJob;
+    g_modHooks.runJob = [&](const std::string& line, const std::string& group,
+                            std::function<void(bool, int64_t, const std::string&)> done) {
+      ModHooks::Job j;
+      Ctx cx;
+      cx.player = 0;
+      cx.session = 0;
+      auto r = host.run(line, cx, true, group, [done](const Task& t) { done(t.error.empty(), t.changed, t.error); });
+      j.ok = r.ok;
+      j.error = r.error;
+      j.task = r.task;
+      j.column = r.pos >= 0 ? r.pos + 1 : 0;
+      return j;
+    };
+    auto lua = [&](const std::string& code) {
+      std::string e;
+      bool fine = c.mods.lua.run(code, "test_jobs", e);
+      if (!fine) std::printf("lua: %s\n", e.c_str());
+      return fine;
+    };
+    const std::string Y0 = std::to_string(y1 + 20), Y2 = std::to_string(y1 + 22), Y3 = std::to_string(y1 + 23);
+    const uint32_t stone = reg.simple(reg.modelFull, reg.textureId("stone")),
+                   glass = reg.simple(reg.modelFull, reg.textureId("glass"));
+    CHECK(lua("J = {}\n"
+              "J.bad = game.run('fill from 0 0 0 to 1 1 1 with notablockatall')\n"
+              "J.good = game.run('fill from 12 " + Y0 + " 12 to 14 " + Y2 + " 14 with stone', {undo = 'tower',\n"
+              "  on_done = function(j) J.doneBlocks = j.blocks; J.doneOk = j.ok end})\n"
+              "J.top = game.run('place glass at 13 " + Y3 + " 13', {undo = 'tower'})\n"
+              "J.broken = game.run('fill from 20 " + Y0 + " 20 to 21 " + Y0 + " 21 with stone', function(j) J.brokenDone = true end)\n"
+              "game.after(0.5, function() J.later = true end)\n"
+              "game.on('world_ready', function() J.ready = true end)\n"));
+    CHECK(lua("assert(J.bad.ok == false and J.bad.done and J.bad.blocks == 0, 'bad')\n"
+              "assert(type(J.bad.error) == 'string' and J.bad.column and J.bad.column > 1, 'column')\n"
+              "assert(J.good.ok and not J.good.done and J.good.task, 'good')"));
+    host.finishAll(120, pump);
+    c.mods.lua.tick(0.1f);
+    CHECK(w.get(13, y1 + 20, 13) == stone && w.get(13, y1 + 23, 13) == glass);
+    CHECK(lua("assert(J.good.done and J.good.blocks == 27 and J.doneBlocks == 27 and J.doneOk, 'done')\n"
+              "assert(J.top.done and J.top.blocks == 1 and J.brokenDone, 'top')\n"
+              "assert(not J.later, 'too soon')"));
+    c.mods.lua.tick(0.5f);
+    c.mods.lua.worldReady();
+    CHECK(lua("assert(J.later and J.ready, 'later')\n"
+              "game.after(1, function() J.otherWorld = true end)"));
+    c.mods.lua.worldClosed();  // (a timer goes with its world)
+    c.mods.lua.tick(2.0f);
+    CHECK(lua("assert(not J.otherWorld, 'timer outlived its world')"));
+    // one undo takes the tower back (both lines), the other line being an undo of its own
+    run("undo");
+    CHECK(w.get(20, y1 + 20, 20) == 0 && w.get(13, y1 + 20, 13) == stone && w.get(13, y1 + 23, 13) == glass);
+    run("undo");
+    CHECK(w.get(13, y1 + 20, 13) == 0 && w.get(13, y1 + 23, 13) == 0 && w.get(12, y1 + 22, 14) == 0);
+    // a line of two commands undoes as one
+    run("fill from 12 " + Y0 + " 12 to 12 " + Y0 + " 12 with stone; place glass at 14 " + Y0 + " 14");
+    CHECK(w.get(12, y1 + 20, 12) == stone && w.get(14, y1 + 20, 14) == glass);
+    run("undo");
+    CHECK(w.get(12, y1 + 20, 12) == 0 && w.get(14, y1 + 20, 14) == 0);
+    g_modHooks.runJob = prevJob;
   }
   // a reload of the mods takes them away (lines parsed before keep working until then)
   retireModCommands();
@@ -3564,7 +3634,7 @@ static void testCommands(Content& c, const std::string& tmp) {
   testCommandBlocks(c, w, env, host, run, pump, gy);
   testScriptCommands(c, w, env, host, run, gy);
   testNatureCommands(c, w, env, host, run, gy);
-  testModCommands(c, w, env, host, run, gy);
+  testModCommands(c, w, env, host, run, pump, gy);
 }
 
 // The docs (data/docs/commands.md, in the game file byte for byte): its reference is what the game makes now, every
