@@ -186,6 +186,13 @@ A phone still computes one texture per pixel. Patterns get their height and slop
 - **Stones from 2 × 2 cells, not 3 × 3** (`cells4`): 4 lookups where cobblestone hashed 18 times.
 - **Powers of two** for every cell size, so remainders are masks.
 - **Merged branches**: rock, stone, speckle, strata, ore and marble share one core; so do bark and growth rings.
+- **Little kept alive through the texture.** Whatever is worked out before the texture and used after it holds a
+  register all through it, and Mali's compilers spill to memory past their limit:
+  - the texels-per-pixel derivative is taken at the very start. Taken late, where the light uses it, it made the G57
+    spill for every material: 21 cycles a pixel instead of 13;
+  - a mix works out the other texture's weight before the texture. Keeping its three inputs instead made grass sides
+    spill: 35 cycles instead of 15;
+  - the world reflection's march runs last, with what it adds to the light worked out before it.
 
 ### Reflection
 
@@ -259,72 +266,81 @@ benchmark below it is within the run-to-run variation.
 ### Cost of one pixel, by material
 
 Instructions per pixel on the Adreno 630 (Mesa's compiler, counted with nops), before the remake and after it at
-each surface depth, connected textures included:
+each surface depth (Shaded and Parallax with the physically based light; the last column with world reflections at
+Near, the default on phones), connected textures included:
 
-| material | before | Flat | Shaded | Parallax |
-|---|---|---|---|---|
-| dirt | 1237 | **1220** | 1391 | 1397 |
-| grass, top | 1426 | **1423** | 1496 | 1490 |
-| grass, side | 1424 | 1462 | 1606 | 1608 |
-| sand | 1229 | 1278 | 1358 | 1367 |
-| stone | 1450 | **1246** | **1424** | **1415** |
-| ore | 1240 | **1200** | 1373 | 1380 |
-| gravel | 1364 | **1295** | 1399 | 1391 |
-| cobblestone | 1655 | **1405** | **1535** | **1512** |
-| leaves | 1245 | 1299 | 1370 | 1374 |
-| bark | 1251 | 1497 | 1610 | 1611 |
-| planks | 1269 | 1347 | 1418 | 1579 |
-| bricks | 1153 | 1383 | 1472 | 1634 |
-| tiles | 1341 | **1283** | 1390 | 1537 |
-| metal | 1138 | 1229 | 1303 | 1463 |
-| lamp | 1213 | **1212** | 1299 | 1468 |
-| water | 1186 | 1259 | 1425 | 1411 |
-| stone and noise blended | 1976 | **1524** | **1627** | **1618** |
+| material | before | Flat | Shaded | Parallax | Parallax, Near reflections |
+|---|---|---|---|---|---|
+| dirt | 1237 | 1236 | 1785 | 1787 | 2169 |
+| grass, top | 1426 | 1448 | 1883 | 1909 | 2297 |
+| grass, side | 1424 | 1490 | 2004 | 2008 | 2403 |
+| sand | 1229 | 1293 | 1741 | 1742 | 2134 |
+| stone | 1450 | 1262 | 1796 | 1810 | 2196 |
+| ore | 1240 | 1216 | 1770 | 1765 | 2146 |
+| gravel | 1364 | 1311 | 1774 | 1778 | 2173 |
+| cobblestone | 1655 | 1421 | 1863 | 1873 | 2258 |
+| leaves | 1245 | 1315 | 1737 | 1719 | 2105 |
+| bark | 1251 | 1513 | 2010 | 2006 | 2391 |
+| planks | 1269 | 1363 | 1785 | 1944 | 2357 |
+| bricks | 1153 | 1446 | 1878 | 2033 | 2453 |
+| tiles | 1341 | 1299 | 1754 | 1926 | 2344 |
+| metal | 1138 | 1227 | 1678 | 1832 | 2245 |
+| lamp | 1213 | 1288 | 1726 | 1907 | 2294 |
+| water | 1186 | 1281 | 1799 | 1787 | 2173 |
+| stone and noise blended | 1976 | 1530 | 2057 | 2076 | 2409 |
 
-Estimated cycles per pixel on Mali, before and after:
+Estimated cycles per pixel on Mali, before the remake and after it at Parallax (the default), without and with
+world reflections at Near:
 
-| material | G52 before | G52 Shaded | G52 Parallax | G57 before | G57 Shaded | G57 Parallax |
+| material | G52 before | G52 Parallax | G52 Parallax, Near | G57 before | G57 Parallax | G57 Parallax, Near |
 |---|---|---|---|---|---|---|
-| dirt | 27.9 | 32.5 | 32.5 | 9.3 | 9.9 | 9.9 |
-| grass, side | 31.1 | 36.8 | 36.8 | 10.9 | 11.7 | 11.7 |
-| sand | 27.3 | 30.6 | 30.5 | 9.3 | 9.6 | 9.6 |
-| stone | 33.0 | 33.4 | 33.5 | 12.6 | **9.6** | **9.6** |
-| ore | 29.0 | 33.4 | 33.4 | 9.6 | 9.6 | 16.0 |
-| cobblestone | 37.5 | **33.6** | **33.7** | 17.8 | **10.6** | **10.6** |
-| leaves | 27.8 | 30.5 | 30.4 | 9.4 | 10.2 | 10.2 |
-| bark | 28.3 | 38.0 | 37.9 | 8.5 | 12.6 | 12.6 |
-| planks | 28.6 | 32.5 | 36.2 | 10.5 | **10.4** | 11.1 |
-| bricks | 26.0 | 32.1 | 36.0 | 8.4 | 10.1 | 10.9 |
-| metal | 26.1 | 30.6 | 35.0 | 8.5 | 9.2 | 10.8 |
-| lamp | 27.7 | 30.2 | 34.5 | 9.7 | 10.0 | 10.9 |
-| water | 28.2 | 34.7 | 34.5 | 9.4 | 10.9 | 10.9 |
-| stone and noise blended | 44.5 | **39.2** | **39.3** | 17.0 | **11.2** | **11.2** |
+| dirt | 27.9 | 45.6 | 53.8 | 9.3 | 12.8 | 14.6 |
+| grass, top | 31.2 | 46.9 | 55.0 | 10.9 | 12.8 | 14.6 |
+| grass, side | 31.1 | 50.1 | 58.2 | 10.9 | 15.0 | 16.0 |
+| sand | 27.3 | 43.5 | 51.7 | 9.3 | 11.7 | 13.5 |
+| stone | 33.0 | 46.2 | 54.4 | 12.6 | 13.2 | 15.0 |
+| ore | 29.0 | 46.5 | 54.7 | 9.6 | 33.0 | 34.0 |
+| gravel | 29.7 | 44.1 | 52.2 | 10.9 | 11.9 | 13.8 |
+| cobblestone | 37.5 | 46.3 | 54.5 | 17.8 | 12.6 | 14.4 |
+| leaves | 27.8 | 43.1 | 51.3 | 9.4 | 12.1 | 13.9 |
+| bark | 28.3 | 50.9 | 59.0 | 8.5 | 14.6 | 16.4 |
+| planks | 28.6 | 49.2 | 57.3 | 10.5 | 13.1 | 14.9 |
+| bricks | 26.0 | 50.6 | 58.6 | 8.4 | 13.4 | 15.2 |
+| tiles | 28.4 | 48.5 | 56.5 | 9.0 | 12.5 | 14.3 |
+| metal | 26.1 | 48.9 | 56.9 | 8.5 | 12.7 | 14.5 |
+| lamp | 27.7 | 49.6 | 57.6 | 9.7 | 13.2 | 15.0 |
+| water | 28.2 | 47.0 | 55.2 | 9.4 | 12.8 | 14.6 |
+| stone and noise blended | 44.5 | 52.3 | 60.4 | 17.0 | 14.8 | 16.6 |
 
-- **Shaded costs most materials 2–15% more** than the old textures did. Stone, cobblestone and blended pixels cost
-  less than before.
-- **Bark, bricks and water count more than they run.** A pattern's figure covers all its variants and branches, since
-  which one a pixel takes is only known at run time. Bark holds five barks (furrowed, birch, palm, cactus and cut
-  ends) and the cut of joined trunks; bricks include roof tiles; water and sand include their shore, which only
-  faces at a shore run.
-- **Parallax adds 147–169 instructions** to the five materials that shift (on the Mali-G52, about 4 cycles), and almost
-  nothing to the rest.
-- Each material's part compiles without spilling registers, except on the G57 grass sides (3 spills at Shaded, 4 at
-  Parallax) and, at Parallax, ore (2; its 16 cycles above) and blended pixels (1). These are the parts compiled
-  alone; a phone runs the whole program, whose spills are below.
+- **The physically based light costs 430–550 instructions a pixel** on the Adreno (Shaded against Flat), whatever
+  the material: 2–5 cycles on the Mali-G57, 15–17 on the Mali-G52.
+- **World reflections at Near add 380–420 instructions** (8 cycles on the G52, 2 on the G57). These are counted
+  in full, but only smooth materials (water, glass, ice, polished stone, tiles, metal) run the march. Rough ones
+  (soil, stone, grass, leaves, wood, brick) only test one branch and skip it.
+- **The figures count every branch.** A material's figure includes all its variants and branches, because which
+  one a pixel takes is only known at run time: the film and the moving lights count in full though they only run
+  where there is a film or a moving light. Bark
+  holds five barks and the cut of joined trunks, bricks include roof tiles, and water and sand include their shore.
+- **Parallax adds 155–180 instructions** to the five materials that shift (4–5 cycles on the Mali-G52, 1 on the
+  G57), and almost nothing to the rest.
+- **No register spills on the Mali-G52**, for any material at any depth. Spills on the G57:
+  - most materials spill nothing at Shaded or Parallax, and 3 values (reloaded once) with reflections;
+  - grass sides spill 5 at Parallax (15 cycles, against 35 before the fix described above);
+  - ore spills 7 (33 cycles). Its gem's own index of refraction is what tips it over, so it was kept;
+  - these are each material's part compiled alone. A phone runs the whole program, whose spills are below.
 
 ### The whole world shader
 
-| | before | Flat | Shaded | Parallax |
-|---|---|---|---|---|
-| Adreno 630: instructions | 14,760 | **12,352** | **13,235** | **13,390** |
-| Mali-G52: instructions | 9,938 | **8,561** | **9,805** | 9,999 |
-| Mali-G52: spills : reloads | 378 : 191 | **116 : 78** | **221 : 91** | **209 : 111** |
-| Mali-G57: instructions | 11,526 | **10,474** | 11,936 | 12,214 |
-| Mali-G57: spills : reloads | 408 : 184 | **152 : 100** | **227 : 155** | **240 : 163** |
+| | before | Flat | Shaded | Parallax | Parallax, Near reflections |
+|---|---|---|---|---|---|
+| Adreno 630: instructions | 14,760 | 12,651 | 13,950 | 14,194 | 14,657 |
+| Mali-G52: instructions | 9,938 | 8,773 | 10,783 | 10,960 | 11,232 |
+| Mali-G52: spills : reloads | 378 : 191 | 44 : 19 | 129 : 139 | 110 : 142 | 110 : 142 |
+| Mali-G57: instructions | 11,526 | 10,756 | 13,063 | 13,286 | 13,576 |
+| Mali-G57: spills : reloads | 408 : 184 | 87 : 57 | 135 : 176 | 150 : 225 | 150 : 226 |
 
-The program is smaller than before at every depth on the Adreno, and spills fewer registers on both Malis at every
-depth. Its
-spill counts are for the whole program; a pixel runs only its own material's part (see above).
+The program is smaller than before at every depth on the Adreno, and spills far fewer registers on both Malis at
+every depth. Its spill counts are for the whole program; a pixel runs only its own material's part (see above).
 
 ### On the software renderer
 
@@ -344,6 +360,23 @@ run one after the other with nothing else running, average frame time over 6 sec
   llvmpipe runs every instruction on the CPU, so it shows the added arithmetic in full; on a phone's GPU the counts
   above are the better guide. Flat costs about what the old textures did, and a lower 3D resolution (or Auto, below)
   takes back far more than any of this.
+
+Those runs were before the physically based light. It was measured later on a busier machine, so its frame times
+are longer, and only runs taken back to back compare. It made the views 8–21% slower than the textures just before
+it (Parallax both times).
+
+World reflections, Parallax, the three settings run back to back. *Over water* looks across a pool walled by bricks,
+coloured wool and lamps, with water over most of the screen, which is where reflections cost most:
+
+| | wide | down | along the ground | over water |
+|---|---|---|---|---|
+| Sky only | 182.4 ms | 81.8 ms | 195.5 ms | 221.0 ms |
+| Near (phones) | 175.4 ms | 79.0 ms | 196.5 ms | 246.2 ms |
+| Far (computers) | 185.7 ms | 91.1 ms | 202.3 ms | 284.1 ms |
+
+- **Near costs nothing measurable where there is little water or glass**, and 11% where water fills the screen.
+- **Far costs 3–11% elsewhere and 29% over water.** Its 64 steps reach further, so it is the default only on
+  computers.
 
 ## 3D resolution and Auto
 

@@ -581,9 +581,9 @@ vec4 texColor(int t, uvec3 p, ivec3 n, vec3 lp){
     else {
       vec2 cc = vec2(float(lu), float(lv)) - 7.5;
       float g = vn(p, 3u, s) * 0.5 + 0.5, fr = vn(p, 2u, s + 4u);
-      float hot = jn ? 0.6 + 0.55 * (1.0 - abs(cc.y) * (1.0 / 7.5)) : max(0.0, 1.0 - dot(cc, cc) * (1.0 / 60.0));
+      float hot = jn ? 1.0 - abs(cc.y) * (1.0 / 7.5) : max(0.0, 1.0 - dot(cc, cc) * (1.0 / 60.0));
       c = mix(tdef(t, 2), tdef(t, 3), clamp(g * (0.8 + 0.2 * r) + 0.2 - (jn ? 0.14 : dot(cc, cc) * 0.006), 0.0, 1.0));
-      gGlow = 0.45 + hot * 0.95 + (fr - 0.5) * 0.35;
+      gGlow = 0.3 + hot * hot * 1.6 + (fr - 0.5) * 0.3;  // (about six times brighter in the middle than at the rim)
       gHeight = 0.8; gRough = 0.3;
       if (lu == 8u || lv == 8u) { c = mix(c, tdef(t, 5), 0.35); gHeight = 1.0; gGlow *= 0.35; }
     }
@@ -848,14 +848,16 @@ vec4 materialColor(uvec4 m, uvec3 pm, ivec3 mn, uvec3 wt, ivec3 wn, vec3 lp, vec
   bool soft = w > 0.0 && w < 1.0;
   bool useB = mode == 12u || (soft ? hf(wt, seed * 31u + 0x2c1b3c6du) < w : w >= 0.5);
   int t = useB ? tb : ta, o = useB ? ta : tb;
+  // the other texture's weight (worked out before texColor, so that only it and o are kept through it: Mali's
+  // compiler spilled registers on grass sides when w, useB and soft were)
+  float k = soft ? (useB ? 1.0 - w : w) : 0.0;
   vec4 c = texColor(t, pm, mn, lp);
   int ts = mode == 12u ? ta : t;  // the texture whose glow and optics the texel has
   vec4 t6 = tdef(ts, 6), t8 = tdef(ts, 8);
   emis = t6.rgb * (16.0 * (mode == 12u ? 1.0 : gGlow));  // glow: the texel's own colour, brighter
   if (gIor == 0.0) gIor = 1.0 + t6.a * 2.0;
   gFilm *= t8.r * 1020.0; gFilmIor = 1.0 + t8.g * 2.0;
-  if (soft) {
-    float k = useB ? 1.0 - w : w;  // the other texture's weight
+  if (k > 0.0) {
     c.rgb = mix(c.rgb, (tdef(o, 3).rgb + tdef(o, 4).rgb) * 0.5, k);
     emis = mix(emis, tdef(o, 6).rgb * 16.0, k);
     // the other texture's surface as its mean: flat, with its own roughness and metal
@@ -895,11 +897,15 @@ vec3 decodeDetail(uint idx){
   return l.rgb * l.rgb * 4.0;
 }
 vec3 lightTexel(uint idx, bool det){ return det ? decodeDetail(idx) : decodeLight(idx); }
-// past full brightness every channel scales with the brightest one, so bright coloured light keeps its colour
-// (a lamp behind red glass lights red, not white)
+// Past full brightness every channel scales with the brightest one, so bright coloured light keeps its colour (a lamp
+// behind red glass lights red, not white). Far past it (twice full brightness and more: what glows, the sun's glint)
+// colour washes out toward white, as it does in an eye or a camera, more the brighter it is: that is how a lamp's hot
+// middle shows brighter than its edge, and molten lava's hottest streaks, when both are past what a screen shows.
 vec3 toneMap(vec3 c){
   c = max(c, vec3(0.0));
-  return sqrt(c / max(1.0, max(c.r, max(c.g, c.b))));
+  float m = max(c.r, max(c.g, c.b));
+  c /= max(1.0, m);
+  return sqrt(mix(c, vec3(1.0), max(0.0, (m - 2.0) / (m + 6.0))));
 }
 )";
 

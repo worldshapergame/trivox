@@ -270,11 +270,11 @@ T("glass_amber", "glass", "a4701e 4a4842", C(M, {params = {0.45}, alpha = "trans
 
 -- ---------------------------------------------------------------- lights (category 7)
 local LI = {category = 7, resist = 0.5}
-T("lamp_warm", "lamp", "ffd890 ffe8b0 6a625a fff0d0", C(LI, {emission = 11.0}))
-T("lamp_white", "lamp", "e8f0ff f4f8ff 686c72 ffffff", C(LI, {emission = 10.7}))
-T("lamp_blue", "lamp", "6ab0ff 9ad0ff 4e5a6c d0e8ff", C(LI, {emission = 9.8}))
-T("lamp_red", "lamp", "ff5a4a ff8a7a 6c4e4a ffd0c8", C(LI, {emission = 10.6}))
-T("lamp_green", "lamp", "6aff7a 9affaa 4e6a56 d0ffd8", C(LI, {emission = 11.1}))
+T("lamp_warm", "lamp", "ffd890 ffe8b0 6a625a fff0d0", C(LI, {emission = 11.8}))
+T("lamp_white", "lamp", "e8f0ff f4f8ff 686c72 ffffff", C(LI, {emission = 11.4}))
+T("lamp_blue", "lamp", "6ab0ff 9ad0ff 4e5a6c d0e8ff", C(LI, {emission = 10.4}))
+T("lamp_red", "lamp", "ff5a4a ff8a7a 6c4e4a ffd0c8", C(LI, {emission = 11.2}))
+T("lamp_green", "lamp", "6aff7a 9affaa 4e6a56 d0ffd8", C(LI, {emission = 11.9}))
 T("glowstone", "crystal", "b08a48 c8a460 dcc088 f0e4c0", C(LI, {emission = 3.8}))
 T("crystal", "crystal", "35808a 4a96a0 68aab2 a8d0d4", C(LI, {emission = 2.8, alpha = "translucent"}))
 T("amethyst", "crystal", "4e3470 64468a 7e60a2 a894c4", C(LI, {emission = 2.5, alpha = "translucent"}))
