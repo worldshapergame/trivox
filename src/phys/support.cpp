@@ -8,7 +8,7 @@ void findLoosePieces(const Registry& reg, const uint32_t* cells, ivec3 dims, int
   const size_t n = (size_t)dims.x * dims.y * dims.z;
   struct Entry {
     uint16_t contact[6];
-    uint8_t bonds, plain, looseGround, liquid, colBot0;
+    uint8_t bonds, plain, looseGround, liquid, colBot0, fixed;
   };
   std::vector<Entry> pal;
   std::vector<uint32_t> palState;
@@ -32,6 +32,7 @@ void findLoosePieces(const Registry& reg, const uint32_t* cells, ivec3 dims, int
         e.looseGround = s != 0 && !b.bonds && b.colTop >= 16 && (b.flags & SF_COLLIDE);
         e.liquid = s != 0 && (b.flags & SF_LIQUID);
         e.colBot0 = b.colBot == 0;
+        e.fixed = s != 0 && b.fixed;  // (a static block holds up what it is part of)
         pal.push_back(e);
         palState.push_back(s);
         if (pal.size() > 65535) return;  // not a world box
@@ -68,6 +69,7 @@ void findLoosePieces(const Registry& reg, const uint32_t* cells, ivec3 dims, int
       size_t i = ((size_t)cy * dims.z + cz) * sx + cx;
       if (members) piece.push_back((uint32_t)i);
       const Entry& a = pal[pi[i]];
+      if (a.fixed) held = true;
       for (int f = 0; f < 6; f++) {
         int qx = cx + DIRS[f].x, qy = cy + DIRS[f].y, qz = cz + DIRS[f].z;
         if (qx < 0 || qy < 0 || qz < 0 || qx >= dims.x || qy >= dims.y || qz >= dims.z) {

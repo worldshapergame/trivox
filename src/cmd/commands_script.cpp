@@ -158,8 +158,17 @@ void CommandHost::loadState(const Json& j) {
 
 namespace {
 
+// a taught command's name as it is typed: big tree is stored as "big tree" (names keep _, - and spaces alike), so
+// big_tree runs it
+std::string typedName(const std::string& name) {
+  std::string s = name;
+  for (char& c : s)
+    if (c == ' ') c = '_';
+  return s;
+}
+
 std::string defUsage(const Definition& d) {
-  std::string s = d.name;
+  std::string s = typedName(d.name);
   for (auto& p : d.params) s += " <$" + p + ">";
   return s;
 }
@@ -257,8 +266,7 @@ int runForEach(Exec& ex, const Stmt& st) {
 // ------------------------------------------------------------------ define, alias, undefine
 bool nameFree(Exec& ex, const std::string& name) {
   if (name.empty()) return ex.fail("what is it called? (define tower $h { ... })"), false;
-  if (name.find(' ') != std::string::npos) return ex.fail("a name is one word (tower, big_tree, wall2)"), false;
-  if (command(name)) return ex.fail("`" + name + "` is a command already: call yours something else"), false;
+  if (command(name)) return ex.fail("`" + typedName(name) + "` is a command already: call yours something else"), false;
   return true;
 }
 
@@ -277,7 +285,7 @@ int runDefine(Exec& ex, const Stmt& st) {
   bool had = ex.host.defs.count(name) > 0;
   ex.host.defs[name] = d;
   if (ex.host.onDefsChanged) ex.host.onDefsChanged();
-  ex.out((had ? "Changed " : "Defined ") + defUsage(d) + ": type /" + name + (d.params.empty() ? "" : " and its values") +
+  ex.out((had ? "Changed " : "Defined ") + defUsage(d) + ": type /" + typedName(name) + (d.params.empty() ? "" : " and its values") +
              " to run it",
          1);
   return RES_OK;
@@ -301,7 +309,7 @@ int runAlias(Exec& ex, const Stmt& st) {
   bool had = ex.host.defs.count(name) > 0;
   ex.host.defs[name] = d;
   if (ex.host.onDefsChanged) ex.host.onDefsChanged();
-  ex.out(std::string(had ? "Changed " : "Made ") + "/" + name + " = " + body, 1);
+  ex.out(std::string(had ? "Changed " : "Made ") + "/" + typedName(name) + " = " + body, 1);
   return RES_OK;
 }
 
@@ -316,9 +324,9 @@ int runUndefine(Exec& ex, const Stmt& st) {
     ex.out("Forgot " + plural((int64_t)n, "definition", "definitions"), 1);
     return RES_OK;
   }
-  if (!ex.host.defs.erase(name)) return ex.fail("`" + name + "` is not defined"), RES_ERR;
+  if (!ex.host.defs.erase(name)) return ex.fail("`" + typedName(name) + "` is not defined"), RES_ERR;
   if (ex.host.onDefsChanged) ex.host.onDefsChanged();
-  ex.out("Forgot /" + name, 1);
+  ex.out("Forgot /" + typedName(name), 1);
   return RES_OK;
 }
 
@@ -334,7 +342,7 @@ int runDefinitions(Exec& ex, const Stmt&) {
     for (char& c : b)
       if (c == '\n') c = ' ';
     if (b.size() > 60) b = b.substr(0, 57) + "...";
-    ex.out("  " + (d.alias ? d.name + " = " + b : defUsage(d) + " { " + b + " }"), 0);
+    ex.out("  " + (d.alias ? typedName(d.name) + " = " + b : defUsage(d) + " { " + b + " }"), 0);
   }
   return RES_OK;
 }
@@ -404,9 +412,9 @@ int runRules(Exec& ex, const Stmt&) {
 // with what follows the name added)
 int runDefinition(Exec& ex, const Stmt& st) {
   auto it = ex.host.defs.find(st.def);
-  if (it == ex.host.defs.end()) return ex.fail("`" + st.def + "` is not defined"), RES_ERR;
+  if (it == ex.host.defs.end()) return ex.fail("`" + typedName(st.def) + "` is not defined"), RES_ERR;
   Definition& d = it->second;
-  if (ex.task.stack.size() > 256) return ex.fail("commands inside commands more than 256 deep (" + d.name + " runs itself?)"), RES_ERR;
+  if (ex.task.stack.size() > 256) return ex.fail("commands inside commands more than 256 deep (" + typedName(d.name) + " runs itself?)"), RES_ERR;
   if (d.alias) {
     std::string rest;
     if (st.verbLen > 0) {
@@ -415,7 +423,7 @@ int runDefinition(Exec& ex, const Stmt& st) {
     }
     std::string line = d.body + rest;
     ScriptP sc = parseBody(ex, line);
-    if (const Diag* e = sc->firstError()) return ex.fail("in /" + d.name + " (" + line + "): " + e->msg), RES_ERR;
+    if (const Diag* e = sc->firstError()) return ex.fail("in /" + typedName(d.name) + " (" + line + "): " + e->msg), RES_ERR;
     auto n = std::make_shared<Node>();
     n->k = N::Group;
     n->script = sc;
@@ -425,13 +433,13 @@ int runDefinition(Exec& ex, const Stmt& st) {
   if (!d.parsed) {
     d.parsed = parseBody(ex, d.body);
     if (const Diag* e = d.parsed->firstError()) {
-      std::string msg = "in the definition of " + d.name + ": " + e->msg;
+      std::string msg = "in the definition of " + typedName(d.name) + ": " + e->msg + " (" + whereIn(d.body, e->pos, e->len) + ")";
       d.parsed.reset();
       return ex.fail(msg), RES_ERR;
     }
   }
   if (st.args.size() > d.params.size())
-    return ex.fail(d.name + " takes " + plural((int64_t)d.params.size(), "value", "values") + ": " + defUsage(d)), RES_ERR;
+    return ex.fail(typedName(d.name) + " takes " + plural((int64_t)d.params.size(), "value", "values") + ": " + defUsage(d)), RES_ERR;
   std::vector<Val> vals(st.args.size());
   for (size_t k = 0; k < st.args.size(); k++)
     if (!ex.any(st.args[k], vals[k])) return RES_ERR;
@@ -480,9 +488,11 @@ void addScriptCommands(std::vector<CmdDef>& out) {
     c.objectHelp = "name";
     c.phrases = {P("do", K_GROUP, true, true, "{ commands }")};
     c.examples = {"define tower $h { cylinder of stone radius 3 height $h at there; dome of glass radius 3 at there + $h up }",
-                  "define lamp { place lamp_warm at there }", "define spire($h, $what) { fill from there to there + $h up with $what }"};
-    c.more = "Then /tower 20 runs it, with $h = 20. Definitions are saved with the world; undefine forgets one and "
-             "definitions lists them.";
+                  "define lamp { place lamp_warm at there }", "define spire($h, $what) { fill from there to there + $h up with $what }",
+                  "define stone_wall $h do { fill from there to there + 9 east + $h up with stone }"};
+    c.more = "Then /tower 20 runs it, with $h = 20. A name is one word, and it may have _ or - in it (stone_wall, "
+             "big-tree): they are the same in names, so stone_wall and stone-wall are one command. Definitions are saved "
+             "with the world; undefine forgets one and definitions lists them.";
     c.run = runDefine;
     add(c);
   }

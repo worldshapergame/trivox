@@ -55,6 +55,9 @@ struct CmdDef {
   std::string usage() const;  // "fill <area> with <block> [replacing <what>] [hollow|walls|floor]"
 };
 
+// the flag every command that places blocks takes: what it places is static (stays where it is)
+constexpr const char* kStaticFlag = "static|anchored|pinned";
+
 // every command in use (the built-in ones, then those mods added)
 const std::vector<const CmdDef*>& commands();
 const CmdDef* command(const std::string& name);  // by any of its names

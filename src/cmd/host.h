@@ -277,6 +277,7 @@ struct EditOp {
   bool readAir = true;
   bool planned = false;
   bool record = true;                     // keep it for undo
+  int8_t fixed = -1;                      // 1: what it places is static (the static flag), 0: loose; -1: as it is
   std::shared_ptr<UndoRec> undo;
   std::function<void(EditOp&)> applied;   // once its edits are in the world (before the report)
   std::function<void(EditOp&)> done;      // the report

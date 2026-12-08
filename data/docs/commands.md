@@ -600,12 +600,13 @@ Every command, grouped as `/help` lists them. A word in <angle brackets> is a va
 
 places a block (or a bigger turned block) at a place; the block you look at if none is given (makes blocks). Also: `put`, `set`, `add` or `setblock`.
 
-    place <block> [at <place>] [inside <place (in what is there)>] [force]
+    place <block> [at <place>] [inside <place (in what is there)>] [force|static]
 
 - the words right after it: a block (block), needed
 - `at`: a place, place (the keyword may be left out)
 - `inside` or `into`: a place, place (in what is there)
 - flag `force`
+- flag `static`, `anchored` or `pinned`
 
 ```cmd
 place ice under me
@@ -619,7 +620,7 @@ place glass sized 2 turned 30 at ~ ~2 ~
 
 fills an area with a block (cube when no model is given) (makes blocks).
 
-    fill <area> with <block> [replacing <what blocks>] [hollow|outline|frame|walls|floor|ceiling|keep|force]
+    fill <area> with <block> [replacing <what blocks>] [hollow|outline|frame|walls|floor|ceiling|keep|force|static]
 
 - the words right after it: an area (area), needed
 - `with` or `using`: a block, block (needed)
@@ -632,6 +633,7 @@ fills an area with a block (cube when no model is given) (makes blocks).
 - flag `ceiling` or `roof`
 - flag `keep`, `keeping`, `only air` or `only empty`
 - flag `force`
+- flag `static`, `anchored` or `pinned`
 
 ```cmd
 fill from 0 40 0 to 10 45 10 with stone
@@ -647,12 +649,13 @@ hollow: the inside becomes air; outline: only the outer layer; frame: only the e
 
 replaces blocks of a kind with another block (in the selection, or within 16 of you) (removes or replaces blocks). Also: `swap` or `change`.
 
-    replace <what blocks> with <block> [in <area>] [force]
+    replace <what blocks> with <block> [in <area>] [force|static]
 
 - the words right after it: what blocks, needed
 - `with`, `by`, `for` or `into`: a block, block (needed)
 - `in` or `inside`: an area, area (the keyword may be left out)
 - flag `force`
+- flag `static`, `anchored` or `pinned`
 
 ```cmd
 replace ice with water
@@ -684,12 +687,13 @@ a kind of block takes only its layers: delete lantern leaves the glass a lantern
 
 gives blocks another texture and keeps their shapes (makes blocks). Also: `retexture`, `color`, `colour`, `recolor` or `recolour`.
 
-    paint <what blocks or area> with <texture> [in <area>] [force]
+    paint <what blocks or area> with <texture> [in <area>] [force|static]
 
 - the words right after it: what (blocks or an area) (what blocks or area), needed
 - `with`, `using`, `to` or `as`: a block, texture (needed)
 - `in` or `inside`: an area, area (the keyword may be left out)
 - flag `force`
+- flag `static`, `anchored` or `pinned`
 
 ```cmd
 paint stairs with oak
@@ -697,16 +701,50 @@ paint selection with stone and moss veins 30%
 paint there with gold
 ```
 
+### make static
+
+makes blocks stay where they are: sand does not fall, water does not flow, a build does not drop (makes blocks). Also: `static`, `anchor`, `pin` or `freeze in place`.
+
+    make static <what blocks or area> [in <area>] [force]
+
+- the words right after it: what (blocks or an area) (what blocks or area), needed
+- `in` or `inside`: an area, area (the keyword may be left out)
+- flag `force`
+
+```cmd
+make static selection
+make static gravel in selection
+anchor there
+```
+
+Blocks placed with the word static are static from the start (fill selection with gravel static), and so are those placed while Static is on in the placing settings (R, or hold the middle of the rotation pad). A static block is still broken, painted and blown up as any other; fire does not catch on it, and what is built on it is held up as if it stood on the ground. count static in selection finds them, and make loose lets them move again.
+
+### make loose
+
+lets static blocks move again: sand falls, water flows, what nothing holds up drops (makes blocks). Also: `unstatic`, `unanchor` or `unpin`.
+
+    make loose <what blocks or area> [in <area>] [force]
+
+- the words right after it: what (blocks or an area) (what blocks or area), needed
+- `in` or `inside`: an area, area (the keyword may be left out)
+- flag `force`
+
+```cmd
+make loose selection
+make loose static within 10
+```
+
 ### reshape
 
 gives blocks another shape and keeps what they are made of (removes or replaces blocks). Also: `remodel`, `shape` or `make into`.
 
-    reshape <what blocks or area> into <shape> [in <area>] [force]
+    reshape <what blocks or area> into <shape> [in <area>] [force|static]
 
 - the words right after it: what (blocks or an area) (what blocks or area), needed
 - `into`, `to`, `as` or `like`: a block, shape (needed)
 - `in`: an area, area
 - flag `force`
+- flag `static`, `anchored` or `pinned`
 
 ```cmd
 reshape selection into slab
@@ -735,7 +773,7 @@ unmix stone within 10
 
 a ball of blocks (radius 5: 11 blocks across) (makes blocks). Also: `ball` or `orb`.
 
-    sphere [<what it is made of (what you hold when not given)>] [radius <radius (blocks)>] [diameter <diameter>] [size <diameter>] [of <block>] [at <place>] [pointing <which way its top points>] [turned <angle about its axis>] [tilted <angle its top leans away>] [thickness <hollow: how thick its wall is>] [replacing <what it may replace>] [hollow|open|keep|force]
+    sphere [<what it is made of (what you hold when not given)>] [radius <radius (blocks)>] [diameter <diameter>] [size <diameter>] [of <block>] [at <place>] [pointing <which way its top points>] [turned <angle about its axis>] [tilted <angle its top leans away>] [thickness <hollow: how thick its wall is>] [replacing <what it may replace>] [hollow|open|keep|force|static]
 
 - the words right after it: a block (what it is made of (what you hold when not given)), may be left out
 - `radius` or `r`: a number, radius (blocks) (the keyword may be left out)
@@ -752,6 +790,7 @@ a ball of blocks (radius 5: 11 blocks across) (makes blocks). Also: `ball` or `o
 - flag `open`, `no ends` or `open ends`
 - flag `keep`, `keep blocks` or `only air`
 - flag `force`
+- flag `static`, `anchored` or `pinned`
 
 ```cmd
 sphere of glass radius 5
@@ -766,7 +805,7 @@ a block goes where its centre is inside the shape, so shapes are made of whole b
 
 a stretched ball: its three radii (makes blocks). Also: `egg` or `oval`.
 
-    ellipsoid [<what it is made of (what you hold when not given)>] [size <radii (6 4 6)>] [radius <radius (blocks)>] [of <block>] [at <place>] [pointing <which way its top points>] [turned <angle about its axis>] [tilted <angle its top leans away>] [thickness <hollow: how thick its wall is>] [replacing <what it may replace>] [hollow|open|keep|force]
+    ellipsoid [<what it is made of (what you hold when not given)>] [size <radii (6 4 6)>] [radius <radius (blocks)>] [of <block>] [at <place>] [pointing <which way its top points>] [turned <angle about its axis>] [tilted <angle its top leans away>] [thickness <hollow: how thick its wall is>] [replacing <what it may replace>] [hollow|open|keep|force|static]
 
 - the words right after it: a block (what it is made of (what you hold when not given)), may be left out
 - `size` or `sized`: a size, radii (6 4 6) (the keyword may be left out)
@@ -782,6 +821,7 @@ a stretched ball: its three radii (makes blocks). Also: `egg` or `oval`.
 - flag `open`, `no ends` or `open ends`
 - flag `keep`, `keep blocks` or `only air`
 - flag `force`
+- flag `static`, `anchored` or `pinned`
 
 ```cmd
 ellipsoid of stone size 8 4 8
@@ -794,7 +834,7 @@ a block goes where its centre is inside the shape, so shapes are made of whole b
 
 half a ball standing on its flat side (makes blocks). Also: `hemisphere` or `half sphere`.
 
-    dome [<what it is made of (what you hold when not given)>] [radius <radius (blocks)>] [diameter <diameter>] [size <diameter>] [of <block>] [at <place>] [pointing <which way its top points>] [turned <angle about its axis>] [tilted <angle its top leans away>] [thickness <hollow: how thick its wall is>] [replacing <what it may replace>] [hollow|open|keep|force]
+    dome [<what it is made of (what you hold when not given)>] [radius <radius (blocks)>] [diameter <diameter>] [size <diameter>] [of <block>] [at <place>] [pointing <which way its top points>] [turned <angle about its axis>] [tilted <angle its top leans away>] [thickness <hollow: how thick its wall is>] [replacing <what it may replace>] [hollow|open|keep|force|static]
 
 - the words right after it: a block (what it is made of (what you hold when not given)), may be left out
 - `radius` or `r`: a number, radius (blocks) (the keyword may be left out)
@@ -811,6 +851,7 @@ half a ball standing on its flat side (makes blocks). Also: `hemisphere` or `hal
 - flag `open`, `no ends` or `open ends`
 - flag `keep`, `keep blocks` or `only air`
 - flag `force`
+- flag `static`, `anchored` or `pinned`
 
 ```cmd
 dome of glass radius 8
@@ -824,7 +865,7 @@ a block goes where its centre is inside the shape, so shapes are made of whole b
 
 a round column (tube and pipe: hollow and open) (makes blocks). Also: `tube`, `pipe`, `column`, `pillar` or `cyl`.
 
-    cylinder [<what it is made of (what you hold when not given)>] [radius <radius (blocks)>] [height <height>] [diameter <diameter>] [size <diameter and height>] [of <block>] [at <place>] [pointing <which way its top points>] [turned <angle about its axis>] [tilted <angle its top leans away>] [thickness <hollow: how thick its wall is>] [replacing <what it may replace>] [hollow|open|keep|force]
+    cylinder [<what it is made of (what you hold when not given)>] [radius <radius (blocks)>] [height <height>] [diameter <diameter>] [size <diameter and height>] [of <block>] [at <place>] [pointing <which way its top points>] [turned <angle about its axis>] [tilted <angle its top leans away>] [thickness <hollow: how thick its wall is>] [replacing <what it may replace>] [hollow|open|keep|force|static]
 
 - the words right after it: a block (what it is made of (what you hold when not given)), may be left out
 - `radius` or `r`: a number, radius (blocks) (the keyword may be left out)
@@ -842,6 +883,7 @@ a round column (tube and pipe: hollow and open) (makes blocks). Also: `tube`, `p
 - flag `open`, `no ends` or `open ends`
 - flag `keep`, `keep blocks` or `only air`
 - flag `force`
+- flag `static`, `anchored` or `pinned`
 
 ```cmd
 cylinder of stone radius 3 height 10
@@ -856,7 +898,7 @@ a block goes where its centre is inside the shape, so shapes are made of whole b
 
 a round cone, its point at the top (makes blocks). Also: `spike`.
 
-    cone [<what it is made of (what you hold when not given)>] [radius <radius (blocks)>] [height <height>] [diameter <diameter>] [size <diameter and height>] [of <block>] [at <place>] [pointing <which way its top points>] [turned <angle about its axis>] [tilted <angle its top leans away>] [thickness <hollow: how thick its wall is>] [replacing <what it may replace>] [hollow|open|keep|force]
+    cone [<what it is made of (what you hold when not given)>] [radius <radius (blocks)>] [height <height>] [diameter <diameter>] [size <diameter and height>] [of <block>] [at <place>] [pointing <which way its top points>] [turned <angle about its axis>] [tilted <angle its top leans away>] [thickness <hollow: how thick its wall is>] [replacing <what it may replace>] [hollow|open|keep|force|static]
 
 - the words right after it: a block (what it is made of (what you hold when not given)), may be left out
 - `radius` or `r`: a number, radius (blocks) (the keyword may be left out)
@@ -874,6 +916,7 @@ a round cone, its point at the top (makes blocks). Also: `spike`.
 - flag `open`, `no ends` or `open ends`
 - flag `keep`, `keep blocks` or `only air`
 - flag `force`
+- flag `static`, `anchored` or `pinned`
 
 ```cmd
 cone of sand radius 5
@@ -887,7 +930,7 @@ a block goes where its centre is inside the shape, so shapes are made of whole b
 
 a square pyramid (steps of one block when no height is given) (makes blocks). Also: `ziggurat`.
 
-    pyramid [<what it is made of (what you hold when not given)>] [radius <radius (blocks)>] [height <height>] [size <base and height>] [of <block>] [at <place>] [pointing <which way its top points>] [turned <angle about its axis>] [tilted <angle its top leans away>] [thickness <hollow: how thick its wall is>] [replacing <what it may replace>] [hollow|open|keep|force]
+    pyramid [<what it is made of (what you hold when not given)>] [radius <radius (blocks)>] [height <height>] [size <base and height>] [of <block>] [at <place>] [pointing <which way its top points>] [turned <angle about its axis>] [tilted <angle its top leans away>] [thickness <hollow: how thick its wall is>] [replacing <what it may replace>] [hollow|open|keep|force|static]
 
 - the words right after it: a block (what it is made of (what you hold when not given)), may be left out
 - `radius` or `r`: a number, radius (blocks) (the keyword may be left out)
@@ -904,6 +947,7 @@ a square pyramid (steps of one block when no height is given) (makes blocks). Al
 - flag `open`, `no ends` or `open ends`
 - flag `keep`, `keep blocks` or `only air`
 - flag `force`
+- flag `static`, `anchored` or `pinned`
 
 ```cmd
 pyramid of sandstone radius 10
@@ -917,7 +961,7 @@ a block goes where its centre is inside the shape, so shapes are made of whole b
 
 a box of blocks, width by height by depth (makes blocks). Also: `cuboid`, `block box`, `rectangle` or `room`.
 
-    box [<what it is made of (what you hold when not given)>] [size <width height depth>] [height <height>] [width <width>] [depth <depth>] [of <block>] [at <place>] [pointing <which way its top points>] [turned <angle about its axis>] [tilted <angle its top leans away>] [thickness <hollow: how thick its wall is>] [replacing <what it may replace>] [hollow|open|keep|force]
+    box [<what it is made of (what you hold when not given)>] [size <width height depth>] [height <height>] [width <width>] [depth <depth>] [of <block>] [at <place>] [pointing <which way its top points>] [turned <angle about its axis>] [tilted <angle its top leans away>] [thickness <hollow: how thick its wall is>] [replacing <what it may replace>] [hollow|open|keep|force|static]
 
 - the words right after it: a block (what it is made of (what you hold when not given)), may be left out
 - `size` or `sized`: a size, width height depth (the keyword may be left out)
@@ -935,6 +979,7 @@ a box of blocks, width by height by depth (makes blocks). Also: `cuboid`, `block
 - flag `open`, `no ends` or `open ends`
 - flag `keep`, `keep blocks` or `only air`
 - flag `force`
+- flag `static`, `anchored` or `pinned`
 
 ```cmd
 box of stone 5 by 3 by 7
@@ -949,7 +994,7 @@ a block goes where its centre is inside the shape, so shapes are made of whole b
 
 a ring: its radius, and how thick the ring is (makes blocks). Also: `ring`, `donut` or `doughnut`.
 
-    torus [<what it is made of (what you hold when not given)>] [radius <radius (blocks)>] [tube <the ring's own radius>] [of <block>] [at <place>] [pointing <which way its top points>] [turned <angle about its axis>] [tilted <angle its top leans away>] [thickness <hollow: how thick its wall is>] [replacing <what it may replace>] [hollow|open|keep|force]
+    torus [<what it is made of (what you hold when not given)>] [radius <radius (blocks)>] [tube <the ring's own radius>] [of <block>] [at <place>] [pointing <which way its top points>] [turned <angle about its axis>] [tilted <angle its top leans away>] [thickness <hollow: how thick its wall is>] [replacing <what it may replace>] [hollow|open|keep|force|static]
 
 - the words right after it: a block (what it is made of (what you hold when not given)), may be left out
 - `radius` or `r`: a number, radius (blocks) (the keyword may be left out)
@@ -965,6 +1010,7 @@ a ring: its radius, and how thick the ring is (makes blocks). Also: `ring`, `don
 - flag `open`, `no ends` or `open ends`
 - flag `keep`, `keep blocks` or `only air`
 - flag `force`
+- flag `static`, `anchored` or `pinned`
 
 ```cmd
 torus of stone radius 10 tube 2
@@ -978,7 +1024,7 @@ a block goes where its centre is inside the shape, so shapes are made of whole b
 
 a flat round floor, one block thick (or as high as you say) (makes blocks). Also: `disk`, `circle` or `round floor`.
 
-    disc [<what it is made of (what you hold when not given)>] [radius <radius (blocks)>] [height <height>] [diameter <diameter>] [of <block>] [at <place>] [pointing <which way its top points>] [turned <angle about its axis>] [tilted <angle its top leans away>] [thickness <hollow: how thick its wall is>] [replacing <what it may replace>] [hollow|open|keep|force]
+    disc [<what it is made of (what you hold when not given)>] [radius <radius (blocks)>] [height <height>] [diameter <diameter>] [of <block>] [at <place>] [pointing <which way its top points>] [turned <angle about its axis>] [tilted <angle its top leans away>] [thickness <hollow: how thick its wall is>] [replacing <what it may replace>] [hollow|open|keep|force|static]
 
 - the words right after it: a block (what it is made of (what you hold when not given)), may be left out
 - `radius` or `r`: a number, radius (blocks) (the keyword may be left out)
@@ -995,6 +1041,7 @@ a flat round floor, one block thick (or as high as you say) (makes blocks). Also
 - flag `open`, `no ends` or `open ends`
 - flag `keep`, `keep blocks` or `only air`
 - flag `force`
+- flag `static`, `anchored` or `pinned`
 
 ```cmd
 disc of stone radius 8
@@ -1009,7 +1056,7 @@ a block goes where its centre is inside the shape, so shapes are made of whole b
 
 a round arch you can walk through (makes blocks). Also: `archway` or `gate`.
 
-    arch [<what it is made of (what you hold when not given)>] [size <width height depth>] [height <height>] [width <width>] [depth <depth>] [band <how thick the arch is>] [of <block>] [at <place>] [pointing <which way its top points>] [turned <angle about its axis>] [tilted <angle its top leans away>] [thickness <hollow: how thick its wall is>] [replacing <what it may replace>] [hollow|open|keep|force]
+    arch [<what it is made of (what you hold when not given)>] [size <width height depth>] [height <height>] [width <width>] [depth <depth>] [band <how thick the arch is>] [of <block>] [at <place>] [pointing <which way its top points>] [turned <angle about its axis>] [tilted <angle its top leans away>] [thickness <hollow: how thick its wall is>] [replacing <what it may replace>] [hollow|open|keep|force|static]
 
 - the words right after it: a block (what it is made of (what you hold when not given)), may be left out
 - `size` or `sized`: a size, width height depth (the keyword may be left out)
@@ -1028,6 +1075,7 @@ a round arch you can walk through (makes blocks). Also: `archway` or `gate`.
 - flag `open`, `no ends` or `open ends`
 - flag `keep`, `keep blocks` or `only air`
 - flag `force`
+- flag `static`, `anchored` or `pinned`
 
 ```cmd
 arch of stone bricks width 9 height 8
@@ -1041,7 +1089,7 @@ a block goes where its centre is inside the shape, so shapes are made of whole b
 
 a spiral going up round an axis (makes blocks). Also: `spiral`, `coil` or `corkscrew`.
 
-    helix [<what it is made of (what you hold when not given)>] [radius <radius (blocks)>] [height <height>] [turns <how many times round>] [tube <how thick>] [of <block>] [at <place>] [pointing <which way its top points>] [turned <angle about its axis>] [tilted <angle its top leans away>] [thickness <hollow: how thick its wall is>] [replacing <what it may replace>] [hollow|open|keep|force]
+    helix [<what it is made of (what you hold when not given)>] [radius <radius (blocks)>] [height <height>] [turns <how many times round>] [tube <how thick>] [of <block>] [at <place>] [pointing <which way its top points>] [turned <angle about its axis>] [tilted <angle its top leans away>] [thickness <hollow: how thick its wall is>] [replacing <what it may replace>] [hollow|open|keep|force|static]
 
 - the words right after it: a block (what it is made of (what you hold when not given)), may be left out
 - `radius` or `r`: a number, radius (blocks) (the keyword may be left out)
@@ -1059,6 +1107,7 @@ a spiral going up round an axis (makes blocks). Also: `spiral`, `coil` or `corks
 - flag `open`, `no ends` or `open ends`
 - flag `keep`, `keep blocks` or `only air`
 - flag `force`
+- flag `static`, `anchored` or `pinned`
 
 ```cmd
 helix of gold radius 4 height 20 turns 3
@@ -1072,7 +1121,7 @@ a block goes where its centre is inside the shape, so shapes are made of whole b
 
 a solid slope rising away from you (makes blocks). Also: `slope` or `wedge`.
 
-    ramp [<what it is made of (what you hold when not given)>] [height <height>] [size <width height length>] [width <width>] [depth <length>] [of <block>] [at <place>] [pointing <which way its top points>] [turned <angle about its axis>] [tilted <angle its top leans away>] [thickness <hollow: how thick its wall is>] [replacing <what it may replace>] [hollow|open|keep|force]
+    ramp [<what it is made of (what you hold when not given)>] [height <height>] [size <width height length>] [width <width>] [depth <length>] [of <block>] [at <place>] [pointing <which way its top points>] [turned <angle about its axis>] [tilted <angle its top leans away>] [thickness <hollow: how thick its wall is>] [replacing <what it may replace>] [hollow|open|keep|force|static]
 
 - the words right after it: a block (what it is made of (what you hold when not given)), may be left out
 - `height`, `high` or `tall`: a number, height
@@ -1090,6 +1139,7 @@ a solid slope rising away from you (makes blocks). Also: `slope` or `wedge`.
 - flag `open`, `no ends` or `open ends`
 - flag `keep`, `keep blocks` or `only air`
 - flag `force`
+- flag `static`, `anchored` or `pinned`
 
 ```cmd
 ramp of stone width 3 height 4 length 8
@@ -1103,7 +1153,7 @@ a block goes where its centre is inside the shape, so shapes are made of whole b
 
 solid steps going up away from you (makes blocks). Also: `stairway`, `steps` or `stair steps`.
 
-    staircase [<what it is made of (what you hold when not given)>] [height <height>] [width <width>] [tread <how deep each step is>] [of <block>] [at <place>] [pointing <which way its top points>] [turned <angle about its axis>] [tilted <angle its top leans away>] [thickness <hollow: how thick its wall is>] [replacing <what it may replace>] [hollow|open|keep|force]
+    staircase [<what it is made of (what you hold when not given)>] [height <height>] [width <width>] [tread <how deep each step is>] [of <block>] [at <place>] [pointing <which way its top points>] [turned <angle about its axis>] [tilted <angle its top leans away>] [thickness <hollow: how thick its wall is>] [replacing <what it may replace>] [hollow|open|keep|force|static]
 
 - the words right after it: a block (what it is made of (what you hold when not given)), may be left out
 - `height`, `high` or `tall`: a number, height
@@ -1120,6 +1170,7 @@ solid steps going up away from you (makes blocks). Also: `stairway`, `steps` or 
 - flag `open`, `no ends` or `open ends`
 - flag `keep`, `keep blocks` or `only air`
 - flag `force`
+- flag `static`, `anchored` or `pinned`
 
 ```cmd
 staircase of stone height 8 width 3
@@ -1133,7 +1184,7 @@ a block goes where its centre is inside the shape, so shapes are made of whole b
 
 a column with flat sides (6 when not given) (makes blocks). Also: `hexagon`, `octagon` or `polygon`.
 
-    prism [<what it is made of (what you hold when not given)>] [radius <radius (blocks)>] [height <height>] [sides <how many sides>] [of <block>] [at <place>] [pointing <which way its top points>] [turned <angle about its axis>] [tilted <angle its top leans away>] [thickness <hollow: how thick its wall is>] [replacing <what it may replace>] [hollow|open|keep|force]
+    prism [<what it is made of (what you hold when not given)>] [radius <radius (blocks)>] [height <height>] [sides <how many sides>] [of <block>] [at <place>] [pointing <which way its top points>] [turned <angle about its axis>] [tilted <angle its top leans away>] [thickness <hollow: how thick its wall is>] [replacing <what it may replace>] [hollow|open|keep|force|static]
 
 - the words right after it: a block (what it is made of (what you hold when not given)), may be left out
 - `radius` or `r`: a number, radius (blocks) (the keyword may be left out)
@@ -1150,6 +1201,7 @@ a column with flat sides (6 when not given) (makes blocks). Also: `hexagon`, `oc
 - flag `open`, `no ends` or `open ends`
 - flag `keep`, `keep blocks` or `only air`
 - flag `force`
+- flag `static`, `anchored` or `pinned`
 
 ```cmd
 prism of stone radius 5 height 6
@@ -1163,7 +1215,7 @@ a block goes where its centre is inside the shape, so shapes are made of whole b
 
 letters of the game's font made of blocks, standing up, read from where you are (makes blocks). Also: `text`, `letters` or `sign text`.
 
-    write [<what it is made of (what you hold when not given)>] text <"what it says"> [scale <how big (1: 8 blocks tall)>] [depth <how thick>] [of <block>] [at <place>] [pointing <which way its top points>] [turned <angle about its axis>] [tilted <angle its top leans away>] [thickness <hollow: how thick its wall is>] [replacing <what it may replace>] [hollow|open|keep|force]
+    write [<what it is made of (what you hold when not given)>] text <"what it says"> [scale <how big (1: 8 blocks tall)>] [depth <how thick>] [of <block>] [at <place>] [pointing <which way its top points>] [turned <angle about its axis>] [tilted <angle its top leans away>] [thickness <hollow: how thick its wall is>] [replacing <what it may replace>] [hollow|open|keep|force|static]
 
 - the words right after it: a block (what it is made of (what you hold when not given)), may be left out
 - `text`, `saying` or `the words`: some text, "what it says" (needed) (the keyword may be left out)
@@ -1180,6 +1232,7 @@ letters of the game's font made of blocks, standing up, read from where you are 
 - flag `open`, `no ends` or `open ends`
 - flag `keep`, `keep blocks` or `only air`
 - flag `force`
+- flag `static`, `anchored` or `pinned`
 
 ```cmd
 write "Hello" with stone
@@ -1193,12 +1246,13 @@ a block goes where its centre is inside the shape, so shapes are made of whole b
 
 a straight line of blocks from one place to another, without gaps (makes blocks). Also: `draw line` or `connect`.
 
-    line [<from A to B>] with <block> [thickness <thickness>] [force]
+    line [<from A to B>] with <block> [thickness <thickness>] [force|static]
 
 - the words right after it: an area (from A to B), may be left out
 - `with` or `of`: a block, block (needed)
 - `thickness`, `thick` or `width`: a number, thickness
 - flag `force`
+- flag `static`, `anchored` or `pinned`
 
 ```cmd
 line from here to there with stone
@@ -1209,7 +1263,7 @@ line from 0 40 0 to 20 60 10 with oak thickness 3
 
 a smooth curve of blocks through places, one after another (makes blocks). Also: `spline`, `draw curve` or `arc through`.
 
-    curve [<places>] [through <places (A, B, C)>] [from <start>] [to <end>] with <block> [thickness <thickness>] [force]
+    curve [<places>] [through <places (A, B, C)>] [from <start>] [to <end>] with <block> [thickness <thickness>] [force|static]
 
 - the words right after it: a place (places), may be left out
 - `through`, `via` or `along`: a place, places (A, B, C)
@@ -1218,6 +1272,7 @@ a smooth curve of blocks through places, one after another (makes blocks). Also:
 - `with` or `of`: a block, block (needed)
 - `thickness`, `thick` or `width`: a number, thickness
 - flag `force`
+- flag `static`, `anchored` or `pinned`
 
 ```cmd
 curve through 0 40 0, 10 48 5, 20 40 0 with stone
@@ -1265,7 +1320,7 @@ cut all lanterns in selection
 
 puts what was copied where you look (or at a place), turned or mirrored if you like (makes blocks).
 
-    paste [at <place>] [rotated <a quarter turn>] [around <axis>] [mirrored <axis>] [skip air|force]
+    paste [at <place>] [rotated <a quarter turn>] [around <axis>] [mirrored <axis>] [skip air|force|static]
 
 - `at`, `on` or `onto`: a place, place (the keyword may be left out)
 - `rotated` or `turned`: an angle, a quarter turn
@@ -1273,6 +1328,7 @@ puts what was copied where you look (or at a place), turned or mirrored if you l
 - `mirrored` or `flipped`: an axis, axis
 - flag `skip air`, `ignore air`, `no air`, `without air` or `keep what is there`
 - flag `force`
+- flag `static`, `anchored` or `pinned`
 
 ```cmd
 paste
@@ -1286,13 +1342,14 @@ paste mirrored left-right skip air
 
 moves blocks (the selection when nothing is named) by a distance or to a place (removes or replaces blocks). Also: `shift`, `slide` or `push blocks`.
 
-    move [<what blocks or area>] [by <how far (5 up, 3 north)>] [to <place>] [skip air|force]
+    move [<what blocks or area>] [by <how far (5 up, 3 north)>] [to <place>] [skip air|force|static]
 
 - the words right after it: what (blocks or an area) (what blocks or area), may be left out
 - `by`: a place, how far (5 up, 3 north) (the keyword may be left out)
 - `to` or `onto`: a place, place
 - flag `skip air`, `ignore air`, `no air`, `without air` or `keep what is there`
 - flag `force`
+- flag `static`, `anchored` or `pinned`
 
 ```cmd
 move selection 5 up
@@ -1308,7 +1365,7 @@ the selection moves with what it held. to a place: its bottom middle goes there
 
 copies blocks a distance away, as many times as you like (the original stays) (makes blocks). Also: `duplicate` or `repeat copy`.
 
-    clone [<what blocks or area>] [by <how far (10 east)>] [to <place>] [times <how many copies>] [times|skip air|force]
+    clone [<what blocks or area>] [by <how far (10 east)>] [to <place>] [times <how many copies>] [times|skip air|force|static]
 
 - the words right after it: what (blocks or an area) (what blocks or area), may be left out
 - `by`: a place, how far (10 east) (the keyword may be left out)
@@ -1317,6 +1374,7 @@ copies blocks a distance away, as many times as you like (the original stays) (m
 - flag `times`, `time`, `x` or `copies`
 - flag `skip air`, `ignore air`, `no air`, `without air` or `keep what is there`
 - flag `force`
+- flag `static`, `anchored` or `pinned`
 
 ```cmd
 clone selection 10 east
@@ -1329,7 +1387,7 @@ clone there 2 up 10 times
 
 repeats blocks right next to themselves, toward where you look (or a direction) (makes blocks). Also: `tile` or `array`.
 
-    stack [<what blocks or area>] [times <how many copies>] [toward <direction>] [gap <blocks between>] [times|skip air|force]
+    stack [<what blocks or area>] [times <how many copies>] [toward <direction>] [gap <blocks between>] [times|skip air|force|static]
 
 - the words right after it: what (blocks or an area) (what blocks or area), may be left out
 - `times`: a number, how many copies (the keyword may be left out)
@@ -1338,6 +1396,7 @@ repeats blocks right next to themselves, toward where you look (or a direction) 
 - flag `times`, `time`, `x` or `copies`
 - flag `skip air`, `ignore air`, `no air`, `without air` or `keep what is there`
 - flag `force`
+- flag `static`, `anchored` or `pinned`
 
 ```cmd
 stack selection 5
@@ -1349,7 +1408,7 @@ stack selection 10 times north gap 2
 
 turns blocks (the selection when nothing is named) about their middle, clockwise seen from above (removes or replaces blocks). Also: `turn`, `spin` or `rot`.
 
-    rotate [<what blocks or area>] [by <angle (90 when not given)>] [around <axis or place>] [pivot <place>] [clockwise|counterclockwise|half turn|skip air|force]
+    rotate [<what blocks or area>] [by <angle (90 when not given)>] [around <axis or place>] [pivot <place>] [clockwise|counterclockwise|half turn|skip air|force|static]
 
 - the words right after it: what (blocks or an area) (what blocks or area), may be left out
 - `by`: an angle, angle (90 when not given) (the keyword may be left out)
@@ -1360,6 +1419,7 @@ turns blocks (the selection when nothing is named) about their middle, clockwise
 - flag `half turn` or `half`
 - flag `skip air`, `ignore air`, `no air`, `without air` or `keep what is there`
 - flag `force`
+- flag `static`, `anchored` or `pinned`
 
 ```cmd
 rotate selection 90
@@ -1377,7 +1437,7 @@ quarter turns (90, 180, 270) stay on the grid and are exact: every block turns w
 
 tips blocks over: their top goes away from you (a negative angle: toward you) (removes or replaces blocks). Also: `pitch` or `tip`.
 
-    tilt [<what blocks or area>] [by <angle (90 when not given)>] [around <axis or place>] [pivot <place>] [clockwise|counterclockwise|skip air|force]
+    tilt [<what blocks or area>] [by <angle (90 when not given)>] [around <axis or place>] [pivot <place>] [clockwise|counterclockwise|skip air|force|static]
 
 - the words right after it: what (blocks or an area) (what blocks or area), may be left out
 - `by`: an angle, angle (90 when not given) (the keyword may be left out)
@@ -1387,6 +1447,7 @@ tips blocks over: their top goes away from you (a negative angle: toward you) (r
 - flag `counterclockwise`, `anticlockwise`, `ccw`, `toward me` or `back`
 - flag `skip air`, `ignore air`, `no air`, `without air` or `keep what is there`
 - flag `force`
+- flag `static`, `anchored` or `pinned`
 
 ```cmd
 tilt selection 90
@@ -1400,7 +1461,7 @@ quarter turns (90, 180, 270) stay on the grid and are exact: every block turns w
 
 rolls blocks clockwise as you see them (a negative angle or left: the other way) (removes or replaces blocks). Also: `bank`.
 
-    roll [<what blocks or area>] [by <angle (90 when not given)>] [around <axis or place>] [pivot <place>] [clockwise|counterclockwise|skip air|force]
+    roll [<what blocks or area>] [by <angle (90 when not given)>] [around <axis or place>] [pivot <place>] [clockwise|counterclockwise|skip air|force|static]
 
 - the words right after it: what (blocks or an area) (what blocks or area), may be left out
 - `by`: an angle, angle (90 when not given) (the keyword may be left out)
@@ -1410,6 +1471,7 @@ rolls blocks clockwise as you see them (a negative angle or left: the other way)
 - flag `counterclockwise`, `anticlockwise`, `ccw` or `left`
 - flag `skip air`, `ignore air`, `no air`, `without air` or `keep what is there`
 - flag `force`
+- flag `static`, `anchored` or `pinned`
 
 ```cmd
 roll selection 90
@@ -1422,7 +1484,7 @@ quarter turns (90, 180, 270) stay on the grid and are exact: every block turns w
 
 mirrors blocks (the selection when nothing is named): left-right as you see them, along an axis, or a copy onto one side (removes or replaces blocks). Also: `flip` or `reflect`.
 
-    mirror [<what blocks or area>] [along <axis>] [to <side (a mirrored copy there)>] [about <place the mirror goes through>] [copy|skip air|force]
+    mirror [<what blocks or area>] [along <axis>] [to <side (a mirrored copy there)>] [about <place the mirror goes through>] [copy|skip air|force|static]
 
 - the words right after it: what (blocks or an area) (what blocks or area), may be left out
 - `along` or `across`: an axis, axis (the keyword may be left out)
@@ -1431,6 +1493,7 @@ mirrors blocks (the selection when nothing is named): left-right as you see them
 - flag `copy`, `keep`, `keep original`, `both` or `double`
 - flag `skip air`, `ignore air`, `no air`, `without air` or `keep what is there`
 - flag `force`
+- flag `static`, `anchored` or `pinned`
 
 ```cmd
 mirror selection
@@ -1447,7 +1510,7 @@ every block is mirrored too: stairs face the other way, a mirrored block is the 
 
 makes blocks (the selection when nothing is named) bigger or smaller, from their bottom middle (removes or replaces blocks). Also: `scale`, `stretch`, `enlarge` or `magnify`.
 
-    resize [<what blocks or area>] [by <how many times (2, 50%, 2 1 1)>] [to <size (20, 20 10 20)>] [about <place that stays>] [times|skip air|force]
+    resize [<what blocks or area>] [by <how many times (2, 50%, 2 1 1)>] [to <size (20, 20 10 20)>] [about <place that stays>] [times|skip air|force|static]
 
 - the words right after it: what (blocks or an area) (what blocks or area), may be left out
 - `by`: a size, how many times (2, 50%, 2 1 1) (the keyword may be left out)
@@ -1456,6 +1519,7 @@ makes blocks (the selection when nothing is named) bigger or smaller, from their
 - flag `times` or `x`
 - flag `skip air`, `ignore air`, `no air`, `without air` or `keep what is there`
 - flag `force`
+- flag `static`, `anchored` or `pinned`
 
 ```cmd
 scale selection 2
@@ -1613,9 +1677,10 @@ makes a command of your own: its name, its $values, then what it does in { } (ch
 define tower $h { cylinder of stone radius 3 height $h at there; dome of glass radius 3 at there + $h up }
 define lamp { place lamp_warm at there }
 define spire($h, $what) { fill from there to there + $h up with $what }
+define stone_wall $h do { fill from there to there + 9 east + $h up with stone }
 ```
 
-Then /tower 20 runs it, with $h = 20. Definitions are saved with the world; undefine forgets one and definitions lists them.
+Then /tower 20 runs it, with $h = 20. A name is one word, and it may have _ or - in it (stone_wall, big-tree): they are the same in names, so stone_wall and stone-wall are one command. Definitions are saved with the world; undefine forgets one and definitions lists them.
 
 ### alias
 
@@ -2094,11 +2159,12 @@ Each column keeps what it is made of (grass stays on top), and what stood on the
 
 raises the ground of an area (makes blocks). Also: `raise ground` or `lift ground`.
 
-    raise [<area>] [by <how many blocks>] [force]
+    raise [<area>] [by <how many blocks>] [force|static]
 
 - the words right after it: an area (area), may be left out
 - `by`: a number, how many blocks (the keyword may be left out)
 - flag `force`
+- flag `static`, `anchored` or `pinned`
 
 ```cmd
 raise selection by 3
@@ -2158,7 +2224,7 @@ roughen around me radius 20 by 4 scale 12 slopes
 
 a rounded hill rising from the ground (radius, height, and what it is made of) (makes blocks). Also: `mound` or `raise hill`.
 
-    hill [<where>] [at <where>] [radius <radius>] [height <height>] [of <block>] [blocky|force]
+    hill [<where>] [at <where>] [radius <radius>] [height <height>] [of <block>] [blocky|force|static]
 
 - the words right after it: a place (where), may be left out
 - `at` or `on`: a place, where
@@ -2167,6 +2233,7 @@ a rounded hill rising from the ground (radius, height, and what it is made of) (
 - `of`, `with` or `made of`: a block, block
 - flag `blocky`
 - flag `force`
+- flag `static`, `anchored` or `pinned`
 
 ```cmd
 hill at there radius 15 height 10
@@ -2194,12 +2261,13 @@ crater at there radius 10 depth 6
 
 lays a block on everything open to the sky (snow on the selection, moss on stone) (makes blocks). Also: `overlay`, `coat` or `blanket`.
 
-    cover [<what blocks or area>] with <block> [depth <how deep>] [force]
+    cover [<what blocks or area>] with <block> [depth <how deep>] [force|static]
 
 - the words right after it: what (blocks or an area) (what blocks or area), may be left out
 - `with` or `in`: a block, block (needed)
 - `depth` or `thick`: a number, how deep
 - flag `force`
+- flag `static`, `anchored` or `pinned`
 
 ```cmd
 cover selection with snow
@@ -2211,7 +2279,7 @@ cover selection with sand depth 2
 
 puts a block here and there on top of what matches (a chance per cell) (makes blocks). Also: `sprinkle`, `strew` or `dot`.
 
-    scatter <block> [on <on what>] [in <area>] [chance <chance (%)>] [seed <seed>] [force]
+    scatter <block> [on <on what>] [in <area>] [chance <chance (%)>] [seed <seed>] [force|static]
 
 - the words right after it: a block (block), needed
 - `on`, `onto` or `over`: what blocks, on what
@@ -2219,6 +2287,7 @@ puts a block here and there on top of what matches (a chance per cell) (makes bl
 - `chance`, `at` or `density`: a number, chance (%) (the keyword may be left out)
 - `seed`: a number, seed
 - flag `force`
+- flag `static`, `anchored` or `pinned`
 
 ```cmd
 scatter tuft of plant grass on grass in selection 20%
@@ -2245,13 +2314,14 @@ naturalize around me radius 10 depth 4
 
 fills the open space joined to a place with water, up to that place's height (a basin, a pit) (makes blocks). Also: `fill water`.
 
-    flood [<where>] [at <where>] [with <liquid>] [within <how far it may spread>] [force]
+    flood [<where>] [at <where>] [with <liquid>] [within <how far it may spread>] [force|static]
 
 - the words right after it: a place (where), may be left out
 - `at`: a place, where
 - `with`: a block, liquid
 - `within` or `reach`: a number, how far it may spread
 - flag `force`
+- flag `static`, `anchored` or `pinned`
 
 ```cmd
 flood at there
@@ -2280,12 +2350,13 @@ drain lava in selection
 
 sets things on fire: explosives go off, anything else gets fire on top (makes blocks). Also: `light`, `set fire`, `set on fire` or `burn`.
 
-    ignite [<what or where>] [in <area>] [at <what is at a place>] [force]
+    ignite [<what or where>] [in <area>] [at <what is at a place>] [force|static]
 
 - the words right after it: what (blocks or an area) (what or where), may be left out
 - `in`: an area, area
 - `at`: a place, what is at a place
 - flag `force`
+- flag `static`, `anchored` or `pinned`
 
 ```cmd
 ignite there
@@ -2395,12 +2466,13 @@ erode stone in selection times 2 sides 4
 
 blocks grow into the air next to them (each pass one block) (makes blocks). Also: `swell`, `thicken all` or `grow blocks`.
 
-    dilate [<what blocks or area>] [in <area>] [times <how many blocks>] [force]
+    dilate [<what blocks or area>] [in <area>] [times <how many blocks>] [force|static]
 
 - the words right after it: what (blocks or an area) (what blocks or area), may be left out
 - `in`: an area, area
 - `times` or `by`: a number, how many blocks
 - flag `force`
+- flag `static`, `anchored` or `pinned`
 
 ```cmd
 dilate stone in selection
@@ -2679,7 +2751,7 @@ seed
 
 grows a tree (or a boulder, log, giant mushroom...) as the world grows them: what the land there grows, or the species named (makes blocks). Also: `grow`, `grow tree`, `plant tree` or `plant`.
 
-    tree [<where>] [at <where>] [seed <the same seed grows the same tree>] [oak|birch|pine|jungle|acacia|blossom|palm|cactus|boulder|fallen log|giant mushroom|rock|swamp|snowy|tree]
+    tree [<where>] [at <where>] [seed <the same seed grows the same tree>] [oak|birch|pine|jungle|acacia|blossom|palm|cactus|boulder|fallen log|giant mushroom|rock|swamp|snowy|tree|static]
 
 - the words right after it: a place (where), may be left out
 - `at` or `on`: a place, where
@@ -2699,6 +2771,7 @@ grows a tree (or a boulder, log, giant mushroom...) as the world grows them: wha
 - flag `swamp` or `swampy`
 - flag `snowy` or `frozen`
 - flag `tree` or `trees`
+- flag `static`, `anchored` or `pinned`
 
 ```cmd
 tree
@@ -2715,7 +2788,7 @@ It stands on the ground under the place named (or on top of the ground there). S
 
 grows a forest over an area: trees spaced as nature spaces them, on soil with room above (makes blocks). Also: `grow forest`, `plant forest`, `woods` or `grove`.
 
-    forest [<area>] [density <how many of the spots grow a tree (default 60%)>] [spacing <how far apart trees grow (blocks)>] [seed <the same seed grows the same forest>] [oak|birch|pine|jungle|acacia|blossom|palm|cactus|boulder|fallen log|giant mushroom|rock|swamp|snowy|tree|force]
+    forest [<area>] [density <how many of the spots grow a tree (default 60%)>] [spacing <how far apart trees grow (blocks)>] [seed <the same seed grows the same forest>] [oak|birch|pine|jungle|acacia|blossom|palm|cactus|boulder|fallen log|giant mushroom|rock|swamp|snowy|tree|force|static]
 
 - the words right after it: an area (area), may be left out
 - `density`: a number, how many of the spots grow a tree (default 60%)
@@ -2737,6 +2810,7 @@ grows a forest over an area: trees spaced as nature spaces them, on soil with ro
 - flag `snowy` or `frozen`
 - flag `tree` or `trees`
 - flag `force`
+- flag `static`, `anchored` or `pinned`
 
 ```cmd
 forest selection
@@ -2752,7 +2826,7 @@ Every spot grows what its own land grows (a forest that crosses from plains into
 
 builds a house, tower, ruin, well or stilt hut as the world builds them, in the style of the land or the one named (makes blocks). Also: `construct` or `erect`.
 
-    build [<where>] [at <where (its middle)>] [facing <which way its door faces (default: toward you)>] [stories <how many stories>] [size <width by depth>] [seed <the same seed builds the same building>] [house|tower|ruin|well|hut|village|nordic|desert|mountain|jungle|force]
+    build [<where>] [at <where (its middle)>] [facing <which way its door faces (default: toward you)>] [stories <how many stories>] [size <width by depth>] [seed <the same seed builds the same building>] [house|tower|ruin|well|hut|village|nordic|desert|mountain|jungle|force|static]
 
 - the words right after it: a place (where), may be left out
 - `at` or `on`: a place, where (its middle)
@@ -2771,6 +2845,7 @@ builds a house, tower, ruin, well or stilt hut as the world builds them, in the 
 - flag `mountain`, `castle` or `fortified`
 - flag `jungle`, `tropical` or `thatched`
 - flag `force`
+- flag `static`, `anchored` or `pinned`
 
 ```cmd
 build house at there

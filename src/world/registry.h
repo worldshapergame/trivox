@@ -174,6 +174,10 @@ enum StateFlags : uint16_t {
 struct BlockState {
   uint8_t n = 0;
   Layer l[MAX_LAYERS];
+  // static: it stays where it was put. Sand does not fall, water does not flow, fire neither spreads nor dies, and
+  // nothing the simulation does moves or changes it; a build it is part of is held up by it (as if it stood on the
+  // ground). Part of what the block is (two blocks alike apart from this are two states)
+  bool fixed = false;
   // derived
   uint8_t cover = 0;      // bit f: face f fully covered by opaque geometry
   uint8_t coverAny = 0;   // bit f: face f fully covered by any geometry (for culling same-material translucents)
@@ -198,6 +202,8 @@ struct BlockState {
   uint8_t colBot = 0, colTop = 0;  // collision extent along Y in 1/16 voxel (top 0 = no collision)
   bool bonds = false;              // solid matter that can be part of a rigid body
   const LayerShape* shp[MAX_LAYERS] = {nullptr, nullptr, nullptr, nullptr};  // each layer's geometry
+  // how it moves: its physics, unless it is static (what it is made of, liquid or powder, is still `physics`)
+  Physics motion() const { return fixed ? Physics::None : physics; }
 };
 // face plane axes used by contact masks: axis X -> (z, y), axis Y -> (x, z), axis Z -> (x, y)
 inline void faceAxes(int face, int& u, int& v) {
@@ -281,6 +287,8 @@ class Registry {
   // add a layer to an existing state (returns 0 if no room / overlap)
   uint32_t withLayer(uint32_t state, const Layer& l);
   uint32_t withoutLayer(uint32_t state, int layerIndex);
+  // the same block, static or not (air stays air)
+  uint32_t withFixed(uint32_t state, bool fixed);
   void resetStates();
   // transforms (thread-safe interning; reads lock free). 0 is "none" (the identity)
   uint32_t internXform(const Xform& x);

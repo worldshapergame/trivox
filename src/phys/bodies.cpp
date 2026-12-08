@@ -287,7 +287,7 @@ void Bodies::startSearch() {
           exists = false;
           uint32_t s0;
           if (!rd.get(seed, s0)) return true;
-          if (!s0 || !reg->state(s0).bonds) return true;
+          if (!s0 || !reg->state(s0).bonds || reg->state(s0).fixed) return true;
           auto it0 = seen.find(packKey(seed));
           if (it0 != seen.end()) return true;  // already part of a known component
           exists = true;
@@ -306,6 +306,7 @@ void Bodies::startSearch() {
             ivec3 p = cells[i];
             const BlockState& a = reg->state(states[i]);
             if ((int)cells.size() > lim || p.y < seed.y - depth || seen.size() > budget) return anchor();
+            if (a.fixed) return anchor();  // a static block holds up what it is part of
             for (int f = 0; f < 6; f++) {
               ivec3 q = p + DIRS[f];
               uint32_t sq;

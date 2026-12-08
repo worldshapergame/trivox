@@ -351,12 +351,19 @@ void App::leaveWorld() {
 
 void App::importMods(const std::vector<std::string>& paths) {
   std::string all;
+  bool any = false;
   for (auto& p : paths) {
     std::string m;
-    mods.importFile(p, m);
-    all += m + " ";
+    bool ok = mods.importFile(p, m);
+    any |= ok;
+    if (!ok) logError("mod import: %s", m.c_str());
+    else logInfo("mod import: %s", m.c_str());
+    all += (all.empty() ? "" : "; ") + (ok ? m : "Not imported: " + m);
   }
-  contentDirty_ = true;
+  if (any) {
+    contentDirty_ = true;
+    all += screen == Screen::Mods ? " (it starts when you leave this screen)" : " (it starts with the next world you open)";
+  }
   message(all);
 }
 
@@ -1127,7 +1134,13 @@ void App::drawMods() {
     screen = Screen::Title;
   }
   if (ui.button(ui.id("m_import"), {panel.r() - ui.u(126), by, ui.u(120), ui.u(26)}, "Import...", true, true)) {
+#if defined(__ANDROID__)
+    // (Android picks by kind of file, and it knows no kind for .lua: it would let only .zip files be picked. So every
+    // file can be, and importing says when one is not a mod)
+    static const SDL_DialogFileFilter filters[] = {{"Mods (.lua, .zip)", "*"}};
+#else
     static const SDL_DialogFileFilter filters[] = {{"Mods (.lua, .zip)", "lua;zip"}};
+#endif
     SDL_ShowOpenFileDialog(
         [](void*, const char* const* files, int) {
           if (!files) return;

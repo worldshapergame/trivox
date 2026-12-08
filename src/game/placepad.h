@@ -12,6 +12,7 @@ struct PlacePad {
   int step = 15;                                      // degrees per press
   int size = 16;                                      // 1/16 voxel (16: one voxel)
   int off[3] = {0, 0, 0};                             // 1/16 voxel: right, up, toward you
+  bool fixed = false;                                 // static: what is placed stays where it is (sand does not fall)
   double shownAt = -1e9;                              // when a turn or mirror last asked for the ghost preview
 
   static constexpr int kMinSize = 4, kMaxSize = 128, kMaxOff = 32;

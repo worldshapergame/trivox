@@ -1443,6 +1443,7 @@ int Exec::edit(std::unique_ptr<EditOp> op) {
   op->quiet = task.quiet;
   op->tell = teller();
   if (!op->cmdSpec && spec) op->cmdSpec = spec;
+  if (op->fixed < 0 && flag("static")) op->fixed = 1;
   return host.startOp(std::move(op), task, 1.5);  // (small edits are done at once; big ones go on over frames)
 }
 
@@ -1529,6 +1530,7 @@ void CommandHost::run(const std::string& line, const Ctx& ctx, bool chat) {
   ScriptP sc = parse(env.world().reg(), line, o);
   if (const Diag* d = sc->firstError()) {
     std::string msg = d->msg;
+    if (line.size() > 60 || line.find('\n') != std::string::npos) msg += " (" + whereIn(line, d->pos, d->len) + ")";
     if (!d->fixes.empty()) {
       msg += " (did you mean ";
       for (size_t i = 0; i < d->fixes.size(); i++) msg += (i ? i + 1 == d->fixes.size() ? " or " : ", " : "") + d->fixes[i];
@@ -1772,6 +1774,11 @@ void CommandHost::blockChange(EditOp& op, const std::vector<std::pair<ivec3, uin
 
 void CommandHost::applyEdits(EditOp& op, std::vector<std::pair<ivec3, uint32_t>>& edits) {
   if (edits.empty()) return;
+  if (op.fixed >= 0) {  // (fill ... static: every block it places stays where it is)
+    Registry& reg = env.world().reg();
+    for (auto& e : edits)
+      if (e.second) e.second = reg.withFixed(e.second, op.fixed != 0);
+  }
   std::vector<uint32_t> old;
   std::vector<uint8_t> applied;
   env.world().setBulk(edits, nullptr, &applied, &old);

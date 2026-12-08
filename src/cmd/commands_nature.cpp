@@ -1039,7 +1039,7 @@ int runReshape(Exec& ex, const Stmt& st) {
       any = true;
     }
     if (!any) return false;
-    out = reg->internLayers(ls, b.n);
+    out = reg->withFixed(reg->internLayers(ls, b.n), b.fixed);
     return true;
   };
   return startArea(ex, area, fn, reporter(ex, "Reshaped", " into " + ex.reg.model(shape.model).name));
@@ -1068,7 +1068,7 @@ int runUnmix(Exec& ex, const Stmt& st) {
       any = true;
     }
     if (!any) return false;
-    out = reg->internLayers(ls, b.n);
+    out = reg->withFixed(reg->internLayers(ls, b.n), b.fixed);
     return true;
   };
   return startArea(ex, area, fn, reporter(ex, "Unmixed", where.empty() ? "" : " " + where));

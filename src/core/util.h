@@ -8,7 +8,7 @@
 
 #define TRIVOX_NAME "Trivox"
 #define TRIVOX_VERSION "0.1.0"
-#define TRIVOX_PROTOCOL 10
+#define TRIVOX_PROTOCOL 11
 
 void logInfo(const char* fmt, ...);
 void logError(const char* fmt, ...);
@@ -33,6 +33,9 @@ bool renameFile(const std::string& from, const std::string& to);  // replaces an
 std::vector<std::string> listDir(const std::string& path, bool dirsOnly = false);
 std::string pathJoin(const std::string& a, const std::string& b);
 std::string pathFilename(const std::string& p);
+// the name of a file the player picked (on Android a content:// address, whose name the system is asked for: "" when
+// it does not say)
+std::string pickedFileName(const std::string& path);
 
 // Compression via miniz (zlib format)
 std::vector<uint8_t> compressBytes(const uint8_t* data, size_t n, int level = 6);

@@ -681,7 +681,7 @@ uint32_t Game::orientedState(uint32_t item, const RayHit& h, vec3, ivec3 target)
 // Puts a block's pieces into the world. The tapped cell takes its piece as the new block (inside: as more layers);
 // the cells a bigger block reaches take theirs where there is room: into empty cells, as more layers elsewhere,
 // and not at all inside full cubes (they would not show).
-bool Game::placePieces(const std::vector<Piece>& ps, bool inside) {
+bool Game::placePieces(const std::vector<Piece>& ps, bool inside, bool fixed) {
   if (ps.empty()) return false;
   std::vector<std::pair<ivec3, uint32_t>> sets;
   for (size_t k = 0; k < ps.size(); k++) {
@@ -704,6 +704,7 @@ bool Game::placePieces(const std::vector<Piece>& ps, bool inside) {
         }
       }
     }
+    if (fixed) res = reg.withFixed(res, true);  // (the pad's Static: it stays where it is put)
     sets.push_back({pc.cell, res});
   }
   if (sets.empty()) return false;
@@ -844,7 +845,7 @@ bool Game::placeAt(vec3 o, vec3 d, uint32_t item, ToolMode m) {
       if (intoPlant) wt.face = 2;  // orient as if placed on the ground the plant stands on
       uint32_t cur = world->get(t);
       if (!replaceable(reg, cur)) return false;
-      return placePieces(placement(item, wt, t), false);
+      return placePieces(placement(item, wt, t), false, pad.fixed);
     }
     case ToolMode::Break: {
       if (onBody) return bodies.breakCell(bh);
@@ -858,7 +859,7 @@ bool Game::placeAt(vec3 o, vec3 d, uint32_t item, ToolMode m) {
         return s && bodies.addLayer(bh, reg.state(s).l[0]);
       }
       if (!wh.hit) return false;
-      return placePieces(placement(item, wh, wh.cell), true);
+      return placePieces(placement(item, wh, wh.cell), true, pad.fixed);
     }
     case ToolMode::Tweak: {
       if (onBody) {
@@ -1511,7 +1512,7 @@ void Game::drawPadMenu(UI& ui, Rect avoid) {
   const int kRows = 4;
   float kpx = ui.textPx(1.0f), klh = std::round(11 * kpx);
   float keysH = pcControls ? kRows * klh + ui.u(6) : 0;
-  float ph = std::min(H - ui.u(12), ui.u(196) + keysH);
+  float ph = std::min(H - ui.u(12), ui.u(220) + keysH);
   Rect P{std::max(ui.u(6), (std::min(avoid.x, W) - pw) * 0.5f), std::max(ui.u(6), (H - ph) * 0.5f - ui.u(16)), pw, ph};
   ui.blocker(P);
   ui.panel(P, ui.theme.panel);
@@ -1576,6 +1577,9 @@ void Game::drawPadMenu(UI& ui, Rect avoid) {
   fineRow(0, pad.size, PlacePad::kMinSize, PlacePad::kMaxSize, "Size x" + vox(pad.size, false), true);
   const char* axes[3] = {"Right ", "Up ", "Toward you "};
   for (int i = 0; i < 3; i++) fineRow(1 + i, pad.off[i], -PlacePad::kMaxOff, PlacePad::kMaxOff, axes[i] + vox(pad.off[i], true), false);
+  // static: what is placed stays where it is (sand does not fall, water does not flow, a build does not drop)
+  ui.toggle(ui.id("padm_static"), {x, y, w, rh}, "Static (stays put)", pad.fixed);
+  y += rh + gap;
   {
     float bw = (w - gap) * 0.5f;
     if (ui.button(ui.id("padm_reset"), {x, y, bw, rh}, "Reset all")) { pad.resetAll(); pad.shownAt = sessionTime; }
@@ -2132,6 +2136,15 @@ void Game::drawHUD(UI& ui) {
       d.rect(r.shrink(ui.u(1)), Color(255, 255, 255, 25));
       if (hotbar[i]) ren.drawStateIcon(d, r.shrink(ui.u(3)), hotbar[i], 0.6f, 0.5f);
       if (i == selected) d.rectOutline(r, std::max(1.0f, s), Color(255, 255, 255, 230));
+    }
+    if (pad.fixed && (mode == ToolMode::Place || mode == ToolMode::Inside || pcControls)) {
+      // (the placing settings' Static is on: what is placed stays where it is)
+      float px = ui.textPx(0.5f);
+      const char* tag = "STATIC";
+      float tw = d.textWidth(tag, px) + ui.u(6);
+      Rect tr{x0 + selected * slot + slot * 0.5f - tw * 0.5f, y0 - ui.u(2) - ui.u(11), tw, ui.u(9)};
+      d.rect(tr, Color(40, 90, 150, 220));
+      d.text(std::round(tr.x + ui.u(3)), std::round(tr.cy() - 4 * px), tag, px, Color(255, 255, 255));
     }
     Rect cb{x0 + 9 * slot + ui.u(4), y0, slot, slot};
     if (!pcControls) {

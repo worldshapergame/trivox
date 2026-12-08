@@ -78,6 +78,16 @@ Table& table() {
   static std::once_flag once;
   std::call_once(once, [] {
     addCommands(t.builtin);
+    // every command that puts blocks in the world can make them static: fill ... with gravel static
+    static const char* kAlsoPlace[] = {"replace", "move", "rotate", "tilt", "roll", "mirror", "resize", "reshape"};
+    static const char* kNotBlocks[] = {"give", "set commands", "set trigger", "enable", "disable", "make static", "make loose"};
+    for (auto& c : t.builtin) {
+      std::string name = splitKeys(c.names)[0];
+      bool places = c.effect == O_CREATES;
+      for (auto* n : kAlsoPlace) places |= name == n;
+      for (auto* n : kNotBlocks) places &= name != n;
+      if (places && c.flags.size() < 60) c.flags.push_back(kStaticFlag);
+    }
     for (auto& c : t.builtin) {
       fillIn(c);
       t.live.push_back(&c);

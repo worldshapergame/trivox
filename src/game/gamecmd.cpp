@@ -193,7 +193,9 @@ void GameCmdEnv::edited(const std::vector<std::pair<ivec3, uint32_t>>& edits, co
     bool gl = (a && (as.flags & SF_EMISSIVE)) || (b && (bs.flags & SF_EMISSIVE));
     (gl ? glow : plain).push_back(p);
     bool supportGone = a && (as.bonds || as.colTop > 0) && !(b && bs.bonds);
-    bool moves = (a && as.physics != Physics::None) || (b && bs.physics != Physics::None);
+    // (a block made loose again, static sand say, moves now: its cell is woken too)
+    bool moves = (a && as.motion() != Physics::None) || (b && bs.motion() != Physics::None) || (a && b && as.fixed != bs.fixed);
+    if (a && b && as.fixed && !bs.fixed && bs.bonds) seeds.push_back(p);  // (no longer static: does anything hold it?)
     if (!supportGone && !moves) continue;
     // only the edge of what changed matters: inside it there is nothing left to fall or to flow
     bool edge = false;

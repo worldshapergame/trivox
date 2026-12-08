@@ -47,7 +47,7 @@ bool inList(const std::string& s, std::initializer_list<const char*> l) {
 const std::initializer_list<const char*> kProps = {
     "air", "solid", "solids", "liquid", "liquids", "fluid", "fluids", "gas", "gases", "powder", "powders", "glowing",
     "glow", "lights", "emissive", "transparent", "translucent", "clear", "opaque", "explosive", "explosives", "turned",
-    "transformed", "rotated", "mixed", "layered", "anything", "everything", "blocks", "block", "any", "nonair"};
+    "transformed", "rotated", "mixed", "layered", "anything", "everything", "blocks", "block", "any", "nonair", "static"};
 std::string canonicalProp(const std::string& w) {
   if (inList(w, {"solids"})) return "solid";
   if (inList(w, {"liquids", "fluid", "fluids"})) return "liquid";
@@ -2738,6 +2738,7 @@ struct Parser {
     }
     auto nm = mk(N::Word, i);
     nm->s = isWord(i) ? w[i] : t[i].text;
+    const std::string shown = isWord(i) ? t[i].raw : nm->s;  // (as written: big_tree)
     mark(i, Cat::Definition);
     i++;
     st.object = fin(nm);
@@ -2752,7 +2753,7 @@ struct Parser {
         x.pos = posAt();
         x.kinds = K_VERB;
         sc.expects.push_back(x);
-        error(i, "alias " + nm->s + " = what? (the words it stands for)");
+        error(i, "alias " + shown + " = what? (the words it stands for)");
         return;
       }
       NodeP v;
@@ -2784,8 +2785,8 @@ struct Parser {
         i++;
         continue;
       }
-      if (is("with") || is("taking") || is("and") || is("of")) {
-        mark(i, Cat::Keyword);
+      if (is("with") || is("taking") || is("and") || is("of") || is("do") || is("as") || isSym("=")) {
+        mark(i, isSym("=") ? Cat::Operator : Cat::Keyword);
         i++;
         continue;
       }
@@ -2801,7 +2802,8 @@ struct Parser {
       x.pos = posAt();
       x.kinds = K_VAR | K_GROUP;
       sc.expects.push_back(x);
-      error(i, "the values it takes are $names (define " + nm->s + " $h $w { ... })");
+      error(i, "`" + t[i].raw + "` does not fit here: after the name come its $values, then { what it does } (define " +
+                   shown + " $h $w { ... })");
       i++;
     }
     (void)paren;
@@ -2811,7 +2813,7 @@ struct Parser {
       x.kinds = K_VAR | K_GROUP;
       x.words = {"{"};
       sc.expects.push_back(x);
-      error(i, "what it does goes in { } (define " + nm->s + " { place stone at there })");
+      error(i, "what it does goes in { } (define " + shown + " { place stone at there })");
       return;
     }
     NodeP g = group();

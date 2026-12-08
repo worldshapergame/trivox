@@ -12,6 +12,7 @@ void PlacePad::resetAll() {
   resetTurn();
   size = 16;
   off[0] = off[1] = off[2] = 0;
+  fixed = false;
 }
 bool PlacePad::turnIsIdentity() const {
   if (mirror) return false;
@@ -146,6 +147,7 @@ void PlacePad::write(ByteWriter& w) const {
   w.u16((uint16_t)step);
   w.u16((uint16_t)size);
   for (int i = 0; i < 3; i++) w.u8((uint8_t)(int8_t)off[i]);
+  w.u8(fixed ? 1 : 0);  // (added later: older saves end before it)
 }
 void PlacePad::read(ByteReader& r) {
   PlacePad p;
@@ -156,6 +158,7 @@ void PlacePad::read(ByteReader& r) {
   p.size = std::clamp<int>(r.u16(), kMinSize, kMaxSize);
   for (int i = 0; i < 3; i++) p.off[i] = std::clamp<int>((int8_t)r.u8(), -kMaxOff, kMaxOff);
   if (r.err) return;
+  if (r.pos < r.n) p.fixed = (r.u8() & 1) != 0;
   orthonormalize(p.R);
   *this = p;
 }

@@ -212,7 +212,7 @@ class Game {
   void tapAt(float sx, float sy);
   void updateInput(UI& ui, float dt);
   void mouseActions();  // PC controls: clicks and held buttons, at the crosshair
-  bool placePieces(const std::vector<Piece>& pieces, bool inside);
+  bool placePieces(const std::vector<Piece>& pieces, bool inside, bool fixed = false);  // fixed: static blocks
   bool thicken(const RayHit& hit, uint32_t item);
   bool breakLayer(ivec3 cell, int layer, bool whole);
   // the rotation pad: its buttons above the mode button (touch), its settings panel, keys (PC: no buttons), and

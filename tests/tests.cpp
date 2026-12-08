@@ -1405,6 +1405,50 @@ static void testSim(Content& c, const std::string& tmp) {
     sim.setStill(Physics::Powder, false);
     steps(60);
     CHECK(w.get(-12, gy + 8, -12) == 0 && w.get(-12, gy + 1, -12) == sand);
+    // static blocks stay where they are put: sand in the air, water on a ledge, fire that neither spreads nor dies;
+    // loose sand falls onto static water (it does not sink into it); made loose again, the sand falls
+    uint32_t sSand = reg.withFixed(sand, true), sWater = reg.withFixed(water, true);
+    uint32_t fire = reg.simple(reg.modelFull, reg.texFire), sFire = reg.withFixed(fire, true);
+    uint32_t planks = reg.simple(reg.modelFull, reg.textureId("planks_oak"));
+    CHECK(sSand != sand && reg.state(sSand).fixed && !reg.state(sand).fixed && reg.withFixed(sSand, false) == sand);
+    CHECK(reg.state(sSand).physics == Physics::Powder && reg.state(sSand).motion() == Physics::None);
+    CHECK(reg.state(sWater).flags & SF_LIQUID);  // (still water: it is drawn and swum in as water)
+    CHECK(reg.withFixed(0, true) == 0);
+    w.set(-16, gy + 8, -16, sSand);
+    w.set(-18, gy + 8, -16, sWater);
+    w.set(-18, gy + 12, -16, sand);
+    w.set(-20, gy + 4, -16, sFire);
+    w.set(-21, gy + 4, -16, planks);
+    steps(80);
+    CHECK(w.get(-16, gy + 8, -16) == sSand && w.get(-16, gy + 7, -16) == 0);
+    CHECK(w.get(-18, gy + 8, -16) == sWater);  // (the sand slid off it, as off a pillar: it did not sink into it)
+    CHECK(w.get(-20, gy + 4, -16) == sFire && w.get(-21, gy + 4, -16) == planks);
+    w.set(-16, gy + 8, -16, sand);
+    steps(60);
+    CHECK(w.get(-16, gy + 8, -16) == 0 && w.get(-16, gy + 1, -16) == sand);
+    // saved with the chunk, and read back static (a chunk with none keeps the format older games read)
+    {
+      auto ch = w.chunk(ivec3(-18 >> CS_BITS, (gy + 8) >> CS_BITS, -16 >> CS_BITS));
+      CHECK(ch != nullptr);
+      if (ch) {
+        std::vector<uint8_t> data;
+        {
+          std::lock_guard<std::mutex> l(ch->mu);
+          data = w.serializeChunk(*ch);
+        }
+        std::vector<uint32_t> back(CS3);
+        CHECK(w.deserializeChunk(data, back.data()));
+        int lx = -18 & (CS - 1), ly = (gy + 8) & (CS - 1), lz = -16 & (CS - 1);
+        CHECK(back[(size_t)cidx(lx, ly, lz)] == sWater);
+        std::vector<uint8_t> raw;
+        CHECK(decompressBytes(data.data(), data.size(), raw) && !raw.empty() && raw[0] == 3);
+      }
+      ByteWriter bw;
+      w.writeState(bw, sSand);
+      w.writeState(bw, sand);
+      ByteReader br(bw.buf);
+      CHECK(w.readState(br) == sSand && w.readState(br) == sand && !br.err);
+    }
   }
   sim.shutdown();
   w.onChange = nullptr;
@@ -1796,6 +1840,36 @@ static void testModImport(Content& c, const std::string& tmp) {
   c.mods.scan();
   CHECK(c.mods.find("hello") >= 0);
   CHECK(c.mods.remove("hello"));
+  // a file whose name does not say (Android's picker can give no name): a .lua is text, a zip starts with PK
+  msg.clear();
+  CHECK(c.mods.importBytes("", bytes, msg) && c.mods.find("mod") >= 0);
+  CHECK(c.mods.remove("mod"));
+  msg.clear();
+  CHECK(c.mods.importBytes("palace.txt", bytes, msg) && c.mods.find("palace") >= 0);
+  CHECK(c.mods.remove("palace"));
+  {
+    mz_zip_archive z;
+    memset(&z, 0, sizeof(z));
+    CHECK(mz_zip_writer_init_heap(&z, 0, 0));
+    CHECK(mz_zip_writer_add_mem(&z, "zipped/init.lua", src.data(), src.size(), MZ_BEST_SPEED));
+    void* p = nullptr;
+    size_t n = 0;
+    CHECK(mz_zip_writer_finalize_heap_archive(&z, &p, &n));
+    std::vector<uint8_t> zb((uint8_t*)p, (uint8_t*)p + n);
+    mz_zip_writer_end(&z);
+    msg.clear();
+    CHECK(c.mods.importBytes("msf:31", zb, msg) && c.mods.find("zipped") >= 0);
+    CHECK(c.mods.remove("zipped"));
+  }
+  std::vector<uint8_t> bin = {0x89, 'P', 'N', 'G', 0, 0, 1};
+  msg.clear();
+  CHECK(!c.mods.importBytes("picture.png", bin, msg) && msg.find("not a .lua or .zip") != std::string::npos);
+  // a mistake in how it is written is said on import, with the line
+  std::string bad = "local x = 1\nif x then\n  print('hi')\n";
+  msg.clear();
+  CHECK(c.mods.importBytes("broken.lua", std::vector<uint8_t>(bad.begin(), bad.end()), msg));
+  CHECK(msg.find("broken/init.lua:") != std::string::npos);
+  CHECK(c.mods.remove("broken"));
   (void)tmp;
 }
 
@@ -2737,6 +2811,55 @@ static void testScriptCommands(Content& c, World& w, TestCmdEnv& env, cmd::Comma
   }
   run("define fill { say no }");
   CHECK(env.failed() && env.said("is a command already"));
+  // arithmetic in ( ) in a place: worked out in full (the place it gives is the place it says)
+  run("global $g = -55 " + Y(0) + " -50");
+  run("place glass at $g + ((5) - 1) east");
+  CHECK(w.get(-51, y1, -50) == glass);
+  run("place glass at $g + ((12) - 1) east + (1) up + (2) south");
+  CHECK(w.get(-44, y1 + 1, -48) == glass);
+  run("place glass at $g + (3 - 5) east");
+  CHECK(w.get(-57, y1, -50) == glass);
+  // static: any command that places blocks takes the word; make static / make loose change blocks already there
+  {
+    uint32_t sand = reg.simple(reg.modelFull, reg.textureId("sand")), sSand = reg.withFixed(sand, true);
+    const std::string A = "-60 " + Y(6) + " -60", B = "-58 " + Y(6) + " -58";
+    run("fill from " + A + " to " + B + " with sand static");
+    CHECK(!env.failed() && w.get(-60, y1 + 6, -60) == sSand && w.get(-58, y1 + 6, -58) == sSand);
+    run("count static from " + A + " to " + B);
+    CHECK(env.said("9"));
+    run("paint from " + A + " to " + B + " with gravel");
+    CHECK(reg.state(w.get(-59, y1 + 6, -59)).fixed && reg.state(w.get(-59, y1 + 6, -59)).ptex[0] == reg.textureId("gravel"));
+    run("make loose from " + A + " to " + B);
+    CHECK(!env.failed() && env.said("Made 9 blocks loose") && !reg.state(w.get(-59, y1 + 6, -59)).fixed);
+    run("undo");
+    CHECK(reg.state(w.get(-59, y1 + 6, -59)).fixed);
+    run("place sand at -61 " + Y(6) + " -61");
+    CHECK(w.get(-61, y1 + 6, -61) == sand);
+    run("make static sand from -62 " + Y(6) + " -62 to -61 " + Y(6) + " -61");
+    CHECK(w.get(-61, y1 + 6, -61) == sSand);
+    run("place stone at -62 " + Y(7) + " -62 anchored");
+    CHECK(reg.state(w.get(-62, y1 + 7, -62)).fixed);
+    run("inspect -61 " + Y(6) + " -61");
+    CHECK(env.said("static"));
+    run("sphere of glass radius 2 at -70 " + Y(12) + " -70 static");
+    CHECK(!env.failed() && reg.state(w.get(-70, y1 + 12, -70)).fixed);
+  }
+  // a name with _ or - in it (the same in names), and the do the reference shows
+  run("define palais_shell do { place glass at -45 " + Y(0) + " -45 }");
+  CHECK(!env.failed() && env.said("Defined palais_shell") && env.said("type /palais_shell"));
+  run("palais-shell");
+  CHECK(!env.failed() && w.get(-45, y1, -45) == glass);
+  run("definitions");
+  CHECK(env.said("palais_shell {"));
+  run("undefine palais_shell");
+  CHECK(env.said("Forgot /palais_shell") && host.defs.empty() == false && !host.isDefinition("palais shell"));
+  // what does not fit is named, with where it is in a long line
+  run("define broken $h stone { place stone at there }");
+  CHECK(env.failed() && env.said("`stone` does not fit here"));
+  run("define broken2 { place stone at there; place stone at there; place stone at there; plac stone at there }");
+  CHECK(env.failed() && env.said("column 84, at `plac`"));
+  run("broken2");
+  CHECK(env.failed());
   run("mytower 1 2 3");
   CHECK(env.failed());
   // alias: its words, and what follows the name

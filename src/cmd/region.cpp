@@ -82,6 +82,7 @@ bool FilterVal::matches(const Registry& reg, uint32_t s) const {
     const BlockState& st = reg.state(s);
     if (prop == "anything") return true;
     if (prop == "layered") return st.n > 1;
+    if (prop == "static") return st.fixed;
     if (prop == "glowing" && (st.flags & SF_EMISSIVE)) return true;
     if (prop == "solid") return (st.flags & SF_COLLIDE) != 0;
     if (prop == "liquid") return st.physics == Physics::Liquid;

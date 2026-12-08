@@ -1019,7 +1019,8 @@ void Registry::derive(BlockState& s) {
     if (am == AlphaMode::Opaque || (am == AlphaMode::Cutout && m.collide && m.volume > 0.02f)) s.flags |= SF_SOLID_LIGHT;
     bool fluid = tp.physics == Physics::Liquid || tp.physics == Physics::Gas || tp.physics == Physics::Fire;
     if (m.collide && !fluid) s.flags |= SF_COLLIDE;
-    bool solidMatter = tp.physics == Physics::None;
+    // (static sand holds what it touches, as stone does; static water is still water)
+    bool solidMatter = tp.physics == Physics::None || (s.fixed && tp.physics == Physics::Powder);
     if (solidMatter) {
       s.bonds = true;
       for (int f = 0; f < 6; f++) s.contact[f] |= shp.contact[f];
@@ -1066,13 +1067,15 @@ uint32_t Registry::intern(const BlockState& in) {
   BlockState s;
   s.n = in.n;
   for (int i = 0; i < in.n; i++) s.l[i] = in.l[i];
+  s.fixed = in.fixed && in.n > 0;
   uint64_t h = hash64(&s.n, 1);
   h = hash64(s.l, sizeof(Layer) * s.n, h);
+  if (s.fixed) h = hash64("static", 6, h);
   std::lock_guard<std::mutex> lk(stateMu_);
   auto& bucket = stateHash_[h];
   for (uint32_t id : bucket) {
     const BlockState& o = state(id);
-    if (o.n != s.n) continue;
+    if (o.n != s.n || o.fixed != s.fixed) continue;
     bool eq = true;
     for (int i = 0; i < s.n; i++) if (!(o.l[i] == s.l[i])) { eq = false; break; }
     if (eq) return id;
@@ -1117,6 +1120,17 @@ uint32_t Registry::withoutLayer(uint32_t st, int idx) {
   BlockState n;
   for (int i = 0; i < s.n; i++)
     if (i != idx) n.l[n.n++] = s.l[i];
+  n.fixed = s.fixed;
+  return intern(n);
+}
+uint32_t Registry::withFixed(uint32_t st, bool fixed) {
+  if (!st) return 0;
+  const BlockState& s = state(st);
+  if (s.fixed == fixed) return st;
+  BlockState n;
+  n.n = s.n;
+  for (int i = 0; i < s.n; i++) n.l[i] = s.l[i];
+  n.fixed = fixed;
   return intern(n);
 }
 void Registry::resetStates() {

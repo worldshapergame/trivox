@@ -48,6 +48,26 @@ std::string quoted(const std::string& s) {
   return o + "\"";
 }
 
+std::string whereIn(const std::string& src, int pos, int len) {
+  if (pos < 0) pos = 0;
+  if (pos > (int)src.size()) pos = (int)src.size();
+  int line = 1, col = 1;
+  bool lines = src.find('\n') != std::string::npos;
+  for (int k = 0; k < pos; k++) {
+    if (src[(size_t)k] == '\n') { line++; col = 1; }
+    else if (((unsigned char)src[(size_t)k] & 0xC0) != 0x80) col++;  // (a letter, not a byte)
+  }
+  std::string o = lines ? "line " + std::to_string(line) + ", column " + std::to_string(col) : "column " + std::to_string(col);
+  std::string word;
+  if (len > 0 && pos + len <= (int)src.size()) word = src.substr((size_t)pos, (size_t)len);
+  else if (pos >= (int)src.size()) return o + ", at the end";
+  size_t nl = word.find('\n');
+  if (nl != std::string::npos) word.resize(nl);
+  if (word.size() > 40) word = word.substr(0, 37) + "...";
+  if (!word.empty()) o += ", at `" + word + "`";
+  return o;
+}
+
 std::vector<Token> lex(const std::string& s, int base) {
   std::vector<Token> out;
   const int n = (int)s.size();

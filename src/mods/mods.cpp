@@ -1030,6 +1030,16 @@ bool ModManager::remove(const std::string& id) {
   return true;
 }
 
+// whether Lua can read the code (it is not run): "palace/init.lua:12: '=' expected near 'x'" when not
+static bool luaSyntaxOk(const std::vector<uint8_t>& code, const std::string& chunk, std::string& err) {
+  lua_State* L = luaL_newstate();
+  if (!L) return true;
+  bool ok = luaL_loadbuffer(L, (const char*)code.data(), code.size(), ("@" + chunk).c_str()) == LUA_OK;
+  if (!ok) err = lua_tostring(L, -1) ? lua_tostring(L, -1) : "it does not read as Lua";
+  lua_close(L);
+  return ok;
+}
+
 static std::string sanitizeId(std::string s) {
   s = strLower(s);
   std::string r;
@@ -1058,26 +1068,52 @@ bool ModManager::installTree(const std::string& idIn, const std::vector<std::pai
     writeTextFile(pathJoin(dir, "mod.json"), j.dump());
   }
   msg += (msg.empty() ? "" : ", ") + id;
+  // a mistake in how init.lua is written is said now, with its line (what it does is found when it runs)
+  for (auto& f : files)
+    if (f.first == "init.lua") {
+      std::string err;
+      if (!luaSyntaxOk(f.second, id + "/init.lua", err)) msg += " (but " + err + ")";
+    }
   return true;
 }
 
 bool ModManager::importFile(const std::string& path, std::string& msg) {
   std::vector<uint8_t> d;
-  if (!readFile(path, d)) { msg = "cannot read " + path; return false; }
-  return importBytes(pathFilename(path), d, msg);
+  std::string name = pickedFileName(path);  // (on Android the picker gives a content:// address)
+  if (!readFile(path, d)) { msg = "cannot read " + (name.empty() ? path : name); return false; }
+  return importBytes(name, d, msg);
 }
 
-bool ModManager::importBytes(const std::string& filename, const std::vector<uint8_t>& bytes, std::string& msg) {
+// what a file without a telling name holds: a zip starts with PK, a .lua is text
+static bool looksLikeZip(const std::vector<uint8_t>& b) { return b.size() >= 4 && b[0] == 'P' && b[1] == 'K' && b[2] == 3 && b[3] == 4; }
+static bool looksLikeText(const std::vector<uint8_t>& b) {
+  size_t n = std::min<size_t>(b.size(), 65536);
+  for (size_t i = 0; i < n; i++)
+    if (b[i] == 0) return false;
+  return !b.empty();
+}
+
+bool ModManager::importBytes(const std::string& filenameIn, const std::vector<uint8_t>& bytes, std::string& msg) {
+  std::string filename = filenameIn;
   std::string lower = strLower(filename);
-  std::string stem = filename.substr(0, filename.find_last_of('.'));
+  bool lua = strEndsWith(lower, ".lua"), zip = strEndsWith(lower, ".zip");
+  if (!lua && !zip) {
+    // a name that does not say (palace.txt, or no name at all): what is in it does
+    zip = looksLikeZip(bytes);
+    lua = !zip && looksLikeText(bytes);
+    if (!zip && !lua) { msg = (filename.empty() ? std::string("that file") : filename) + " is not a .lua or .zip file"; return false; }
+    if (filename.empty()) filename = "mod";
+  }
+  size_t dot = filename.find_last_of('.');
+  std::string stem = dot == std::string::npos || dot == 0 ? filename : filename.substr(0, dot);
   int before = (int)mods.size();
   bool ok = false;
-  if (strEndsWith(lower, ".lua")) {
+  if (lua) {
     ok = installTree(stem, {{"init.lua", bytes}}, msg);
   } else {
     mz_zip_archive zip;
     memset(&zip, 0, sizeof(zip));
-    if (!mz_zip_reader_init_mem(&zip, bytes.data(), bytes.size(), 0)) { msg = "not a .lua or .zip file"; return false; }
+    if (!mz_zip_reader_init_mem(&zip, bytes.data(), bytes.size(), 0)) { msg = filename + " is not a .lua or .zip file (or the zip is damaged)"; return false; }
     std::vector<std::pair<std::string, std::vector<uint8_t>>> files;
     int n = (int)mz_zip_reader_get_num_files(&zip);
     for (int i = 0; i < n; i++) {

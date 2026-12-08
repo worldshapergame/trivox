@@ -78,7 +78,7 @@ uint32_t charred(const Registry& reg, uint32_t s, float a) {
     l.p[2] = 110;
     l.p[3] = 0;
   }
-  return const_cast<Registry&>(reg).internLayers(L, b.n);
+  return const_cast<Registry&>(reg).withFixed(const_cast<Registry&>(reg).internLayers(L, b.n), b.fixed);
 }
 }  // namespace
 
@@ -409,7 +409,8 @@ void Blasts::compute(const World& w, const std::vector<ivec3>& lump, uint32_t se
     const Hit& h = kv.second;
     const BlockState& b = reg.state(h.s);
     if (reg.explosiveOf(h.s) > 0) { chain.insert(h.p); continue; }  // it goes off too
-    if (b.physics == Physics::Powder || b.physics == Physics::Liquid || b.physics == Physics::Gas || b.physics == Physics::Fire) {
+    Physics ph = b.motion();  // (static sand and water stay put: broken, if anything)
+    if (ph == Physics::Powder || ph == Physics::Liquid || ph == Physics::Gas || ph == Physics::Fire) {
       loose.push_back(h);
       continue;
     }
@@ -448,7 +449,7 @@ void Blasts::compute(const World& w, const std::vector<ivec3>& lump, uint32_t se
         uint32_t ns;
         if (taken.count(key(n)) || !finalAt(n, ns) || !ns) continue;
         const BlockState& nb = reg.state(ns);
-        if (!nb.bonds || nb.physics != Physics::None || reg.explosiveOf(ns) > 0) continue;
+        if (!nb.bonds || nb.motion() != Physics::None || reg.explosiveOf(ns) > 0) continue;
         if (length(mid(n) - C) > d + 2.5f || rng.nextf() < 0.3f) continue;  // only the skin, raggedly
         taken.insert(key(n));
         q.push_back(n);
@@ -540,7 +541,7 @@ void Blasts::compute(const World& w, const std::vector<ivec3>& lump, uint32_t se
     ivec3 p = kv.second.first;
     uint32_t ns = kv.second.second;
     if (ns) {
-      if (reg.state(ns).physics != Physics::None && near.insert(kv.first).second) out.wake.push_back(p);
+      if (reg.state(ns).motion() != Physics::None && near.insert(kv.first).second) out.wake.push_back(p);
       continue;
     }
     for (auto& d : DIRS) {
@@ -550,7 +551,7 @@ void Blasts::compute(const World& w, const std::vector<ivec3>& lump, uint32_t se
       uint32_t s;
       if (!g.get(n, s) || !s || !near.insert(k).second) continue;
       const BlockState& b = reg.state(s);
-      if (b.physics != Physics::None) out.wake.push_back(n);
+      if (b.motion() != Physics::None) out.wake.push_back(n);
       else if (b.bonds || b.colTop > 0) out.around.push_back(n);
     }
     if (out.around.size() + out.wake.size() > 300000) break;

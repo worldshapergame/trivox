@@ -43,5 +43,7 @@ std::string canonicalUnit(const std::string& w);
 std::string normName(const std::string& s);
 // quote a text for a command line (escapes " and \)
 std::string quoted(const std::string& s);
+// where a place in a text is, for a message: "line 3, column 14, at `do`" (line only when there are lines)
+std::string whereIn(const std::string& src, int pos, int len);
 
 }  // namespace cmd

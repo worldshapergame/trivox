@@ -284,13 +284,15 @@ void World::readLayer(ByteReader& r, Layer& L, uint16_t& fileModelId, bool lenie
     L.xf = const_cast<Registry&>(reg_).internXform(x);
   }
 }
+// A block in files and messages: how many layers (bit 7: static), then each layer
 void World::writeState(ByteWriter& w, uint32_t s) const {
   const BlockState& st = reg_.state(s);
-  w.u8(st.n);
+  w.u8((uint8_t)(st.n | (st.fixed ? 0x80 : 0)));
   for (int i = 0; i < st.n; i++) writeLayer(w, st.l[i]);
 }
 uint32_t World::readState(ByteReader& r) const {
-  int n = std::min<int>(r.u8(), MAX_LAYERS);
+  uint8_t nb = r.u8();
+  int n = std::min<int>(nb & 0x7f, MAX_LAYERS);
   Layer ls[MAX_LAYERS];
   int k = 0;
   for (int i = 0; i < n; i++) {
@@ -299,7 +301,10 @@ uint32_t World::readState(ByteReader& r) const {
     readLayer(r, L, m, true);
     k += fileLayers(m, L, ls + k, MAX_LAYERS - k);
   }
-  return k == 0 ? 0 : const_cast<Registry&>(reg_).internLayers(ls, k);
+  if (k == 0) return 0;
+  Registry& reg = const_cast<Registry&>(reg_);
+  uint32_t s = reg.internLayers(ls, k);
+  return (nb & 0x80) ? reg.withFixed(s, true) : s;
 }
 
 std::vector<ivec3> World::setBulk(const std::vector<std::pair<ivec3, uint32_t>>& edits, const std::vector<uint32_t>* expect,
@@ -935,7 +940,11 @@ std::vector<uint8_t> World::serializeChunk(const Chunk& c) const {
     idx[i] = (uint16_t)it->second;
   }
   ByteWriter w;
-  w.u8(2);  // 2: layers may carry a transform (see writeLayer)
+  // 2: layers may carry a transform (see writeLayer); 3: blocks may be static (bit 7 of their layer count). A chunk
+  // without static blocks stays 2, so the games before them can still read it
+  bool anyFixed = false;
+  for (uint32_t s : pal) anyFixed |= reg_.state(s).fixed;
+  w.u8(anyFixed ? 3 : 2);
   w.varu(pal.size());
   for (uint32_t s : pal) writeState(w, s);
   if (pal.size() > 1) {
@@ -950,12 +959,14 @@ bool World::deserializeChunk(const std::vector<uint8_t>& data, uint32_t* cells) 
   if (!decompressBytes(data.data(), data.size(), raw)) return false;
   ByteReader r(raw);
   uint8_t ver = r.u8();
-  if (ver != 1 && ver != 2) return false;
+  if (ver < 1 || ver > 3) return false;
   size_t np = (size_t)r.varu();
   if (np == 0 || np > CS3) return false;
   std::vector<uint32_t> pal(np);
   for (size_t k = 0; k < np; k++) {
     int n = r.u8();
+    bool fixed = ver >= 3 && (n & 0x80);
+    if (ver >= 3) n &= 0x7f;
     Layer ls[MAX_LAYERS];
     n = std::min(n, MAX_LAYERS);
     int got = 0;
@@ -966,6 +977,7 @@ bool World::deserializeChunk(const std::vector<uint8_t>& data, uint32_t* cells) 
       got += fileLayers(m, L, ls + got, MAX_LAYERS - got);
     }
     pal[k] = got == 0 ? 0 : const_cast<Registry&>(reg_).internLayers(ls, got);
+    if (fixed && pal[k]) pal[k] = const_cast<Registry&>(reg_).withFixed(pal[k], true);
   }
   if (np == 1) { std::fill(cells, cells + CS3, pal[0]); return !r.err; }
   for (int i = 0; i < CS3; i++) {

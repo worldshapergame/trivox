@@ -244,7 +244,7 @@ int runDelete(Exec& ex, const Stmt& st) {
     for (int i = 0; i < b.n; i++)
       if (!f->layerMatches(*reg, b.l[i])) keep[n++] = b.l[i];
     if (f->t == FilterVal::PROP || f->t == FilterVal::NOT) n = 0;  // (what a whole cell is: all of it)
-    out = n ? reg->internLayers(keep, n) : 0;
+    out = n ? reg->withFixed(reg->internLayers(keep, n), b.fixed) : 0;  // (what stays stays static)
     return true;
   };
   return startArea(ex, area, fn, reporter(ex, "Deleted", f ? " of " + f->describe(ex.reg) + (where.empty() ? "" : " " + where) : ""));
@@ -278,11 +278,28 @@ int runPaint(Exec& ex, const Stmt& st) {
       any = true;
     }
     if (!any) return false;
-    out = reg->internLayers(ls, b.n);
+    out = reg->withFixed(reg->internLayers(ls, b.n), b.fixed);  // (a static block painted stays static)
     return true;
   };
   return startArea(ex, area, fn, reporter(ex, "Painted", " with " + blk->describe(ex.reg)));
 }
+
+// make static / make loose: blocks stay where they are (sand does not fall, a build does not drop), or move again
+int runFix(Exec& ex, const Stmt& st, bool on) {
+  RegionP area;
+  FilterP f;
+  std::string where;
+  if (!targetArea(ex, st, area, f, where)) return RES_ERR;
+  Registry* reg = &ex.reg;
+  auto fn = [reg, f, on](ivec3, uint32_t cur, uint32_t& out) {
+    if (!cur || (f && !f->matches(*reg, cur))) return false;
+    out = reg->withFixed(cur, on);
+    return out != cur;
+  };
+  return startArea(ex, area, fn, reporter(ex, "Made", std::string(on ? " static" : " loose") + (where.empty() ? "" : " " + where)));
+}
+int runMakeStatic(Exec& ex, const Stmt& st) { return runFix(ex, st, true); }
+int runMakeLoose(Exec& ex, const Stmt& st) { return runFix(ex, st, false); }
 
 int runPlace(Exec& ex, const Stmt& st) {
   BlockP blk;
@@ -320,7 +337,7 @@ int runPlace(Exec& ex, const Stmt& st) {
           Layer ls[MAX_LAYERS];
           for (int i = 0; i < c.n; i++) ls[i] = c.l[i];
           for (int i = 0; i < n.n; i++) ls[c.n + i] = n.l[i];
-          s = ex.reg.internLayers(ls, c.n + n.n);
+          s = ex.reg.withFixed(ex.reg.internLayers(ls, c.n + n.n), c.fixed || n.fixed);
         }
       }
       list.push_back({a.cell, s});
@@ -338,7 +355,7 @@ int runPlace(Exec& ex, const Stmt& st) {
           Layer ls[MAX_LAYERS];
           for (int i = 0; i < cs.n; i++) ls[i] = cs.l[i];
           for (int i = 0; i < p.n; i++) ls[cs.n + i] = p.l[i];
-          s = ex.reg.internLayers(ls, cs.n + p.n);
+          s = ex.reg.withFixed(ex.reg.internLayers(ls, cs.n + p.n), cs.fixed);
         }
       }
       list.push_back({c, s});
@@ -419,7 +436,8 @@ int runInspect(Exec& ex, const Stmt& st) {
   std::string props;
   auto add = [&](const std::string& p) { props += (props.empty() ? " (" : ", ") + p; };
   if (b.glowLayers) add("glows");
-  if (b.physics == Physics::Powder) add("falls");
+  if (b.fixed) add("static");
+  if (b.physics == Physics::Powder && !b.fixed) add("falls");
   if (b.physics == Physics::Liquid) add("liquid");
   if (b.physics == Physics::Gas) add("gas");
   if (b.physics == Physics::Fire) add("fire");
@@ -1355,6 +1373,41 @@ void addCommands(std::vector<CmdDef>& out) {
     c.flags = {"force"};
     c.examples = {"paint stairs with oak", "paint selection with stone and moss veins 30%", "paint there with gold"};
     c.run = runPaint;
+    add(c);
+  }
+  {
+    CmdDef c;
+    c.names = "make static|static|anchor|pin|freeze in place";
+    c.group = "Build";
+    c.effect = O_CREATES;
+    c.help = "makes blocks stay where they are: sand does not fall, water does not flow, a build does not drop";
+    c.object = K_TARGET;
+    c.objectRequired = true;
+    c.objectHelp = "what blocks or area";
+    c.phrases = {P("in|inside", K_AREA, false, true, "area")};
+    c.flags = {"force"};
+    c.examples = {"make static selection", "make static gravel in selection", "anchor there"};
+    c.more = "Blocks placed with the word static are static from the start (fill selection with gravel static), and so "
+             "are those placed while Static is on in the placing settings (R, or hold the middle of the rotation pad). "
+             "A static block is still broken, painted and blown up as any other; fire does not catch on it, and what "
+             "is built on it is held up as if it stood on the ground. count static in selection finds them, and make "
+             "loose lets them move again.";
+    c.run = runMakeStatic;
+    add(c);
+  }
+  {
+    CmdDef c;
+    c.names = "make loose|unstatic|unanchor|unpin";
+    c.group = "Build";
+    c.effect = O_CREATES;
+    c.help = "lets static blocks move again: sand falls, water flows, what nothing holds up drops";
+    c.object = K_TARGET;
+    c.objectRequired = true;
+    c.objectHelp = "what blocks or area";
+    c.phrases = {P("in|inside", K_AREA, false, true, "area")};
+    c.flags = {"force"};
+    c.examples = {"make loose selection", "make loose static within 10"};
+    c.run = runMakeLoose;
     add(c);
   }
   addShapeCommands(out);

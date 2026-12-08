@@ -267,7 +267,7 @@ uint32_t StateMap::operator()(uint32_t s) {
   const BlockState& b = reg_.state(s);
   Layer ls[MAX_LAYERS];
   for (int i = 0; i < b.n; i++) ls[i] = layer(b.l[i]);
-  uint32_t out = reg_.internLayers(ls, b.n);
+  uint32_t out = reg_.withFixed(reg_.internLayers(ls, b.n), b.fixed);  // (turned, a static block stays static)
   done_[s] = out;
   return out;
 }

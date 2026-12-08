@@ -54,6 +54,7 @@ Color logColor(int kind) {
 
 static std::string recreateLine(const Registry& reg, uint32_t s, ivec3 cell, const cmd::CmdBlock* cb) {
   std::string l = "place " + (s ? cmd::stateWords(reg, s) : std::string("air")) + " at " + cmd::fmtPos(cell);
+  if (s && reg.state(s).fixed) l += " static";
   if (cb) {
     std::string w = cb->words();
     if (!w.empty()) l += " " + w;
@@ -425,7 +426,8 @@ void Game::drawTweak(UI& ui) {
       y += ui.paragraph(in.x, y, in.w, what, Color(220, 224, 232), 0.75f) + ui.u(2);
       std::vector<std::string> facts;
       if (bs.flags & SF_EMISSIVE) facts.push_back("glows");
-      if (bs.physics != Physics::None) facts.push_back("loose (falls or flows)");
+      if (bs.fixed) facts.push_back("static (stays where it is)");
+      else if (bs.physics != Physics::None) facts.push_back("loose (falls or flows)");
       if (bs.n > 1) facts.push_back(std::to_string(bs.n) + " layers");
       bool turned = false;
       for (int i = 0; i < bs.n; i++) turned = turned || bs.l[i].xf != 0;

@@ -54,7 +54,7 @@ struct TickWorld {
     }
     return false;
   }
-  Physics phys(uint32_t s) const { return s ? reg->state(s).physics : Physics::None; }
+  Physics phys(uint32_t s) const { return s ? reg->state(s).motion() : Physics::None; }  // (static: as stone)
   int tex(uint32_t s) const { return s ? reg->state(s).ptex[0] : -1; }  // the texture it behaves as
   float density(uint32_t s) const { return s ? reg->propTex(reg->state(s), 0).density : 0; }
   // can a particle of state `s` move into cell q (swapping with its content)?
@@ -154,7 +154,7 @@ void Sim::update(float dt, std::vector<BodyRef> bodies) {
           if (!tw.read(p, s) || !s) continue;
           const BlockState& st = reg->state(s);
           if (st.n != 1) continue;
-          Physics ph = st.physics;
+          Physics ph = st.motion();  // (a static block: nothing happens to it)
           if (ph == Physics::None) continue;
           if ((still >> (int)ph) & 1u) {  // (its kind of motion is stopped: it waits)
             res->held.push_back(p);
@@ -180,7 +180,7 @@ void Sim::update(float dt, std::vector<BodyRef> bodies) {
           for (auto& d : DIRS) {
             ivec3 q = p + d;
             uint32_t qs;
-            if (!tw.read(q, qs) || !qs) continue;
+            if (!tw.read(q, qs) || !qs || reg->state(qs).fixed) continue;
             int tB = tw.tex(qs);
             for (auto& r : reg->reactions) {
               if (r.a != tA || r.b != tB) continue;
@@ -286,7 +286,7 @@ void Sim::update(float dt, std::vector<BodyRef> bodies) {
                       continue;
                     }
                     const BlockState& nb = reg->state(ns);
-                    if (nb.n == 1 && nb.physics == Physics::Liquid && nb.ptex[0] == tA && !(nb.flags & SF_PIECE)) bfs.push_back(n);
+                    if (nb.n == 1 && nb.motion() == Physics::Liquid && nb.ptex[0] == tA && !(nb.flags & SF_PIECE)) bfs.push_back(n);
                   }
                 }
                 if (found) {
@@ -327,7 +327,7 @@ void Sim::update(float dt, std::vector<BodyRef> bodies) {
                 uint32_t qs;
                 if (!tw.read(q, qs) || !qs) continue;
                 const BlockState& qb = reg->state(qs);
-                if (qb.n == 0) continue;
+                if (qb.n == 0 || qb.fixed) continue;  // (static blocks do not catch fire)
                 const TextureDef& qt = reg->propTex(qb, 0);
                 if (qt.flammability <= 0) continue;
                 fuel = true;

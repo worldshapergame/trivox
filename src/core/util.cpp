@@ -5,6 +5,9 @@
 #include <filesystem>
 #include <fstream>
 #include <algorithm>
+#if defined(__ANDROID__)
+#include <jni.h>
+#endif
 
 namespace fs = std::filesystem;
 
@@ -108,6 +111,36 @@ std::string pathJoin(const std::string& a, const std::string& b) {
 std::string pathFilename(const std::string& p) {
   size_t i = p.find_last_of("/\\");
   return i == std::string::npos ? p : p.substr(i + 1);
+}
+
+std::string pickedFileName(const std::string& path) {
+#if defined(__ANDROID__)
+  if (path.compare(0, 10, "content://") == 0) {
+    // TrivoxActivity.displayName asks the content resolver (SDL's picker only gives the address)
+    std::string name;
+    JNIEnv* env = (JNIEnv*)SDL_GetAndroidJNIEnv();
+    jobject activity = env ? (jobject)SDL_GetAndroidActivity() : nullptr;
+    if (env && activity && env->PushLocalFrame(16) == 0) {
+      jclass cls = env->GetObjectClass(activity);
+      jmethodID m = env->GetStaticMethodID(cls, "displayName", "(Landroid/app/Activity;Ljava/lang/String;)Ljava/lang/String;");
+      if (env->ExceptionCheck() || !m) {
+        env->ExceptionClear();
+      } else {
+        jstring r = (jstring)env->CallStaticObjectMethod(cls, m, activity, env->NewStringUTF(path.c_str()));
+        if (env->ExceptionCheck()) env->ExceptionClear();
+        else if (r) {
+          const char* c = env->GetStringUTFChars(r, nullptr);
+          if (c) name = c;
+          if (c) env->ReleaseStringUTFChars(r, c);
+        }
+      }
+      env->PopLocalFrame(nullptr);
+    }
+    if (activity) env->DeleteLocalRef(activity);
+    return pathFilename(name);
+  }
+#endif
+  return pathFilename(path);
 }
 
 std::vector<uint8_t> compressBytes(const uint8_t* data, size_t n, int level) {
