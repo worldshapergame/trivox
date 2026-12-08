@@ -182,6 +182,15 @@ static int l_texture(lua_State* L) {
     if (t.parallax < 0) return luaL_error(L, "unknown parallax shape '%s'", pn.c_str());
   }
   lua_pop(L, 1);
+  lua_getfield(L, 1, "connect");  // how its faces join the same block beside them (see kConnectNames)
+  if (lua_isstring(L, -1) && !lua_isnumber(L, -1)) {
+    std::string cn = lua_tostring(L, -1);
+    t.connect = -1;
+    for (int i = 0; i < CONNECT_COUNT; i++)
+      if (cn == kConnectNames[i]) t.connect = i;
+    if (t.connect < 0) return luaL_error(L, "unknown connect kind '%s'", cn.c_str());
+  } else if (!lua_isnil(L, -1)) return luaL_error(L, "connect: a kind's name (none, trunk, frame, shore)");
+  lua_pop(L, 1);
   std::string img = optString(L, 1, "image");
   if (!img.empty()) {
     std::vector<uint8_t> bytes;

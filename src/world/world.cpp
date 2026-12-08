@@ -241,6 +241,18 @@ bool World::set(int x, int y, int z, uint32_t s, int flags) {
   if (ly == CS - 1) touch(c + ivec3(0, 1, 0));
   if (lz == 0) touch(c + ivec3(0, 0, -1));
   if (lz == CS - 1) touch(c + ivec3(0, 0, 1));
+  // connected textures: faces as far as this block's (or the old one's) connections reach see it, a whole square of
+  // logs (see meshChunk), or the cells around it (a pane's frame, a grassy slope: on a chunk's edge or corner)
+  auto reach = [&](uint32_t st) {
+    const BlockState& b = reg_.state(st);
+    return !(b.flags & SF_CONNECT) ? 0 : b.connect == CONNECT_TRUNK ? TRUNK_MAX : 1;
+  };
+  if (int r = std::max(reach(old), reach(s))) {
+    for (int cy = (y - r) >> CS_BITS; cy <= (y + r) >> CS_BITS; cy++)
+      for (int cz = (z - r) >> CS_BITS; cz <= (z + r) >> CS_BITS; cz++)
+        for (int cx = (x - r) >> CS_BITS; cx <= (x + r) >> CS_BITS; cx++)
+          if (ivec3(cx, cy, cz) != c) touch(ivec3(cx, cy, cz));
+  }
   if ((flags & SET_NOTIFY) && onChange) onChange({x, y, z}, old, s, flags);
   return true;
 }

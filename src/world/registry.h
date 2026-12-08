@@ -31,8 +31,16 @@ extern const char* kPatternNames[PAT_COUNT];
 // the shift never makes texels swim). Must match proxyHeight in the world shader.
 enum ParallaxShape : uint8_t { PAR_NONE = 0, PAR_BOND, PAR_GRID, PAR_BOARDS, PAR_PANEL, PAR_COUNT };
 extern const char* kParallaxNames[PAR_COUNT];
-// a pattern's own roughness, metalness, relief (texels) and parallax shape
-struct SurfaceDefaults { float roughness, metal, relief; uint8_t parallax; };
+// Connected textures: how a full cube's faces join the faces beside them of the same block (see meshChunk, which
+// works it out, and gConn in the world shader, which draws it). TRUNK: log ends in a square of 2 x 2 up to 8 x 8 make
+// one thick trunk (its rings around the square's middle, bark only around it); FRAME: blocks side by side are one
+// pane or panel, framed only around the outside; SHORE: a liquid's surface shows where it meets land, and land's top
+// where it meets water.
+enum ConnectKind : uint8_t { CONNECT_NONE = 0, CONNECT_TRUNK, CONNECT_FRAME, CONNECT_SHORE, CONNECT_COUNT };
+extern const char* kConnectNames[CONNECT_COUNT];
+constexpr int TRUNK_MAX = 8;  // the widest trunk a square of logs makes
+// a pattern's own roughness, metalness, relief (texels), parallax shape and connection
+struct SurfaceDefaults { float roughness, metal, relief; uint8_t parallax, connect; };
 SurfaceDefaults patternSurface(int pattern);
 
 struct TextureDef {
@@ -56,6 +64,7 @@ struct TextureDef {
   // angle, PAR_*). Below 0: the pattern's own (patternSurface), which addTexture fills in.
   float roughness = -1, metal = -1, relief = -1;
   int parallax = -1;
+  int connect = -1;              // CONNECT_*; below 0: the pattern's own
   float flammability = 0;        // 0..1 chance per fire tick to ignite
   float density = 1;             // powders/liquids sink through lighter ones
   float decay = 0;               // gases: chance per tick to vanish
@@ -181,6 +190,7 @@ enum StateFlags : uint16_t {
   SF_EMIT_VARIES = 128, // a mix of textures that glow differently: each block's light depends on where it is
   SF_TINT = 256,        // light passing through takes its colour (glass, ice, water: see BlockState::tint)
   SF_PIECE = 512,       // one cell's piece of a turned or resized block that reaches more than one cell
+  SF_CONNECT = 1024,    // its faces join those of the blocks around it (connect or slope below)
 };
 
 struct BlockState {
@@ -194,6 +204,11 @@ struct BlockState {
   uint8_t cover = 0;      // bit f: face f fully covered by opaque geometry
   uint8_t coverAny = 0;   // bit f: face f fully covered by any geometry (for culling same-material translucents)
   uint16_t flags = 0;
+  // connected textures (a single full cube; see ConnectKind): its texture's kind (a plain or tinted material), the
+  // world axis its model Y lies along (a trunk's rings face that way), and slope: a top cover (MIX_TOP) whose side
+  // is covered all the way down where the same block lies one lower in front of it (a grassy slope)
+  uint8_t connect = CONNECT_NONE, connAxis = 1;
+  bool slope = false;
   Physics physics = Physics::None;
   vec3 emission{0, 0, 0};
   uint8_t glowLayers = 0;  // bit i: layer i glows

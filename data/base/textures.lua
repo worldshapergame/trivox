@@ -10,6 +10,14 @@
 -- game.texture; roughness, metal and relief on game.pattern are the defaults of its textures. Settings > Graphics >
 -- Surface depth draws the relief: Shaded darkens crevices and lights edges facing the sky, Parallax also shifts the
 -- joints of the shapes. (Roughness and metal are stored for lighting to come.)
+-- Connected textures: connect = "trunk", "frame", "shore" or "none" (the pattern's own when unset: bark and rings
+-- trunk; glass and lamp frame; water, lava and sand shore) says how a full block's faces join the blocks beside them.
+-- trunk: log ends in a square of 2 x 2 up to 8 x 8 are cut through one thick trunk; frame: blocks side by side are
+-- one pane or panel, framed only around the outside; shore: a liquid's surface knows where it meets land, and land's
+-- top where it meets water. A grass or snow cover (mix "Top cover") also runs down the side of a step whose lower
+-- neighbour is the same, as on a slope. Patterns read it from gConn with connKind(), connFrame(width) (in the outside
+-- frame?), connL() (a joint grid's place, with no joint where blocks join), connShore() (texels to the land, or to the
+-- water) and gConnPos (where in the square of logs).
 -- A pattern's GLSL assigns c (rgba) from t (the texture), p (the texel), n (the face's axis), lp (the place in the
 -- voxel), r (a random 0..1 per texel), prm (params), s (a seed) and fu, fv, fd (the texel across, up and into the
 -- face), and may set gGlow, gRough and gMetal (they start at the texture's), gHeight (1 at the face, 0 the deepest
@@ -107,7 +115,7 @@ T("plant_grass", "plant", "366a1f 57a331 7dcd44 b5f56a", P)
 T("plant_dry", "plant", "7b6931 a18e43 c6b356 ebdb7b", P)
 T("dead_bush", "plant", "533b24 654a2d 775a38 896a44", P)
 T("reed", "plant", "53772f 779b41 9bb453 c6cf87", P)
-T("cactus", "bark", "2d722d 388434 43953c 1c501c", {category = 3, params = {0.25}, relief = 2.0, roughness = 0.5})
+T("cactus", "bark", "2d722d 388434 43953c 1c501c", {category = 3, params = {0.25}, relief = 2.0, roughness = 0.5, connect = "none"})
 T("lily", "moss", "245e26 3a7a32 4e9040 6aa64e", {category = 3})
 T("mushroom_red", "speckle", "a8201a c02a20 f0f0e8 ffffff", {category = 3, params = {0.4}})
 T("mushroom_brown", "noise", "6a4a30 7a5838 8a6644 9a7450", {category = 3, params = {0.4, 0.4}})

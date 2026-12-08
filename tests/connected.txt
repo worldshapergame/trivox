@@ -1,0 +1,60 @@
+# Connected textures: what each kind looks like where blocks of the same stand together (pictures in --shots).
+#   build/trivox --test tests/connected.txt --data DIR --shots DIR        (add --gles for the phone path)
+# trunks: log ends 1x1, 2x2, 3x3 and 4x4 (one thick trunk each), a 2x3 (no square: separate logs), a 3x3 cut log,
+# a 2x2 lying along x (seen end on), birch 2x2; panes: a 3x3 glass wall and a 3x2 lamp panel beside single ones; the land: a grassy
+# slope of 1-block steps, a pool of water and one of lava with shores.
+setting daycycle 0
+setting resauto 0
+setting detail 2
+create 42 4
+waitready 180
+fly on
+hud off
+time 0.4
+cmd /rule sand falls off
+cmd /rule liquids flow off
+cmd /rule gas rises off
+cmd /rule fire burns off
+waitcmds 20
+lua GY = 200; while GY > -60 and game.get(0, GY, -20) == 0 do GY = GY - 1 end; OZ = -20; GRASS = game.get(0, GY, -20)
+lua game.teleport(20 / 3, (GY + 20) / 3, (OZ - 6) / 3)
+waitworld 120
+lua for x = -4, 44 do for y = GY + 1, GY + 12 do for z = OZ - 30, OZ + 6 do game.set(x, y, z, 0) end end end
+lua function S(t, extra) local d = {tex = t, static = true}; for k, v in pairs(extra or {}) do d[k] = v end; return game.state(d) end
+lua function BOX(x0, y0, z0, w, h, d, s) for x = x0, x0 + w - 1 do for y = y0, y0 + h - 1 do for z = z0, z0 + d - 1 do game.set(x, y, z, s) end end end end
+lua local b = S("bark_oak"); BOX(0, GY + 1, OZ, 1, 3, 1, b); BOX(3, GY + 1, OZ, 2, 3, 2, b); BOX(7, GY + 1, OZ, 3, 3, 3, b); BOX(12, GY + 1, OZ, 4, 3, 4, b); BOX(18, GY + 1, OZ, 2, 3, 3, b)
+lua BOX(22, GY + 1, OZ, 3, 3, 3, S("wood_rings")); BOX(36, GY + 1, OZ, 3, 2, 2, S("bark_oak", {rot = 8})); BOX(32, GY + 1, OZ, 2, 3, 2, S("bark_birch"))
+lua local g = S("glass"); BOX(0, GY + 1, OZ - 10, 3, 3, 1, g); BOX(4, GY + 1, OZ - 10, 1, 1, 1, g); local l = S("lamp_warm"); BOX(7, GY + 1, OZ - 10, 3, 2, 1, l); BOX(11, GY + 1, OZ - 10, 1, 1, 1, l)
+lua local st = S("stone"); local sa = S("sand"); BOX(14, GY + 1, OZ - 14, 8, 1, 6, sa); BOX(15, GY + 1, OZ - 13, 6, 1, 4, S("water")); BOX(24, GY + 1, OZ - 14, 7, 1, 6, st); BOX(25, GY + 1, OZ - 13, 4, 1, 3, S("lava")); game.set(27, GY + 1, OZ - 12, st)
+lua for i = 0, 4 do BOX(34, GY + 1, OZ - 14 - i, 6, i + 1, 1, GRASS) end
+lua function CAM(x, y, z) game.teleport(x / 3, (y - 5.4) / 3, z / 3) end
+lua CAM(8, GY + 17.4, OZ + 9)
+waitworld 120
+look 0 -50
+lightbench settle 90
+shot conn_overview.png
+lua CAM(14, GY + 12, OZ + 6)
+look 0 -60
+lightbench settle 90
+shot conn_trunk_top.png
+lua CAM(44, GY + 6.5, OZ + 1)
+look -90 -40
+lightbench settle 90
+shot conn_log_side.png
+lua CAM(6, GY + 6.5, OZ - 1)
+look 0 -22
+lightbench settle 90
+shot conn_panes.png
+lua CAM(17.5, GY + 6.5, OZ - 7.5)
+look 0 -50
+lightbench settle 90
+shot conn_water.png
+lua CAM(27, GY + 6.5, OZ - 7.5)
+look 0 -50
+lightbench settle 90
+shot conn_lava.png
+lua CAM(37, GY + 10, OZ - 6)
+look 0 -30
+lightbench settle 90
+shot conn_slope.png
+quit

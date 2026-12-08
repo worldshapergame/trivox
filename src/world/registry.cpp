@@ -13,9 +13,10 @@ const char* kPatternNames[PAT_COUNT] = {
     "lava", "fire", "smoke", "fabric", "ice", "marble", "moss", "plant", "flower", "image"};
 
 const char* kParallaxNames[PAR_COUNT] = {"none", "bond", "grid", "boards", "panel"};
+const char* kConnectNames[CONNECT_COUNT] = {"none", "trunk", "frame", "shore"};
 
 SurfaceDefaults patternSurface(int pattern) {
-  // roughness, metal, relief (texels), parallax shape
+  // roughness, metal, relief (texels), parallax shape, connection
   static const SurfaceDefaults k[PAT_COUNT] = {
       {0.8f, 0, 0.5f, PAR_NONE},   // solid
       {0.85f, 0, 1.0f, PAR_NONE},  // noise
@@ -24,22 +25,22 @@ SurfaceDefaults patternSurface(int pattern) {
       {0.85f, 0, 1.5f, PAR_NONE},  // strata
       {0.95f, 0, 1.5f, PAR_NONE},  // dirt
       {0.9f, 0, 1.5f, PAR_NONE},   // grass
-      {0.95f, 0, 1.0f, PAR_NONE},  // sand
+      {0.95f, 0, 1.0f, PAR_NONE, CONNECT_SHORE},  // sand
       {0.9f, 0, 2.5f, PAR_NONE},   // gravel
       {0.7f, 0, 1.5f, PAR_BOARDS}, // planks
-      {0.9f, 0, 3.0f, PAR_NONE},   // bark
-      {0.7f, 0, 1.0f, PAR_NONE},   // rings
+      {0.9f, 0, 3.0f, PAR_NONE, CONNECT_TRUNK},   // bark
+      {0.7f, 0, 1.0f, PAR_NONE, CONNECT_TRUNK},   // rings
       {0.6f, 0, 2.0f, PAR_NONE},   // leaves
       {0.85f, 0, 2.5f, PAR_BOND},  // bricks
       {0.85f, 0, 3.0f, PAR_NONE},  // cobble
       {0.35f, 0, 1.5f, PAR_GRID},  // tiles
       {0.35f, 1, 1.5f, PAR_PANEL}, // metal
-      {0.05f, 0, 1.0f, PAR_NONE},  // glass
+      {0.05f, 0, 1.0f, PAR_NONE, CONNECT_FRAME},  // glass
       {0.8f, 0, 1.5f, PAR_NONE},   // ore
-      {0.4f, 0, 1.5f, PAR_PANEL},  // lamp
+      {0.4f, 0, 1.5f, PAR_PANEL, CONNECT_FRAME},  // lamp
       {0.1f, 0, 2.0f, PAR_NONE},   // crystal
-      {0.05f, 0, 1.0f, PAR_NONE},  // water
-      {0.6f, 0, 2.0f, PAR_NONE},   // lava
+      {0.05f, 0, 1.0f, PAR_NONE, CONNECT_SHORE},  // water
+      {0.6f, 0, 2.0f, PAR_NONE, CONNECT_SHORE},   // lava
       {1.0f, 0, 0.0f, PAR_NONE},   // fire
       {1.0f, 0, 0.0f, PAR_NONE},   // smoke
       {1.0f, 0, 1.0f, PAR_NONE},   // fabric
@@ -245,6 +246,8 @@ int Registry::addTexture(TextureDef t) {
   if (t.metal < 0) t.metal = sd.metal;
   if (t.relief < 0) t.relief = sd.relief;
   if (t.parallax < 0) t.parallax = sd.parallax;
+  if (t.connect < 0) t.connect = sd.connect;
+  t.connect = std::clamp(t.connect, 0, CONNECT_COUNT - 1);
   t.roughness = std::clamp(t.roughness, 0.0f, 1.0f);
   t.metal = std::clamp(t.metal, 0.0f, 1.0f);
   t.relief = std::clamp(t.relief, 0.0f, 4.0f);
@@ -1058,6 +1061,7 @@ void Registry::derive(BlockState& s) {
   s.colBot = 16; s.colTop = 0;
   s.bonds = false;
   s.flags = 0;
+  s.connect = CONNECT_NONE; s.connAxis = 1; s.slope = false;
   s.physics = Physics::None;
   s.emission = vec3(0, 0, 0);
   s.glowLayers = 0;
@@ -1134,6 +1138,17 @@ void Registry::derive(BlockState& s) {
     if (L.texA < textures_.size()) {
       s.physics = textures_[s.ptex[0]].physics;
       if (s.physics == Physics::Liquid) s.flags |= SF_LIQUID;
+    }
+    // connected textures: a full cube of one texture (or tinted) joins by its texture's kind; a top cover that
+    // reaches down the sides continues down a slope
+    if (s.shp[0] && s.shp[0]->cube && L.texA < textures_.size()) {
+      const Material& M = material(s.mat[0]);
+      if (M.mix == MIX_NONE || M.mix == MIX_TINT) s.connect = (uint8_t)textures_[M.texA].connect;
+      s.slope = M.mix == MIX_TOP && M.p[0] > 0;
+      const Orientation& o = orientation(s.shp[0]->texRot);
+      for (int j = 0; j < 3; j++)
+        if (o.m[j][1] != 0) s.connAxis = (uint8_t)j;
+      if (s.connect != CONNECT_NONE || s.slope) s.flags |= SF_CONNECT;
     }
   }
 }

@@ -1,4 +1,5 @@
 #pragma once
+#include <functional>
 #include <vector>
 #include <cstdint>
 #include "core/math.h"
@@ -56,7 +57,12 @@ class Registry;
 int materialAlpha(const Registry& reg, uint32_t matId);
 // is face f of a cell (seen from inside the cell) hidden by the neighbouring state nb? (liquid: a liquid's face)
 bool hiddenBy(const Registry& reg, uint32_t nb, int f, int texA, int alpha, bool liquid = false);
-// cells: PAD^3 padded snapshot of block state ids
-void meshChunk(const Registry& reg, const uint32_t* cells, MeshData& out);
+// Cells beyond the snapshot (chunk-relative voxel coordinates), for connected textures that reach further than the
+// one cell around it (a trunk of logs across a chunk's edge): the world's blocks there, or none.
+using CellFetch = std::function<uint32_t(int x, int y, int z)>;
+// cells: PAD^3 padded snapshot of block state ids. A greedy quad's light index (QuadInst::d) carries in its top 12 bits
+// how its faces join those beside them (connected textures; see faceConn in mesher.cpp and gConn in the shader).
+void meshChunk(const Registry& reg, const uint32_t* cells, MeshData& out, const CellFetch& beyond = nullptr);
+constexpr int CONN_SHIFT = 20;  // the light index of a greedy quad is below 1 << CONN_SHIFT (at most 6 * CS^3 faces)
 // face-to-face connectivity of the chunk's own cells (see connBit)
 uint16_t chunkConnectivity(const Registry& reg, const uint32_t* cells);

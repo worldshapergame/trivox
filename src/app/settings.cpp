@@ -58,7 +58,7 @@ void Settings::load(const std::string& path) {
     resScale = std::clamp((float)j["resScale"].num(resScale), 0.4f, 1.0f);
     resAuto = j["resAuto"].boolean(resAuto);
     showStats = j["showStats"].boolean(showStats);
-    surface = std::clamp(j["surface"].i(surface), 0, 2);
+    surface = std::clamp(j["surface2"].i(surface), 0, 2);  // (since Parallax became the default on phones too)
   }
   guiScale = (float)j["guiScale"].num(guiScale);
   sensitivity = (float)j["sensitivity"].num(sensitivity);
@@ -95,7 +95,7 @@ void Settings::save(const std::string& path) const {
   j["lod2"] = lod;
   j["lodDetail"] = lodDetail;
   j["lodKm"] = lodKm;
-  j["surface"] = surface;
+  j["surface2"] = surface;
   j["guiScale"] = guiScale;
   j["fov2"] = fov;
   j["sensitivity"] = sensitivity;

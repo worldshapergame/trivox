@@ -119,7 +119,90 @@ uint16_t chunkConnectivity(const Registry& reg, const uint32_t* cells) {
   return conn;
 }
 
-void meshChunk(const Registry& reg, const uint32_t* cells, MeshData& out) {
+
+// ---------------- connected textures
+// How a face joins the faces beside it, 12 bits (gConn in the world shader): bits 9-10 the kind (CONNECT_*), and by
+// kind, bits 0-8:
+//   TRUNK  the quad's place in a square of logs, along the face's u (0-2) and v (3-5) axes, and the square's size - 1
+//          (6-8). Until the quads are known a square goes by a key (trunkKey) the same for all of its cells.
+//   FRAME  which cells beside it in the face's plane are the same block: bit 0 -u, 1 +u, 2 -v, 3 +v, then the
+//          corners 4 (-u -v), 5 (+u -v), 6 (-u +v), 7 (+u +v)
+//   SHORE  on a liquid's surface the same for land (solid, not a liquid) beside it; on land's top (wet sand), for
+//          water beside it
+// bit 11: a top cover's side is covered all the way down (the same block one lower in front of it: a grassy slope).
+namespace {
+struct Around {
+  const uint32_t* cells;
+  const CellFetch& beyond;
+  uint32_t at(int x, int y, int z) const {
+    if (x >= -1 && x <= CS && y >= -1 && y <= CS && z >= -1 && z <= CS) return cells[pidx(x, y, z)];
+    return beyond ? beyond(x, y, z) : 0;
+  }
+};
+// are a and b the same block (alike but for being static, say)?
+bool joins(const Registry& reg, uint32_t a, uint32_t b) {
+  if (a == b) return true;
+  if (!a || !b) return false;
+  const BlockState& A = reg.state(a);
+  const BlockState& B = reg.state(b);
+  return A.n == 1 && B.n == 1 && A.mat[0] == B.mat[0] && A.shp[0] == B.shp[0];
+}
+bool isLand(const Registry& reg, uint32_t s) {
+  if (!s) return false;
+  uint16_t f = reg.state(s).flags;
+  return !(f & SF_LIQUID) && (f & SF_COLLIDE);
+}
+bool isWater(const Registry& reg, uint32_t s) {  // (a see-through liquid: water, oil; not lava)
+  if (!s) return false;
+  uint16_t f = reg.state(s).flags;
+  return (f & SF_LIQUID) && (f & SF_TRANSLUCENT);
+}
+// a cell of face f's plane through cell c, du and dv along the face's u and v (chunk cells)
+uint32_t inPlane(const Around& ar, int f, const int c[3], int du, int dv) {
+  int p[3] = {c[0], c[1], c[2]};
+  p[kU[f]] += du; p[kV[f]] += dv;
+  return ar.at(p[0], p[1], p[2]);
+}
+constexpr uint32_t TRUNK_KEY = 1u << 31;
+// The square of logs the face f of cell c (a log end) is part of: the runs of the same block along u and v through
+// it as long (2 .. TRUNK_MAX), all of the square that block and none of it beside the square's sides. Returns a key
+// (TRUNK_KEY, the square's corner u0, v0 in chunk cells + 8, its size - 1), or 0 when there is no such square.
+uint32_t trunkKey(const Registry& reg, const Around& ar, uint32_t st, int f, const int c[3]) {
+  auto same = [&](int du, int dv) { return joins(reg, st, inPlane(ar, f, c, du, dv)); };
+  int a0 = 0, a1 = 0, b0 = 0, b1 = 0;
+  while (a0 > -TRUNK_MAX && same(a0 - 1, 0)) a0--;
+  while (a1 < TRUNK_MAX && same(a1 + 1, 0)) a1++;
+  int n = a1 - a0 + 1;
+  if (n < 2 || n > TRUNK_MAX) return 0;
+  while (b0 > -n && same(0, b0 - 1)) b0--;
+  while (b1 < n && same(0, b1 + 1)) b1++;
+  if (b1 - b0 + 1 != n) return 0;
+  for (int dv = b0; dv <= b1; dv++)
+    for (int du = a0; du <= a1; du++)
+      if ((du || dv) && !same(du, dv)) return 0;
+  for (int k = 0; k < n; k++)
+    if (same(a0 + k, b0 - 1) || same(a0 + k, b1 + 1) || same(a0 - 1, b0 + k) || same(a1 + 1, b0 + k)) return 0;
+  return TRUNK_KEY | (uint32_t)(c[kU[f]] + a0 + 8) | ((uint32_t)(c[kV[f]] + b0 + 8) << 6) | ((uint32_t)(n - 1) << 12);
+}
+// a face's connection (but a trunk's, which is per square: trunkKey), see above
+uint32_t faceConn(const Registry& reg, const Around& ar, uint32_t st, const BlockState& bs, int f, const int c[3]) {
+  uint32_t code = 0;
+  if (bs.connect == CONNECT_FRAME || (bs.connect == CONNECT_SHORE && f == 2)) {
+    const bool liquid = (bs.flags & SF_LIQUID) != 0;
+    static const int du[8] = {-1, 1, 0, 0, -1, 1, -1, 1}, dv[8] = {0, 0, -1, 1, -1, -1, 1, 1};
+    uint32_t bits = 0;
+    for (int k = 0; k < 8; k++) {
+      uint32_t nb = inPlane(ar, f, c, du[k], dv[k]);
+      if (bs.connect == CONNECT_FRAME ? joins(reg, st, nb) : liquid ? isLand(reg, nb) : isWater(reg, nb)) bits |= 1u << k;
+    }
+    if (bits) code = bits | ((uint32_t)bs.connect << 9);
+  }
+  if (bs.slope && (f >> 1) != 1 && joins(reg, st, ar.at(c[0] + DIRS[f].x, c[1] - 1, c[2] + DIRS[f].z))) code |= 1u << 11;
+  return code;
+}
+}  // namespace
+
+void meshChunk(const Registry& reg, const uint32_t* cells, MeshData& out, const CellFetch& beyond) {
   out.opaque.clear(); out.cutout.clear(); out.translucent.clear(); out.tris.clear(); out.faces.clear(); out.lookup.clear();
   uint32_t lightCount = 0;
 
@@ -138,8 +221,11 @@ void meshChunk(const Registry& reg, const uint32_t* cells, MeshData& out) {
       }
 
   // ---------------- greedy full cubes
-  static thread_local std::vector<uint32_t> mask;
+  static thread_local std::vector<uint32_t> mask, cmask;
   mask.assign((size_t)CS * CS, 0);
+  cmask.assign((size_t)CS * CS, 0);
+  static_assert(6 * CS * CS * CS < (1 << CONN_SHIFT), "greedy light indices must leave room for connections");
+  const Around ar{cells, beyond};
   for (int f = 0; f < 6; f++) {
     int n = f >> 1;
     bool pos = (f & 1) == 0;
@@ -162,22 +248,44 @@ void meshChunk(const Registry& reg, const uint32_t* cells, MeshData& out) {
             if (!hidden) { val = st; any = true; }
           }
           mask[(size_t)v * CS + u] = val;
+          cmask[(size_t)v * CS + u] = 0;
         }
       if (!any) continue;
+      // connected textures: what each face joins (faces only merge with those that join alike)
+      for (int v = 0; v < CS; v++)
+        for (int u = 0; u < CS; u++) {
+          uint32_t val = mask[(size_t)v * CS + u];
+          if (!val) continue;
+          const BlockState& bs = reg.state(val);
+          if (!(bs.flags & SF_CONNECT) || cmask[(size_t)v * CS + u]) continue;
+          int c[3];
+          c[n] = s; c[U] = u; c[V] = v;
+          if (bs.connect == CONNECT_TRUNK) {
+            if (bs.connAxis != n) continue;  // a side of the log
+            uint32_t key = trunkKey(reg, ar, val, f, c);
+            if (!key) continue;
+            // the same for the whole square (as far as it lies in this chunk)
+            int u0 = (int)(key & 63u) - 8, v0 = (int)((key >> 6) & 63u) - 8, sz = (int)((key >> 12) & 7u) + 1;
+            for (int vv = std::max(0, v0); vv < std::min(CS, v0 + sz); vv++)
+              for (int uu = std::max(0, u0); uu < std::min(CS, u0 + sz); uu++) cmask[(size_t)vv * CS + uu] = key;
+          } else {
+            cmask[(size_t)v * CS + u] = faceConn(reg, ar, val, bs, f, c);
+          }
+        }
       for (int v = 0; v < CS; v++)
         for (int u = 0; u < CS;) {
-          uint32_t val = mask[(size_t)v * CS + u];
+          uint32_t val = mask[(size_t)v * CS + u], cv = cmask[(size_t)v * CS + u];
           if (!val) { u++; continue; }
           // see-through faces merge into pieces of at most kTransMerge cells a side: they are drawn back to front
           // by their centres, which a face as long as the chunk would not tell (see Renderer::sortTranslucent)
           const int lim = (reg.state(val).flags & SF_TRANSLUCENT) ? kTransMerge : CS;
           int w = 1;
-          while (u + w < CS && w < lim && mask[(size_t)v * CS + u + w] == val) w++;
+          while (u + w < CS && w < lim && mask[(size_t)v * CS + u + w] == val && cmask[(size_t)v * CS + u + w] == cv) w++;
           int h = 1;
           bool ok = true;
           while (v + h < CS && h < lim && ok) {
             for (int k = 0; k < w; k++)
-              if (mask[(size_t)(v + h) * CS + u + k] != val) { ok = false; break; }
+              if (mask[(size_t)(v + h) * CS + u + k] != val || cmask[(size_t)(v + h) * CS + u + k] != cv) { ok = false; break; }
             if (ok) h++;
           }
           for (int hh = 0; hh < h; hh++)
@@ -189,8 +297,12 @@ void meshChunk(const Registry& reg, const uint32_t* cells, MeshData& out) {
           int o[3];
           o[n] = (s + (pos ? 1 : 0)) * 16; o[U] = u * 16; o[V] = v * 16;
           uint32_t base = lightCount;
+          // a trunk's quad: its place in the square (see above)
+          if (cv & TRUNK_KEY)
+            cv = (uint32_t)(u - ((int)(cv & 63u) - 8)) | ((uint32_t)(v - ((int)((cv >> 6) & 63u) - 8)) << 3) |
+                 (((cv >> 12) & 7u) << 6) | ((uint32_t)CONNECT_TRUNK << 9);
           QuadInst q = packQuad(o[0], o[1], o[2], w * 16, h * 16, f, bs.shp[0]->texRot, true, liquidTop, (bs.flags & SF_LIQUID) != 0, bs.mat[0],
-                                alpha, base);
+                                alpha, base | (cv << CONN_SHIFT));
           (alpha == 0 ? out.opaque : alpha == 1 ? out.cutout : out.translucent).push_back(q);
           for (int hh = 0; hh < h; hh++)
             for (int k = 0; k < w; k++) {

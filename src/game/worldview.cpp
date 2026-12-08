@@ -205,7 +205,9 @@ void WorldView::update(vec3 cam, int radius) {
               std::vector<uint32_t> cells((size_t)PAD * PAD * PAD);
               uint32_t ver = ch->version.load();
               w->snapshot(ch->pos, cells.data());
-              meshChunk(*reg, cells.data(), *md);
+              // (a trunk of logs across the chunk's edge: its cells further out than the snapshot's border)
+              const ivec3 org = ch->pos * CS;
+              meshChunk(*reg, cells.data(), *md, [w, org](int x, int y, int z) { return w->get(org.x + x, org.y + y, org.z + z); });
               md->conn = chunkConnectivity(*reg, cells.data());
               md->cpos = ch->pos;
               md->version = ver;

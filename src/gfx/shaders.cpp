@@ -91,6 +91,49 @@ float gDepth;   // the texture's relief: how deep its crevices are (texels, 0..4
 // The world shader shades by them (RELIEF >= 1): its tangent normal is normalize(vec3(-gSlope * gDepth, 1)), and
 // crevices (low gHeight) are darker. A pattern that sets none of them is flat, as patterns were before.
 
+// Connected textures (ConnectKind in world/registry.h; meshChunk works them out): how this face joins the faces beside it
+// of the same block, 0 for not at all. Bits 9-10 the kind (1 trunk, 2 frame, 3 shore) and by kind bits 0-8: trunk:
+// the face lies in a square of logs, (bits 6-8) + 1 voxels a side; frame: which cells beside it in the face's plane are
+// the same block (bit 0 -u, 1 +u, 2 -v, 3 +v, 4..7 the corners -u-v, +u-v, -u+v, +u+v); shore: the same for land beside
+// a liquid's surface (and on land's top, water beside it). Bit 11: a top cover runs all the way down this side (a
+// grassy slope). Only the world's block faces
+// have them: elsewhere (icons in menus, far terrain, models) they stay 0 and each block is on its own.
+uint gConn = 0u;
+uvec2 gConnUV = uvec2(0u);   // the texel's place in its voxel along the face's u and v (world axes, as gConn's)
+vec2 gConnPos = vec2(0.0);   // trunk: the texel's middle in the square (voxels from its corner along u and v)
+uvec3 gConnCell = uvec3(0u); // trunk: the square's corner voxel (the same all across it)
+uint connKind(){ return (gConn >> 9u) & 3u; }
+// The texel's nearer sides of its voxel (a frame or a shore is never as wide as half a voxel): along u and v, the bits
+// of gConn for them (x along u, y along v, z the corner between them) and how far in from them the texel lies
+uvec3 connNear(out uvec2 e){
+  bvec2 lo = lessThan(gConnUV, uvec2(8u));
+  e = uvec2(lo.x ? gConnUV.x : 15u - gConnUV.x, lo.y ? gConnUV.y : 15u - gConnUV.y);
+  return gConn & uvec3(lo.x ? 1u : 2u, lo.y ? 4u : 8u, 16u << ((lo.x ? 0u : 1u) + (lo.y ? 0u : 2u)));
+}
+// frame: is the texel in a frame w texels wide around the outside of the blocks that join? (none on a side that joins
+// the same block, but in a corner where both sides do and the cell between them does not)
+bool connFrame(uint w){
+  uvec2 e; uvec3 j = connNear(e);
+  bool nu = e.x < w, nv = e.y < w;
+  return (nu && j.x == 0u) || (nv && j.y == 0u) || (nu && nv && j.z == 0u);
+}
+// frame: the texel's place in its voxel for a joint grid 16 texels wide (jointH, jointHS), moved to the middle on the
+// sides that join, so that no joint shows between the blocks
+uvec2 connL(){
+  uvec2 e; uvec3 j = connNear(e);
+  return uvec2(j.x != 0u ? 8u : gConnUV.x, j.y != 0u ? 8u : gConnUV.y);
+}
+// shore: how far the texel's middle is from the land beside it (texels; 99 when none is beside its nearer sides)
+float connShore(){
+  uvec2 e; uvec3 j = connNear(e);
+  vec2 d = vec2(e) + 0.5;
+  float r = 99.0;
+  if (j.x != 0u) r = d.x;
+  if (j.y != 0u) r = min(r, d.y);
+  if (j.z != 0u) r = min(r, length(d));
+  return r;
+}
+
 // Height of a texel in one of the parallax shapes (PAR_* in world/registry.h): cells with a sunken joint (0) and a
 // bevelled rim around a flat top (1). l: the texel's place in its cell along one axis (0 is the joint), S the size.
 float jointH(uint l, uint S){ uint e = min(l, S - l); return e == 0u ? 0.0 : (e == 1u ? 0.65 : 1.0); }
@@ -102,10 +145,12 @@ uint gridSize(float x){ return 4u << uint(x * 2.99); }  // 4, 8 or 16 texels
 float proxyHeight(int rk, uvec3 p, ivec3 n, vec4 prm){
   uint fu, fv, fd; faceUV(p, n, fu, fv, fd);
   uint m = rk == 2 ? gridSize(prm.x) - 1u : (rk == 4 ? 15u : 3u);
-  float hv = jointH(fv & m, m + 1u);  // across the rows
+  uvec2 l = uvec2(fu, fv) & m;
+  if (rk == 4 && connKind() == 2u) l = connL();  // panels side by side (connected): no joint between them
+  float hv = jointH(l.y, m + 1u);  // across the rows
   if (rk == 1) return min(hv, jointH((fu + (fv & 4u)) & 7u, 8u));
   if (rk == 3 && n.x == 0) return hv;
-  return min(hv, jointH(fu & m, m + 1u));
+  return min(hv, jointH(l.x, m + 1u));
 }
 
 // ---- for patterns (mods' too)
@@ -282,6 +327,11 @@ vec4 texColor(int t, uvec3 p, ivec3 n, vec3 lp){
     gHeight = 0.35 + 0.65 * h;
     c = tone3(t, h * 0.3 + w * 0.35 + r * 0.35);
     if (r > 0.985) c = tdef(t, 5);
+    if (connKind() == 3u) {
+      // beside water (connected, gConn): wet, darker and glossy, in a band a few texels wide, wavering
+      float wet = clamp(1.0 - (connShore() - 1.0 - w * 3.0) * 0.4, 0.0, 1.0);
+      c.rgb *= 1.0 - wet * 0.38; gRough = mix(gRough, 0.3, wet); gSlope *= 1.0 - wet * 0.6;
+    }
   }
   else if (pat == 8 || pat == 14) {
     // stones in cells (cells4): gravel (8) heaped pebbles about 3 texels across, deep and dark between, a few pale
@@ -347,23 +397,29 @@ vec4 texColor(int t, uvec3 p, ivec3 n, vec3 lp){
     // Bark (10) shows that only where cut (top and bottom), in a rim of bark; on the sides, prm.x picks the bark:
     // 0.5 (or 0) ridges and furrows along model Y, broken into plates; 0.25 cactus (ribs, spines); 0.8 palm (rings
     // of leaf scars); 1 birch (smooth, with dark lenticels across and dark patches).
+    // Log ends in a square of 2 x 2 up to 8 x 8 (connected, gConn) are the cut of one trunk that thick: its rings
+    // around the square's middle, a darker heartwood, one crack, bark only around the outside.
     int kind = (pat == 11 || n.y != 0) ? 0 : (prm.x > 0.9 ? 1 : (prm.x > 0.7 ? 2 : (prm.x > 0.15 && prm.x < 0.35 ? 3 : 4)));
+    bool sq = kind == 0 && connKind() == 1u;
     uvec3 q = kind == 4 ? uvec3(p.x, p.y >> 2u, p.z) : p;  // furrows: drawn out along model Y
     float f = vn(q, kind == 4 ? 3u : 5u, s);
-    float k = cellRand(kind == 0 ? p >> 4u : uvec3(p.x >> 2u, p.y, p.z >> 2u), s + 4u);
+    float k = cellRand(kind == 0 ? (sq ? gConnCell : p >> 4u) : uvec3(p.x >> 2u, p.y, p.z >> 2u), s + 4u);
     float v;
     if (kind == 0) {
-      vec2 cc = fract(lp.xz) - 0.5;
+      // from the middle of the voxel (texel middles in model space: around the log's own axis), or of the square
+      float N = sq ? float((gConn >> 6u) & 7u) + 1.0 : 1.0, R = N * 8.0 - 1.5;
+      vec2 cc = sq ? gConnPos - N * 0.5 : (vec2(uvec2(p.x, p.z) & 15u) + 0.5) * (1.0 / 16.0) - 0.5;
       float rr = length(cc) * 16.0;
       float ring = fract(rr * 0.3 + f * 0.45);
       float late = clamp((ring - 0.6) * 4.0, 0.0, 1.0);
       v = 0.8 - ring * 0.3 - late * 0.3 - max(0.0, 3.0 - rr) * 0.07 + (r - 0.5) * 0.08;
+      if (sq) v -= 0.12 * (1.0 - smoothstep(R * 0.45, R * 0.6, rr));  // heartwood
       gHeight = 0.85 + 0.15 * late;
       vec2 cd = vec2(k > 0.5 ? 0.7071 : -0.7071, fract(k * 2.0) > 0.5 ? 0.7071 : -0.7071);  // the crack: one of 4 ways
-      if (n.y != 0 && abs(cc.x * cd.y - cc.y * cd.x) * 16.0 < 0.55 && dot(cc, cd) * 16.0 > 1.0 && rr < 6.5) {
+      if (n.y != 0 && abs(cc.x * cd.y - cc.y * cd.x) * 16.0 < 0.55 && dot(cc, cd) * 16.0 > 1.0 && rr < R) {
         gHeight = 0.0; v = -1.0;
       }
-      if (pat == 10 && rr > 6.5) { v = -1.0 + r * 0.6; gHeight = 0.6 + r * 0.4; gSlope = grain2(rh, 0.4); }  // bark
+      if (pat == 10 && rr > R) { v = -1.0 + r * 0.6; gHeight = 0.6 + r * 0.4; gSlope = grain2(rh, 0.4); }  // bark
     } else if (kind == 1) {
       v = 0.35 + f * 0.35 + r * 0.2;
       gSlope = grain2(rh, 0.1);
@@ -468,8 +524,9 @@ vec4 texColor(int t, uvec3 p, ivec3 n, vec3 lp){
   else if (pat == 17) {
     // glass: a pane (c0, prm.x its opacity), faintly wavy like old glass, with a soft streak of reflected light, set
     // a little below a thin frame (c1) at the voxel's edges
+    // Panes side by side (connected, gConn) are one window, framed only around the outside.
     uint lu = fu & 15u, lv = fv & 15u;
-    if (lu == 0u || lv == 0u || lu == 15u || lv == 15u) { c = tdef(t, 3); gRough = 0.5; }
+    if (connKind() == 2u ? connFrame(1u) : (lu == 0u || lv == 0u || lu == 15u || lv == 15u)) { c = tdef(t, 3); gRough = 0.5; }
     else {
       float f = vn(p, 8u, s);
       c = tdef(t, 2) * (0.95 + f * 0.1);
@@ -481,14 +538,17 @@ vec4 texColor(int t, uvec3 p, ivec3 n, vec3 lp){
   }
   else if (pat == 19) {
     // lamp: a frosted diffuser (c0 to c1), brightest in its middle, behind a cross of bars (c3), in a bevelled metal
-    // frame (c2) two texels wide
+    // frame (c2) two texels wide. Lamps side by side (connected, gConn) are one panel, framed around the outside, its
+    // diffuser evenly bright.
     uint lu = fu & 15u, lv = fv & 15u;
-    setCell(jointHS(lu, 16u), jointHS(lv, 16u));
-    if (lu < 2u || lv < 2u || lu > 13u || lv > 13u) { c = tdef(t, 4); gMetal = 1.0; gRough = 0.4; }
+    bool jn = connKind() == 2u;
+    uvec2 l = jn ? connL() : uvec2(lu, lv);
+    setCell(jointHS(l.x, 16u), jointHS(l.y, 16u));
+    if (jn ? connFrame(2u) : (lu < 2u || lv < 2u || lu > 13u || lv > 13u)) { c = tdef(t, 4); gMetal = 1.0; gRough = 0.4; }
     else {
       vec2 cc = vec2(float(lu), float(lv)) - 7.5;
       float g = vn(p, 3u, s) * 0.5 + 0.5;
-      c = mix(tdef(t, 2), tdef(t, 3), clamp(g * (0.8 + 0.2 * r) + 0.2 - dot(cc, cc) * 0.006, 0.0, 1.0));
+      c = mix(tdef(t, 2), tdef(t, 3), clamp(g * (0.8 + 0.2 * r) + 0.2 - (jn ? 0.14 : dot(cc, cc) * 0.006), 0.0, 1.0));
       gHeight = 0.8; gRough = 0.3;
       if (lu == 8u || lv == 8u) { c = mix(c, tdef(t, 5), 0.35); gHeight = 1.0; }
     }
@@ -514,15 +574,28 @@ vec4 texColor(int t, uvec3 p, ivec3 n, vec3 lp){
     c = mix(tdef(t, 2), tdef(t, 3), w1 * 0.6 + w2 * 0.4);
     if (w1 * w2 > 0.55) { c = mix(c, tdef(t, 4), 0.6); gRough = 0.5; }
     c.a = prm.x;
+    if (connKind() == 3u) {
+      // at the shore (connected, gConn): foam (c3) lapping at the land, a bubbly band 1 to 4 texels wide that comes
+      // and goes
+      float d = connShore(), band = 0.4 + w1 * 2.6 + w2 * 1.6;  // (the swells wash it in and out)
+      if (d < band && r > d / band * 0.6) {
+        c = mix(c, tdef(t, 5), d < band - 1.2 ? 0.9 : 0.55);
+        c.a = max(c.a, 0.92); gRough = 0.7; gSlope *= 0.3;
+      }
+    }
   }
   else if (pat == 22) {
     // lava: molten rock (c1..c3, glowing) under plates of cooling crust (c0..c1, raised, barely glowing) that drift
     // slowly and break apart
     uint tt = uint(uTime * 2.0);
     float v = vn(p + uvec3(tt, 0u, tt), 5u, s) * 0.7 + vn(p, 2u, s + 3u) * 0.3;
+    // along the shore (connected, gConn) it has cooled: crust, darkening to black rock where it meets the land
+    float cool = connKind() == 3u ? max(0.0, 1.0 - connShore() * 0.2) : 0.0;
+    v -= cool * 0.7;
     if (v < 0.4) {
       c = mix(tdef(t, 2), tdef(t, 3), v * 1.25 + r * 0.2);
       gSlope = grain2(rh, 0.35); gGlow = 0.15; gRough = 0.9;
+      c.rgb *= 1.0 - cool * 0.75; gGlow *= 1.0 - cool;
     } else {
       c = ramp(t, 0.33 + (v - 0.4) * 1.3);
       gHeight = 0.3;
@@ -681,6 +754,7 @@ float mixWeight(uint mode, vec4 pr, uint seed, uvec3 p, ivec3 n, vec3 wp){
   if (mode == 8u) { // top cover (grass over dirt, snow)
     if (n.y > 0) return (r < pr.y * 0.12) ? 0.0 : 1.0;
     if (n.y < 0) return 0.0;
+    if ((gConn & 2048u) != 0u) return 1.0;  // a step in a slope of the same (connected, gConn): covered all the way down
     float dy = float(15u - (p.y % 16u));
     float depth = pr.x * 15.0 * (0.4 + pr.z);
     float edge = vn(uvec3(p.x, 0u, p.z), 2u, seed) * pr.y * 7.0;
@@ -786,6 +860,7 @@ vec3 toneMap(vec3 c){
 // every vertex's outputs to memory, so fewer outputs is less memory traffic.
 //   bits 0-5 width, 6-11 height (voxels, greedy quads), 12-14 face (axis * 2 + negative), 15 greedy,
 //   16-24 orientation (ROTC code)
+//   25-28 connections, bits 8-11 (chunk quads; bits 0-7 are vMat's top byte: see gConn)
 //   31    one-sided: a translucent face that is not a liquid's (chunk quads)
 static const char* kPackVS = R"(
 // a turned body's vertices and directions (uBodyQ: a quaternion; all zero is no turn)
@@ -820,9 +895,12 @@ void main(){
   vLocal = pos;
   vec3 vp = bodyTurn(pos - uPivot) + uChunkOffset;
   vCells = vec2(w * cu, h * cv);
-  vMat = aQuad.z; vLight = aQuad.w;
+  // a greedy quad's light index carries its connections in its top 12 bits (meshChunk): on to the pixels in vMat's
+  // top byte (material ids are 24 bits) and vPack's bits 25-28
+  uint greedy = (b >> 28u) & 1u, conn = greedy == 1u ? aQuad.w >> 20u : 0u;
+  vMat = (aQuad.z & 16777215u) | (conn << 24u); vLight = greedy == 1u ? aQuad.w & 1048575u : aQuad.w;
   // face: axis = face / 2, positive when even
-  vPack = packFace(uint(max(1.0, w)), uint(max(1.0, h)), face, (b >> 28u) & 1u, (b >> 23u) & 31u);
+  vPack = packFace(uint(max(1.0, w)), uint(max(1.0, h)), face, greedy, (b >> 23u) & 31u) | ((conn >> 8u) << 25u);
   if (((b >> 30u) & 1u) == 0u) vPack |= 1u << 31u;
   gl_Position = uViewProj * vec4(vp, 1.0);
 }
@@ -874,7 +952,7 @@ void main(){
     vCells.y = max(0.0, vCells.y - drop);
   }
   vLocal = pos;
-  vMat = q.z; vLight = q.w;
+  vMat = q.z & 16777215u; vLight = q.w;
   vPack = packFace(uint(max(1.0, w * uScale.x)), uint(max(1.0, h * uScale.x)), face, (b >> 28u) & 1u, 0u);
   gl_Position = uViewProj * vec4(vp, 1.0);
 }
@@ -895,7 +973,7 @@ flat out uint vMat; flat out uint vLight; flat out uint vPack;
 void main(){
   vec3 pos = aPos / 64.0;  // (TRI_UNIT)
   vLocal = pos; vec3 vp = bodyTurn(pos - uPivot) + uChunkOffset; vCells = vec2(0.0);
-  vMat = aMat; vLight = aLight;
+  vMat = aMat & 16777215u; vLight = aLight;
   // the axis the normal is closest to
   vec3 an = abs(aNorm);
   uint face;
@@ -956,6 +1034,17 @@ void main(){
   ivec3 lt = ivec3(floor(q));
   ivec3 mn = modelNormal(ax, sg, rc);
   uvec4 mrow = materialRow(vMat & 16777215u);
+  // connected textures (see gConn): the face's, and where the texel lies in its voxel along the face's u and v
+  gConn = (vMat >> 24u) | (((vPack >> 25u) & 15u) << 8u);
+  ivec2 tuv = ax == 0 ? lt.zy : (ax == 1 ? lt.xz : lt.xy);
+  gConnUV = uvec2(tuv & 15);
+  if (connKind() == 1u) {
+    // in a square of logs: the quad's place in it and the texel's in the quad
+    ivec2 ct = clamp(ivec2(floor(vCells * 16.0)), ivec2(0), ivec2(int(vW), int(vH)) * 16 - 1) + ivec2(uvec2(gConn, gConn >> 3u) & 7u) * 16;
+    gConnPos = (vec2(ct) + 0.5) * (1.0 / 16.0);
+    ivec2 o = ct >> 4;
+    gConnCell = uvec3(((lt + uChunkTexel) >> 4) - (ax == 0 ? ivec3(0, o.y, o.x) : (ax == 1 ? ivec3(o.x, 0, o.y) : ivec3(o.x, o.y, 0))));
+  }
 #if RELIEF >= 2
   // Parallax, one step: a texel down in a joint shows what lies further along the view, as far as its depth below
   // the face (at most 1.5 texels; less with distance, none past 40 voxels). Only textures with an exact height

@@ -579,6 +579,97 @@ static void testTransforms(Content& c, const std::string& tmp) {
     CHECK(pane >= 0 && wall >= 0 && reg.thickerModel(wall, wall) == full);
     CHECK(reg.thickerModel(pane, pane) >= 0 && reg.model(reg.thickerModel(pane, pane)).thickness >= 4);
   }
+  // connected textures: what the mesher packs into the top bits of a greedy quad's light index (faceConn in
+  // mesh/mesher.cpp, gConn in the world shader)
+  {
+    int barkT = reg.textureId("bark_oak"), stoneT = reg.textureId("stone"), lavaT = reg.textureId("lava"),
+        glassT = reg.textureId("glass"), cactusT = reg.textureId("cactus");
+    CHECK(barkT >= 0 && stoneT >= 0 && lavaT >= 0 && glassT >= 0 && cactusT >= 0);
+    if (barkT < 0 || stoneT < 0 || lavaT < 0 || glassT < 0 || cactusT < 0) return;
+    CHECK(reg.tex(barkT).connect == CONNECT_TRUNK && reg.tex(glassT).connect == CONNECT_FRAME &&
+          reg.tex(lavaT).connect == CONNECT_SHORE && reg.tex(cactusT).connect == CONNECT_NONE);
+    uint32_t bark = reg.simple(full, barkT), stone = reg.simple(full, stoneT), lava = reg.simple(full, lavaT),
+             glass = reg.simple(full, glassT);
+    std::vector<uint32_t> cells((size_t)PAD * PAD * PAD, 0);
+    auto box = [&](ivec3 a, ivec3 b, uint32_t s) {
+      for (int z = a.z; z <= b.z; z++)
+        for (int y = a.y; y <= b.y; y++)
+          for (int x = a.x; x <= b.x; x++) cells[pidx(x, y, z)] = s;
+    };
+    auto quadsOf = [&](const MeshData& md, int face, std::vector<QuadInst>& out) {
+      out.clear();
+      for (const auto* l : {&md.opaque, &md.cutout, &md.translucent})
+        for (const QuadInst& q : *l)
+          if ((int)((q.b >> 20) & 7u) == face) out.push_back(q);
+    };
+    // the tops of a 3 x 3 square of upright logs: one trunk 3 thick, each quad knowing its place in the square
+    box(ivec3(4, 4, 4), ivec3(6, 6, 6), bark);
+    MeshData md;
+    meshChunk(reg, cells.data(), md);
+    std::vector<QuadInst> qs;
+    quadsOf(md, 2, qs);
+    CHECK(!qs.empty());
+    bool ok = !qs.empty();
+    for (const QuadInst& q : qs) {
+      uint32_t c = q.d >> CONN_SHIFT;
+      int qx = (int)(q.a & 1023u) / 16, qz = (int)((q.a >> 20) & 1023u) / 16;
+      ok = ok && ((c >> 9) & 3u) == CONNECT_TRUNK && ((c >> 6) & 7u) == 2u && (int)(c & 7u) == qx - 4 && (int)((c >> 3) & 7u) == qz - 4;
+      ok = ok && (q.d & ((1u << CONN_SHIFT) - 1)) < md.faces.size();
+    }
+    CHECK(ok);
+    quadsOf(md, 0, qs);  // their sides: bark, on its own
+    for (const QuadInst& q : qs) CHECK((q.d >> CONN_SHIFT) == 0);
+    // 2 x 3 is no square: separate logs; nor is a square with one more log beside it
+    std::fill(cells.begin(), cells.end(), 0u);
+    box(ivec3(4, 4, 4), ivec3(5, 4, 6), bark);
+    meshChunk(reg, cells.data(), md);
+    quadsOf(md, 2, qs);
+    for (const QuadInst& q : qs) CHECK((q.d >> CONN_SHIFT) == 0);
+    std::fill(cells.begin(), cells.end(), 0u);
+    box(ivec3(4, 4, 4), ivec3(5, 4, 5), bark);
+    cells[pidx(6, 4, 4)] = bark;
+    meshChunk(reg, cells.data(), md);
+    quadsOf(md, 2, qs);
+    for (const QuadInst& q : qs) CHECK((q.d >> CONN_SHIFT) == 0);
+    // a 4 x 4 square across the chunk's edge: the cells past the snapshot's border come from `beyond`, and both
+    // halves agree where the square's corner is
+    std::fill(cells.begin(), cells.end(), 0u);
+    box(ivec3(CS - 2, 4, 4), ivec3(CS, 4, 7), bark);  // (x = CS is the border's)
+    auto beyond = [&](int x, int y, int z) { return (x == CS + 1 && y == 4 && z >= 4 && z <= 7) ? bark : 0u; };
+    meshChunk(reg, cells.data(), md, beyond);
+    quadsOf(md, 2, qs);
+    ok = !qs.empty();
+    for (const QuadInst& q : qs) {
+      uint32_t c = q.d >> CONN_SHIFT;
+      int qx = (int)(q.a & 1023u) / 16;
+      ok = ok && ((c >> 6) & 7u) == 3u && (int)(c & 7u) == qx - (CS - 2);
+    }
+    CHECK(ok);
+    meshChunk(reg, cells.data(), md);  // without: the square seems to go on, so none
+    quadsOf(md, 2, qs);
+    for (const QuadInst& q : qs) CHECK((q.d >> CONN_SHIFT) == 0);
+    // a lava pool in stone: its surface knows the shore; a pane of glass knows the glass beside it
+    std::fill(cells.begin(), cells.end(), 0u);
+    box(ivec3(3, 4, 3), ivec3(7, 4, 7), stone);
+    box(ivec3(4, 4, 4), ivec3(6, 4, 6), lava);
+    meshChunk(reg, cells.data(), md);
+    quadsOf(md, 2, qs);
+    int shore = 0;
+    for (const QuadInst& q : qs)
+      if ((reg.material(q.c & 0xffffffu).texA == lavaT) && ((q.d >> CONN_SHIFT) >> 9 & 3u) == CONNECT_SHORE) shore++;
+    CHECK(shore > 0);
+    std::fill(cells.begin(), cells.end(), 0u);
+    box(ivec3(4, 4, 4), ivec3(6, 4, 4), glass);
+    meshChunk(reg, cells.data(), md);
+    quadsOf(md, 4, qs);
+    uint32_t sides = 0;
+    for (const QuadInst& q : qs) {
+      uint32_t c = q.d >> CONN_SHIFT;
+      CHECK(((c >> 9) & 3u) == CONNECT_FRAME);
+      sides |= c & 3u;
+    }
+    CHECK(qs.size() >= 2 && sides == 3u);  // joined to the left and to the right
+  }
 }
 
 // Blocks behave like the texture they are made of; a mix like the texture covering most of it, half and half
