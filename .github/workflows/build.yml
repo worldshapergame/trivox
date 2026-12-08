@@ -29,9 +29,8 @@ jobs:
           sudo apt-get install -y ninja-build g++-12 libx11-dev libxext-dev libxrandr-dev libxcursor-dev libxi-dev \
             libxss-dev libxtst-dev libxkbcommon-dev libwayland-dev libegl1-mesa-dev libgl1-mesa-dev libasound2-dev \
             libpulse-dev libdbus-1-dev libudev-dev
-      # each build carries its number (this run's) and the repository it updates from (src/update/updater.h)
       - name: Configure
-        run: cmake -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DCMAKE_C_COMPILER=gcc-12 -DCMAKE_CXX_COMPILER=g++-12 -DTRIVOX_SUPPORT_EMAIL="${{ vars.TRIVOX_SUPPORT_EMAIL }}" -DTRIVOX_BUILD=${{ github.run_number }} -DTRIVOX_UPDATE_REPO=${{ github.repository }}
+        run: cmake -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DCMAKE_C_COMPILER=gcc-12 -DCMAKE_CXX_COMPILER=g++-12 -DTRIVOX_SUPPORT_EMAIL="${{ vars.TRIVOX_SUPPORT_EMAIL }}"
       - name: Build
         run: cmake --build build
       - name: Unit tests
@@ -52,9 +51,6 @@ jobs:
       # two players (desktop GL host, GL ES visitor) through a local relay and broker: join, mods, edits, chat, leave
       - name: Multiplayer test
         run: tests/multiplayer.sh build/trivox "$RUNNER_TEMP/mp"
-      # updating from a release through a local stand-in for GitHub: refusals, replacing itself, and in the game
-      - name: Update test
-        run: tests/update_check.sh build/trivox "$RUNNER_TEMP/update"
       # The public servers players use, from the internet: a note there and back through each one, and every
       # candidate relay (to choose the list in src/net/signal.cpp). Their outages must not fail the build, so these
       # only report.
@@ -93,7 +89,7 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y ninja-build mingw-w64
       - name: Configure
-        run: cmake -B build-win -G Ninja -DCMAKE_TOOLCHAIN_FILE=cmake/mingw-w64.cmake -DCMAKE_BUILD_TYPE=Release -DTRIVOX_SUPPORT_EMAIL="${{ vars.TRIVOX_SUPPORT_EMAIL }}" -DTRIVOX_BUILD=${{ github.run_number }} -DTRIVOX_UPDATE_REPO=${{ github.repository }}
+        run: cmake -B build-win -G Ninja -DCMAKE_TOOLCHAIN_FILE=cmake/mingw-w64.cmake -DCMAKE_BUILD_TYPE=Release -DTRIVOX_SUPPORT_EMAIL="${{ vars.TRIVOX_SUPPORT_EMAIL }}"
       - name: Build
         run: cmake --build build-win
       - name: Package
@@ -127,10 +123,10 @@ jobs:
           yes | "$ANDROID_SDK_ROOT/cmdline-tools/latest/bin/sdkmanager" --licenses > /dev/null || true
           "$ANDROID_SDK_ROOT/cmdline-tools/latest/bin/sdkmanager" --install "ndk;29.0.14206865" "cmake;4.1.2" \
             "platforms;android-36" "build-tools;36.1.0" > /dev/null
-      # The same signing key every build, so a new test APK installs over the old one, and the game can update
-      # itself (Android refuses an update signed with another key). The repository secret TRIVOX_DEV_KEYSTORE_B64 (a
-      # debug keystore, base64) when it is set; otherwise a cached key, which GitHub drops after 7 days without a
-      # build, and a new one then signs the builds after it.
+      # The same signing key every build, so a new test APK installs over the old one (Android refuses an APK signed
+      # with another key). The repository secret TRIVOX_DEV_KEYSTORE_B64 (a debug keystore, base64) when it is set;
+      # otherwise a cached key, which GitHub drops after 7 days without a build, and a new one then signs the builds
+      # after it.
       - name: Signing key (repository secret)
         if: env.HAS_DEV_KEY == 'true'
         env:
@@ -151,13 +147,12 @@ jobs:
       - uses: gradle/actions/setup-gradle@v4
         with:
           gradle-version: "9.9.3"
-      # the test build: "Trivox (dev)", which installs beside the Play Store version and updates itself from the
-      # releases here (the Play Store build does not: Google Play updates it)
+      # the test build: "Trivox (dev)", which installs beside the Play Store version
       - name: Build APK
         working-directory: android
         run: |
           gradle --no-daemon assembleRelease -PtrivoxVersionCode=${{ github.run_number }} -PtrivoxVersionName=0.1.${{ github.run_number }} \
-            -PtrivoxSupportEmail="${{ vars.TRIVOX_SUPPORT_EMAIL }}" -PtrivoxUpdateRepo=${{ github.repository }}
+            -PtrivoxSupportEmail="${{ vars.TRIVOX_SUPPORT_EMAIL }}"
           cp app/build/outputs/apk/release/app-release.apk ../trivox-android.apk
       - name: Check 16 KB page support
         run: python3 tools/check_16k.py trivox-android.apk
@@ -205,26 +200,12 @@ jobs:
           path: dist
           pattern: trivox-*  # (not the Play Store bundle: that one is only uploaded in Play Console)
           merge-multiple: true
-      # update.json: the build these files are (this run's number), with each file's size and SHA-256. Games
-      # update to the newer of the "Latest build" pre-release and the newest proper release when its build is newer
-      # than theirs (src/update/updater.h). It goes in after the files it describes: until it is there, games find
-      # nothing new in the release rather than a description of other files.
-      - name: Update description
-        run: |
-          if [ "$GITHUB_REF" = refs/heads/main ]; then tag=latest; else tag="$GITHUB_REF_NAME"; fi
-          python3 tools/update_manifest.py --build ${{ github.run_number }} --tag "$tag" --commit "$GITHUB_SHA" \
-            --out dist/update.json dist/trivox-*
       # every push to main refreshes the "Latest build" pre-release; a v* tag makes a proper release
       - name: Move the latest tag
         if: github.ref == 'refs/heads/main'
         run: |
           git tag -f latest "$GITHUB_SHA"
           git push -f origin refs/tags/latest
-      - name: Take out the latest build's old update.json
-        if: github.ref == 'refs/heads/main'
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: gh release delete-asset latest update.json --yes --repo "$GITHUB_REPOSITORY" || true  # (none yet: fine)
       - name: Latest build
         if: github.ref == 'refs/heads/main'
         uses: softprops/action-gh-release@v2
@@ -234,15 +215,9 @@ jobs:
           prerelease: true
           make_latest: false
           body: Built automatically from the newest commit on main (${{ github.sha }}).
-          files: dist/trivox-*
+          files: dist/*
       - name: Release
         if: startsWith(github.ref, 'refs/tags/v')
         uses: softprops/action-gh-release@v2
         with:
-          files: dist/trivox-*
-      - name: update.json, last
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          if [ "$GITHUB_REF" = refs/heads/main ]; then tag=latest; else tag="$GITHUB_REF_NAME"; fi
-          gh release upload "$tag" dist/update.json --clobber --repo "$GITHUB_REPOSITORY"
+          files: dist/*

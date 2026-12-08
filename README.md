@@ -12,16 +12,6 @@ Every push to `main` is built for all three platforms. The files are on the [Lat
 - **Windows:** `trivox-windows-x86_64.zip`. Unzip it and run `trivox.exe`.
 - **Linux:** `trivox-linux-x86_64.tar.gz`. Unpack it and run `./trivox`.
 
-Proper releases (versions such as v0.2.0) are on the [Releases](https://github.com/worldshapergame/trivox/releases)
-page, with the same three files. Every copy downloaded from GitHub then **updates itself** to each new build: to
-the "Latest build" (every push to main) or a new release, whichever is newer. It checks when it starts and every
-few hours, and downloads the new version in the background. While the repository is private, each copy needs a
-GitHub token that may read it, pasted once in Settings > Other (see below). On Windows and Linux the
-new version replaces the old one on disk at once and runs from the next start (the title screen's **Restart** starts
-it now). On Android the next start installs it (Android asks to confirm, and the first time to allow Trivox to
-install apps), or the title screen's **Install** does it at once. Settings > Other > **Automatic updates** turns this
-off, and **Check now** looks straight away. See [Releases and updates](#releases-and-updates).
-
 ## What's in it
 
 - **Everything is procedural.** There are no image files: textures are generated in world space, so they never tile.
@@ -418,7 +408,7 @@ sound volume 80%, statistics off. Auto adjusts the 3D resolution and light detai
 tab has a Reset button (tap it twice) that puts that tab back to these defaults.
 
 Settings > Other > **About and licences** shows the game's version, what it does with data (nothing leaves the
-device except what playing together and update checks need; see [the privacy policy](docs/privacy-policy.md)), the Play together
+device except what playing together needs; see [the privacy policy](docs/privacy-policy.md)), the Play together
 rules, and the licence of every
 library it is made with. The same licence texts are in the `licenses` folder of the Windows and Linux downloads.
 
@@ -436,7 +426,6 @@ cmake --build build
 tests/signal_check.sh build/trivox_tests /tmp/sig   # signalling through local relays and brokers (python3, openssl)
 tests/nat_check.sh build/trivox_tests /tmp/nat      # NAT probe and port forwarding against stand-ins (python3)
 tests/multiplayer.sh build/trivox /tmp/mp           # two players on one machine (python3, openssl, xvfb-run)
-tests/update_check.sh build/trivox /tmp/upd         # updating from a release, through a local stand-in for GitHub
 ./build/trivox_tests --net                          # the public relays and brokers, from here
 ./build/trivox_tests --nat                          # this network's NAT and router, from here
 ```
@@ -468,7 +457,12 @@ There are two Android builds:
 
 - **Test builds:** every build is one unless asked otherwise, including CI's "Latest build". Its id is
   `io.github.worldshapergame.trivox.dev` and its name "Trivox (dev)", so it installs beside the Play Store version.
-  It is signed with the debug key.
+  It is signed with the debug key. A new test APK installs over an old one only when both are signed with the same
+  key, so CI signs every one with the repository secret `TRIVOX_DEV_KEYSTORE_B64` when it is set: a debug keystore
+  in base64 (store password and key password `android`, alias `androiddebugkey`), for example from
+  `keytool -genkeypair -keystore debug.keystore -storepass android -keypass android -alias androiddebugkey -keyalg RSA -validity 10000 -dname "CN=Android Debug,O=Android,C=US"`.
+  Without it CI keeps a cached key, which GitHub drops after 7 days without a build; the APKs after that need the
+  old one uninstalled first (which deletes its worlds).
 - **The Play Store build:** `gradle bundleRelease -PtrivoxStore=true` makes the bundle (`.aab`) for Google Play, with
   id `io.github.worldshapergame.trivox`. It must be signed with the upload key: set `TRIVOX_KEYSTORE`,
   `TRIVOX_KEYSTORE_PASSWORD`, `TRIVOX_KEY_ALIAS` and `TRIVOX_KEY_PASSWORD`. Without them the build stops.
@@ -477,45 +471,6 @@ There are two Android builds:
     `play-bundle` artifact for uploading in Play Console. It is not published.
   - The support address for players' reports comes from the repository variable `TRIVOX_SUPPORT_EMAIL`
     (`-DTRIVOX_SUPPORT_EMAIL=` for CMake, `-PtrivoxSupportEmail=` for Gradle). A tag build stops without it.
-
-### Releases and updates
-
-Games downloaded from GitHub update themselves from this repository's releases (`src/update/updater.h`): every
-push to `main` refreshes the "Latest build" pre-release, and a tag that starts with `v` makes a proper release
-(`git tag v0.2.0 && git push origin v0.2.0`, or a new `v` tag on GitHub's Releases page). CI builds it for all three
-platforms and puts the files in the release, then `update.json` beside them. Players get it within a few hours, or
-at their next start.
-
-- **Which builds update, and to what.** CI gives every build a number, the Build workflow's run number (also the
-  APK's `versionCode`), and the repository it updates from (`-DTRIVOX_BUILD=`, `-DTRIVOX_UPDATE_REPO=` for CMake,
-  `-PtrivoxVersionCode=`, `-PtrivoxUpdateRepo=` for Gradle). A game looks at the "Latest build" pre-release and the
-  newest proper release, and updates to the newer of the two when its build number is higher than its own. Other
-  pre-releases are not followed. Builds made by hand have no number and never update themselves.
-- **A private repository.** Games read the releases through GitHub's API (`api.github.com`), which shows a private
-  repository's releases only to a token that may read them. In each copy, Settings > Other > **Make one** opens
-  GitHub's page for a fine-grained token: give it access to this repository only, with *Contents: Read-only*, then
-  copy it and press **Paste token**. The token is kept apart from the settings, in `github-token` in the game's data
-  folder: sealed to the Windows user (DPAPI) on Windows, readable by this user only on Linux, and in the app's own
-  storage on Android. It goes only to `api.github.com`; the downloads GitHub sends on to another host go without it.
-  When it expires or is wrong, the settings say so and a new one can be pasted. A public repository needs no token
-  (GitHub then allows 60 checks an hour from one network). For tests and `trivox --update`, `TRIVOX_GITHUB_TOKEN`
-  takes the place of the kept one.
-- **`update.json`** (`tools/update_manifest.py`, written by the Publish job) names the release's build and the size
-  and SHA-256 of each file. A download that does not match it is thrown away. Until CI has put it in a new
-  release, games simply find nothing to update to.
-- **Windows and Linux** download the `.zip` or `.tar.gz` and put its `trivox` / `trivox.exe` in place of the running
-  one (and the read-me, icon and licences, when they are beside it as unpacked). A copy in a folder it may not write
-  says that a new version is out instead. `trivox --update` does the same from a terminal, without a window.
-- **Android** test builds hand the APK to Android's package installer. Android only installs an update signed with
-  the same key as the installed app, so CI signs every test build with one debug key: set the repository secret
-  `TRIVOX_DEV_KEYSTORE_B64` to a debug keystore in base64 (store password and key password `android`, alias
-  `androiddebugkey`), for example from
-  `keytool -genkeypair -keystore debug.keystore -storepass android -keypass android -alias androiddebugkey -keyalg RSA -validity 10000 -dname "CN=Android Debug,O=Android,C=US"`.
-  Without the secret CI keeps a cached key, which GitHub drops after 7 days without a build. Builds signed with a
-  new key can't update copies signed with the old one: those need the new APK installed by hand once, after
-  uninstalling (which deletes their worlds).
-- **The Play Store build** has no updater at all (`-DTRIVOX_SELF_UPDATE=OFF`, and no install permission): Google
-  Play updates it, and its rules allow no other way.
 
 ### Third-party libraries
 

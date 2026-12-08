@@ -92,17 +92,6 @@ bool writeTextFile(const std::string& path, const std::string& s) { return write
 bool makeDirs(const std::string& path) { std::error_code ec; fs::create_directories(u8path(path), ec); return !ec; }
 bool fileExists(const std::string& path) { std::error_code ec; return fs::exists(u8path(path), ec); }
 bool removeTree(const std::string& path) { std::error_code ec; fs::remove_all(u8path(path), ec); return !ec; }
-bool removeFile(const std::string& path) { std::error_code ec; return fs::remove(u8path(path), ec) && !ec; }
-bool renameFile(const std::string& from, const std::string& to) {
-  std::error_code ec;
-  fs::rename(u8path(from), u8path(to), ec);
-  std::error_code e2;
-  if (ec && fs::exists(u8path(from), e2)) {  // (where a rename does not replace a file that is there)
-    fs::remove(u8path(to), ec);
-    fs::rename(u8path(from), u8path(to), ec);
-  }
-  return !ec;
-}
 std::vector<std::string> listDir(const std::string& path, bool dirsOnly) {
   std::vector<std::string> r;
   std::error_code ec;

@@ -34,7 +34,6 @@ void Settings::resetTab(int tab) {
     turnUser = d.turnUser;
     turnPass = d.turnPass;
     visitorCommands = d.visitorCommands;
-    autoUpdate = d.autoUpdate;
   }
 }
 
@@ -69,7 +68,6 @@ void Settings::load(const std::string& path) {
   turnUser = j["turnUser"].str(turnUser);
   turnPass = j["turnPass"].str(turnPass);
   visitorCommands = j["visitorCommands"].boolean(visitorCommands);
-  autoUpdate = j["autoUpdate"].boolean(autoUpdate);
   rulesAccepted = std::max(0, j["rulesAccepted"].i(0));
   blocked.clear();
   const Json& bl = j["blocked"];
@@ -109,7 +107,6 @@ void Settings::save(const std::string& path) const {
   j["turnUser"] = turnUser;
   j["turnPass"] = turnPass;
   j["visitorCommands"] = visitorCommands;
-  j["autoUpdate"] = autoUpdate;
   j["rulesAccepted"] = rulesAccepted;
   Json bl = Json::array();
   for (auto& b : blocked) bl.push(b);

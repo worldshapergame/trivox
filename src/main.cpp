@@ -7,9 +7,6 @@
 #include <string>
 #include "app/app.h"
 #include "app/check.h"
-#include "core/util.h"
-#include "net/tcp.h"
-#include "update/updater.h"
 
 #ifdef _WIN32
 #define WIN32_LEAN_AND_MEAN
@@ -23,24 +20,19 @@ __declspec(dllexport) int AmdPowerXpressRequestHighPerformance = 1;
 #endif
 
 SDL_AppResult SDL_AppInit(void** appstate, int argc, char* argv[]) {
-  // trivox --update [--data DIR]: update this copy from the newest release, without opening a window
   // trivox --check FILE [--data DIR]: say what is wrong in a file of commands (see app/check.h), without a window
-  bool updateOnly = false;
   std::string data, checkFile;
   for (int i = 1; i < argc; i++) {
     std::string a = argv[i];
-    if (a == "--update") updateOnly = true;
-    else if (a == "--check" && i + 1 < argc) checkFile = argv[++i];
+    if (a == "--check" && i + 1 < argc) checkFile = argv[++i];
     else if (a == "--data" && i + 1 < argc) data = argv[++i];
   }
-  if (updateOnly || !checkFile.empty()) {
+  if (!checkFile.empty()) {
     if (data.empty()) {
       char* pp = SDL_GetPrefPath("Trivox", "Trivox");
       data = pp ? pp : "./trivox-data/";
       SDL_free(pp);
     }
-  }
-  if (!checkFile.empty()) {
 #ifdef _WIN32
     // (a windowed program: write to the console it was started from, unless its output goes to a file already)
     HANDLE so = GetStdHandle(STD_OUTPUT_HANDLE);
@@ -52,13 +44,6 @@ SDL_AppResult SDL_AppInit(void** appstate, int argc, char* argv[]) {
     int r = checkCommandsFile(checkFile, data);
     std::fflush(stdout);
     std::exit(r);  // (the exit status says how it went: SDL's would only say success or failure)
-  }
-  if (updateOnly) {
-    makeDirs(data);
-    netStartup();
-    update::Updater& u = update::Updater::get();
-    u.init(data, argc, argv);
-    return u.runOnce() == 0 ? SDL_APP_SUCCESS : SDL_APP_FAILURE;
   }
   App* app = new App();
   *appstate = app;
@@ -81,6 +66,4 @@ void SDL_AppQuit(void* appstate, SDL_AppResult) {
     app->quit();
     delete app;
   }
-  // the title screen's Restart, after an update: the new version starts in this one's place
-  update::Updater::get().relaunch();
 }
