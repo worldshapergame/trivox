@@ -38,6 +38,7 @@
 #include "gfx/occlusion.h"
 #include "gfx/scenetarget.h"
 #include "gen/coarse.h"
+#include "lod/lodreduce.h"
 #include "lod/lodmesh.h"
 #include "lod/lod.h"
 #include "lodcompare.h"
@@ -2420,6 +2421,181 @@ static void testLod(Content& c, const std::string& tmp) {
       if (same * 10 < cols * 9) std::printf("lod overlay: %d of %d columns show the generator's ground\n", same, cols);
     }
   }
+  // 6) what is built by hand shows from afar, thin as it is: a wall one voxel thick and a small house of planks
+  //    (walls and a flat roof one voxel thick, a door), in 2-, 4- and 8-voxel cells
+  {
+    GenParams fp;
+    fp.applyPreset(4);  // flat
+    fp.trees = 0;
+    fp.vegetation = 0;
+    fp.structures = 0;
+    World w(reg);
+    w.init(fp, pathJoin(tmp, "lodbuilt"));
+    CHECK(loadAround(w, vec3(16, 12, 16)));
+    const int gy = groundY(w, 16, 16);
+    CHECK(gy > -100);
+    const uint32_t bricks = reg.simple(reg.modelFull, reg.textureId("stone_bricks")), planks = reg.simple(reg.modelFull, reg.textureId("planks_oak"));
+    bool built = true;
+    for (int y = gy + 1; y <= gy + 16; y++)  // the wall: at x = 20, z -24..39, 16 high
+      for (int z = -24; z < 40; z++) built &= w.set(ivec3(20, y, z), bricks, 0);
+    const int hx = 36, hz = 0, hw = 12, hh = 9;  // the house: 12 x 12, walls 9 high, the roof on them
+    for (int z = hz; z < hz + hw; z++)
+      for (int x = hx; x < hx + hw; x++) {
+        const bool wall = x == hx || z == hz || x == hx + hw - 1 || z == hz + hw - 1;
+        for (int y = gy + 1; y <= gy + hh && wall; y++) {
+          if (z == hz && (x == hx + 5 || x == hx + 6) && y <= gy + 4) continue;  // the door
+          built &= w.set(ivec3(x, y, z), planks, 0);
+        }
+        built &= w.set(ivec3(x, gy + hh + 1, z), planks, 0);
+      }
+    CHECK(built);
+    for (int level = 1; level <= 3; level++) {
+      const int s = 1 << level;
+      CoarseGrid G;
+      w.gen().generateCoarse(level, 0, 0, G);
+      lodOverlayEdits(w, reg, G);
+      auto cellAt = [&](int cx, int cy, int cz) { return G.at(cx - G.x0, cy - G.y0, cz - G.z0); };
+      // the wall: every cell it crosses whole is a block of its bricks, and no cell beside it is anything
+      int want = 0, have = 0, fat = 0;
+      for (int cy = floordiv(gy + 1 + s - 1, s); (cy + 1) * s <= gy + 17; cy++)
+        for (int cz = 0; (cz + 1) * s <= 40; cz++) {
+          want++;
+          have += cellAt(floordiv(20, s), cy, cz) == coarseCube(reg, bricks);
+          fat += cellAt(floordiv(20, s) - 1, cy, cz) != 0;
+          fat += cellAt(floordiv(20, s) + 1, cy, cz) != 0;
+        }
+      CHECK(want > 0 && have == want);
+      CHECK(fat == 0);
+      // the house: in 2- and 4-voxel cells its roof is closed and its walls stand (but for the door's side); in
+      // 8-voxel cells, of which it covers one and a half, some of it stands
+      int roofWant = 0, roofHave = 0, wallWant = 0, wallHave = 0, any = 0;
+      for (int cz = floordiv(hz, s); cz <= floordiv(hz + hw - 1, s); cz++)
+        for (int cx = floordiv(hx, s); cx <= floordiv(hx + hw - 1, s); cx++) {
+          for (int cy = floordiv(gy + 1, s) + 1; cy <= floordiv(gy + hh + 1, s); cy++) any += cellAt(cx, cy, cz) != 0;
+          if (cx * s < hx || (cx + 1) * s > hx + hw || cz * s < hz || (cz + 1) * s > hz + hw) continue;
+          // (not over the corner posts: those fill their 2-voxel cells for the most part, and the roof's one
+          // layer on such a cell is rounded away like any ground's top)
+          const bool corner = (cx * s == hx || (cx + 1) * s == hx + hw) && (cz * s == hz || (cz + 1) * s == hz + hw);
+          if (!corner) {
+            roofWant++;
+            roofHave += cellAt(cx, floordiv(gy + hh + 1, s), cz) == coarseCube(reg, planks);
+          }
+          const bool side = cx * s == hx || (cx + 1) * s == hx + hw || (cz + 1) * s == hz + hw;
+          for (int cy = floordiv(gy + 1 + s - 1, s); side && (cy + 1) * s <= gy + hh + 1; cy++) {
+            wallWant++;
+            wallHave += cellAt(cx, cy, cz) == coarseCube(reg, planks);
+          }
+        }
+      if (level <= 2) {
+        CHECK(roofWant > 0 && roofHave == roofWant);
+        CHECK(wallWant > 0 && wallHave == wallWant);
+      }
+      CHECK(any >= 2);
+    }
+  }
+  // 7) trees in a chunk that was edited stay as they are, from the chunk's own voxels; cut down, they are gone.
+  //    In 16-voxel cells what the generator drew of them stays while their leaves are there, and in 32-voxel cells
+  //    the canopy painted on the ground does
+  {
+    GenParams fp;
+    fp.seed = 4242;
+    fp.biome = B_FOREST;
+    fp.structures = 0;
+    World w(reg);
+    w.init(fp, pathJoin(tmp, "lodforest"));
+    const WorldGen& wg = w.gen();
+    // an oak in the middle of a chunk column, in a chunk of which 16-voxel cells show a tree
+    WorldGen::FeatureSite site;
+    ivec3 c0(0, 0, 0);
+    bool found = false;
+    for (int gz = -24; gz < 0 && !found; gz++)  // (land lies north-west of the origin in this world)
+      for (int gx = -24; gx < 0 && !found; gx++) {
+        if (!wg.featureSite(gx, gz, -4096, 4096, site) || site.kind != 1) continue;
+        const int lx = site.x & (CS - 1), lz = site.z & (CS - 1);
+        if (lx < 10 || lx >= 22 || lz < 10 || lz >= 22) continue;
+        c0 = ivec3(floordiv(site.x, CS), floordiv(site.y + 8, CS), floordiv(site.z, CS));
+        CoarseGrid G;
+        wg.generateCoarse(4, floordiv(c0.x * CS, LOD_N << 4), floordiv(c0.z * CS, LOD_N << 4), G);
+        for (int b = 0; b < 2 && !found; b++)
+          for (int d = 0; d < 2 && !found; d++)
+            for (int a = 0; a < 2 && !found; a++) {
+              const int x = c0.x * 2 + a - G.x0, y = c0.y * 2 + b - G.y0, z = c0.z * 2 + d - G.z0;
+              found = y >= 0 && y < G.ny && G.kind[G.idx(x, y, z)] == LC_THIN;
+            }
+      }
+    CHECK(found);
+    CHECK(loadAround(w, vec3((float)site.x, (float)site.y + 8, (float)site.z)));
+    // the generator's bare ground there, to tell the trees from it
+    GenParams bp = fp;
+    bp.trees = 0;
+    bp.details = 0;
+    bp.mushrooms = 0;
+    WorldGen bare;
+    bare.init(bp, reg);
+    std::vector<uint32_t> ground(CS3);
+    bare.generate(c0, ground.data());
+    const uint32_t stone = reg.simple(reg.modelFull, reg.textureId("stone")), dirt = reg.simple(reg.modelFull, reg.textureId("dirt"));
+    auto treeCells = [&](const CoarseGrid& G, std::vector<uint8_t>& out) {  // the chunk's cells of trees
+      const int s = G.s, per = CS / s;
+      out.assign((size_t)per * per * per, 0);
+      int n = 0;
+      for (int b = 0; b < per; b++)
+        for (int d = 0; d < per; d++)
+          for (int a = 0; a < per; a++) {
+            const int gx = c0.x * per + a - G.x0, gy = c0.y * per + b - G.y0, gz = c0.z * per + d - G.z0;
+            if (gx < 0 || gy < 0 || gz < 0 || gx >= G.nx || gy >= G.ny || gz >= G.nz) continue;
+            const uint8_t k = G.kind[G.idx(gx, gy, gz)];
+            if (k != LC_THIN && k != LC_GROWN) continue;
+            out[((size_t)b * per + d) * per + a] = 1;
+            n++;
+          }
+      return n;
+    };
+    // touch the chunk: one voxel in its lowest corner
+    {
+      const ivec3 v = c0 * CS;
+      const uint32_t st = w.get(v);
+      CHECK(w.set(v, st == stone ? dirt : stone, 0));
+    }
+    int before[6] = {}, after[6] = {}, both[6] = {};
+    for (int level = 1; level <= 4; level++) {
+      const int T = LOD_N << level;
+      CoarseGrid G0, G1;
+      wg.generateCoarse(level, floordiv(c0.x * CS, T), floordiv(c0.z * CS, T), G0);
+      wg.generateCoarse(level, floordiv(c0.x * CS, T), floordiv(c0.z * CS, T), G1);
+      lodOverlayEdits(w, reg, G1);
+      std::vector<uint8_t> a, b;
+      before[level] = treeCells(G0, a);
+      after[level] = treeCells(G1, b);
+      for (size_t k = 0; k < a.size(); k++) both[level] += a[k] && b[k];
+      // touched in one corner only: the trees are drawn as before
+      CHECK(both[level] * 20 >= before[level] * 19 && after[level] * 10 <= before[level] * 11 + 10);
+    }
+    // cut everything down that stands on the ground of the chunk
+    bool cut = true;
+    int felled = 0;
+    for (int y = 0; y < CS; y++)
+      for (int z = 0; z < CS; z++)
+        for (int x = 0; x < CS; x++) {
+          if (x + y + z == 0) continue;  // (the voxel touched above)
+          const ivec3 v = c0 * CS + ivec3(x, y, z);
+          const uint32_t st = w.get(v);
+          if (!st || st == ground[(size_t)cidx(x, y, z)]) continue;
+          cut &= w.set(v, ground[(size_t)cidx(x, y, z)], 0);
+          felled++;
+        }
+    CHECK(cut && felled > 50);
+    for (int level = 1; level <= 4; level++) {
+      const int T = LOD_N << level;
+      CoarseGrid G1;
+      wg.generateCoarse(level, floordiv(c0.x * CS, T), floordiv(c0.z * CS, T), G1);
+      lodOverlayEdits(w, reg, G1);
+      std::vector<uint8_t> b;
+      const int left = treeCells(G1, b);
+      CHECK(before[level] > 0);
+      CHECK(left == 0);
+    }
+  }
 }
 
 // ---- distant terrain against the real voxels (tests/lodcompare.h)
@@ -2485,8 +2661,9 @@ static void lodScenes(Content& c) {
   const std::string outDir = out ? out : "";
   if (!outDir.empty()) makeDirs(outDir);
   struct Scene { const char* name; int biome; int relief; };
-  const Scene scenes[] = {{"taiga", B_TAIGA, 90}, {"forest", B_FOREST, 90}, {"jungle", B_JUNGLE, 90}, {"plains", B_PLAINS, 90},
-                          {"savanna", B_SAVANNA, 90}, {"mountains", B_MOUNTAINS, 220}, {"mixed", -1, 120}};
+  const Scene scenes[] = {{"taiga", B_TAIGA, 90}, {"forest", B_FOREST, 90}, {"jungle", B_JUNGLE, 90}, {"birch", B_BIRCH, 90},
+                          {"swamp", B_SWAMP, 90}, {"plains", B_PLAINS, 90}, {"savanna", B_SAVANNA, 90}, {"mountains", B_MOUNTAINS, 220},
+                          {"mixed", -1, 120}};
   for (const Scene& sc : scenes) {
     GenParams p;
     p.seed = 4242;
@@ -2509,6 +2686,473 @@ static void lodScenes(Content& c) {
                     kBiomeNames[g.column(P.x0, P.z0).biome]);
 }
 
+// How the boxes that stand for a tree in 16-voxel cells (WorldGen::crownBoxes) fit the trees the generator grows:
+// per kind, the outline of the boxes against the outline of the real voxels, seen from above and from two sides,
+// summed over many trees. area: the boxes' outline over the real one; overlap: what the two share over what either
+// covers.
+struct CrownFit { double real[3] = {0, 0, 0}, box[3] = {0, 0, 0}, both[3] = {0, 0, 0}, either[3] = {0, 0, 0}; };
+static CrownFit crownFit(Content& c, WorldGen& g, int kind, Biome biome, int trees, bool print) {
+  const int SX = 64, SY = 144, SZ = 64, OX = 32, OY = 8, OZ = 32;  // the box grown into, and the tree's foot in it
+  std::vector<uint32_t> vox((size_t)SX * SY * SZ);
+  std::vector<uint8_t> A((size_t)SX * SY * SZ), B(A.size());
+  CrownFit F;
+  // (printing: the real outline's mean width per height, in eighths of the trunk's height, and its bounds)
+  double width[16] = {}, widthBox[16] = {};
+  int rows[16] = {};
+  ivec3 lo(1 << 20, 1 << 20, 1 << 20), hi(-(1 << 20), -(1 << 20), -(1 << 20));
+  double topArea = 0, high = 0;
+  struct One { int th; bool big; double top, side, yc, ylo, yhi; };
+  std::vector<One> ones;
+  for (int t = 0; t < trees; t++) {
+    WorldGen::ForcedFeature ff;
+    ff.kind = kind;
+    ff.seed = 1000 + (uint32_t)t * 7919u;
+    ff.biome = biome;
+    ff.x = OX; ff.y = OY; ff.z = OZ;
+    std::fill(vox.begin(), vox.end(), 0u);
+    g.featureInBox(ff, ivec3(0, 0, 0), ivec3(SX, SY, SZ), vox.data());
+    // the same sizes as the feature code drew (see WorldGen::featuresT: two numbers for the place, two rolls)
+    Rng r(ff.seed);
+    r.nextu(); r.nextu(); r.nextf(); r.nextf();
+    const WorldGen::FeatureSize fs = WorldGen::featureSize(kind, r);
+    WorldGen::FeatureSite site;
+    site.x = OX; site.y = OY; site.z = OZ;
+    site.kind = kind;
+    site.c.biome = biome;
+    site.r = r;  // (as the feature code holds it after the sizes: some boxes draw on)
+    WorldGen::CrownBox boxes[4];
+    const int nb = g.crownBoxes(site, fs, boxes);
+    std::fill(A.begin(), A.end(), 0);
+    std::fill(B.begin(), B.end(), 0);
+    auto at = [&](int x, int y, int z) { return ((size_t)y * SZ + z) * SX + x; };
+    for (int y = 0; y < SY; y++)
+      for (int z = 0; z < SZ; z++)
+        for (int x = 0; x < SX; x++) {
+          const uint32_t st = vox[at(x, y, z)];
+          if (!st) continue;
+          const BlockState& b = c.reg.state(st);
+          if (!(b.flags & SF_COLLIDE) || (b.flags & SF_LIQUID)) continue;
+          A[at(x, y, z)] = 1;
+          lo = ivec3(std::min(lo.x, x - OX), std::min(lo.y, y - OY), std::min(lo.z, z - OZ));
+          hi = ivec3(std::max(hi.x, x - OX), std::max(hi.y, y - OY), std::max(hi.z, z - OZ));
+        }
+    for (int i = 0; i < nb; i++)
+      for (int y = std::max(0, OY + boxes[i].lo.y); y < std::min(SY, OY + boxes[i].hi.y); y++)
+        for (int z = std::max(0, OZ + boxes[i].lo.z); z < std::min(SZ, OZ + boxes[i].hi.z); z++)
+          for (int x = std::max(0, OX + boxes[i].lo.x); x < std::min(SX, OX + boxes[i].hi.x); x++) B[at(x, y, z)] = 1;
+    One one{fs.th, fs.big, 0, 0, 0, 1e9, -1e9};
+    double sideW = 0;
+    // outlines along x, y and z
+    for (int a = 0; a < 3; a++) {
+      const int nu = a == 0 ? SZ : SX, nv = a == 1 ? SZ : SY, nw = a == 0 ? SX : a == 1 ? SY : SZ;
+      for (int v = 0; v < nv; v++) {
+        int wa = 0, wb = 0;
+        for (int u = 0; u < nu; u++) {
+          bool ra = false, rb = false;
+          for (int w = 0; w < nw && !(ra && rb); w++) {
+            const size_t k = a == 0 ? at(w, v, u) : a == 1 ? at(u, w, v) : at(u, v, w);
+            ra = ra || A[k];
+            rb = rb || B[k];
+          }
+          F.real[a] += ra;
+          F.box[a] += rb;
+          F.both[a] += ra && rb;
+          F.either[a] += ra || rb;
+          wa += ra;
+          wb += rb;
+          if (a == 1) { topArea += ra; one.top += ra; }
+        }
+        if (a != 1 && wa >= 3) {  // (a row of the crown: wider than a trunk)
+          one.side += wa * 0.5;
+          one.yc += (v - OY + 0.5) * wa;
+          sideW += wa;
+          one.ylo = std::min(one.ylo, (double)(v - OY));
+          one.yhi = std::max(one.yhi, (double)(v - OY + 1));
+        }
+        if (a != 1 && fs.th > 0) {
+          const int bin = std::clamp((v - OY) * 8 / fs.th, 0, 15);
+          if (v >= OY) { width[bin] += wa; widthBox[bin] += wb; rows[bin]++; }
+        }
+      }
+    }
+    high += fs.th;
+    if (sideW > 0) one.yc /= sideW;
+    ones.push_back(one);
+  }
+  if (print) {
+    static const char* kNames[11] = {"", "oak", "birch", "pine", "jungle giant", "acacia", "blossom", "palm", "cactus", "boulder", "log"};
+    std::printf("crowns %-12s (%d trees, trunk %.1f high on average): real bounds x %d..%d  y %d..%d  z %d..%d, %.0f voxels from above\n",
+                kNames[kind], trees, high / trees, lo.x, hi.x, lo.y, hi.y, lo.z, hi.z, topArea / trees);
+    // by the trunk's height, in thirds (and big ones apart): the crown from above and from the side (rows wider
+    // than a trunk), where its middle lies and from where to where it reaches
+    std::sort(ones.begin(), ones.end(), [](const One& a, const One& b) { return a.big != b.big ? a.big < b.big : a.th < b.th; });
+    const size_t nb = std::count_if(ones.begin(), ones.end(), [](const One& o) { return o.big; });
+    const size_t groups[5] = {0, (ones.size() - nb) / 3, (ones.size() - nb) * 2 / 3, ones.size() - nb, ones.size()};
+    for (int gI = 0; gI < 4; gI++) {
+      double th = 0, top = 0, side = 0, yc = 0, ylo = 0, yhi = 0;
+      const size_t a = groups[gI], b = groups[gI + 1];
+      if (b <= a) continue;
+      for (size_t i = a; i < b; i++) { th += ones[i].th; top += ones[i].top; side += ones[i].side; yc += ones[i].yc; ylo += ones[i].ylo; yhi += ones[i].yhi; }
+      const double n = (double)(b - a);
+      std::printf("  %s trunk %5.1f: from above %6.1f  from the side %6.1f (rows %5.1f..%5.1f, middle %5.1f)\n", gI == 3 ? "big  " : "third", th / n, top / n,
+                  side / n, ylo / n, yhi / n, yc / n);
+    }
+    static const char* kView[3] = {"along x", "from above", "along z"};
+    for (int a = 0; a < 3; a++)
+      std::printf("  %-10s  area %.3f  overlap %.3f\n", kView[a], F.box[a] / std::max(1.0, F.real[a]), F.both[a] / std::max(1.0, F.either[a]));
+    std::printf("  width by height (eighths of the trunk), real / boxes:");
+    for (int b = 0; b < 16; b++)
+      if (rows[b]) std::printf("  %.1f/%.1f", width[b] / rows[b], widthBox[b] / rows[b]);
+    std::printf("\n");
+  }
+  return F;
+}
+// (TRIVOX_TEST_ONLY=crowns prints the fit of every kind)
+static void lodCrowns(Content& c, bool print) {
+  GenParams p;
+  p.seed = 4242;
+  WorldGen g;
+  g.init(p, c.reg);
+  struct K { int kind; Biome biome; };
+  const K kinds[] = {{1, B_FOREST}, {1, B_JUNGLE}, {2, B_BIRCH}, {3, B_TAIGA}, {4, B_JUNGLE}, {5, B_SAVANNA}, {6, B_BLOSSOM}, {7, B_BEACH}, {9, B_PLAINS}};
+  for (const K& k : kinds) {
+    const CrownFit F = crownFit(c, g, k.kind, k.biome, print ? 200 : 40, print);
+    for (int a = 0; a < 3; a++) {
+      const double area = F.box[a] / std::max(1.0, F.real[a]), overlap = F.both[a] / std::max(1.0, F.either[a]);
+      CHECK(area > 0.8 && area < 1.25);
+      CHECK(overlap > 0.5);
+    }
+  }
+}
+
+// ---- distant terrain shows what stands there, and nothing that does not (levels 1 to 4)
+// The voxels of a box of chunks against the generator's bare terrain: trees, rocks and structures, as the
+// generator's chunks have them. Per voxel (index (y * nz + z) * nx + x): 1 matter where the bare terrain has none,
+// 2 other matter than the bare terrain has there (a foundation), 3 the bare terrain's own matter, 0 none.
+// voxels: when given, the chunks' voxels as well (chunk (x, y, z) of the box at ((y * cn.z + z) * cn.x + x) * CS3).
+static void standingMatter(Content& c, const GenParams& p, ivec3 vmin, ivec3 vmax, std::vector<uint8_t>& out, std::vector<uint32_t>* voxels = nullptr) {
+  GenParams bare = p;
+  bare.trees = 0;
+  bare.details = 0;
+  bare.mushrooms = 0;
+  bare.structures = 0;
+  WorldGen g, gb;
+  g.init(p, c.reg);
+  gb.init(bare, c.reg);
+  const ivec3 n = vmax - vmin;
+  out.assign((size_t)n.x * n.y * n.z, 0);
+  const ivec3 c0(floordiv(vmin.x, CS), floordiv(vmin.y, CS), floordiv(vmin.z, CS)), cn(n.x / CS, n.y / CS, n.z / CS);
+  const int total = cn.x * cn.y * cn.z;
+  if (voxels) voxels->assign((size_t)total * CS3, 0);
+  std::atomic<int> next{0};
+  auto work = [&]() {
+    std::vector<uint32_t> a(CS3), b(CS3);
+    OutlineCells O;  // (what counts as matter: as the outline rule takes it)
+    O.init(&c.reg, 1, ivec3(0, 0, 0), ivec3(1, 1, 1));
+    for (;;) {
+      const int i = next.fetch_add(1);
+      if (i >= total) break;
+      const ivec3 cc(i % cn.x, i / (cn.x * cn.z), (i / cn.x) % cn.z);
+      g.generate(c0 + cc, a.data());
+      gb.generate(c0 + cc, b.data());
+      if (voxels) std::memcpy(voxels->data() + (size_t)i * CS3, a.data(), (size_t)CS3 * sizeof(uint32_t));
+      for (int y = 0; y < CS; y++)
+        for (int z = 0; z < CS; z++)
+          for (int x = 0; x < CS; x++) {
+            const uint32_t st = a[(size_t)cidx(x, y, z)], bs = b[(size_t)cidx(x, y, z)];
+            if (!st || !O.counts(st) || O.flat(st)) continue;
+            out[((size_t)(cc.y * CS + y) * n.z + cc.z * CS + z) * n.x + cc.x * CS + x] = st == bs ? 3 : O.counts(bs) ? 2 : 1;
+          }
+    }
+  };
+  const int nt = std::clamp((int)std::thread::hardware_concurrency(), 1, 4);
+  std::vector<std::thread> th;
+  for (int t = 1; t < nt; t++) th.emplace_back(work);
+  work();
+  for (auto& t : th) t.join();
+}
+
+struct LodTruth {
+  bool ok = false;
+  int of[12] = {}, shown[5][12] = {};  // by kind (1 oak, 2 birch, 3 pine, 4 jungle giant, 5 acacia, 6 blossom, 7 palm,
+                                       // 9 boulder): those standing in the box, and those with a cell at their place
+                                       // per level
+  int cells[5] = {}, bare[5] = {};     // cells of trees and structures per level, and those that hold none of
+                                       // their matter (and are not ground for the most part either)
+  double cover = 0;                    // the share of the box's ground that something stands over, seen from above
+  int columns4 = 0, kept4 = 0;         // 16-voxel cells: columns of the box, and those with a cell kept
+  int made[5] = {}, same[5] = {};      // (edited) such cells as the generator makes them, and those of them still there
+  int fresh[5] = {};                   // (edited) such cells where the generator has none
+  int leafGround[5] = {};              // (edited) cells of ground that show leaves
+  int ground[5] = {}, groundOff[5] = {};  // (edited) cells of ground as the generator makes them, and cells that are
+                                          // ground in only one of the two
+};
+// A box of land of 256 voxels: the cells that levels 1 to 4 draw of trees and structures in it, against the voxels
+// of the generator's chunks. A tree counts as shown where a cell is kept among those its trunk and crown reach
+// into (WorldGen::crownBoxes: boxes of its size).
+// edited: with every chunk of the box laid over the tiles as edited chunks are (lodOverlayChunks), though nothing in
+// them is changed: the cells made from a chunk's voxels must show the same as the generator's own.
+static LodTruth lodTruth(Content& c, const GenParams& p, const char* name, bool print, bool edited = false) {
+  LodTruth T;
+  WorldGen g;
+  g.init(p, c.reg);
+  ivec3 vmin, vmax;
+  if (!lodcmp::findLandBox(g, 256, 120, vmin, vmax)) return T;
+  const ivec3 n = vmax - vmin;
+  std::vector<uint8_t> real;
+  std::vector<uint32_t> vox;
+  standingMatter(c, p, vmin, vmax, real, edited ? &vox : nullptr);
+  const ivec3 ch0(floordiv(vmin.x, CS), floordiv(vmin.y, CS), floordiv(vmin.z, CS)), chn(n.x / CS, n.y / CS, n.z / CS);
+  auto realAt = [&](int x, int y, int z) { return real[((size_t)(y - vmin.y) * n.z + (z - vmin.z)) * n.x + (x - vmin.x)] == 1; };
+  // what stands over the ground, seen from above
+  size_t over = 0;
+  for (int z = 0; z < n.z; z++)
+    for (int x = 0; x < n.x; x++) {
+      bool any = false;
+      for (int y = 0; y < n.y && !any; y++) any = real[((size_t)y * n.z + z) * n.x + x] == 1;
+      over += any;
+    }
+  T.cover = (double)over / ((double)n.x * n.z);
+  // the trees and rocks whose boxes lie in the box, a cell of the coarsest level away from its sides, and of which
+  // the chunks hold something
+  struct Tree { ivec3 lo, hi; int kind; };
+  std::vector<Tree> trees;
+  {
+    const int CELL = WorldGen::FEATURE_CELL;
+    WorldGen::FeatureSite site;
+    WorldGen::CrownBox boxes[4];
+    for (int gz = floordiv(vmin.z, CELL); gz <= floordiv(vmax.z - 1, CELL); gz++)
+      for (int gx = floordiv(vmin.x, CELL); gx <= floordiv(vmax.x - 1, CELL); gx++) {
+        if (!g.featureSite(gx, gz, vmin.y, vmax.y, site)) continue;
+        const WorldGen::FeatureSize f = WorldGen::featureSize(site.kind, site.r);
+        const int nb = g.crownBoxes(site, f, boxes);
+        if (!nb) continue;
+        Tree t{ivec3(1 << 30, 1 << 30, 1 << 30), ivec3(-(1 << 30), -(1 << 30), -(1 << 30)), site.kind};
+        for (int i = 0; i < nb; i++) {
+          const ivec3 lo = ivec3(site.x, site.y, site.z) + boxes[i].lo, hi = ivec3(site.x, site.y, site.z) + boxes[i].hi;
+          t.lo = ivec3(std::min(t.lo.x, lo.x), std::min(t.lo.y, lo.y), std::min(t.lo.z, lo.z));
+          t.hi = ivec3(std::max(t.hi.x, hi.x), std::max(t.hi.y, hi.y), std::max(t.hi.z, hi.z));
+        }
+        if (t.lo.x < vmin.x + 16 || t.lo.z < vmin.z + 16 || t.hi.x > vmax.x - 16 || t.hi.z > vmax.z - 16 || t.lo.y < vmin.y || t.hi.y > vmax.y) continue;
+        int matter = 0;
+        for (int y = t.lo.y; y < t.hi.y; y++)
+          for (int z = t.lo.z; z < t.hi.z; z++)
+            for (int x = t.lo.x; x < t.hi.x; x++) matter += realAt(x, y, z);
+        if (matter >= 8) trees.push_back(t);
+      }
+  }
+  for (const Tree& t : trees) T.of[std::clamp(t.kind, 0, 11)]++;
+  for (int level = 1; level <= 4; level++) {
+    const int s = 1 << level, TS = LOD_N * s;
+    const ivec3 cn(n.x / s, n.y / s, n.z / s);
+    std::vector<uint8_t> kind((size_t)cn.x * cn.y * cn.z, 0), kind0;
+    if (edited) kind0.assign(kind.size(), 0);
+    auto copy = [&](const CoarseGrid& G, std::vector<uint8_t>& to) {
+      for (int j = 0; j < G.ny; j++)
+        for (int l = LOD_PAD; l < LOD_PAD + LOD_N; l++)
+          for (int i = LOD_PAD; i < LOD_PAD + LOD_N; i++) {
+            const int cx = G.x0 + i - vmin.x / s, cy = G.y0 + j - vmin.y / s, cz = G.z0 + l - vmin.z / s;
+            if (cx < 0 || cy < 0 || cz < 0 || cx >= cn.x || cy >= cn.y || cz >= cn.z) continue;
+            const size_t gi = G.idx(i, j, l);
+            to[((size_t)cy * cn.z + cz) * cn.x + cx] = G.kind[gi];
+            if (&to == &kind && edited && G.kind[gi] == LC_GROUND && G.cells[gi] != 0xffffffffu)
+              T.leafGround[level] += c.reg.state(G.cells[gi]).alpha[0] == AlphaMode::Cutout;
+          }
+    };
+    for (int tz = floordiv(vmin.z, TS); tz <= floordiv(vmax.z - 1, TS); tz++)
+      for (int tx = floordiv(vmin.x, TS); tx <= floordiv(vmax.x - 1, TS); tx++) {
+        CoarseGrid G;
+        g.generateCoarse(level, tx, tz, G);
+        if (edited) {
+          copy(G, kind0);
+          // the chunks of the box that reach into this tile's grid
+          const ivec3 gmin = G.voxelMin();
+          std::vector<ivec3> list;
+          for (int y = 0; y < chn.y; y++)
+            for (int z = 0; z < chn.z; z++)
+              for (int x = 0; x < chn.x; x++) {
+                const ivec3 cc = ch0 + ivec3(x, y, z);
+                if ((cc.x + 1) * CS <= gmin.x || cc.x * CS >= gmin.x + G.nx * s || (cc.z + 1) * CS <= gmin.z || cc.z * CS >= gmin.z + G.nz * s) continue;
+                list.push_back(cc);
+              }
+          lodOverlayChunks(c.reg, (uint32_t)p.seed, G, list, [&](ivec3 cc, uint32_t* out) {
+            const ivec3 r = cc - ch0;
+            std::memcpy(out, vox.data() + (((size_t)r.y * chn.z + r.z) * chn.x + r.x) * CS3, (size_t)CS3 * sizeof(uint32_t));
+            return true;
+          });
+        }
+        copy(G, kind);
+      }
+    auto standing = [](uint8_t k) { return k == LC_THIN || k == LC_GROWN || k == LC_BUILT; };
+    auto stands = [&](int cx, int cy, int cz) { return standing(kind[((size_t)cy * cn.z + cz) * cn.x + cx]); };
+    for (size_t k = 0; k < kind0.size(); k++) {
+      T.made[level] += standing(kind0[k]);
+      T.same[level] += standing(kind0[k]) && kind[k] != LC_OPEN;
+      T.fresh[level] += standing(kind[k]) && !standing(kind0[k]);
+      T.ground[level] += kind0[k] == LC_GROUND || kind0[k] == LC_CANOPY;
+      T.groundOff[level] += (kind0[k] == LC_GROUND || kind0[k] == LC_CANOPY) != (kind[k] == LC_GROUND || kind[k] == LC_CANOPY);
+    }
+    // cells of trees and structures: is any such matter in them?
+    for (int cy = 0; cy < cn.y; cy++)
+      for (int cz = 0; cz < cn.z; cz++)
+        for (int cx = 0; cx < cn.x; cx++) {
+          if (!stands(cx, cy, cz)) continue;
+          T.cells[level]++;
+          bool any = false;
+          int ground = 0;
+          for (int y = 0; y < s && !any; y++)
+            for (int z = 0; z < s && !any; z++)
+              for (int x = 0; x < s && !any; x++) {
+                const uint8_t r = real[((size_t)(cy * s + y) * n.z + cz * s + z) * n.x + cx * s + x];
+                any = r == 1 || r == 2;
+                ground += r == 3;
+              }
+          // (cells made from a chunk's voxels also keep thin ground: a rib of rock at a cave's mouth)
+          T.bare[level] += !any && (edited ? ground == 0 : ground * 2 < s * s * s);
+        }
+    for (const Tree& t : trees) {
+      bool any = false;
+      for (int cy = (t.lo.y - vmin.y) / s; cy <= (t.hi.y - 1 - vmin.y) / s && !any; cy++)
+        for (int cz = (t.lo.z - vmin.z) / s; cz <= (t.hi.z - 1 - vmin.z) / s && !any; cz++)
+          for (int cx = (t.lo.x - vmin.x) / s; cx <= (t.hi.x - 1 - vmin.x) / s && !any; cx++) any = stands(cx, cy, cz);
+      T.shown[level][std::clamp(t.kind, 0, 11)] += any;
+    }
+    if (level == 4) {
+      T.columns4 = cn.x * cn.z;
+      for (int cz = 0; cz < cn.z; cz++)
+        for (int cx = 0; cx < cn.x; cx++) {
+          bool any = false;
+          for (int cy = 0; cy < cn.y && !any; cy++) any = stands(cx, cy, cz);
+          T.kept4 += any;
+        }
+    }
+  }
+  T.ok = true;
+  if (print) {
+    std::printf("lod truth %-9s%s at %d %d %d: %zu trees and rocks, %.1f%% of the ground under them\n", name, edited ? " (as edited chunks)" : "", vmin.x, vmin.y,
+                vmin.z, trees.size(), T.cover * 100);
+    for (int level = 1; level <= 4; level++) {
+      std::printf("  level %d: %6d cells of trees and structures, %4d with nothing in them;  shown by kind", level, T.cells[level], T.bare[level]);
+      for (int k = 0; k < 12; k++)
+        if (T.of[k]) std::printf("  %d: %d/%d", k, T.shown[level][k], T.of[k]);
+      if (edited)
+        std::printf(";  of the generator's %d cells %d are there, %d more;  of its %d cells of ground %d differ", T.made[level], T.same[level],
+                    T.fresh[level], T.ground[level], T.groundOff[level]);
+      std::printf("\n");
+    }
+    std::printf("  16-voxel cells: %d of %d columns hold a cell (%.1f%%)\n", T.kept4, T.columns4, 100.0 * T.kept4 / std::max(1, T.columns4));
+  }
+  return T;
+}
+
+// Every structure near the origin, in the cells of levels 1 to 4: cells of it (built for the most part, or kept by
+// the outline rule) inside the box of its walls and roof.
+static void lodStructures(Content& c, bool print) {
+  GenParams p;
+  p.seed = 4242;
+  WorldGen g;
+  g.init(p, c.reg);
+  static const char* kKinds[6] = {"", "house", "tower", "ruin", "well", "stilt hut"};
+  WorldGen::StructPlan P;
+  int found = 0;
+  for (int rz = -3; rz < 3; rz++)
+    for (int rx = -3; rx < 3; rx++) {
+      if (!g.structurePlan(rx, rz, P)) continue;
+      found++;
+      const int high = P.kind == 4 ? 9 : P.kind == 3 ? 8 : P.stories * P.storyH + (P.kind == 2 ? 1 : std::min(P.w, P.d) / 2);
+      const int outline = std::max(P.w * P.d, std::max(P.w, P.d) * high);  // its largest outline, in voxels
+      const ivec3 lo(P.x0, P.floorY, P.z0), hi(P.x0 + P.w, P.floorY + high, P.z0 + P.d);
+      // ...and the same with the chunks it stands in laid over the tile as edited chunks are: it stays as drawn
+      const ivec3 ch0(floordiv(lo.x, CS) - 1, floordiv(lo.y, CS) - 1, floordiv(lo.z, CS) - 1);
+      const ivec3 chn(floordiv(hi.x - 1, CS) + 2 - ch0.x, floordiv(hi.y - 1, CS) + 2 - ch0.y, floordiv(hi.z - 1, CS) + 2 - ch0.z);
+      std::vector<uint32_t> vox((size_t)chn.x * chn.y * chn.z * CS3);
+      std::vector<ivec3> chunks;
+      for (int y = 0; y < chn.y; y++)
+        for (int z = 0; z < chn.z; z++)
+          for (int x = 0; x < chn.x; x++) {
+            chunks.push_back(ch0 + ivec3(x, y, z));
+            g.generate(chunks.back(), vox.data() + (((size_t)y * chn.z + z) * chn.x + x) * CS3);
+          }
+      int cells[5] = {}, edited[5] = {}, same[5] = {};
+      for (int level = 1; level <= 4; level++) {
+        const int s = 1 << level, TS = LOD_N * s;
+        for (int tz = floordiv(lo.z, TS); tz <= floordiv(hi.z - 1, TS); tz++)
+          for (int tx = floordiv(lo.x, TS); tx <= floordiv(hi.x - 1, TS); tx++) {
+            CoarseGrid G, E;
+            g.generateCoarse(level, tx, tz, G);
+            E = G;
+            lodOverlayChunks(c.reg, (uint32_t)p.seed, E, chunks, [&](ivec3 cc, uint32_t* out) {
+              const ivec3 r = cc - ch0;
+              std::memcpy(out, vox.data() + (((size_t)r.y * chn.z + r.z) * chn.x + r.x) * CS3, (size_t)CS3 * sizeof(uint32_t));
+              return true;
+            });
+            for (int j = std::max(0, floordiv(lo.y, s) - G.y0); j <= std::min(G.ny - 1, floordiv(hi.y - 1, s) - G.y0); j++)
+              for (int l = std::max(LOD_PAD, floordiv(lo.z, s) - G.z0); l <= std::min(LOD_PAD + LOD_N - 1, floordiv(hi.z - 1, s) - G.z0); l++)
+                for (int i = std::max(LOD_PAD, floordiv(lo.x, s) - G.x0); i <= std::min(LOD_PAD + LOD_N - 1, floordiv(hi.x - 1, s) - G.x0); i++) {
+                  const uint8_t k = G.kind[G.idx(i, j, l)], e = E.kind[E.idx(i, j, l)];
+                  const bool was = k == LC_BUILT || k == LC_THIN;
+                  cells[level] += was;
+                  edited[level] += e == LC_BUILT || e == LC_THIN;
+                  same[level] += was && e != LC_OPEN;
+                }
+          }
+      }
+      if (print)
+        std::printf("lod structure %-9s at %5d %4d %5d, %2d x %2d x %2d: cells %4d %3d %3d %2d; as edited chunks %4d %3d %3d %2d, of the generator's %4d %3d %3d %2d\n",
+                    kKinds[P.kind], P.x0, P.floorY, P.z0, P.w, high, P.d, cells[1], cells[2], cells[3], cells[4], edited[1], edited[2], edited[3], edited[4],
+                    same[1], same[2], same[3], same[4]);
+      for (int level = 1; level <= 4; level++) {
+        // (what is smaller than half a cell's face is not drawn: a well in 16-voxel cells)
+        CHECK(cells[level] > 0 || outline * 2 < (1 << level) * (1 << level));
+        CHECK(same[level] * 100 >= cells[level] * 95 && edited[level] * 4 <= cells[level] * 5 + 8);
+      }
+    }
+  CHECK(found >= 4);
+}
+static void lodTruths(Content& c, bool print) {
+  struct Scene { const char* name; int biome; };
+  const Scene scenes[] = {{"forest", B_FOREST}, {"taiga", B_TAIGA}, {"birch", B_BIRCH}, {"plains", B_PLAINS}, {"jungle", B_JUNGLE}, {"savanna", B_SAVANNA}};
+  for (const Scene& sc : scenes) {
+    GenParams p;
+    p.seed = 4242;
+    p.biome = sc.biome;
+    for (int edited = 0; edited < 2; edited++) {
+    const LodTruth T = lodTruth(c, p, sc.name, print, edited != 0);
+    CHECK(T.ok);
+    if (!T.ok) continue;
+    int trees = 0;
+    for (int k = 1; k <= 7; k++) trees += T.of[k];
+    CHECK(trees >= 10);
+    for (int level = 1; level <= 4; level++) {
+      // no cell of tree or house without one: all but a few in a thousand hold some of it (in 16-voxel cells, where
+      // trees are boxes of their size, a few in a hundred)
+      CHECK(T.bare[level] * (level == 4 ? 50 : 500) <= T.cells[level]);
+      // as edited chunks: what the generator draws is there (nearly all of it: a leaf it expects where the ground
+      // is in the way is not in the chunk), and little is added to it (what its trees pass leaves out: bushes,
+      // roots, thin ground)
+      if (edited) {
+        CHECK(T.same[level] * 100 >= T.made[level] * (level == 4 ? 97 : 99));
+        CHECK(T.fresh[level] * 10 <= T.made[level] + 500);
+        CHECK(T.leafGround[level] == 0);  // the ground under a crown shows the ground
+      }
+      for (int k = 1; k <= 7; k++) {
+        if (!T.of[k]) continue;
+        // every tree up to 4-voxel cells; with 8-voxel cells all whose crown is a cell wide (oak, pine, jungle
+        // giant, blossom), and of the thin ones (birch, acacia, palm) at least half: they are kept in the share
+        // they hide of their cells
+        if (level <= 2) CHECK(T.shown[level][k] == T.of[k]);
+        else if (level == 3 && (k == 1 || k == 3 || k == 4 || k == 6)) CHECK(T.shown[level][k] * 100 >= T.of[k] * 98);
+        else if (level == 3) CHECK(T.shown[level][k] * 2 >= T.of[k]);
+      }
+    }
+    // 16-voxel cells: as many columns hold a block as the ground is covered, seen from above
+    const double share = (double)T.kept4 / std::max(1, T.columns4);
+    CHECK(share > T.cover * 0.6 && share < T.cover * 1.5);
+    }
+  }
+  lodStructures(c, print);
+}
+
 // What making distant terrain costs (TRIVOX_TEST_ONLY=lodtime): per level, the time to generate, mesh and light a
 // tile column, on one thread, and the quads and light texels it comes to. Four columns around the origin each.
 static void lodTimes(Content& c) {
@@ -2524,6 +3168,7 @@ static void lodTimes(Content& c) {
     { CoarseGrid warm; g.generateCoarse(1, 5, 5, warm); }  // (states and shapes made on first use)
     std::printf("lodtime %s: ms per tile column (generate + mesh + light), quads, light texels\n", sc.name);
     double all = 0;
+    uint64_t meshHash = 0;  // (of every quad, face and light value: a change that should leave the tiles as they are shows here)
     for (int level = 1; level <= 6; level++) {
       double tg = 0, tm = 0, tl = 0;
       size_t quads = 0, texels = 0;
@@ -2546,7 +3191,12 @@ static void lodTimes(Content& c) {
           const double t2 = now();
           for (LodMesh& m : ms) {
             lightLodTile(occ, level, m.tile.y, sun, true, m);
-            for (int pass = 0; pass < 3; pass++) quads += m.quads[pass].size();
+            for (int pass = 0; pass < 3; pass++) {
+              quads += m.quads[pass].size();
+              for (const QuadInst& q : m.quads[pass]) meshHash = mix64(meshHash ^ q.a ^ ((uint64_t)q.b << 32)) + q.c + ((uint64_t)q.d << 32);
+            }
+            for (uint32_t f : m.faces) meshHash = mix64(meshHash ^ f);
+            for (uint32_t l : m.light) meshHash = mix64(meshHash + l);
             texels += m.faces.size();
           }
           const double t3 = now();
@@ -2559,7 +3209,7 @@ static void lodTimes(Content& c) {
                   tm * 1000 / n, tl * 1000 / n, quads / n, texels / n);
       all += (tg + tm + tl) * 1000 / n;
     }
-    std::printf("  all six levels: %.1f ms\n", all);
+    std::printf("  all six levels: %.1f ms  (meshes %016llx)\n", all, (unsigned long long)meshHash);
   }
 }
 
@@ -4694,6 +5344,10 @@ int main(int argc, char** argv) {
     lodScenes(c);
   } else if (c.ok && only && std::string(only) == "lodtime") {  // (what making it costs, per level)
     lodTimes(c);
+  } else if (c.ok && only && std::string(only) == "crowns") {  // (far trees as boxes against grown trees)
+    lodCrowns(c, true);
+  } else if (c.ok && only && std::string(only) == "lodtruth") {  // (trees and houses at their places, per scene)
+    lodTruths(c, true);
   } else if (c.ok) {
     testWorldgen(c);
     testWorldgenGolden(c);

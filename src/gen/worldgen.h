@@ -9,6 +9,7 @@
 #include <unordered_map>
 #include <memory>
 #include "core/noise.h"
+#include "core/util.h"
 #include "core/math.h"
 #include "core/json.h"
 #include "world/registry.h"
@@ -66,7 +67,7 @@ struct ColumnInfo {
   Biome biome = B_PLAINS;
 };
 
-struct CoarseVotes;
+struct OutlineCells;
 struct CoarseGrid;
 
 class WorldGen {
@@ -79,6 +80,7 @@ class WorldGen {
   bool cave(int x, int y, int z, float colHeight) const;   // true if carved
   bool solidAt(int x, int y, int z) const;                  // terrain density only (no caves)
   int surfaceY(int x, int z) const;                         // y of top terrain voxel (no caves)
+  int surfaceY(int x, int z, const ColumnInfo& c) const;  // (c: column(x, z), when the caller has it)
   // fills CS^3 states; loose (optional): what may hang on nothing, for the world to check once the chunks around
   // it are there (see settle)
   void generate(ivec3 cpos, uint32_t* out, std::vector<LooseCheck>* loose = nullptr) const;
@@ -88,8 +90,10 @@ class WorldGen {
   uint32_t biomeSurfaceColor(Biome b, float heightVox) const;
   // LOD: coarse voxels of size 2^level for a column of LOD tiles (see gen/coarse.h)
   void generateCoarse(int level, int tx, int tz, CoarseGrid& out) const;
-  // trees, boulders and logs counted into coarse voxels (the same placement as chunks get)
-  void coarseFeatures(CoarseVotes& v) const;
+  // trees, boulders and logs written into the outlines of coarse voxels (the same code, the same voxels as chunks get)
+  void coarseFeatures(OutlineCells& v) const;
+  // ...and where cells are too big for that (16 voxels): each tree where it stands, as boxes the size of its crown
+  void coarseCrowns(OutlineCells& v) const;
   int seaLevelVox() const { return seaY_; }
 
   // prebuilt states
@@ -159,6 +163,38 @@ class WorldGen {
   void structureInto(const StructPlan& p, ivec3 cpos, uint32_t* out) const;
   bool nearStructure(int x, int z, int margin) const;
   static constexpr int STRUCT_CELL = 144;
+  // the box of voxels a structure may write (what placeStructures tests chunks against), lo and hi inclusive
+  static void structureBox(const StructPlan& p, ivec3& lo, ivec3& hi);
+  // A place where a feature stands (a tree, a boulder, a log...: the kinds of ForcedFeature): the head of the
+  // feature code's loop, for whoever needs to know what stands where without growing it. Such places lie on a
+  // grid of FEATURE_CELL voxels, one at most in each cell (gx, gz); nothing they grow reaches farther than
+  // FEATURE_REACH voxels to the side.
+  struct FeatureSite {
+    int x = 0, y = 0, z = 0;  // the cell above the ground
+    int kind = 0;
+    ColumnInfo c;             // of its column
+    Rng r;                    // the random numbers, as the kind's own code takes them over
+  };
+  static constexpr int FEATURE_CELL = 10, FEATURE_REACH = 22;
+  // false: nothing stands in that cell, or nothing that could reach the heights yLo..yHi
+  bool featureSite(int gx, int gz, int yLo, int yHi, FeatureSite& s) const;
+  // How big it grows: the first random numbers its kind's code draws (a trunk's or a cactus's height or a log's
+  // length, a thick or doubled trunk, where a pine's branches begin, the way a palm leans or a log lies, a
+  // boulder's radius)
+  struct FeatureSize {
+    int th = 0, startY = 0, dir = 0;
+    bool big = false;
+    float rad = 0;
+  };
+  static FeatureSize featureSize(int kind, Rng& r);
+  // A tree as a few boxes, for cells too big to hold its voxels: its trunk and its crown as its kind's code grows
+  // them on average (held to grown trees by the tests). Voxels from the trunk's foot, hi exclusive; tex: what it
+  // is made of; quarters: how much of each of its voxels is matter (0..4: a crown is mostly air)
+  struct CrownBox {
+    ivec3 lo, hi;
+    int tex = 0, quarters = 4;
+  };
+  int crownBoxes(const FeatureSite& s, const FeatureSize& f, CrownBox out[4]) const;
 
  private:
   void buildStates(Registry& reg);
@@ -173,6 +209,10 @@ class WorldGen {
   uint32_t subMaterial(const ColumnInfo& c, int y) const;
   uint32_t deepMaterial(const ColumnInfo& c, int x, int y, int z, int depth, bool ores) const;
   void placeStructures(ivec3 cpos, uint32_t* out) const;
+  // distant terrain (gen/lodgen.cpp): structures and trees written into a tile column's coarse cells. solid: what
+  // each cell is to the cells beside it; ground: each column's averaged height
+  void coarseStructures(CoarseGrid& G) const;
+  void coarseTrees(CoarseGrid& G, const std::vector<float>& ground) const;
   void buildStructure(const StructPlan& p, int bx, int by, int bz, uint32_t* out) const;
   GenParams p_;
   Noise nCont, nEro, nPeak, nHill, nDet, nWarp, nRiver, nTemp, nHum, nWeird, nOver, nCave1, nCave2, nCave3, nOre, nStoneVar, nSurf;

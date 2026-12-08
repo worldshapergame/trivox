@@ -116,6 +116,11 @@ bool WorldGen::nearStructure(int x, int z, int margin) const {
   return false;
 }
 
+void WorldGen::structureBox(const StructPlan& P, ivec3& lo, ivec3& hi) {
+  lo = ivec3(P.x0 - 4, P.footY - 2, P.z0 - 4);
+  hi = ivec3(P.x0 + P.w + 3, P.floorY + P.stories * P.storyH + std::max(P.w, P.d) / 2 + 12, P.z0 + P.d + 3);
+}
+
 void WorldGen::placeStructures(ivec3 cpos, uint32_t* out) const {
   const int CELL = STRUCT_CELL;
   int bx = cpos.x * CS, by = cpos.y * CS, bz = cpos.z * CS;
@@ -125,9 +130,10 @@ void WorldGen::placeStructures(ivec3 cpos, uint32_t* out) const {
   for (int rz = rz0; rz <= rz1; rz++)
     for (int rx = rx0; rx <= rx1; rx++) {
       if (!structurePlan(rx, rz, P)) continue;
-      if (P.x0 - 4 >= bx + CS || P.x0 + P.w + 4 <= bx || P.z0 - 4 >= bz + CS || P.z0 + P.d + 4 <= bz) continue;
-      int top = P.floorY + P.stories * P.storyH + std::max(P.w, P.d) / 2 + 12;
-      if (P.footY - 2 >= by + CS || top < by) continue;
+      ivec3 lo, hi;
+      structureBox(P, lo, hi);
+      if (lo.x >= bx + CS || hi.x < bx || lo.z >= bz + CS || hi.z < bz) continue;
+      if (lo.y >= by + CS || hi.y < by) continue;
       buildStructure(P, bx, by, bz, out);
     }
 }

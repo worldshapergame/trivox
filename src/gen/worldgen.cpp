@@ -1,4 +1,5 @@
 #include "gen/worldgen.h"
+#include "lod/lodreduce.h"
 #include "phys/support.h"
 #include "gen/coarse.h"
 #include "world/chunk.h"
@@ -632,13 +633,47 @@ bool WorldGen::solidAt(int x, int y, int z) const {
   return (c.height - (float)y) + overhang(x, y, z, c) > 0;
 }
 
-int WorldGen::surfaceY(int x, int z) const {
-  ColumnInfo c = column(x, z);
-  int top = (int)std::floor(c.height) + (p_.overhangs > 0 ? (int)(p_.overhangs * 11 * VPM * 1.75f) + 2 : 1);
-  int bottom = (int)std::floor(c.height) - 80;
-  for (int y = top; y > bottom; y--)
-    if ((c.height - (float)y) + overhang(x, y, z, c) > 0) return y;
-  return (int)std::floor(c.height);
+int WorldGen::surfaceY(int x, int z) const { return surfaceY(x, z, column(x, z)); }
+
+// (the same heights as testing overhang() voxel by voxel from the top down, as it was written first: the overhang
+// noise lies on a lattice of LAT voxels, so one layer of the lattice serves LAT heights of the column, and only its
+// four corners are taken anew on the way down. Tree places ask this many thousand times per distant tile.)
+int WorldGen::surfaceY(int x, int z, const ColumnInfo& c) const {
+  const int hf = (int)std::floor(c.height);
+  const int top = hf + (p_.overhangs > 0 ? (int)(p_.overhangs * 11 * VPM * 1.75f) + 2 : 1);
+  const int bottom = hf - 80;
+  if (p_.overhangs <= 0) {
+    for (int y = top; y > bottom; y--)
+      if (c.height - (float)y > 0) return y;
+    return hf;
+  }
+  const int x0 = floordiv(x, LAT) * LAT, z0 = floordiv(z, LAT) * LAT;
+  const double fx = (x - x0) / (double)LAT, fz = (z - z0) / (double)LAT;
+  const double amp = p_.overhangs * 11.0 * VPM * (0.25 + c.mountain * 1.5);
+  double v[8] = {0, 0, 0, 0, 0, 0, 0, 0};  // corner i: bit 0 along x, bit 1 along y, bit 2 along z (as in overhang())
+  auto corner = [&](int i, int y0) {
+    const int lx = x0 + (i & 1) * LAT, ly = y0 + ((i >> 1) & 1) * LAT, lz = z0 + ((i >> 2) & 1) * LAT;
+    return nOver.n3(lx / (VPM * 26.0), ly / (VPM * 16.0), lz / (VPM * 26.0));
+  };
+  bool have = false;
+  int y0 = 0;
+  for (int y = top; y > bottom; y--) {
+    const int ny0 = floordiv(y, LAT) * LAT;
+    if (!have || ny0 != y0) {
+      if (have && ny0 == y0 - LAT) {
+        // one layer down: its upper corners are the lower ones of the layer before
+        v[2] = v[0]; v[3] = v[1]; v[6] = v[4]; v[7] = v[5];
+        v[0] = corner(0, ny0); v[1] = corner(1, ny0); v[4] = corner(4, ny0); v[5] = corner(5, ny0);
+      } else {
+        for (int i = 0; i < 8; i++) v[i] = corner(i, ny0);
+      }
+      y0 = ny0;
+      have = true;
+    }
+    const double n = trilerp(v, fx, (y - y0) / (double)LAT, fz);
+    if ((c.height - (float)y) + (float)(n * amp) > 0) return y;
+  }
+  return hf;
 }
 
 // ------------------------------------------------------------------ chunk generation
@@ -1169,18 +1204,246 @@ void WorldGen::placeFeatures(ivec3 cpos, uint32_t* out) const {
   featuresT(W);
 }
 
-void WorldGen::coarseFeatures(CoarseVotes& v) const {
+void WorldGen::coarseFeatures(OutlineCells& v) const {
   if (!anyFeatures()) return;
   featuresT(v);
 }
 
-// Trees, boulders and logs, written voxel by voxel through W (a chunk, or the vote counter of coarse LOD voxels:
-// the same code places the same trees in both)
+// What stands in cell (gx, gz) of the feature grid, if anything: where, what kind, and the random numbers as its
+// kind's code takes them over
+bool WorldGen::featureSite(int gx, int gz, int yLo, int yHi, FeatureSite& s) const {
+  const int CELL = FEATURE_CELL;
+  s.r = Rng(hash3i(gx, 0, gz, (uint32_t)p_.seed + 1000));
+  Rng& r = s.r;
+  s.x = gx * CELL + 2 + (int)(r.nextu() % (CELL - 4));
+  s.z = gz * CELL + 2 + (int)(r.nextu() % (CELL - 4));
+  {
+    // A third of all places hold nothing whatever biome they lie in: told from their rolls alone (the same ones as
+    // drawn below, against the largest share any biome gives a kind), before the column is worked out, which is
+    // most of what a place costs. Distant tiles ask for places by the ten thousand.
+    Rng q = r;
+    q.nextf();
+    if (q.nextf() >= 0.6f * p_.trees) {
+      const float det = p_.vegetation * p_.details, mush = p_.vegetation * p_.mushrooms;
+      if (q.nextf() >= 0.08f * det && q.nextf() >= 0.07f * mush + 0.05f * det) return false;
+    }
+  }
+  s.c = column(s.x, s.z);
+  const ColumnInfo& c = s.c;
+  const int hEst = (int)std::floor(c.height);
+  if (hEst <= seaY_) return false;
+  if (hEst + 110 < yLo || hEst - 40 > yHi) return false;
+  if (p_.structures > 0 && nearStructure(s.x, s.z, 9)) return false;
+  float roll = r.nextf();
+  Biome b = c.biome;
+  float dens = 0;
+  int kind = 0;  // 1 oak 2 birch 3 pine 4 jungle 5 acacia 6 blossom 7 palm 8 cactus 9 boulder 10 log
+                 // 11 giant mushroom 12 rock
+  switch (b) {
+    case B_FOREST: dens = 0.55f; kind = roll < 0.2f ? 2 : 1; break;
+    case B_BIRCH: dens = 0.5f; kind = 2; break;
+    case B_PLAINS: dens = 0.035f; kind = 1; break;
+    case B_BLOSSOM: dens = 0.3f; kind = 6; break;
+    case B_TAIGA: dens = 0.55f; kind = 3; break;
+    case B_SNOWY: dens = 0.07f; kind = 3; break;
+    case B_JUNGLE: dens = 0.6f; kind = roll < 0.35f ? 4 : 1; break;
+    case B_SAVANNA: dens = 0.07f; kind = 5; break;
+    case B_SWAMP: dens = 0.18f; kind = 1; break;
+    case B_DESERT: dens = 0.05f; kind = 8; break;
+    case B_BEACH: dens = 0.05f; kind = 7; break;
+    case B_MOUNTAINS: dens = 0.12f; kind = 3; break;
+    default: break;
+  }
+  float rollB = r.nextf();
+  bool tree = rollB < dens * p_.trees;
+  if (!tree) {
+    // boulders & fallen logs
+    float rb = r.nextf();
+    const float det = p_.vegetation * p_.details, mush = p_.vegetation * p_.mushrooms;
+    if ((b == B_PLAINS || b == B_TAIGA || b == B_MOUNTAINS || b == B_SNOWY) && rb < 0.06f * det) kind = 9;
+    else if ((b == B_FOREST || b == B_TAIGA || b == B_BIRCH || b == B_JUNGLE) && rb < 0.08f * det) kind = 10;
+    else {
+      // (a roll of its own: what comes before stays as it was)
+      float rc = r.nextf();
+      float m = b == B_SWAMP ? 0.07f : (b == B_FOREST || b == B_TAIGA || b == B_JUNGLE) ? 0.03f : (b == B_BIRCH || b == B_BLOSSOM) ? 0.015f : 0;
+      float k = (b == B_PLAINS || b == B_SAVANNA || b == B_MOUNTAINS || b == B_SNOWY || b == B_DESERT || b == B_BADLANDS) ? 0.05f
+                : (b == B_TAIGA || b == B_BEACH) ? 0.03f : 0;
+      if (rc < m * mush) kind = 11;
+      else if (rc < m * mush + k * det) kind = 12;
+      else return false;
+    }
+  }
+  s.y = surfaceY(s.x, s.z, c) + 1;
+  if (s.y <= seaY_ + 1 && kind != 9) return false;
+  if (cave(s.x, s.y - 1, s.z, c.height)) return false;
+  int maxH = kind == 4 ? 105 : 60;
+  if (s.y + maxH < yLo || s.y - 12 > yHi) return false;
+  s.kind = kind;
+  return true;
+}
+
+WorldGen::FeatureSize WorldGen::featureSize(int kind, Rng& r) {
+  FeatureSize f;
+  switch (kind) {
+    case 1: case 6:  // oak / blossom
+      f.big = kind == 1 && r.nextf() < 0.45f;
+      f.th = (kind == 6 ? 9 : 11) + r.range(0, 8) + (f.big ? 6 : 0);
+      break;
+    case 2: f.th = 15 + r.range(0, 9); break;  // birch
+    case 3:  // pine / spruce
+      f.th = 18 + r.range(0, 14);
+      f.big = f.th > 26;
+      f.startY = 5 + r.range(0, 3);
+      break;
+    case 4: f.th = 30 + r.range(0, 25); break;  // jungle giant
+    case 5: f.th = 8 + r.range(0, 4); break;    // acacia
+    case 7:  // palm
+      f.th = 14 + r.range(0, 8);
+      f.dir = r.range(0, 4);
+      break;
+    case 8: f.th = 5 + r.range(0, 7); break;  // cactus
+    case 9: f.rad = 1.5f + r.nextf() * 2.5f; break;  // boulder
+    case 10:  // fallen log
+      f.th = 5 + r.range(0, 6);
+      f.dir = r.range(0, 2);
+      break;
+    default: break;
+  }
+  return f;
+}
+
+// Root k of a tree whose foot stands at (x, y, z), as the cells it runs through. The walk is drawn from r alone,
+// the same numbers whatever ground it meets (what is written of it is decided afterwards), so whoever needs the
+// numbers that follow a tree's roots can pass over them with this.
+static void rootWalk(Rng& r, int k, int x, int y, int z, int len, std::vector<ivec3>& cells) {
+  // around the compass, so turning by one step is turning by 45 degrees (never back)
+  static const int dirs[8][2] = {{1, 0}, {1, 1}, {0, 1}, {-1, 1}, {-1, 0}, {-1, -1}, {0, -1}, {1, -1}};
+  int d = (k * 3 + r.range(0, 2)) % 8;
+  int rx = x, ry = y - 1, rz = z;
+  int L = len / 2 + r.range(0, len / 2 + 1);
+  cells.clear();
+  int alt = k;
+  for (int i = 0; i < L; i++) {
+    cells.push_back(ivec3(rx, ry, rz));
+    // move: first down out of the trunk's foot, then mostly outward near the trunk, mostly downward further away;
+    // a diagonal one axis at a time
+    float t = (float)i / (float)std::max(1, L);
+    float down = i == 0 ? 1.0f : 0.25f + t * 0.5f;
+    if (r.nextf() < down) ry--;
+    else {
+      int ddx = dirs[d][0], ddz = dirs[d][1];
+      if (ddx && ddz) { if ((alt++) & 1) rx += ddx; else rz += ddz; }
+      else { rx += ddx; rz += ddz; }
+      if (r.nextf() < 0.25f) d = (d + (r.nextf() < 0.5f ? 1 : 7)) % 8;
+    }
+  }
+}
+
+// A tree's trunk and crown as boxes (see worldgen.h). Their sizes are those of grown trees, measured kind by kind
+// (tests: TRIVOX_TEST_ONLY=crowns): a crown is a thin slab as wide as all its branches reach seen from above, on a
+// narrower core as high as the crown, so that seen from above and seen from the side the boxes cover as much as
+// the tree does. Shapes they are not: they only say how much of a cell a tree hides.
+int WorldGen::crownBoxes(const FeatureSite& s, const FeatureSize& f, CrownBox out[4]) const {
+  int n = 0;
+  auto add = [&](int x0, int y0, int z0, int x1, int y1, int z1, int tex, int quarters) {
+    if (tex < 0 || x1 <= x0 || y1 <= y0 || z1 <= z0 || n >= 4) return;
+    out[n].lo = ivec3(x0, y0, z0);
+    out[n].hi = ivec3(x1, y1, z1);
+    out[n].tex = tex;
+    out[n].quarters = quarters;
+    n++;
+  };
+  // leaves around the column (cx, cz), w voxels wide and deep, rows y0 up to y1
+  auto crown = [&](int cx, int cz, int w, int y0, int y1, int tex) {
+    const int lo = -(w / 2);
+    add(cx + lo, y0, cz + lo, cx + lo + w, y1, cz + lo + w, tex, 1);
+  };
+  const int th = f.th;
+  static const int dirs[4][2] = {{1, 0}, {-1, 0}, {0, 1}, {0, -1}};
+  switch (s.kind) {
+    case 1: case 6: {  // oak, blossom: 200 voxels from above (big: 309), 60 + 2.8 per voxel of trunk from the side
+      const int leaf = s.kind == 6 ? S.tBlossom : (s.c.biome == B_JUNGLE ? S.tLeavesJungle : S.tLeaves);
+      const int y0 = th * 11 / 20, mid = th * 9 / 10;
+      add(0, 0, 0, f.big ? 2 : 1, y0, f.big ? 2 : 1, S.tBarkOak, 4);
+      crown(0, 0, f.big ? 18 : 14, mid, mid + 2, leaf);
+      crown(0, 0, f.big ? 11 : 9, y0, th + 3, leaf);
+      break;
+    }
+    case 2: {  // birch: 37 from above, 35 from the side, from two fifths of the trunk up
+      const int y0 = th * 2 / 5, mid = th * 3 / 4;
+      add(0, 0, 0, 1, y0, 1, S.tBarkBirch, 3);
+      crown(0, 0, 6, mid, mid + 2, S.tLeavesBirch);
+      crown(0, 0, 3, y0, th + 2, S.tLeavesBirch);
+      break;
+    }
+    case 3: {  // pine: 84 from above (big: 112), 6 per voxel of trunk from the side, widest where the branches start
+      const int y0 = f.startY, h = th + 1 - (y0 + 2);
+      add(0, 0, 0, 1, y0, 1, S.tBarkPine, f.big ? 4 : 3);
+      crown(0, 0, f.big ? 11 : 9, y0, y0 + 2, S.tLeavesPine);
+      crown(0, 0, f.big ? 8 : 7, y0 + 2, y0 + 2 + h / 2, S.tLeavesPine);
+      crown(0, 0, f.big ? 5 : 4, y0 + 2 + h / 2, th + 1, S.tLeavesPine);
+      break;
+    }
+    case 4: {  // jungle giant: 333 from above, 100 + 1.7 per voxel of trunk from the side, the top quarter
+      const int y0 = th * 3 / 4, mid = th * 23 / 25;
+      add(0, 0, 0, 2, y0, 2, S.tBarkJungle, 4);
+      crown(0, 0, 18, mid, mid + 2, S.tLeavesJungle);
+      crown(0, 0, 12, y0, th + 3, S.tLeavesJungle);
+      break;
+    }
+    case 5: {  // acacia: a flat umbrella (102 from above, three voxels high) where its bent trunk ends
+      // (which way it bends is drawn after its roots)
+      Rng q = s.r;
+      static thread_local std::vector<ivec3> walk;
+      for (int k = 0; k < 5; k++) rootWalk(q, k, 0, 0, 0, 12, walk);
+      const int d = q.range(0, 4);
+      add(0, 0, 0, 1, th, 1, S.tBarkAcacia, 3);
+      crown(dirs[d][0] * 5, dirs[d][1] * 5, 10, th + 3, th + 6, S.tLeavesAcacia);
+      break;
+    }
+    case 7: {  // palm: fronds (46 from above, four voxels high) on top of a leaning trunk
+      const int lean = (th - 1) / 4 - (th / 3) / 4;
+      add(0, 0, 0, 1, th - 3, 1, S.tBarkPalm, 2);
+      crown(dirs[f.dir & 3][0] * lean, dirs[f.dir & 3][1] * lean, 7, th - 3, th + 1, S.tPalmLeaf);
+      break;
+    }
+    case 9: {  // boulder: a ball, a little flattened, around the voxel under its place
+      const int w = std::max(1, (int)std::lround(f.rad * 1.77f)), h = std::max(1, (int)std::lround(f.rad * 1.5f));
+      const int tex = reg_->state(s.c.biome == B_SNOWY || s.c.biome == B_MOUNTAINS ? S.stoneVar[0] : S.mossStone).l[0].texA;
+      const int lo = -(w / 2), y0 = -1 - (h - 1) / 2;
+      add(lo, y0, lo, lo + w, y0 + h, lo + w, tex, 4);
+      break;
+    }
+    default: break;  // cactuses, logs, mushrooms and rocks: too small for such cells
+  }
+  return n;
+}
+
+void WorldGen::coarseCrowns(OutlineCells& V) const {
+  if (!anyFeatures()) return;
+  Registry& reg = *reg_;
+  const int CELL = FEATURE_CELL, REACH = FEATURE_REACH;
+  const int cx0 = floordiv(V.bx - REACH, CELL), cx1 = floordiv(V.bx + V.sx + REACH, CELL);
+  const int cz0 = floordiv(V.bz - REACH, CELL), cz1 = floordiv(V.bz + V.sz + REACH, CELL);
+  FeatureSite site;
+  CrownBox boxes[4];
+  for (int gz = cz0; gz <= cz1; gz++)
+    for (int gx = cx0; gx <= cx1; gx++) {
+      if (!featureSite(gx, gz, V.by, V.by + V.sy, site)) continue;
+      const FeatureSize f = featureSize(site.kind, site.r);
+      const int n = crownBoxes(site, f, boxes);
+      const ivec3 at(site.x, site.y, site.z);
+      for (int i = 0; i < n; i++) V.box(at + boxes[i].lo, at + boxes[i].hi, reg.simple(S.mFull, boxes[i].tex), boxes[i].quarters);
+    }
+}
+
+// Trees, boulders and logs, written voxel by voxel through W (a chunk, or the outlines of coarse LOD voxels: the
+// same code places the same trees in both)
 template <class WR>
 void WorldGen::featuresT(WR& W, const ForcedFeature* F) const {
   Registry& reg = *reg_;
   const uint32_t seed32 = (uint32_t)p_.seed;
-  const int CELL = 10, REACH = 22;
+  const int CELL = FEATURE_CELL, REACH = FEATURE_REACH;
   int cx0 = floordiv(W.bx - REACH, CELL), cx1 = floordiv(W.bx + W.sx + REACH, CELL);
   int cz0 = floordiv(W.bz - REACH, CELL), cz1 = floordiv(W.bz + W.sz + REACH, CELL);
   int full = S.mFull;
@@ -1445,29 +1708,9 @@ void WorldGen::featuresT(WR& W, const ForcedFeature* F) const {
 
   // roots: branching paths that spread outward and downward through the soil, thinning with length
   auto roots = [&](Rng& r, int x, int y, int z, int tex, int count, int len, bool thick) {
-    // around the compass, so turning by one step is turning by 45 degrees (never back)
-    const int dirs[8][2] = {{1, 0}, {1, 1}, {0, 1}, {-1, 1}, {-1, 0}, {-1, -1}, {0, -1}, {1, -1}};
     std::vector<ivec3> cells;
     for (int k = 0; k < count; k++) {
-      int d = (k * 3 + r.range(0, 2)) % 8;
-      int rx = x, ry = y - 1, rz = z;
-      int L = len / 2 + r.range(0, len / 2 + 1);
-      cells.clear();
-      int alt = k;
-      for (int i = 0; i < L; i++) {
-        cells.push_back(ivec3(rx, ry, rz));
-        // move: first down out of the trunk's foot, then mostly outward near the trunk, mostly downward further away;
-        // a diagonal one axis at a time
-        float t = (float)i / (float)std::max(1, L);
-        float down = i == 0 ? 1.0f : 0.25f + t * 0.5f;
-        if (r.nextf() < down) ry--;
-        else {
-          int ddx = dirs[d][0], ddz = dirs[d][1];
-          if (ddx && ddz) { if ((alt++) & 1) rx += ddx; else rz += ddz; }
-          else { rx += ddx; rz += ddz; }
-          if (r.nextf() < 0.25f) d = (d + (r.nextf() < 0.5f ? 1 : 7)) % 8;
-        }
-      }
+      rootWalk(r, k, x, y, z, len, cells);
       // a root stays in the chunk of its first block: whether it can grow on depends on the ground it meets,
       // which only that chunk knows, so no other chunk carries on a root that chunk stopped
       ivec3 k0(floordiv(cells[0].x, CS), floordiv(cells[0].y, CS), floordiv(cells[0].z, CS));
@@ -1482,80 +1725,35 @@ void WorldGen::featuresT(WR& W, const ForcedFeature* F) const {
   const int gz0 = F ? 0 : cz0, gz1 = F ? 0 : cz1, gx0 = F ? 0 : cx0, gx1 = F ? 0 : cx1;
   for (int gz = gz0; gz <= gz1; gz++)
     for (int gx = gx0; gx <= gx1; gx++) {
-      uint32_t h0 = F ? F->seed : hash3i(gx, 0, gz, seed32 + 1000);
-      Rng r(h0);
-      int x = gx * CELL + 2 + (int)(r.nextu() % (CELL - 4));
-      int z = gz * CELL + 2 + (int)(r.nextu() % (CELL - 4));
+      FeatureSite site;
       if (F) {
-        x = F->x;
-        z = F->z;
-      }
-      ColumnInfo c;
-      if (F) {
-        c.biome = F->biome;
-        c.temp = F->biome == B_SNOWY ? -1.0f : 0.0f;
-      } else {
-        c = column(x, z);
-      }
-      int hEst = F ? F->y : (int)std::floor(c.height);
-      if (!F && hEst <= seaY_) continue;
-      if (hEst + 110 < W.by || hEst - 40 > W.by + W.sy) continue;
-      if (!F && p_.structures > 0 && nearStructure(x, z, 9)) continue;
-      float roll = r.nextf();
-      Biome b = c.biome;
-      float dens = 0;
-      int kind = 0;  // 1 oak 2 birch 3 pine 4 jungle 5 acacia 6 blossom 7 palm 8 cactus 9 boulder 10 log
-                     // 11 giant mushroom 12 rock
-      switch (b) {
-        case B_FOREST: dens = 0.55f; kind = roll < 0.2f ? 2 : 1; break;
-        case B_BIRCH: dens = 0.5f; kind = 2; break;
-        case B_PLAINS: dens = 0.035f; kind = 1; break;
-        case B_BLOSSOM: dens = 0.3f; kind = 6; break;
-        case B_TAIGA: dens = 0.55f; kind = 3; break;
-        case B_SNOWY: dens = 0.07f; kind = 3; break;
-        case B_JUNGLE: dens = 0.6f; kind = roll < 0.35f ? 4 : 1; break;
-        case B_SAVANNA: dens = 0.07f; kind = 5; break;
-        case B_SWAMP: dens = 0.18f; kind = 1; break;
-        case B_DESERT: dens = 0.05f; kind = 8; break;
-        case B_BEACH: dens = 0.05f; kind = 7; break;
-        case B_MOUNTAINS: dens = 0.12f; kind = 3; break;
-        default: break;
-      }
-      float rollB = r.nextf();
-      bool tree = rollB < dens * p_.trees;
-      if (F) {
-        kind = F->kind;
-        tree = true;
-      }
-      if (!tree) {
-        // boulders & fallen logs
-        float rb = r.nextf();
-        const float det = p_.vegetation * p_.details, mush = p_.vegetation * p_.mushrooms;
-        if ((b == B_PLAINS || b == B_TAIGA || b == B_MOUNTAINS || b == B_SNOWY) && rb < 0.06f * det) kind = 9;
-        else if ((b == B_FOREST || b == B_TAIGA || b == B_BIRCH || b == B_JUNGLE) && rb < 0.08f * det) kind = 10;
-        else {
-          // (a roll of its own: what comes before stays as it was)
-          float rc = r.nextf();
-          float m = b == B_SWAMP ? 0.07f : (b == B_FOREST || b == B_TAIGA || b == B_JUNGLE) ? 0.03f : (b == B_BIRCH || b == B_BLOSSOM) ? 0.015f : 0;
-          float k = (b == B_PLAINS || b == B_SAVANNA || b == B_MOUNTAINS || b == B_SNOWY || b == B_DESERT || b == B_BADLANDS) ? 0.05f
-                    : (b == B_TAIGA || b == B_BEACH) ? 0.03f : 0;
-          if (rc < m * mush) kind = 11;
-          else if (rc < m * mush + k * det) kind = 12;
-          else continue;
-        }
-      }
-      int y = F ? F->y : surfaceY(x, z) + 1;
-      if (!F && y <= seaY_ + 1 && kind != 9) continue;
-      if (!F && cave(x, y - 1, z, c.height)) continue;
-      int maxH = kind == 4 ? 105 : 60;
-      if (y + maxH < W.by || y - 12 > W.by + W.sy) continue;
+        // (the random numbers a place of its own would have spent on where it stands, what it is and whether)
+        site.r = Rng(F->seed);
+        site.r.nextu();
+        site.r.nextu();
+        site.x = F->x;
+        site.y = F->y;
+        site.z = F->z;
+        site.c.biome = F->biome;
+        site.c.temp = F->biome == B_SNOWY ? -1.0f : 0.0f;
+        if (site.y + 110 < W.by || site.y - 40 > W.by + W.sy) continue;
+        site.r.nextf();
+        site.r.nextf();
+        site.kind = F->kind;
+        if (site.y + (site.kind == 4 ? 105 : 60) < W.by || site.y - 12 > W.by + W.sy) continue;
+      } else if (!featureSite(gx, gz, W.by, W.by + W.sy, site)) continue;
+      Rng& r = site.r;
+      const int x = site.x, y = site.y, z = site.z, kind = site.kind;
+      const ColumnInfo& c = site.c;
+      const Biome b = c.biome;
+      const FeatureSize fs = featureSize(kind, r);
 
       switch (kind) {
         case 1: case 6: {  // oak / blossom
           int tex = S.tBarkOak;
           int leafTex = kind == 6 ? S.tBlossom : (b == B_JUNGLE ? S.tLeavesJungle : S.tLeaves);
-          bool big = kind == 1 && r.nextf() < 0.45f;
-          int th = (kind == 6 ? 9 : 11) + r.range(0, 8) + (big ? 6 : 0);
+          const bool big = fs.big;
+          const int th = fs.th;
           uint32_t log = st(full, tex);
           if (big) { for (int dx = 0; dx < 2; dx++) for (int dz = 0; dz < 2; dz++) trunkCol(x + dx, y, z + dz, th / 2, log); trunkCol(x, y + th / 2, z, th - th / 2, log); }
           else trunkCol(x, y, z, th, log);
@@ -1629,7 +1827,7 @@ void WorldGen::featuresT(WR& W, const ForcedFeature* F) const {
           break;
         }
         case 2: {  // birch
-          int th = 15 + r.range(0, 9);
+          const int th = fs.th;
           uint32_t log = st(S.mPillar12, S.tBarkBirch);
           trunkCol(x, y, z, th, log);
           roots(r, x, y, z, S.tBarkBirch, 4, 9, false);
@@ -1650,9 +1848,9 @@ void WorldGen::featuresT(WR& W, const ForcedFeature* F) const {
           break;
         }
         case 3: {  // pine / spruce
-          int th = 18 + r.range(0, 14);
-          bool thick = th > 26;
-          int startY = 5 + r.range(0, 3);
+          const int th = fs.th;
+          const bool thick = fs.big;
+          const int startY = fs.startY;
           // a thin trunk below the branches, a full one inside them (the needles hold on to it)
           trunkCol(x, y, z, startY, st(thick ? full : S.mPillar12, S.tBarkPine));
           trunkCol(x, y + startY, z, th - startY, st(full, S.tBarkPine));
@@ -1682,7 +1880,7 @@ void WorldGen::featuresT(WR& W, const ForcedFeature* F) const {
           break;
         }
         case 4: {  // jungle giant
-          int th = 30 + r.range(0, 25);
+          const int th = fs.th;
           uint32_t log = st(full, S.tBarkJungle);
           for (int dx = 0; dx < 2; dx++) for (int dz = 0; dz < 2; dz++) trunkCol(x + dx, y, z + dz, th, log);
           // buttress roots above ground (posts leaning on the trunk) + deep roots below
@@ -1735,7 +1933,7 @@ void WorldGen::featuresT(WR& W, const ForcedFeature* F) const {
           break;
         }
         case 5: {  // acacia
-          int th = 8 + r.range(0, 4);
+          const int th = fs.th;
           uint32_t log = st(S.mPillar12, S.tBarkAcacia);
           trunkCol(x, y, z, th, log);
           roots(r, x, y, z, S.tBarkAcacia, 5, 12, false);
@@ -1767,9 +1965,9 @@ void WorldGen::featuresT(WR& W, const ForcedFeature* F) const {
           break;
         }
         case 7: {  // palm
-          int th = 14 + r.range(0, 8);
+          const int th = fs.th;
           const int dirs[4][2] = {{1, 0}, {-1, 0}, {0, 1}, {0, -1}};
-          int d = r.range(0, 4);
+          const int d = fs.dir;
           int px = x, pz = z;
           roots(r, x, y, z, S.tBarkPalm, 6, 6, false);
           // the trunk leans: every few blocks it steps sideways through an elbow
@@ -1828,7 +2026,7 @@ void WorldGen::featuresT(WR& W, const ForcedFeature* F) const {
           break;
         }
         case 8: {  // cactus
-          int th = 5 + r.range(0, 7);
+          const int th = fs.th;
           uint32_t seg = st(S.mPillar12, S.tCactus);
           trunkCol(x, y, z, th, seg);
           roots(r, x, y, z, S.tCactus, 3, 5, false);
@@ -1853,7 +2051,7 @@ void WorldGen::featuresT(WR& W, const ForcedFeature* F) const {
           break;
         }
         case 9: {  // boulder
-          float rad = 1.5f + r.nextf() * 2.5f;
+          const float rad = fs.rad;
           int ir = (int)std::ceil(rad);
           uint32_t rock = S.mossStone, inner = S.stone;
           if (b == B_SNOWY || b == B_MOUNTAINS) rock = S.stoneVar[0];
@@ -1890,8 +2088,8 @@ void WorldGen::featuresT(WR& W, const ForcedFeature* F) const {
           break;
         }
         case 10: {  // fallen log: round, lying on the ground
-          int len = 5 + r.range(0, 6);
-          int d = r.range(0, 2);
+          const int len = fs.th;
+          const int d = fs.dir;
           int face = d == 0 ? 0 : 4;
           int tex = b == B_BIRCH ? S.tBarkBirch : b == B_TAIGA ? S.tBarkPine : S.tBarkOak;
           uint32_t log = st(S.mCylinder >= 0 ? S.mCylinder : full, tex, orientationFrom(face, 2));

@@ -8,89 +8,398 @@
 #include "world/world.h"
 #include "game/worldview.h"
 #include "gen/coarse.h"
+#include "lod/lodreduce.h"
 
 namespace {
 const float kDetailRadius[4] = {96, 128, 192, 256};  // level radius / coarse voxel size, per detail setting
 
 }  // namespace
 
-// Edited and saved chunks laid over the generated coarse voxels: each coarse cell inside a modified chunk becomes
-// what most of its voxels are (ground, water or air), showing the material its tops show, if any
+// Edited and saved chunks laid over the generated coarse voxels. All voxels of such a chunk are known, so its cells
+// are made from them, in two rounds (so that no chunk's cells depend on which chunk came first):
+//   1. What each cell is for the most part: ground (most of it is matter other than leaves; it shows what the
+//      ground's top is made of), leaves, water or air.
+//      What the generator drew there of a tree, a rock or a house stays as it drew it, while its material is still
+//      in the cell. A chunk that is saved because water ran or sand fell in it, or that is edited elsewhere, so
+//      shows them exactly as before; a felled tree goes.
+//   2. Of the rest, walls, trunks, crowns and other thin things are kept by the outline rule (lod/lodreduce.h). The
+//      ground takes no part in it. What is ground: per voxel column, the matter that stands without a gap on the
+//      highest cell that is ground, less what is thinner than a cell and stands more than half a cell high on the
+//      rest (walls, trunks and posts. The heights are opened with a window of a cell and a voxel, which leaves
+//      slopes, steps and hills as they are; what the opening takes off the ground's small bumps is given back).
+// With 16-voxel cells, trees are drawn in the share their crowns cover (WorldGen::coarseTrees), which one chunk
+// cannot repeat: there, what the generator kept stays as long as leaves, or as much of anything else as a quarter
+// of a layer, are left in the cell, and only cells without leaves go by the outline rule. With 32-voxel cells (a
+// chunk each) the first round decides alone, and ground painted as canopy stays painted.
 void lodOverlayEdits(World& w, Registry& reg, CoarseGrid& G) {
   const int s = G.s;
   if (s > CS) return;  // a chunk is less than one coarse voxel
+  // The grid ends a little above what the generator puts there; what is built may stand higher (kOverGrid voxels
+  // at most: a tower of 340 m). The grid grows to hold it (see lodOverlayChunks).
+  constexpr int kOverGrid = 1024;
   ivec3 vmin = G.voxelMin();
-  ivec3 vmax = vmin + ivec3(G.nx * s, G.ny * s, G.nz * s) - ivec3(1, 1, 1);
+  ivec3 vmax = vmin + ivec3(G.nx * s, G.ny * s + kOverGrid, G.nz * s) - ivec3(1, 1, 1);
   std::vector<ivec3> list;
   w.modifiedChunksIn(ivec3(vmin.x >> CS_BITS, vmin.y >> CS_BITS, vmin.z >> CS_BITS), ivec3(vmax.x >> CS_BITS, vmax.y >> CS_BITS, vmax.z >> CS_BITS), list);
   if (list.empty()) return;
+  lodOverlayChunks(reg, (uint32_t)w.gen().params().seed, G, list, [&](ivec3 c, uint32_t* out) { return w.modifiedCells(c, out); });
+}
+
+void lodOverlayChunks(Registry& reg, uint32_t worldSeed, CoarseGrid& G, const std::vector<ivec3>& list,
+                      const std::function<bool(ivec3, uint32_t*)>& voxelsOf) {
+  const int s = G.s, level = G.level;
+  if (s > CS || list.empty()) return;
+  const int ny0 = G.ny;  // (it grows to hold what stands higher, and is cut back to what is used at the end)
+  if (G.kind.size() != G.cells.size()) {  // (a grid that generateCoarse did not make)
+    G.kind.resize(G.cells.size());
+    for (size_t k = 0; k < G.kind.size(); k++)
+      G.kind[k] = G.cells[k] && !(reg.state(G.cells[k]).flags & SF_LIQUID) ? LC_GROUND : LC_OPEN;
+  }
+  auto setHeight = [&](int ny) {
+    G.ny = ny;
+    G.cells.resize((size_t)G.nx * G.nz * ny, 0);  // (layers lie one after the other: see CoarseGrid::idx)
+    G.kind.resize(G.cells.size(), LC_OPEN);
+  };
+  // (when the function is left: the layers added that nothing was put in go again)
+  struct Trim {
+    CoarseGrid& G;
+    int ny0;
+    decltype(setHeight)& set;
+    ~Trim() {
+      int ny = G.ny;
+      const size_t layer = (size_t)G.nx * G.nz;
+      while (ny > ny0 && std::all_of(G.cells.begin() + (ptrdiff_t)(layer * (size_t)(ny - 1)), G.cells.begin() + (ptrdiff_t)(layer * (size_t)ny),
+                                     [](uint32_t c) { return c == 0; }))
+        ny--;
+      if (ny != G.ny) set(ny);
+    }
+  } trim{G, ny0, setHeight};
+  {
+    int top = G.ny;
+    for (const ivec3& c : list) top = std::max(top, ((c.y + 1) * CS) / s - G.y0);
+    if (top > G.ny) setHeight(top);
+  }
+  // The generator's ground, per column of the grid: its highest cell (-1: none). What is massive above that is
+  // not ground: a beam, a bough, a roof.
+  std::vector<int16_t> natTop((size_t)G.nx * G.nz, -1);
+  for (int l = 0; l < G.nz; l++)
+    for (int i = 0; i < G.nx; i++)
+      for (int j = ny0 - 1; j >= 0; j--) {
+        const uint8_t k = G.kind[G.idx(i, j, l)];
+        if (k == LC_GROUND || k == LC_CANOPY) {
+          natTop[(size_t)l * G.nx + i] = (int16_t)j;
+          break;
+        }
+      }
   std::vector<uint32_t> cells(CS3);
-  // per state: 0 air, 1 liquid, 2 ground (most of the cell filled), 3 small things (count as air)
+  // the block a state shows as (coarseCube), looked up once per state
+  std::unordered_map<uint32_t, uint32_t> cubes;
+  uint32_t lastCubeSt = 0, lastCube = 0;
+  auto cubeOf = [&](uint32_t st) -> uint32_t {
+    if (st == lastCubeSt) return lastCube;
+    auto it = cubes.find(st);
+    if (it == cubes.end()) it = cubes.emplace(st, coarseCube(reg, st)).first;
+    lastCubeSt = st;
+    return lastCube = it->second;
+  };
+  // per state: 0 air, 1 liquid, 2 matter (most of its voxel filled), 3 small things (count as air); +4: leaves
+  // (matter with holes); +8: a small thing that lies on the ground as its top
   std::unordered_map<uint32_t, uint8_t> kind;
+  uint32_t lastSt = 0;
+  uint8_t lastKind = 0;
   auto kindOf = [&](uint32_t st) -> uint8_t {
-    if (!st) return 0;
-    auto it = kind.find(st);
-    if (it != kind.end()) return it->second;
-    const BlockState& b = reg.state(st);
-    float vol = 0;
-    for (int i = 0; i < b.n; i++) vol = std::max(vol, reg.model(b.l[i].model).volume);
-    uint8_t k = (b.flags & SF_LIQUID) ? 1 : vol >= 0.5f ? 2 : 3;
-    kind.emplace(st, k);
+    if (st == lastSt) return lastKind;
+    uint8_t k = 0;
+    if (st) {
+      auto it = kind.find(st);
+      if (it != kind.end()) k = it->second;
+      else {
+        const bool holes = reg.state(cubeOf(st)).alpha[0] == AlphaMode::Cutout;  // (what it shows as: see coarseCube)
+        const BlockState& b = reg.state(st);
+        float vol = 0;
+        for (int i = 0; i < b.n; i++) vol = std::max(vol, reg.model(b.l[i].model).volume);
+        k = (b.flags & SF_LIQUID) ? 1 : vol >= 0.5f ? 2 : 3;
+        if (k == 2 && holes) k |= 4;
+        // (a slope's wedge, a slab, a step: it rests on its whole footprint and is a quarter voxel high or more.
+        // Not what grows on the ground: a low bush of leaves)
+        if (k == 3 && !holes && (b.flags & SF_COLLIDE) && b.contact[3] == 0xffff && b.colTop >= 4) k |= 8;
+        kind.emplace(st, k);
+      }
+    }
+    lastSt = st;
+    lastKind = k;
     return k;
   };
-  const int per = CS / s;
-  for (ivec3 c : list) {
-    if (!w.modifiedCells(c, cells.data())) continue;
+  const int per = CS / s, vol = s * s * s;
+  const bool outlines = level <= LOD_MAX_STRUCTURE_LEVEL;  // (the outlines' counters hold cells up to 16 voxels)
+  const bool shares = level > LOD_MAX_FEATURE_LEVEL;       // trees are drawn in shares, not from their voxels
+  // The ground of the chunk in `cells`, whose first cell lies at `at` in the grid: its height over the chunk's floor
+  // per voxel column (see above). Counted from the top of the highest cell of the column that is ground for the
+  // most part (what is under that, caves and all, does not matter) and lies no more than a cell above the
+  // generator's ground; with no such cell in the chunk, from its floor. Leaves are not ground.
+  std::vector<uint8_t> ground((size_t)CS * CS), scratch((size_t)CS * CS), stands((size_t)CS * CS);
+  auto findGround = [&](ivec3 at) {
+    for (int d = 0; d < per; d++)
+      for (int a = 0; a < per; a++) {
+        int base = 0;
+        const int gx = at.x + a, gz = at.z + d;
+        if (gx >= 0 && gz >= 0 && gx < G.nx && gz < G.nz)
+          for (int b = std::min(per - 1, natTop[(size_t)gz * G.nx + gx] + 1 - at.y); b >= 0; b--) {
+            const int gy = at.y + b;
+            if (gy < 0 || (gy < G.ny && G.kind[G.idx(gx, gy, gz)] == LC_GROUND)) {  // (under the grid lies ground)
+              base = (b + 1) * s;
+              break;
+            }
+          }
+        for (int z = d * s; z < d * s + s; z++)
+          for (int x = a * s; x < a * s + s; x++) {
+            int h = base;
+            for (; h < CS; h++) {
+              const uint8_t k = kindOf(cells[(size_t)cidx(x, h, z)]);
+              if ((k & 7) == 2) continue;
+              if (k & 8) h++;  // what lies on the ground as its top
+              break;
+            }
+            ground[(size_t)z * CS + x] = stands[(size_t)z * CS + x] = (uint8_t)h;
+          }
+      }
+    // opened: the lowest of each window, then the highest of those (beside the chunk: as at its edge)
+    const int r = s / 2;
+    auto filter = [&](const std::vector<uint8_t>& in, std::vector<uint8_t>& out, bool alongX, bool lowest) {
+      for (int v = 0; v < CS; v++)
+        for (int u = 0; u < CS; u++) {
+          int m = lowest ? 255 : 0;
+          for (int k = std::max(0, u - r); k <= std::min(CS - 1, u + r); k++) {
+            const int h = alongX ? in[(size_t)v * CS + k] : in[(size_t)k * CS + v];
+            m = lowest ? std::min(m, h) : std::max(m, h);
+          }
+          (alongX ? out[(size_t)v * CS + u] : out[(size_t)u * CS + v]) = (uint8_t)m;
+        }
+    };
+    filter(ground, scratch, true, true);
+    filter(scratch, ground, false, true);
+    filter(ground, scratch, true, false);
+    filter(scratch, ground, false, false);
+    for (size_t k = 0; k < ground.size(); k++)
+      if ((int)stands[k] - (int)ground[k] <= r) ground[k] = stands[k];
+  };
+  // how many layers of a cell the ground takes, over the cell's footprint on average
+  auto groundLayers = [&](int a, int b, int d) {
+    int sum = 0;
+    for (int z = 0; z < s; z++)
+      for (int x = 0; x < s; x++) sum += std::clamp((int)ground[(size_t)(d * s + z) * CS + a * s + x] - b * s, 0, s);
+    return (sum + s * s / 2) / (s * s);
+  };
+
+  // ---- what each cell is for the most part
+  struct Cell {
+    int a, b, d;
+    uint32_t out;  // what it becomes (ground: what most of it is, until its top is known)
+    uint8_t made;
+  };
+  std::vector<Cell> grounds;  // cells of ground: what they show comes from the ground's top
+  std::vector<Cell> later;    // 16-voxel cells the generator drew that hold no leaves: stay if something stands
+  // (16-voxel cells: bit per cell of each chunk that holds leaves, for the second round)
+  std::vector<uint8_t> leafy(shares && outlines ? list.size() : 0, 0);
+  // a vote for what most of some voxels are (Boyer-Moore)
+  auto vote = [](uint32_t& cand, int& cnt, uint32_t v) {
+    if (cand == v) cnt++;
+    else if (cnt == 0) { cand = v; cnt = 1; }
+    else cnt--;
+  };
+  for (size_t li = 0; li < list.size(); li++) {
+    const ivec3 c = list[li];
+    if (!voxelsOf(c, cells.data())) continue;
+    const ivec3 at((c.x * CS) / s - G.x0, (c.y * CS) / s - G.y0, (c.z * CS) / s - G.z0);  // its first cell in the grid
+    grounds.clear();
+    later.clear();
+    auto put = [&](const Cell& k) {
+      const int gx = at.x + k.a, gy = at.y + k.b, gz = at.z + k.d;
+      const size_t gi = G.idx(gx, gy, gz);
+      const uint8_t was = G.kind[gi];
+      if (k.made == LC_GROUND) {
+        if (was == LC_CANOPY) return;  // still ground under the same forest
+        grounds.push_back(k);
+      }
+      if (G.cells[gi] == k.out && was == k.made) return;
+      G.cells[gi] = k.out;
+      G.kind[gi] = k.made;
+      const size_t col = (size_t)gz * G.nx + gx;
+      if (G.waterY[col] == gy && was != k.made) G.waterY[col] = -1;  // no longer the sea's surface
+    };
     for (int b = 0; b < per; b++)
       for (int d = 0; d < per; d++)
         for (int a = 0; a < per; a++) {
-          int gx = (c.x * CS) / s + a - G.x0, gy = (c.y * CS) / s + b - G.y0, gz = (c.z * CS) / s + d - G.z0;
+          const int gx = at.x + a, gy = at.y + b, gz = at.z + d;
           if (gx < 0 || gy < 0 || gz < 0 || gx >= G.nx || gy >= G.ny || gz >= G.nz) continue;
-          int n[4] = {0, 0, 0, 0};
-          uint32_t cand = 0, topCand = 0, liq = 0;
-          int cnt = 0, topCnt = 0;
+          int n[4] = {0, 0, 0, 0}, leaves = 0, cnt = 0, leafCnt = 0;
+          uint32_t cand = 0, leafCand = 0, liq = 0;  // (cand: of what is not leaves)
           for (int y = 0; y < s; y++)
             for (int z = 0; z < s; z++)
               for (int x = 0; x < s; x++) {
-                int lx = a * s + x, ly = b * s + y, lz = d * s + z;
-                uint32_t st = cells[(size_t)cidx(lx, ly, lz)];
-                uint8_t k = kindOf(st);
-                n[k]++;
+                const uint32_t st = cells[(size_t)cidx(a * s + x, b * s + y, d * s + z)];
+                const uint8_t k = kindOf(st);
+                n[k & 3]++;
                 if (k == 1) liq = st;
-                if (k != 2) continue;
-                if (cand == st) cnt++;
-                else if (cnt == 0) { cand = st; cnt = 1; }
-                else cnt--;
-              }
-          // its top: what each column shows from above. The ground's surface may lie in the cell above (a layer
-          // of grass one voxel thick over dirt leaves that cell mostly air, so this one is the top coarse cell
-          // and must show the grass, not the dirt under it).
-          const int yTop = std::min(CS - 1, b * s + 2 * s - 1);
-          for (int z = 0; z < s; z++)
-            for (int x = 0; x < s; x++) {
-              int lx = a * s + x, lz = d * s + z;
-              for (int ly = yTop; ly >= b * s; ly--) {
-                uint32_t st = cells[(size_t)cidx(lx, ly, lz)];
-                if (kindOf(st) != 2) continue;
-                bool open = ly + 1 >= CS || kindOf(cells[(size_t)cidx(lx, ly + 1, lz)]) != 2;
-                if (open) {
-                  if (topCand == st) topCnt++;
-                  else if (topCnt == 0) { topCand = st; topCnt = 1; }
-                  else topCnt--;
+                if ((k & 3) != 2) continue;
+                if (k & 4) {
+                  leaves++;
+                  vote(leafCand, leafCnt, st);
+                } else {
+                  vote(cand, cnt, cubeOf(st));
                 }
-                break;  // (the highest ground in the column decides)
+              }
+          if (!leafy.empty() && leaves >= 4) leafy[li] |= (uint8_t)(1u << ((b * per + d) * per + a));
+          const size_t gi = G.idx(gx, gy, gz);
+          const uint8_t was = G.kind[gi];
+          // Ground: where most of the cell is matter other than leaves (a crown that reaches down to the ground
+          // does not raise it). Leaves: where they alone are most of it.
+          const int other = n[2] - leaves;
+          Cell k{a, b, d, 0, LC_OPEN};
+          if (other * 2 > vol) {
+            k.made = LC_GROUND;
+            k.out = cand;
+          } else if (leaves * 2 > vol) {
+            k.made = LC_GROWN;
+            k.out = cubeOf(leafCand);
+          } else if (n[1] * 2 > vol) {
+            k.out = cubeOf(liq);
+          }
+          // (a thin thing the generator drew in a cell that is ground for the most part, a trunk's foot: the
+          // ground decides)
+          if ((was == LC_THIN && k.made != LC_GROUND) || was == LC_GROWN || was == LC_BUILT) {
+            // what the generator drew here of a tree, a rock or a house: it stays as drawn while its material is
+            // still in the cell
+            const uint32_t cube = G.cells[gi];
+            bool mine = false;
+            for (int y = 0; y < s && !mine; y++)
+              for (int z = 0; z < s && !mine; z++)
+                for (int x = 0; x < s && !mine; x++) {
+                  const uint32_t st = cells[(size_t)cidx(a * s + x, b * s + y, d * s + z)];
+                  mine = st && cubeOf(st) == cube;
+                }
+            if (mine) continue;
+            // (16-voxel cells: a tree drawn in the share that crowns cover is a block of no voxel's material. It
+            // stays while leaves are in the cell, or enough of anything else stands there)
+            if (shares && was == LC_THIN && k.made == LC_OPEN && !k.out) {
+              if (leaves >= 4) continue;
+              if (other > 0) {
+                later.push_back(k);
+                continue;
               }
             }
-          int vol = s * s * s;
-          uint32_t out = 0;
-          if (n[2] * 2 > vol) out = coarseCube(reg, topCand ? topCand : cand);
-          else if (n[1] * 2 > vol) out = coarseCube(reg, liq);
-          size_t gi = G.idx(gx, gy, gz);
-          if (G.cells[gi] == out) continue;
-          G.cells[gi] = out;
-          size_t col = (size_t)gz * G.nx + gx;
-          if (G.waterY[col] == gy) G.waterY[col] = -1;  // no longer the sea's surface
+          }
+          put(k);
         }
+    if (grounds.empty() && later.empty()) continue;
+    findGround(at);
+    // What a cell of ground shows: what the ground's top is made of, where that lies in the cell or in the one
+    // above (a layer of grass one voxel thick over dirt leaves the cell above mostly air: this one is the top
+    // cell then, and shows the grass, not the dirt under it). Else what most of it is.
+    for (const Cell& k : grounds) {
+      // (counted per material: a few lie there, and no one of them need be most of it. Where there are more than
+      // the counters, the rarest give way)
+      constexpr int kTops = 6;
+      uint32_t tops[kTops] = {};
+      int topCnt[kTops] = {};
+      auto count = [&](uint32_t v) {
+        int free = -1;
+        for (int i = 0; i < kTops; i++) {
+          if (topCnt[i] && tops[i] == v) {
+            topCnt[i]++;
+            return;
+          }
+          if (!topCnt[i] && free < 0) free = i;
+        }
+        if (free >= 0) {
+          tops[free] = v;
+          topCnt[free] = 1;
+        } else {
+          for (int i = 0; i < kTops; i++) topCnt[i]--;
+        }
+      };
+      const int y0 = k.b * s, y1 = std::min(CS, y0 + 2 * s);
+      for (int z = 0; z < s; z++)
+        for (int x = 0; x < s; x++) {
+          const int lx = k.a * s + x, lz = k.d * s + z;
+          int h = stands[(size_t)lz * CS + lx];  // (as it stands: a rock on it is its top, a crown over it is not)
+          if (h > y1) continue;
+          // (counted from the top of the highest cell of ground, it may end lower in this column)
+          auto holds = [&](int y) {
+            const uint8_t q = kindOf(cells[(size_t)cidx(lx, y, lz)]);
+            return (q & 7) == 2 || (q & 8);
+          };
+          while (h > y0 && !holds(h - 1)) h--;
+          if (h > y0) count(cubeOf(cells[(size_t)cidx(lx, h - 1, lz)]));
+        }
+      int best = 0;
+      for (int i = 1; i < kTops; i++)
+        if (topCnt[i] > topCnt[best]) best = i;
+      if (topCnt[best] > 0) G.cells[G.idx(at.x + k.a, at.y + k.b, at.z + k.d)] = tops[best];
+    }
+    // (16-voxel cells: as much as a quarter of a layer that is not leaves)
+    for (const Cell& k : later) {
+      int other = 0;
+      for (int z = 0; z < s; z++)
+        for (int x = 0; x < s; x++)
+          for (int y = std::max(0, (int)ground[(size_t)(k.d * s + z) * CS + k.a * s + x] - k.b * s); y < s; y++)
+            other += kindOf(cells[(size_t)cidx(k.a * s + x, k.b * s + y, k.d * s + z)]) == 2;
+      if (other * 4 < s * s) put(k);
+    }
+  }
+  if (!outlines) return;
+
+  // ---- the outlines of what is left
+  static thread_local OutlineCells V;
+  static thread_local std::vector<OutlineKeep> keep;
+  std::vector<uint8_t> rows((size_t)per * per * per);
+  const uint32_t seed = worldSeed + LOD_DITHER_SALT;
+  for (size_t li = 0; li < list.size(); li++) {
+    const ivec3 c = list[li];
+    if (!voxelsOf(c, cells.data())) continue;
+    const ivec3 at((c.x * CS) / s - G.x0, (c.y * CS) / s - G.y0, (c.z * CS) / s - G.z0);
+    V.init(&reg, level, c * CS, ivec3(per, per, per));
+    findGround(at);
+    bool any = false;
+    for (int b = 0; b < per; b++)
+      for (int d = 0; d < per; d++)
+        for (int a = 0; a < per; a++) {
+          const int gx = at.x + a, gy = at.y + b, gz = at.z + d;
+          if (gx < 0 || gy < 0 || gz < 0 || gx >= G.nx || gy >= G.ny || gz >= G.nz) continue;
+          if (G.cells[G.idx(gx, gy, gz)]) continue;  // decided
+          // (16-voxel cells: what stands among leaves is a tree, and whether a tree shows there is decided)
+          if (!leafy.empty() && ((leafy[li] >> ((b * per + d) * per + a)) & 1)) continue;
+          rows[V.cell(a, b, d)] = (uint8_t)(groundLayers(a, b, d) >> V.ushift);
+          for (int z = 0; z < s; z++)
+            for (int x = 0; x < s; x++) {
+              const int lx = a * s + x, lz = d * s + z;
+              for (int y = std::max(0, (int)ground[(size_t)lz * CS + lx] - b * s); y < s; y++) {
+                const int ly = b * s + y;
+                const uint32_t st = cells[(size_t)cidx(lx, ly, lz)];
+                if (!st) continue;
+                const uint8_t k = kindOf(st);
+                if (k == 1 || (shares && (k & 4)) || !V.counts(st)) continue;
+                const ivec3 v = c * CS + ivec3(lx, ly, lz);
+                if (!V.flat(st)) V.set(v.x, v.y, v.z, st);
+                // (a thin layer lying flat counts where it lies on nothing: a floor over air. In the chunk's
+                // lowest row, what is under it is not known: there it counts as lying on something)
+                else if (ly > 0 && (kindOf(cells[(size_t)cidx(lx, ly - 1, lz)]) & 3) != 2) V.setFlat(v.x, v.y, v.z, st);
+                else continue;
+                any = true;
+              }
+            }
+        }
+    if (!any) continue;
+    keep.clear();
+    for (int d = 0; d < per; d++)
+      for (int a = 0; a < per; a++) {
+        if (at.x + a < 0 || at.z + d < 0 || at.x + a >= G.nx || at.z + d >= G.nz) continue;
+        outlineColumn(V, G, at, a, d, seed, [&](int cy) { return (int)rows[V.cell(a, cy, d)]; }, keep);
+      }
+    for (const OutlineKeep& k : keep) {
+      G.cells[k.gi] = k.st;
+      G.kind[k.gi] = LC_THIN;
+    }
   }
 }
 

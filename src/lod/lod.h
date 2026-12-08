@@ -9,6 +9,7 @@
 //
 // Tiles are made on worker threads from the world generator (no chunks needed), with edited chunks laid over
 // them, and lit with the shadows-mode light (sun shadow rays and sky visibility through the coarse voxels).
+#include <functional>
 #include <memory>
 #include <unordered_map>
 #include <unordered_set>
@@ -23,9 +24,13 @@ class WorldView;
 class Registry;
 struct CoarseGrid;
 
-// edited and saved chunks laid over generated coarse voxels (s <= 32): each coarse cell becomes what most of its
-// voxels are
+// Edited and saved chunks laid over generated coarse voxels (cells up to a chunk's size): their cells are made from
+// their voxels (see lod.cpp)
 void lodOverlayEdits(World& w, Registry& reg, CoarseGrid& G);
+// The same for any chunks whose voxels are known. list: the chunks; voxelsOf(chunk, out): its CS^3 voxels, false
+// when it has none after all; seed: the world's.
+void lodOverlayChunks(Registry& reg, uint32_t seed, CoarseGrid& G, const std::vector<ivec3>& list,
+                      const std::function<bool(ivec3, uint32_t*)>& voxelsOf);
 
 struct LodStats {
   int columns = 0, tiles = 0, drawn = 0, jobs = 0, queued = 0, levels = 0;

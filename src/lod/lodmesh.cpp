@@ -43,13 +43,22 @@ void meshLodTile(const Registry& reg, const CoarseGrid& g, int ty, LodMesh& out)
   cells.assign((size_t)E * E * E, 0);
   frac.assign((size_t)E * E * E, 0);
   bool any = false;
-  for (int y = -1; y <= N; y++)
+  // Per layer of cells (index y + 1): whether all of it is air, and whether all of it is whole opaque blocks. The
+  // land is a thin sheet in a tile: most layers are one or the other and show nothing, and the sweeps below pass
+  // over them.
+  bool layerEmpty[E], layerFull[E];
+  for (int y = -1; y <= N; y++) {
+    bool empty = true;
     for (int z = -1; z <= N; z++)
       for (int x = -1; x <= N; x++) {
         uint32_t s = g.at(x + P, y + yoff, z + P);
         cells[ci(x, y, z)] = s;
-        if (s && x >= 0 && y >= 0 && z >= 0 && x < N && y < N && z < N) any = true;
+        if (!s) continue;
+        empty = false;
+        if (x >= 0 && y >= 0 && z >= 0 && x < N && y < N && z < N) any = true;
       }
+    layerEmpty[y + 1] = empty;
+  }
   if (!any) return;
   for (int z = -1; z <= N; z++)
     for (int x = -1; x <= N; x++) {
@@ -60,24 +69,42 @@ void meshLodTile(const Registry& reg, const CoarseGrid& g, int ty, LodMesh& out)
   full.assign(cells.size(), 0);
   uint32_t lastS = 0xffffffffu;
   bool lastF = false;
-  for (size_t i = 0; i < cells.size(); i++) {
-    uint32_t s = cells[i];
-    if (!s) continue;
-    if (s != lastS) { lastS = s; lastF = (reg.state(s).flags & SF_FULL_OPAQUE) != 0; }
-    full[i] = lastF;
+  for (int y = 0; y < E; y++) {
+    bool allFull = !layerEmpty[y];
+    const size_t i0 = (size_t)y * E * E;
+    for (size_t i = i0; i < i0 + (size_t)E * E; i++) {
+      uint32_t s = cells[i];
+      if (!s) { allFull = false; continue; }
+      if (s != lastS) { lastS = s; lastF = (reg.state(s).flags & SF_FULL_OPAQUE) != 0; }
+      full[i] = lastF;
+      allFull = allFull && lastF;
+    }
+    layerFull[y] = allFull;
   }
   depth.assign((size_t)N * N * N, 255);
+  uint8_t minDepth[N];  // per layer: the least depth of its ground (255: none inside the grid)
+  std::fill(minDepth, minDepth + N, (uint8_t)255);
+  lastS = 0xffffffffu;
   for (int z = 0; z < N; z++)
     for (int x = 0; x < N; x++) {
       int d = -1;  // -1: the cell above is open (above the grid is air)
       for (int gy = g.ny - 1; gy >= std::max(0, yoff); gy--) {
         uint32_t s = g.cells[g.idx(x + P, gy, z + P)];
-        bool solid = s && (reg.state(s).flags & SF_FULL_OPAQUE);
+        if (s != lastS) { lastS = s; lastF = s && (reg.state(s).flags & SF_FULL_OPAQUE); }
+        const bool solid = lastF;
         d = solid ? (d < 0 ? 0 : std::min(d + 1, 254)) : -1;
         int y = gy - yoff;
-        if (y < N) depth[((size_t)y * N + z) * N + x] = solid ? (uint8_t)d : 255;
+        if (y < N && solid) {
+          depth[((size_t)y * N + z) * N + x] = (uint8_t)d;
+          minDepth[y] = std::min(minDepth[y], (uint8_t)d);
+        }
       }
     }
+  // A layer shows nothing when it is all air, or when it and the layers above and below it are all whole blocks
+  // deeper than a seam to finer terrain shows (see the seam planes below): no face of such a layer is drawn
+  bool live[N];
+  for (int y = 0; y < N; y++)
+    live[y] = !(layerEmpty[y + 1] || (layerFull[y] && layerFull[y + 1] && layerFull[y + 2] && minDepth[y] > 2));
 
   static thread_local std::vector<uint32_t> mask;
   static thread_local std::vector<uint8_t> mfrac, mseam;
@@ -93,11 +120,16 @@ void meshLodTile(const Registry& reg, const CoarseGrid& g, int ty, LodMesh& out)
     const bool pos = (f & 1) == 0;
     const int U = kU[f], V = kV[f];
     const ivec3 d = DIRS[f];
+    // (for the faces to the sides v runs along y: the layers that show nothing are left out, and their part of the
+    // mask stays empty as it was made)
+    const bool vIsY = V == 1;
     for (int sl = 0; sl < N; sl++) {
+      if (n == 1 && !live[sl]) continue;
       const int plane = sl + (pos ? 1 : 0);
       const bool seamPlane = (plane % H) == 0;  // octant or tile boundary: finer terrain may be drawn across it
       bool anyFace = false;
-      for (int v = 0; v < N; v++)
+      for (int v = 0; v < N; v++) {
+        if (vIsY && !live[v]) continue;
         for (int u = 0; u < N; u++) {
           int c[3];
           c[n] = sl; c[U] = u; c[V] = v;
@@ -131,8 +163,10 @@ void meshLodTile(const Registry& reg, const CoarseGrid& g, int ty, LodMesh& out)
           mfrac[(size_t)v * N + u] = fr;
           mseam[(size_t)v * N + u] = seam;
         }
+      }
       if (!anyFace) continue;
-      for (int v = 0; v < N; v++)
+      for (int v = 0; v < N; v++) {
+        if (vIsY && !live[v]) continue;
         for (int u = 0; u < N;) {
           size_t mi = (size_t)v * N + u;
           uint32_t val = mask[mi];
@@ -186,6 +220,7 @@ void meshLodTile(const Registry& reg, const CoarseGrid& g, int ty, LodMesh& out)
           for (int a = 0; a < 3; a++) { bmin[a] = std::min(bmin[a], lo[a]); bmax[a] = std::max(bmax[a], hi[a]); }
           u += w;
         }
+      }
     }
   }
   out.bmin = bmin;
