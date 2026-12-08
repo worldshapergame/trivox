@@ -4,7 +4,8 @@
 #include <vector>
 
 struct Settings {
-  // Defaults are the same on phones and PCs (Auto picks resolution and light detail for each device).
+  // Defaults are the same on phones and PCs (Auto picks resolution and light detail for each device), but for
+  // surface depth.
   // Graphics
   int renderDistance = 5;     // chunks (1 chunk = 32 voxels = 10.7 m)
   int lightMode = 1;          // 0 shadows, 1 path traced
@@ -22,6 +23,14 @@ struct Settings {
   float resScale = 1.0f;      // 3D render resolution scale (0.4-1 per axis)
   bool resAuto = true;        // pick the scale that keeps 60 fps
   bool showStats = false;
+  // surface depth of the textures: 0 flat, 1 relief shading, 2 relief shading and parallax (phones: shading only, until
+  // they are measured fast enough with parallax)
+#if defined(__ANDROID__)
+  int surface = 1;
+#else
+  int surface = 2;
+#endif
+  int texDebug = 0;           // not saved: a texture channel shown instead of the lit world (Renderer::setSurface)
   // Controls
   float guiScale = 1.0f;
   float sensitivity = 1.0f;

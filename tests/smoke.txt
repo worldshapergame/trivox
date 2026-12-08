@@ -11,6 +11,24 @@ creative on
 wait 10
 creative off
 wait 5
+# every surface depth and texture channel view compiles (each is its own build of the world shaders)
+setting surface 0
+wait 3
+setting surface 1
+wait 3
+setting texdebug 1
+wait 2
+setting texdebug 2
+wait 2
+setting texdebug 3
+wait 2
+setting texdebug 4
+wait 2
+setting texdebug 5
+wait 2
+setting texdebug 0
+setting surface 2
+wait 3
 # a block left floating comes loose as a body; none of it may show in the next world opened
 fly on
 fill 3 3 -3 4 4 -3 full stone_bricks

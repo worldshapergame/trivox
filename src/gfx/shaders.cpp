@@ -69,11 +69,47 @@ void faceUV(uvec3 p, ivec3 n, out uint u, out uint v, out uint d){
 const uint OFS = 67108864u; // keeps texel coordinates positive
 // how much of its texture's glow a texel shows (1: all; a pattern may lower it, e.g. to light only part of a face)
 float gGlow;
+// Surface depth (Settings > Graphics): 0 flat, 1 relief shading, 2 relief shading and parallax. TEX_DEBUG n > 0 draws
+// one channel of the textures instead of the lit world (1 colour, 2 roughness, 3 metal, 4 height, 5 normal).
+#ifndef RELIEF
+#define RELIEF 0
+#endif
+#ifndef TEX_DEBUG
+#define TEX_DEBUG 0
+#endif
+// What a texel is besides its colour. texColor starts them at the texture's own values (texel 7 of its row) and a
+// pattern may set them per texel:
+float gRough;   // roughness 0 (mirror) .. 1 (matte)
+float gMetal;   // metalness 0..1
+float gHeight;  // 1 at the face .. 0 at the bottom of its deepest crevice
+vec2 gSlope;    // how fast the height rises along the face's u and v, per texel (height units: 1 = the full depth)
+float gDepth;   // the texture's relief: how deep its crevices are (texels, 0..4)
+// The world shader shades by them (RELIEF >= 1): its tangent normal is normalize(vec3(-gSlope * gDepth, 1)), and
+// crevices (low gHeight) are darker. A pattern that sets none of them is flat, as patterns were before.
+
+// Height of a texel in one of the parallax shapes (PAR_* in world/registry.h): cells with a sunken joint (0) and a
+// bevelled rim around a flat top (1). l: the texel's place in its cell along one axis (0 is the joint), S the size.
+float jointH(uint l, uint S){ uint e = min(l, S - l); return e == 0u ? 0.0 : (e == 1u ? 0.65 : 1.0); }
+// 1 brick bond (rows of 4 texels, bricks of 8, every other row half a brick along), 2 tile grid (square cells of
+// gridSize(params.x) texels), 3 boards (4 texels wide along model X; on the x faces their 4 x 4 ends), 4 panels (16
+// texels, joints at the voxel's edges). Patterns of these shapes take their height from here, so what parallax shifts
+// is what is drawn. (Sizes are powers of two: a remainder is then a mask, where dividing costs phones dearly.)
+uint gridSize(float x){ return 4u << uint(x * 2.99); }  // 4, 8 or 16 texels
+float proxyHeight(int rk, uvec3 p, ivec3 n, vec4 prm){
+  uint fu, fv, fd; faceUV(p, n, fu, fv, fd);
+  uint m = rk == 2 ? gridSize(prm.x) - 1u : (rk == 4 ? 15u : 3u);
+  float hv = jointH(fv & m, m + 1u);  // across the rows
+  if (rk == 1) return min(hv, jointH((fu + (fv & 4u)) & 7u, 8u));
+  if (rk == 3 && n.x == 0) return hv;
+  return min(hv, jointH(fu & m, m + 1u));
+}
 
 @MODPATTERNS@
 // Evaluate texture t at model-space texel p (offset positive), axis normal n.
 vec4 texColor(int t, uvec3 p, ivec3 n, vec3 lp){
   gGlow = 1.0;
+  vec4 sf = tdef(t, 7);
+  gRough = sf.r; gMetal = sf.g; gDepth = sf.b * 4.0; gHeight = 1.0; gSlope = vec2(0.0);
   vec4 h0 = tdef(t, 0); vec4 prm = tdef(t, 1);
   int pat = int(h0.r * 255.0 + 0.5);
   uint s = uint(t) * 7919u + 13u;
@@ -376,10 +412,11 @@ float mixWeight(uint mode, vec4 pr, uint seed, uvec3 p, ivec3 n, vec3 wp){
   return 0.0;
 }
 
-// Evaluate a material (texA/texB/mix) at world texel wt (offset-positive); pm, mn: the texel and normal in
+// a material's row of the material table: r texture A | B << 16, g mixing mode and params, b param and seed
+uvec4 materialRow(uint matId){ return texelFetch(uMat, ivec2(int(matId & 1023u), int(matId >> 10u)), 0); }
+// Evaluate a material (row m: texA/texB/mix) at world texel wt (offset-positive); pm, mn: the texel and normal in
 // model space (the block's orientation undone), see modelTexel().
-vec4 materialColor(uint matId, uvec3 pm, ivec3 mn, uvec3 wt, ivec3 wn, vec3 lp, vec3 wp, out vec3 emis){
-  uvec4 m = texelFetch(uMat, ivec2(int(matId & 1023u), int(matId >> 10u)), 0);
+vec4 materialColor(uvec4 m, uvec3 pm, ivec3 mn, uvec3 wt, ivec3 wn, vec3 lp, vec3 wp, out vec3 emis){
   int ta = int(m.r & 65535u), tb = int(m.r >> 16u);
   uint mode = m.g & 255u;
   vec4 pr = vec4(float((m.g >> 8u) & 255u), float((m.g >> 16u) & 255u), float(m.g >> 24u), float(m.b & 255u)) / 255.0;
@@ -401,9 +438,16 @@ vec4 materialColor(uint matId, uvec3 pm, ivec3 mn, uvec3 wt, ivec3 wn, vec3 lp, 
     float k = useB ? 1.0 - w : w;  // the other texture's weight
     c.rgb = mix(c.rgb, (tdef(o, 3).rgb + tdef(o, 4).rgb) * 0.5, k);
     emis = mix(emis, tdef(o, 6).rgb * 16.0, k);
+    // the other texture's surface as its mean: flat, with its own roughness and metal
+    vec4 so = tdef(o, 7);
+    gRough = mix(gRough, so.r, k); gMetal = mix(gMetal, so.g, k);
+    gSlope *= 1.0 - k; gHeight = mix(gHeight, 1.0, k);
   }
-  // luma: the light and dark of B's pattern in A's colour
-  if (mode == 12u) { vec3 a = (tdef(ta, 3).rgb + tdef(ta, 4).rgb) * 0.5; float l = dot(c.rgb, vec3(0.3, 0.59, 0.11)); c.rgb = mix(c.rgb, a * l * 2.0, pr.y); }
+  // luma: the light and dark of B's pattern in A's colour (and A's roughness and metal, B's shape)
+  if (mode == 12u) {
+    vec3 a = (tdef(ta, 3).rgb + tdef(ta, 4).rgb) * 0.5; float l = dot(c.rgb, vec3(0.3, 0.59, 0.11)); c.rgb = mix(c.rgb, a * l * 2.0, pr.y);
+    vec4 sa = tdef(ta, 7); gRough = sa.r; gMetal = sa.g;
+  }
   if (mode == 13u) { vec4 tc = tdef(tb, 2); c.rgb = mix(c.rgb, c.rgb * tc.rgb * 2.0, pr.y); }
   return c;
 }
@@ -609,11 +653,40 @@ void main(){
   if (uClip.x > 0.0 && dot(vView.xz, vView.xz) < uClip.x && vView.y > uClip.y && vView.y < uClip.z) discard;  // the chunks are there
 #endif
   vec3 nf = vec3(vN);
-  ivec3 lt = ivec3(floor(vLocal * 16.0 - nf * 0.5));
+  vec3 q = vLocal * 16.0 - nf * 0.5;  // texels
+  ivec3 lt = ivec3(floor(q));
+  ivec3 mn = modelNormal(ax, sg, rc);
+  uvec4 mrow = materialRow(vMat & 16777215u);
+#if RELIEF >= 2
+  // Parallax, one step: a texel down in a joint shows what lies further along the view, as far as its depth below
+  // the face (at most 1.5 texels; less with distance, none past 40 voxels). Only textures with an exact height
+  // shape (bricks, tiles, boards, panels) shift, so texels never swim; icons and turned bodies do not.
+  float ph = 1.0;
+  // (the texture whose shape a material's texels shift with: its own when it is not a mix, or only tinted)
+  uint pmode = mrow.g & 255u;
+  float d2 = dot(vView, vView);
+  if (uFlatLight <= 0.0 && dot(uBodyQ, uBodyQ) == 0.0 && d2 < 1600.0 && (pmode == 0u || pmode == 13u)) {
+    int pt = int(mrow.r & 65535u);
+    vec4 sf = tdef(pt, 7);
+    int rk = int(sf.a * 255.0 + 0.5);
+    if (rk != 0) {
+      float fade = min(1.0, (1600.0 - d2) * (1.0 / 896.0));  // full to 22 voxels away, none past 40
+      ph = proxyHeight(rk, modelTexel(lt + uChunkTexel - ivec3(int(OFS)), rc), mn, tdef(pt, 1));
+      vec3 v = vView * inversesqrt(max(d2, 1e-6));
+      float vn = -dot(v, nf);
+      vec3 off = (v + nf * vn) * ((1.0 - ph) * sf.b * 4.0 * fade / max(vn, 0.3));
+      off *= min(1.0, 1.5 * inversesqrt(max(dot(off, off), 1e-6)));
+      lt = ivec3(floor(q + off));
+    }
+  }
+#endif
   uvec3 wt = uvec3(lt + uChunkTexel);
   vec3 wp = vec3(wt - uvec3(OFS)) / 16.0;
   vec3 emis;
-  vec4 c = materialColor(vMat & 16777215u, modelTexel(lt + uChunkTexel - ivec3(int(OFS)), rc), modelNormal(ax, sg, rc), wt, vN, vLocal, wp, emis);
+  vec4 c = materialColor(mrow, modelTexel(lt + uChunkTexel - ivec3(int(OFS)), rc), mn, wt, vN, vLocal, wp, emis);
+#if RELIEF >= 2
+  gHeight = min(gHeight, ph);  // a joint's far side, seen through the shift: down in the joint
+#endif
 #ifndef WORLD_OPAQUE
   if (uPass == 1 && c.a < 0.5) discard;
 #endif
@@ -664,7 +737,32 @@ void main(){
       L += uDynCol[i] * (cs * 9.0 / (1.0 + d2) * fall * fall);
     }
   }
+#if TEX_DEBUG > 0
+  vec3 dv = TEX_DEBUG == 1 ? c.rgb : TEX_DEBUG == 2 ? vec3(gRough) : TEX_DEBUG == 3 ? vec3(gMetal) : TEX_DEBUG == 4 ? vec3(gHeight)
+          : normalize(vec3(-gSlope * gDepth, 1.0)) * 0.5 + 0.5;
+  oColor = vec4(dv, uGhost > 0.0 ? c.a * uGhost : c.a);
+  return;
+#endif
   vec3 lin = c.rgb * c.rgb;
+#if RELIEF >= 1
+  // Relief shading: the texel's slope turns it toward or away from a light from above and to one side, and the
+  // bottom of a crevice gets less light (deeper relief: darker). Flat texels get exactly the face's light. The light
+  // it shades by is fixed, not the sun's: the light atlas has no direction yet.
+  {
+    const vec3 SKY = vec3(0.3487, 0.7970, 0.4981);
+    // the light along the face's u and v (faceUV's model axes; model axis k is world axis (rc >> 3k) & 3, negated
+    // when bit 3k + 2 is set) and along its normal
+    uint ku = mn.x != 0 ? 6u : 0u, kv = mn.y != 0 ? 6u : 3u;
+    float su = SKY[int((rc >> ku) & 3u)], sv = SKY[int((rc >> kv) & 3u)];
+    if (((rc >> ku) & 4u) != 0u) su = -su;
+    if (((rc >> kv) & 4u) != 0u) sv = -sv;
+    float sn = dot(nf, SKY);
+    vec2 tl = gSlope * gDepth;  // the normal is (-tl, 1) in the face's frame
+    float ndl = (sn - tl.x * su - tl.y * sv) * inversesqrt(1.0 + dot(tl, tl));
+    float rs = (1.0 + 0.7 * (ndl - sn)) * (1.0 - (1.0 - gHeight) * min(0.6, gDepth * 0.18));
+    L *= clamp(rs, 0.25, 1.6);
+  }
+#endif
   vec3 col = lin * L + lin * emis;
   col = toneMap(col * uExposure);
   float dist = length(vView);
@@ -693,7 +791,12 @@ static std::string common() {
   c.replace(at, 13, mp);
   return c;
 }
-std::string worldFS(bool opaque) { return (opaque ? "#define WORLD_OPAQUE 1\n" : "") + common() + kWorldFS; }
+std::string worldFS(bool opaque, int relief, int debug) {
+  std::string d = opaque ? "#define WORLD_OPAQUE 1\n" : "";
+  if (relief > 0) d += "#define RELIEF " + std::to_string(relief) + "\n";
+  if (debug > 0) d += "#define TEX_DEBUG " + std::to_string(debug) + "\n";
+  return d + common() + kWorldFS;
+}
 std::string worldCommon() { return common(); }
 
 // Average colour of every texture as the world draws it: one pixel per texel, texture uTex0 + y / 64, four

@@ -5,7 +5,8 @@ std::string lodVS();  // LOD tiles (quads read from a texture)
 std::string worldTriVS();
 // opaque: without discard. A shader that can discard makes phone GPUs (Adreno LRZ, Mali forward pixel kill)
 // test depth only after shading, so hidden surfaces would be fully shaded too.
-std::string worldFS(bool opaque = false);
+// relief: surface depth (0 flat, 1 relief shading, 2 and parallax); debug: a texture channel instead of the lit world
+std::string worldFS(bool opaque = false, int relief = 0, int debug = 0);
 std::string measureFS();     // average colours of the textures (Renderer::measureTextures)
 std::string worldCommon();  // procedural texture library (for other fragment shaders)
 class Registry;

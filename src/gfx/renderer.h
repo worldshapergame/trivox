@@ -131,6 +131,9 @@ class Renderer {
  public:
   bool init();
   bool recompileWorld();  // after mods changed the procedural pattern library
+  // surface depth (0 flat, 1 relief shading, 2 and parallax) and a texture channel to show instead of the lit world
+  // (0 none, 1 colour, 2 roughness, 3 metal, 4 height, 5 normal); recompiles the world programs when either changes
+  void setSurface(int relief, int debug);
   void uploadTexDefs(const Registry& reg);
   // measure the average colour of every texture as drawn (after uploadTexDefs); cached in cachePath
   void measureTextures(Registry& reg, const std::string& cachePath);
@@ -256,6 +259,8 @@ class Renderer {
   GLuint texDef_ = 0, matTex_ = 0, images_ = 0;
   GLuint noise_ = 0;  // 64^3 random lattice values: value noise in one filtered fetch (see vn in shaders.cpp)
   int matRows_ = 0;
+  int relief_ = 0, texDebug_ = 0;
+  bool worldReady_ = false;
   uint32_t matUploaded_ = 0;
   std::unordered_map<ivec3, ChunkGPU, IVec3Hash> chunks_;
   std::unordered_map<uint64_t, ChunkGPU> parts_;

@@ -27,6 +27,13 @@ enum TexPattern : uint8_t {
   PAT_MOSS, PAT_PLANT, PAT_FLOWER, PAT_IMAGE, PAT_COUNT
 };
 extern const char* kPatternNames[PAT_COUNT];
+// Height shapes a texture's texels can shift with (one-step parallax: an exact shape that is cheap to compute, so
+// the shift never makes texels swim). Must match proxyHeight in the world shader.
+enum ParallaxShape : uint8_t { PAR_NONE = 0, PAR_BOND, PAR_GRID, PAR_BOARDS, PAR_PANEL, PAR_COUNT };
+extern const char* kParallaxNames[PAR_COUNT];
+// a pattern's own roughness, metalness, relief (texels) and parallax shape
+struct SurfaceDefaults { float roughness, metal, relief; uint8_t parallax; };
+SurfaceDefaults patternSurface(int pattern);
 
 struct TextureDef {
   std::string name;
@@ -44,6 +51,11 @@ struct TextureDef {
   vec3 emission{0, 0, 0};        // light given (linear, = albedo * glow, computed)
   vec3 albedo{0.5f, 0.5f, 0.5f}; // average linear colour of the face as drawn (measured by the renderer)
   float opacity = 1;             // average opacity as drawn (translucent textures; measured by the renderer)
+  // Surface, for shading now and for lighting later (see gfx/shaders.cpp): roughness and metalness (0..1), relief (how
+  // deep its crevices are, in texels, 0..4) and parallax (the height shape its texels shift with when seen at an
+  // angle, PAR_*). Below 0: the pattern's own (patternSurface), which addTexture fills in.
+  float roughness = -1, metal = -1, relief = -1;
+  int parallax = -1;
   float flammability = 0;        // 0..1 chance per fire tick to ignite
   float density = 1;             // powders/liquids sink through lighter ones
   float decay = 0;               // gases: chance per tick to vanish
@@ -327,7 +339,8 @@ class Registry {
 
   // mod-provided content for the renderer
   std::vector<std::vector<uint32_t>> images;       // 16x16 RGBA images (PAT_IMAGE layers)
-  struct CustomPattern { std::string name, glsl; };
+  // roughness, metal, relief: what textures of the pattern have unless they say (below 0: as a plain colour)
+  struct CustomPattern { std::string name, glsl; float roughness = -1, metal = -1, relief = -1; };
   std::vector<CustomPattern> customPatterns;       // pattern id = 32 + index (GLSL body, see shaders.cpp)
 
   // well-known ids (resolved after content load)
@@ -368,3 +381,8 @@ class Registry {
 };
 
 extern Registry* g_reg;
+
+// A texture's row of the renderer's texture table (8 RGBA8 texels, see the world shader's tdef): 0 pattern, alpha,
+// animation, image layer; 1 params; 2-5 colours; 6 glow; 7 roughness, metal, relief / 4, parallax shape.
+constexpr int TEXDEF_BYTES = 32;
+void packTexDef(const TextureDef& t, uint8_t out[TEXDEF_BYTES]);

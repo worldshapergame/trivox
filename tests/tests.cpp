@@ -1749,6 +1749,63 @@ static void testModImport(Content& c, const std::string& tmp) {
   (void)tmp;
 }
 
+// Texture surfaces: every texture's roughness, metal, relief and parallax shape in range, the pattern's own where the
+// texture says nothing, a mod's values clamped, and the bytes the renderer's texture table gets.
+// (Adds textures to the registry: runs after the tests that list every texture.)
+static void testSurfaces(Content& c) {
+  Registry& reg = c.reg;
+  bool inRange = true, metals = true, clear = true;
+  for (int i = 0; i < reg.textureCount(); i++) {
+    const TextureDef& t = reg.tex(i);
+    inRange &= t.roughness >= 0 && t.roughness <= 1 && t.metal >= 0 && t.metal <= 1 && t.relief >= 0 && t.relief <= 4 &&
+               t.parallax >= 0 && t.parallax < PAR_COUNT;
+    if (t.pattern == PAT_METAL && t.metal < 0.9f) metals = false, std::printf("  %s: metal %.2f\n", t.name.c_str(), t.metal);
+    if ((t.pattern == PAT_GLASS || t.pattern == PAT_WATER || t.pattern == PAT_ICE) && t.roughness > 0.15f)
+      clear = false, std::printf("  %s: roughness %.2f\n", t.name.c_str(), t.roughness);
+  }
+  CHECK(inRange);
+  CHECK(metals);  // metal blocks are metal
+  CHECK(clear);   // glass, water and ice are smooth
+  std::string err;
+  bool ok = c.mods.lua.run(R"(
+    game.pattern{ name = "t_surf", glsl = "c = tdef(t, 2); gHeight = 0.5;", roughness = 0.2, metal = 3, relief = 9 }
+    game.texture{ name = "t_surf_a", pattern = "t_surf" }
+    game.texture{ name = "t_surf_b", pattern = "t_surf", roughness = 0.9, relief = 0 }
+    game.texture{ name = "t_surf_c", pattern = "bricks" }
+    game.texture{ name = "t_surf_d", pattern = "stone", parallax = "grid", metal = 0.5, roughness = -2 }
+    game.texture{ name = "t_surf_e", pattern = "stone", parallax = 3 }
+  )", "test_surfaces", err);
+  if (!err.empty()) std::printf("lua: %s\n", err.c_str());
+  CHECK(ok);
+  auto T = [&](const char* n) -> const TextureDef& { int id = reg.textureId(n); return reg.tex(id < 0 ? 0 : id); };
+  // the pattern's own, clamped
+  CHECK(std::fabs(T("t_surf_a").roughness - 0.2f) < 1e-6f && T("t_surf_a").metal == 1.0f && T("t_surf_a").relief == 4.0f);
+  // the texture's own over the pattern's
+  CHECK(std::fabs(T("t_surf_b").roughness - 0.9f) < 1e-6f && T("t_surf_b").metal == 1.0f && T("t_surf_b").relief == 0.0f);
+  SurfaceDefaults bricks = patternSurface(PAT_BRICKS), stone = patternSurface(PAT_STONE);
+  CHECK(T("t_surf_c").roughness == bricks.roughness && T("t_surf_c").relief == bricks.relief && T("t_surf_c").parallax == bricks.parallax);
+  CHECK(T("t_surf_d").parallax == PAR_GRID && T("t_surf_d").metal == 0.5f && T("t_surf_d").roughness == stone.roughness);
+  CHECK(T("t_surf_e").parallax == PAR_BOARDS);
+  err.clear();
+  CHECK(!c.mods.lua.run("game.texture{ name = \"t_surf_f\", parallax = \"wobbly\" }", "test_surfaces2", err));
+  CHECK(err.find("parallax") != std::string::npos);
+  // the texture table row: texel 7 holds roughness, metal, relief / 4 and the shape
+  TextureDef t;
+  t.pattern = PAT_TILES;
+  t.params[0] = 77;
+  t.colors[0] = 0x11223344u;
+  t.glow = 8;
+  t.roughness = 0.5f;
+  t.metal = 1;
+  t.relief = 2;
+  t.parallax = PAR_GRID;
+  uint8_t b[TEXDEF_BYTES];
+  packTexDef(t, b);
+  CHECK(b[0] == PAT_TILES && b[4] == 77 && b[8] == 0x44 && b[11] == 0x11);
+  CHECK(b[24] == 128 && b[25] == 128 && b[26] == 128 && b[27] == 0);  // glow 8 of 16
+  CHECK(b[28] == 128 && b[29] == 255 && b[30] == 128 && b[31] == PAR_GRID);
+}
+
 // cave culling: chunk face connectivity and the visibility search
 static void testOcclusion(Content& c) {
   Registry& reg = c.reg;
@@ -4131,6 +4188,7 @@ int main(int argc, char** argv) {
     testTransforms(c, tmp);
     testCommands(c, tmp);
     testDocs(c, tmp);
+    testSurfaces(c);
   }
   g_jobs.stop();
   removeTree(tmp);

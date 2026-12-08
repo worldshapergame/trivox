@@ -426,22 +426,18 @@ void Renderer::loadProg(Prog& p, GLuint id) {
 }
 
 bool Renderer::init() {
-  std::string fs = worldFS(), fso = worldFS(true);
-  GLuint q = glCompileProgram("world_quads", worldQuadVS().c_str(), fs.c_str());
-  GLuint o = glCompileProgram("world_opaque", worldQuadVS().c_str(), fso.c_str());
-  GLuint t = glCompileProgram("world_tris", worldTriVS().c_str(), fs.c_str());
-  GLuint lq = glCompileProgram("lod_quads", lodVS().c_str(), fs.c_str());
-  GLuint lo = glCompileProgram("lod_opaque", lodVS().c_str(), fso.c_str());
+  // the world programs; flat surfaces if the chosen depth does not compile on this device
+  worldReady_ = recompileWorld();
+  if (!worldReady_ && (relief_ || texDebug_)) {
+    logError("surface depth %d: the world shaders did not compile, using flat surfaces", relief_);
+    relief_ = texDebug_ = 0;
+    worldReady_ = recompileWorld();
+  }
   skyProg_ = glCompileProgram("sky", kSkyVS, kSkyFS);
   lineProg = glCompileProgram("lines", kLineVS, kLineFS);
   solidProg_ = glCompileProgram("solid", kSolidVS, kSolidFS);
   partProg_ = glCompileProgram("particles", kPartVS, kPartFS);
-  if (!q || !o || !t || !lq || !lo || !skyProg_ || !lineProg || !solidProg_ || !partProg_) return false;
-  loadProg(quadProg_, q);
-  loadProg(opaqueProg_, o);
-  loadProg(triProg_, t);
-  loadProg(lodProg_, lq);
-  loadProg(lodOpaqueProg_, lo);
+  if (!worldReady_ || !skyProg_ || !lineProg || !solidProg_ || !partProg_) return false;
   glGenVertexArrays(1, &skyVao_);
   glGenVertexArrays(1, &lineVao_);
   glGenBuffers(1, &lineVbo_);
@@ -548,13 +544,30 @@ bool Renderer::init() {
   return true;
 }
 
+void Renderer::setSurface(int relief, int debug) {
+  relief = std::clamp(relief, 0, 2);
+  debug = std::clamp(debug, 0, 5);
+  if (relief == relief_ && debug == texDebug_) return;
+  int r0 = relief_, d0 = texDebug_;
+  relief_ = relief;
+  texDebug_ = debug;
+  if (worldReady_ && !recompileWorld()) {
+    relief_ = r0;
+    texDebug_ = d0;
+    logError("surface depth %d: the world shaders did not compile, keeping %d", relief, r0);
+  }
+}
+
 bool Renderer::recompileWorld() {
-  std::string fs = worldFS(), fso = worldFS(true);
+  // (chunks get parallax; model triangles and distant terrain only relief shading)
+  int r1 = std::min(relief_, 1);
+  std::string fs = worldFS(false, relief_, texDebug_), fso = worldFS(true, relief_, texDebug_);
+  std::string fs1 = worldFS(false, r1, texDebug_), fso1 = worldFS(true, r1, texDebug_);
   GLuint q = glCompileProgram("world_quads", worldQuadVS().c_str(), fs.c_str());
   GLuint o = glCompileProgram("world_opaque", worldQuadVS().c_str(), fso.c_str());
-  GLuint t = glCompileProgram("world_tris", worldTriVS().c_str(), fs.c_str());
-  GLuint lq = glCompileProgram("lod_quads", lodVS().c_str(), fs.c_str());
-  GLuint lo = glCompileProgram("lod_opaque", lodVS().c_str(), fso.c_str());
+  GLuint t = glCompileProgram("world_tris", worldTriVS().c_str(), fs1.c_str());
+  GLuint lq = glCompileProgram("lod_quads", lodVS().c_str(), fs1.c_str());
+  GLuint lo = glCompileProgram("lod_opaque", lodVS().c_str(), fso1.c_str());
   if (!q || !o || !t || !lq || !lo) {
     for (GLuint id : {q, o, t, lq, lo})
       if (id) glDeleteProgram(id);
@@ -574,16 +587,8 @@ bool Renderer::recompileWorld() {
 void Renderer::uploadTexDefs(const Registry& r) {
   reg = &r;
   int n = std::max(64, r.textureCount());
-  std::vector<uint8_t> data((size_t)n * 8 * 4, 0);
-  for (int i = 0; i < r.textureCount(); i++) {
-    const TextureDef& t = r.tex(i);
-    uint8_t* p = &data[(size_t)i * 32];
-    p[0] = t.pattern; p[1] = (uint8_t)t.alpha; p[2] = (uint8_t)t.anim; p[3] = (uint8_t)std::max(0, t.imageLayer);
-    memcpy(p + 4, t.params, 4);
-    memcpy(p + 8, t.colors, 16);
-    // glow (0..16): the face shows its own colours this many times brighter than lit
-    p[24] = p[25] = p[26] = (uint8_t)std::clamp((int)std::lround(t.glow / 16.0f * 255.0f), 0, 255);
-  }
+  std::vector<uint8_t> data((size_t)n * TEXDEF_BYTES, 0);
+  for (int i = 0; i < r.textureCount(); i++) packTexDef(r.tex(i), &data[(size_t)i * TEXDEF_BYTES]);
   glBindTexture(GL_TEXTURE_2D, texDef_);
   glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA8, 8, n, 0, GL_RGBA, GL_UNSIGNED_BYTE, data.data());
   glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
@@ -609,10 +614,10 @@ void Renderer::measureTextures(Registry& r, const std::string& cachePath) {
   std::string fs = measureFS();
   uint64_t key = hash64(fs.data(), fs.size(), 0x7472766fu + 2);
   for (int i = 0; i < n; i++) {
-    const TextureDef& t = r.tex(i);
-    uint8_t h[24] = {t.pattern, (uint8_t)t.alpha, (uint8_t)t.anim, (uint8_t)std::max(0, t.imageLayer)};
-    memcpy(h + 4, t.params, 4);
-    memcpy(h + 8, t.colors, 16);
+    // everything in the texture's row but its glow (which a pattern's colours do not read)
+    uint8_t h[TEXDEF_BYTES];
+    packTexDef(r.tex(i), h);
+    h[24] = h[25] = h[26] = 0;
     key = hash64(h, sizeof h, key);
   }
   for (auto& im : r.images) key = hash64(im.data(), im.size() * 4, key);

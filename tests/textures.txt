@@ -3,8 +3,11 @@
 # For each family: tex_<family>.png from the front, tex_<family>_top.png from above at 45 degrees, and
 # tex_<family>_near.png close to the front row at a grazing angle. Then texdump writes textures.csv.
 #   build/trivox --test tests/textures.txt --data DIR --shots DIR        (add --gles for the phone path)
-# Before the shots, `setting surface N` / `setting texdebug N` lines may be added to see other variants.
+# Before the shots, `setting surface N` / `setting texdebug N` lines may be added to see other variants. Light detail
+# and resolution are fixed and each picture waits for the light to settle, so two runs can be compared pixel by pixel.
 setting daycycle 0
+setting resauto 0
+setting detail 2
 create 42 4
 waitready 180
 fly on
@@ -22,92 +25,119 @@ lua function CAM(k) local yc = GY + 1 + ROWS; if k == 1 then game.teleport(8.5 /
 lua G(1); CAM(1)
 waitworld 120
 look 0 -12
+lightbench settle 90
 shot tex_masonry.png
 lua CAM(2)
 look 0 -45
+lightbench settle 90
 shot tex_masonry_top.png
 lua CAM(3)
 look 35 -6
+lightbench settle 90
 shot tex_masonry_near.png
 lua G(2); CAM(1)
 waitworld 120
 look 0 -12
+lightbench settle 90
 shot tex_ground.png
 lua CAM(2)
 look 0 -45
+lightbench settle 90
 shot tex_ground_top.png
 lua CAM(3)
 look 35 -6
+lightbench settle 90
 shot tex_ground_near.png
 lua G(3); CAM(1)
 waitworld 120
 look 0 -12
+lightbench settle 90
 shot tex_rock.png
 lua CAM(2)
 look 0 -45
+lightbench settle 90
 shot tex_rock_top.png
 lua CAM(3)
 look 35 -6
+lightbench settle 90
 shot tex_rock_near.png
 lua G(4); CAM(1)
 waitworld 120
 look 0 -12
+lightbench settle 90
 shot tex_fluids.png
 lua CAM(2)
 look 0 -45
+lightbench settle 90
 shot tex_fluids_top.png
 lua CAM(3)
 look 35 -6
+lightbench settle 90
 shot tex_fluids_near.png
 lua G(5); CAM(1)
 waitworld 120
 look 0 -12
+lightbench settle 90
 shot tex_foliage.png
 lua CAM(2)
 look 0 -45
+lightbench settle 90
 shot tex_foliage_top.png
 lua CAM(3)
 look 35 -6
+lightbench settle 90
 shot tex_foliage_near.png
 lua G(6); CAM(1)
 waitworld 120
 look 0 -12
+lightbench settle 90
 shot tex_wood.png
 lua CAM(2)
 look 0 -45
+lightbench settle 90
 shot tex_wood_top.png
 lua CAM(3)
 look 35 -6
+lightbench settle 90
 shot tex_wood_near.png
 lua G(7); CAM(1)
 waitworld 120
 look 0 -12
+lightbench settle 90
 shot tex_cells.png
 lua CAM(2)
 look 0 -45
+lightbench settle 90
 shot tex_cells_top.png
 lua CAM(3)
 look 35 -6
+lightbench settle 90
 shot tex_cells_near.png
 lua G(8); CAM(1)
 waitworld 120
 look 0 -12
+lightbench settle 90
 shot tex_metal.png
 lua CAM(2)
 look 0 -45
+lightbench settle 90
 shot tex_metal_top.png
 lua CAM(3)
 look 35 -6
+lightbench settle 90
 shot tex_metal_near.png
 lua G(9); CAM(1)
 waitworld 120
 look 0 -12
+lightbench settle 90
 shot tex_colours.png
 lua CAM(2)
 look 0 -45
+lightbench settle 90
 shot tex_colours_top.png
 lua CAM(3)
 look 35 -6
+lightbench settle 90
 shot tex_colours_near.png
 texdump textures.csv
 quit

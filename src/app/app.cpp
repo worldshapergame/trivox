@@ -278,6 +278,7 @@ bool App::reloadContent(std::string& errors) {
   setModPatterns(reg);
   static bool rendererReady = false;
   if (!rendererReady) {
+    ren.setSurface(g_settings.surface, g_settings.texDebug);
     if (!ren.init()) { errors += "renderer init failed\n"; return false; }
     rendererReady = true;
   } else {
@@ -517,6 +518,7 @@ bool App::iterate() {
   ui.beginFrame(pw, ph, safeArea(), now);
   glViewport(0, 0, pw, ph);
   ren.syncMaterials(reg);  // new block states (icons, mixing) need their material rows on the GPU
+  ren.setSurface(g_settings.surface, g_settings.texDebug);
 
   if (game) game->pcControls = pcControls_;
   {
@@ -939,6 +941,14 @@ void App::drawSettings() {
       y += ui.paragraph(list.x, y, w, gt, ui.theme.textDim) + gap;
     }
 #endif
+    ui.cycle(ui.id("s_surf"), {list.x, y, w, rowH}, "Surface depth", s.surface, {"Flat", "Shaded", "Parallax"});
+    y += rowH + ui.u(2);
+    y += ui.paragraph(list.x, y, w,
+                      s.surface == 0   ? "Flat textures: the fastest"
+                      : s.surface == 1 ? "Bricks, stones and boards are shaded by their relief: edges catch the light, gaps are darker"
+                                       : "Shaded relief, and the gaps of bricks, tiles and boards look deep when seen at an angle",
+                      ui.theme.textDim) +
+         gap;
     ui.toggle(ui.id("s_lod"), {list.x, y, w, rowH}, "Unlimited view distance", s.lod);
     y += rowH + gap;
     if (s.lod) {
@@ -959,6 +969,13 @@ void App::drawSettings() {
     y += rowH + gap;
     ui.toggle(ui.id("s_stats"), {list.x, y, w, rowH}, "Show statistics", s.showStats);
     y += rowH + gap;
+    if (s.showStats) {
+      // (for making textures: one channel of every texture instead of the lit world; not saved)
+      ui.cycle(ui.id("s_texdbg"), {list.x, y, w, rowH}, "Texture channels", s.texDebug, {"Off", "Colour", "Roughness", "Metal", "Height", "Normal"});
+      y += rowH + gap;
+    } else {
+      s.texDebug = 0;
+    }
   } else if (settingsTab_ == 1) {
     ui.slider(ui.id("s_sens"), {list.x, y, w, rowH}, "Look sensitivity", s.sensitivity, 0.2f, 3);
     y += rowH + gap;
@@ -1859,6 +1876,8 @@ void App::testStep() {
       if (k == "cavecull") g_settings.caveCull = f(2) != 0;
       if (k == "lightguard") g_settings.lightGuard = f(2) != 0;
       if (k == "gpulight") g_settings.gpuLight = f(2) != 0;
+      if (k == "surface") g_settings.surface = std::clamp((int)f(2), 0, 2);
+      if (k == "texdebug") g_settings.texDebug = std::clamp((int)f(2), 0, 5);
       if (k == "daycycle") {  // (the world's own: applies to the next world created or opened, and the one open)
         testCycle_ = f(2) != 0 ? 1 : 0;
         if (game) game->world->timeCycle = testCycle_ != 0;

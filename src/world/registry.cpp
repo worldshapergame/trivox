@@ -12,6 +12,65 @@ const char* kPatternNames[PAT_COUNT] = {
     "rings", "leaves", "bricks", "cobble", "tiles", "metal", "glass", "ore", "lamp", "crystal", "water",
     "lava", "fire", "smoke", "fabric", "ice", "marble", "moss", "plant", "flower", "image"};
 
+const char* kParallaxNames[PAR_COUNT] = {"none", "bond", "grid", "boards", "panel"};
+
+SurfaceDefaults patternSurface(int pattern) {
+  // roughness, metal, relief (texels), parallax shape
+  static const SurfaceDefaults k[PAT_COUNT] = {
+      {0.8f, 0, 0.5f, PAR_NONE},   // solid
+      {0.85f, 0, 1.0f, PAR_NONE},  // noise
+      {0.8f, 0, 1.5f, PAR_NONE},   // stone
+      {0.6f, 0, 1.0f, PAR_NONE},   // speckle
+      {0.85f, 0, 1.5f, PAR_NONE},  // strata
+      {0.95f, 0, 1.5f, PAR_NONE},  // dirt
+      {0.9f, 0, 1.5f, PAR_NONE},   // grass
+      {0.95f, 0, 1.0f, PAR_NONE},  // sand
+      {0.9f, 0, 2.5f, PAR_NONE},   // gravel
+      {0.7f, 0, 1.5f, PAR_NONE},   // planks
+      {0.9f, 0, 3.0f, PAR_NONE},   // bark
+      {0.7f, 0, 1.0f, PAR_NONE},   // rings
+      {0.6f, 0, 2.0f, PAR_NONE},   // leaves
+      {0.85f, 0, 2.5f, PAR_NONE},  // bricks
+      {0.85f, 0, 3.0f, PAR_NONE},  // cobble
+      {0.35f, 0, 1.5f, PAR_NONE},  // tiles
+      {0.35f, 1, 1.5f, PAR_NONE},  // metal
+      {0.05f, 0, 1.0f, PAR_NONE},  // glass
+      {0.8f, 0, 1.5f, PAR_NONE},   // ore
+      {0.4f, 0, 1.5f, PAR_NONE},   // lamp
+      {0.1f, 0, 2.0f, PAR_NONE},   // crystal
+      {0.05f, 0, 0.5f, PAR_NONE},  // water
+      {0.6f, 0, 2.0f, PAR_NONE},   // lava
+      {1.0f, 0, 0.0f, PAR_NONE},   // fire
+      {1.0f, 0, 0.0f, PAR_NONE},   // smoke
+      {1.0f, 0, 1.0f, PAR_NONE},   // fabric
+      {0.1f, 0, 1.0f, PAR_NONE},   // ice
+      {0.3f, 0, 0.5f, PAR_NONE},   // marble
+      {0.95f, 0, 2.0f, PAR_NONE},  // moss
+      {0.7f, 0, 1.0f, PAR_NONE},   // plant
+      {0.6f, 0, 1.0f, PAR_NONE},   // flower
+      {0.8f, 0, 0.0f, PAR_NONE},   // image
+  };
+  return pattern >= 0 && pattern < PAT_COUNT ? k[pattern] : k[PAT_SOLID];
+}
+
+static uint8_t unitByte(float v) { return (uint8_t)std::clamp((int)std::lround(v * 255.0f), 0, 255); }
+
+void packTexDef(const TextureDef& t, uint8_t p[TEXDEF_BYTES]) {
+  memset(p, 0, TEXDEF_BYTES);
+  p[0] = t.pattern;
+  p[1] = (uint8_t)t.alpha;
+  p[2] = (uint8_t)t.anim;
+  p[3] = (uint8_t)std::max(0, t.imageLayer);
+  memcpy(p + 4, t.params, 4);
+  memcpy(p + 8, t.colors, 16);
+  // glow (0..16): the face shows its own colours this many times brighter than lit
+  p[24] = p[25] = p[26] = unitByte(t.glow / 16.0f);
+  p[28] = unitByte(t.roughness);
+  p[29] = unitByte(t.metal);
+  p[30] = unitByte(t.relief / 4.0f);
+  p[31] = (uint8_t)std::clamp(t.parallax, 0, PAR_COUNT - 1);
+}
+
 const char* kMixNames[MIX_COUNT] = {"None", "Noise", "Veins", "Spots", "Stripes", "Checker", "Gradient V", "Edge",
                                     "Top cover", "Dither", "Cracks", "Random", "Luma", "Tint", "Gradient H", "Grid"};
 const char* kMixParamNames[MIX_COUNT][4] = {
@@ -174,6 +233,22 @@ int Registry::addTexture(TextureDef t) {
   for (int i = 0; i < 4; i++) a += srgbToLin(t.colors[i]) * w[i];
   t.albedo = a;
   t.opacity = t.alpha == AlphaMode::Translucent ? 0.5f : 1.0f;  // (until the renderer measures it)
+  // surface: what the texture leaves unset comes from its pattern (a mod's pattern may set its own)
+  SurfaceDefaults sd = patternSurface(t.pattern < PAT_COUNT ? t.pattern : PAT_SOLID);
+  if (t.pattern >= 32 && (size_t)(t.pattern - 32) < customPatterns.size()) {
+    const CustomPattern& cp = customPatterns[(size_t)(t.pattern - 32)];
+    if (cp.roughness >= 0) sd.roughness = cp.roughness;
+    if (cp.metal >= 0) sd.metal = cp.metal;
+    if (cp.relief >= 0) sd.relief = cp.relief;
+  }
+  if (t.roughness < 0) t.roughness = sd.roughness;
+  if (t.metal < 0) t.metal = sd.metal;
+  if (t.relief < 0) t.relief = sd.relief;
+  if (t.parallax < 0) t.parallax = sd.parallax;
+  t.roughness = std::clamp(t.roughness, 0.0f, 1.0f);
+  t.metal = std::clamp(t.metal, 0.0f, 1.0f);
+  t.relief = std::clamp(t.relief, 0.0f, 4.0f);
+  t.parallax = std::clamp(t.parallax, 0, PAR_COUNT - 1);
   finishTexture(t);
   auto it = texByName_.find(t.name);
   if (it != texByName_.end()) { textures_[(size_t)it->second] = t; return it->second; }  // mods may override

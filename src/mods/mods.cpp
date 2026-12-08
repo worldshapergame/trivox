@@ -90,6 +90,14 @@ static int resolveModel(lua_State* L, int idx, Registry* reg) {
 }
 
 // ====================================================================== content API
+// a texture's or pattern's surface: roughness and metal 0..1, relief 0..4 texels (left unset: -1)
+static void readSurface(lua_State* L, float& roughness, float& metal, float& relief) {
+  double r = optNumber(L, 1, "roughness", -1), m = optNumber(L, 1, "metal", -1), d = optNumber(L, 1, "relief", -1);
+  if (r >= 0) roughness = (float)std::min(r, 1.0);
+  if (m >= 0) metal = (float)std::min(m, 1.0);
+  if (d >= 0) relief = (float)std::min(d, 4.0);
+}
+
 static int l_texture(lua_State* L) {
   LuaHost* h = host(L);
   luaL_checktype(L, 1, LUA_TTABLE);
@@ -163,6 +171,17 @@ static int l_texture(lua_State* L) {
   t.explosive = std::max(0.0f, (float)optNumber(L, 1, "explosive", 0));
   t.blastFire = optBool(L, 1, "blast_fire", false);
   t.resist = (float)optNumber(L, 1, "resist", -1);
+  readSurface(L, t.roughness, t.metal, t.relief);
+  lua_getfield(L, 1, "parallax");  // a shape's name or number (see kParallaxNames)
+  if (lua_isinteger(L, -1)) t.parallax = std::clamp((int)lua_tointeger(L, -1), 0, PAR_COUNT - 1);
+  else if (lua_isstring(L, -1)) {
+    std::string pn = lua_tostring(L, -1);
+    t.parallax = -1;
+    for (int i = 0; i < PAR_COUNT; i++)
+      if (pn == kParallaxNames[i]) t.parallax = i;
+    if (t.parallax < 0) return luaL_error(L, "unknown parallax shape '%s'", pn.c_str());
+  }
+  lua_pop(L, 1);
   std::string img = optString(L, 1, "image");
   if (!img.empty()) {
     std::vector<uint8_t> bytes;
@@ -296,6 +315,7 @@ static int l_pattern(lua_State* L) {
   p.name = optString(L, 1, "name");
   p.glsl = optString(L, 1, "glsl");
   if (p.name.empty() || p.glsl.empty()) return luaL_error(L, "pattern needs name and glsl");
+  readSurface(L, p.roughness, p.metal, p.relief);
   for (size_t i = 0; i < h->reg->customPatterns.size(); i++)
     if (h->reg->customPatterns[i].name == p.name) { h->reg->customPatterns[i] = p; lua_pushinteger(L, 32 + (lua_Integer)i); return 1; }
   if (h->reg->customPatterns.size() >= 200) return luaL_error(L, "too many custom patterns");
