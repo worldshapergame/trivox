@@ -117,29 +117,29 @@ A tile column holds about 4,000–9,000 quads, up to 11,500 in jungle (greedy me
 
 ## Measurements
 
-Frame times from the ground at the spawn of seed 42, 1280×720 at full resolution, measured with Mesa llvmpipe. llvmpipe draws on the CPU, so every number is far slower than on any real GPU. Compare the rows with each other, not with 16.7 ms.
+Frame times from the ground at the spawn of seed 42, 1280×720 at full resolution, light on *Shadows*, measured with Mesa llvmpipe. llvmpipe draws on the CPU, so every number is far slower than on any real GPU. Compare the rows with each other, not with 16.7 ms.
 
 | Setup | Terrain reaches | Frame (avg) | Chunk quads | Distant quads |
 |---|---|---|---|---|
-| Render distance 8, distant terrain off | 85 m | 79 ms | 83k | — |
-| Render distance 24, distant terrain off | 256 m | 397 ms | 793k | — |
-| Render distance 8, distant terrain Medium, 8 km | 8 km | 135 ms | 131k | 106k |
-| Render distance 8, distant terrain High, 16 km | 16 km | 172 ms | 131k | 211k |
+| Render distance 8, distant terrain off | 85 m | 77 ms | 54k | — |
+| Render distance 24, distant terrain off | 256 m | 306 ms | 614k | — |
+| Render distance 8, distant terrain Medium, 8 km | 8 km | 90 ms | 51k | 82k |
+| Render distance 8, distant terrain High, 16 km | 16 km | 103 ms | 51k | 162k |
 
-- Reaching 16 km costs less than half of what reaching 256 m costs with chunks alone: fewer than half the quads, and less than half the frame time.
-- With distant terrain on, the chunks are drawn to the corners of the loaded area instead of stopping at the fog, so they draw more quads (131k instead of 83k) at the same render distance.
-- The distant terrain to 16 km takes 606 tiles: 28 MB of GPU memory and 29 MB of CPU memory.
+- Reaching 16 km costs a third of what reaching 256 m costs with chunks alone: a third of the quads and a third of the frame time.
+- In the run with render distance 24, the light of the farthest chunks was still being worked out while the frames were timed. That takes some processor time from a renderer that draws on the processor, so its frame time is a little too high.
+- The distant terrain to 16 km takes 606 tiles: 35 MB of GPU memory and 31 MB of CPU memory.
 
-Grouping the quads and drawing only the groups that can show halved the distant quads drawn, measured with Mesa llvmpipe at 1280×720 at the spawn of seed 42:
+Grouping the quads and drawing only the groups that can show halved the distant quads drawn, measured when that was added (Mesa llvmpipe, 1280×720, at the spawn of seed 42):
 - from the ground: 441k to 223k;
 - from 130 m up: 385k to 189k.
 
 Testing each eighth against the view and leaving out the layers that cannot face the camera takes off a quarter to a half again (255k to 139k quads in the opening view of the phone benchmark). The picture stays the same pixel for pixel: see `lodsame` under [How it is checked](#how-it-is-checked).
 
-Each tile column is made on a worker thread (`LodStats` in the statistics line):
-- generating it takes 15–30 ms;
-- meshing it takes 20–27 ms;
-- lighting it takes 4–10 ms.
+Each tile column is made on a worker thread (`LodStats` in the statistics line). On one thread of the machine these numbers come from:
+- generating it takes 11–63 ms (most with 8-block cells in jungle, where every block of every tree is written);
+- meshing it takes 3–10 ms;
+- lighting it takes 3–14 ms.
 
 ## How it is checked
 
@@ -177,7 +177,21 @@ The values name block states by their model and texture names, so they depend ne
 - `lodsame` in a test script (`tests/lod.txt`) draws the same frame twice: once with every quad of the tiles in view, once with only the quads picked. It fails if a single pixel differs. The animation clock and the exposure stand still meanwhile.
 - `testLod` checks the layer tables against every height the camera can have, under and over the tile too: no top or underside a draw leaves out can face the camera.
 
-Before the rewrite (majority cells, no structures), from six directions, as cover / leak:
+From six directions, as cover / leak, with the trees and structures of the generator (`TRIVOX_TEST_ONLY=lodscenes`):
+
+| Scene | 2-block cells | 4-block cells | 8-block cells | 16-block cells |
+|---|---|---|---|---|
+| Taiga | 0.008 / 1% | 0.009 / 2% | 0.014 / 3% | 0.021 / 3% |
+| Forest | 0.008 / 1% | 0.010 / 2% | 0.015 / 1% | 0.023 / 1% |
+| Jungle | 0.012 / 2% | 0.018 / 2% | 0.025 / 2% | 0.035 / 3% |
+| Birch forest | 0.013 / 2% | 0.014 / 5% | 0.020 / 10% | 0.027 / 5% |
+| Swamp | 0.009 / 2% | 0.011 / 2% | 0.017 / 2% | 0.026 / 3% |
+| Plains | 0.006 / 2% | 0.007 / 1% | 0.013 / 1% | 0.019 / 2% |
+| Savanna | 0.005 / 2% | 0.006 / 1% | 0.011 / 2% | 0.017 / 3% |
+| Mountains | 0.008 / 1% | 0.008 / 2% | 0.013 / 3% | 0.024 / 5% |
+| Mixed (default world) | 0.007 / 2% | 0.009 / 2% | 0.015 / 1% | 0.022 / 2% |
+
+Before that (a cell was a tree when more than half of it was; no structures):
 
 | Scene | 2-block cells | 4-block cells | 8-block cells | 16-block cells |
 |---|---|---|---|---|
@@ -189,11 +203,26 @@ Before the rewrite (majority cells, no structures), from six directions, as cove
 | Mountains | 0.036 / 14% | 0.024 / 17% | 0.025 / 16% | 0.027 / 10% |
 | Mixed (default world) | 0.022 / 13% | 0.026 / 23% | 0.030 / 23% | 0.035 / 14% |
 
-In a forest, a quarter to a half of the rays that should hit something miss it or hit far behind it. Those are the trunks and crown edges the majority rule drops.
+- Then, in a forest, a quarter to a half of the rays that should hit something missed it or hit far behind it: the trunks and crown edges that rule dropped. Now 1–3% do in taiga, forest and jungle. The most is 10%, in birch forest with 8-block cells, where thin trees are drawn in a share.
+- The outline of a forest is 2 to 5 times closer to the real one.
+- Whole cubes are fatter than the trunks and crowns they stand for, so some rays stop before the real thing (*early*). In taiga, forest and jungle: 6–10% with 2-block cells (15–17% before), 9–16% with 4-block cells (11–15% before), 8–15% with 8-block cells and 3–9% with 16-block cells. In those two, almost no ray stopped early before (0–4%), because most of the trees were missing.
 
-**What it costs.** Before the rewrite, measured here so each step can be held against it:
+**What it costs.**
 
 - *Making a tile column*, on one thread (`TRIVOX_TEST_ONLY=lodtime build/trivox_tests`), in the default world and in a taiga forest:
+
+  | Level | Default world: ms (generate + mesh + light) | Quads | Taiga: ms (generate + mesh + light) | Quads |
+  |---|---|---|---|---|
+  | 1 | 46 (22 + 10 + 14) | 8,465 | 35 (16 + 7 + 12) | 8,646 |
+  | 2 | 34 (20 + 5 + 8) | 6,270 | 32 (19 + 5 + 8) | 7,224 |
+  | 3 | 35 (26 + 4 + 5) | 4,352 | 47 (37 + 4 + 6) | 6,116 |
+  | 4 | 30 (23 + 4 + 4) | 4,843 | 30 (22 + 4 + 4) | 7,432 |
+  | 5 | 16 (11 + 3 + 3) | 4,161 | 17 (11 + 3 + 3) | 5,335 |
+  | 6 | 19 (14 + 3 + 3) | 4,705 | 19 (14 + 3 + 3) | 5,405 |
+
+  Jungle, which was not measured before, costs the most: 43, 48, 75 and 30 ms at levels 1–4, with 9,100–11,500 quads a column.
+
+  Before trees and structures were the generator's own:
 
   | Level | Default world: ms (generate + mesh + light) | Quads | Taiga: ms (generate + mesh + light) | Quads |
   |---|---|---|---|---|
@@ -204,8 +233,34 @@ In a forest, a quarter to a half of the rays that should hit something miss it o
   | 5 | 32 (11 + 18 + 3) | 4,106 | 29 (11 + 15 + 3) | 5,195 |
   | 6 | 31 (13 + 16 + 2) | 4,671 | 32 (14 + 16 + 2) | 5,302 |
 
-- *In the game*, High detail to 4 km, 1280×720 (`tests/lodcompare.sh`, chunks to 3): the village view holds 557 tiles, draws 155 of them with 197k quads, and takes 22 MB of GPU and 26 MB of CPU memory. The taiga view: 544 tiles, 144 drawn with 250k quads, 27 MB and 27 MB.
-- *On a phone-sized screen* (`tests/bench/phone.sh`: 2,400×1,080, OpenGL ES, Mesa llvmpipe, the 3D view at full size): 174 ms a frame looking wide, 78 ms looking down, 193 ms along the ground, 261 ms over the lake.
+  Generating takes longer where real trees are grown, at level 4 most: every tree's place and kind is worked out there. Meshing got two to six times faster. Together a column takes less time than before at every level but the fourth (30 ms against 27).
+
+- *In the game*, High detail to 4 km, 1280×720 (`tests/lodcompare.sh`, chunks to 3):
+
+  | View | Tiles | Drawn | Quads drawn | GPU memory | CPU memory |
+  |---|---|---|---|---|---|
+  | Village | 557 | 155 | 201k (197k before) | 26 MB (22) | 28 MB (26) |
+  | Taiga | 544 | 144 | 262k (250k) | 33 MB (27) | 31 MB (27) |
+
+  Beside the same views in real voxels, the near pictures differ by 13.7 (village) and 13.9 (taiga) on average, on a scale of 0 to 255; before by 16.5 and 19.6.
+- *Memory at the default settings* (High detail, 4 km), at the spawn of seed 42, GPU and CPU:
+
+  | World | Now | Before |
+  |---|---|---|
+  | Default | 27 MB and 26 MB | 22 MB and 23 MB |
+  | All taiga | 39 MB and 31 MB | 29 MB and 26 MB |
+  | All jungle | 52 MB and 39 MB | 31 MB and 27 MB |
+
+- *On a phone-sized screen* (`tests/bench/phone.sh`: 2,400×1,080, OpenGL ES, Mesa llvmpipe, the 3D view at full size), in ms a frame, four rounds each:
+
+  | View | Now | Before | Distant quads drawn, now | Before |
+  |---|---|---|---|---|
+  | Looking wide | 173 | 173 | 129k | 144k |
+  | Looking down | 80 | 80 | 0 | 2k |
+  | Along the ground | 195 | 192 | 181k | 207k |
+  | Over the lake | 243 | 246 | 193k | 232k |
+
+  The real trees and houses added quads; drawing only what can show took more away.
 - *Shading a pixel of it*: distant terrain is drawn by the world's own shader (13,950 instructions on an Adreno 630). One texture's path through it takes 1,680–2,060 instructions there, 43–52 cycles on a Mali-G52 and 12–15 on a Mali-G57 (`tests/shaderstats`, see [phone-performance.md](phone-performance.md)).
 
 **In the game.** `tests/lodcompare.sh` draws four views with chunks ending 3 chunks from the camera, so everything beyond is distant terrain: a village (houses, a well, a tower, and a small house built by hand with walls one block thick) and a taiga forest, each from near and from far. The two near views are drawn again with chunks out to 12, and each pair is written side by side with how much it differs. `BEFORE=<folder of an earlier run>` also puts each view beside that run's.
