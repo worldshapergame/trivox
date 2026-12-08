@@ -28,6 +28,8 @@ bool writeTextFile(const std::string& path, const std::string& s);
 bool makeDirs(const std::string& path);
 bool fileExists(const std::string& path);
 bool removeTree(const std::string& path);
+bool removeFile(const std::string& path);
+bool renameFile(const std::string& from, const std::string& to);  // replaces an existing file
 std::vector<std::string> listDir(const std::string& path, bool dirsOnly = false);
 std::string pathJoin(const std::string& a, const std::string& b);
 std::string pathFilename(const std::string& p);

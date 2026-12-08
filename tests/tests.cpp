@@ -54,6 +54,10 @@
 #include "net/tls.h"
 #include "net/transport.h"
 #include "net/ws.h"
+#include "net/http.h"
+#include "update/archive.h"
+#include "update/updater.h"
+#include <miniz.h>
 #include <map>
 
 static int g_pass = 0, g_fail = 0;
@@ -120,6 +124,127 @@ static void testJson() {
   CHECK(j["a"].a[1].num(0) == 2.5);
   CHECK(j["a"].a[2].str() == "x");
   CHECK(j["s"].str() == "q\"uote");
+}
+
+// a tar file entry (ustar), for the update tests
+static void tarAdd(std::vector<uint8_t>& t, const std::string& name, const std::string& data, int mode, char type = '0') {
+  uint8_t h[512] = {0};
+  memcpy(h, name.data(), std::min<size_t>(name.size(), 100));
+  snprintf((char*)h + 100, 8, "%07o", mode);
+  snprintf((char*)h + 124, 12, "%011o", (unsigned)data.size());
+  h[156] = (uint8_t)type;
+  memcpy(h + 257, "ustar", 6);
+  memcpy(h + 263, "00", 2);
+  memset(h + 148, ' ', 8);
+  unsigned sum = 0;
+  for (int i = 0; i < 512; i++) sum += h[i];
+  snprintf((char*)h + 148, 8, "%06o", sum);
+  t.insert(t.end(), h, h + 512);
+  t.insert(t.end(), data.begin(), data.end());
+  t.resize((t.size() + 511) / 512 * 512, 0);
+}
+
+static std::vector<uint8_t> gzipOf(const std::vector<uint8_t>& d) {
+  size_t n = 0;
+  void* raw = tdefl_compress_mem_to_heap(d.data(), d.size(), &n, 128);  // (raw deflate)
+  std::vector<uint8_t> g = {0x1f, 0x8b, 8, 8, 0, 0, 0, 0, 0, 3};  // with a file name, as gzip writes
+  for (char c : std::string("pkg.tar")) g.push_back((uint8_t)c);
+  g.push_back(0);
+  g.insert(g.end(), (uint8_t*)raw, (uint8_t*)raw + n);
+  mz_free(raw);
+  uint32_t crc = (uint32_t)mz_crc32(MZ_CRC32_INIT, d.data(), d.size()), size = (uint32_t)d.size();
+  for (uint32_t v : {crc, size})
+    for (int i = 0; i < 4; i++) g.push_back((uint8_t)(v >> (8 * i)));
+  return g;
+}
+
+// updates from releases (update/updater.h): addresses, redirects, update.json, and reading the packages
+static void testUpdate() {
+  HttpUrl u;
+  CHECK(u.parse("https://github.com/o/r/releases/latest/download/update.json") && u.tls && u.host == "github.com" &&
+        u.port == 443 && u.path == "/o/r/releases/latest/download/update.json");
+  CHECK(u.parse("http://localhost:8080?x=1#frag") && !u.tls && u.port == 8080 && u.path == "/?x=1");
+  CHECK(u.parse("https://[::1]:9/a") && u.host == "::1" && u.port == 9);
+  CHECK(!u.parse("ftp://x/y") && !u.parse("https:///nohost") && !u.parse("https://a b/c"));
+  CHECK(httpResolve("https://github.com/o/r/releases/download/v1/x", "https://cdn.example/f?sig=1") == "https://cdn.example/f?sig=1");
+  CHECK(httpResolve("https://github.com/o/r/releases/latest/download/x", "/o/r/releases/download/v1/x") ==
+        "https://github.com/o/r/releases/download/v1/x");
+  CHECK(httpResolve("https://h:4/a/b/c?q=1", "d") == "https://h:4/a/b/d");
+  CHECK(httpResolve("https://h/a", "//other/p") == "https://other/p");
+
+  std::string hash(64, 'a'), err;
+  update::Manifest m;
+  std::string good = "{\"format\": 1, \"build\": 123, \"tag\": \"v0.2.0\", \"commit\": \"abc\", \"files\": ["
+                     "{\"name\": \"trivox-android.apk\", \"size\": 12213236, \"sha256\": \"" + hash + "\"}]}";
+  CHECK(update::parseManifest(good, m, err) && m.build == 123 && m.label() == "v0.2.0" && m.files.size() == 1);
+  CHECK(m.find("trivox-android.apk") && m.find("trivox-android.apk")->size == 12213236 && !m.find("other"));
+  auto bad = [&](const std::string& from, const std::string& to) {
+    std::string t = good;
+    t.replace(t.find(from), from.size(), to);
+    update::Manifest m2;
+    return !update::parseManifest(t, m2, err);
+  };
+  CHECK(bad("\"format\": 1", "\"format\": 2"));          // a format this game doesn't know
+  CHECK(bad("\"build\": 123", "\"build\": 0"));
+  CHECK(bad("v0.2.0", "../v0"));                          // names go into addresses and file names
+  CHECK(bad("trivox-android.apk", "a/b.apk"));
+  CHECK(bad(hash, hash.substr(1)));
+  CHECK(bad("12213236", "-1"));
+  CHECK(!update::parseManifest("not json", m, err));
+  CHECK(update::parseManifest("{\"format\": 1, \"build\": 7, \"tag\": \"latest\", \"new\": {\"field\": 1}, \"files\": []}", m, err) &&
+        m.label() == "build 7");  // (fields a game doesn't know are left alone)
+
+  CHECK(archivePathSafe("trivox") && archivePathSafe("licenses/01-SDL.txt"));
+  CHECK(!archivePathSafe("") && !archivePathSafe("/etc/x") && !archivePathSafe("a/../../x") && !archivePathSafe("..") &&
+        !archivePathSafe("a\\b") && !archivePathSafe("C:x") && !archivePathSafe("a//b"));
+
+  // the Linux package: tar in gzip
+  std::vector<uint8_t> tar;
+  tarAdd(tar, "trivox-linux-x86_64/", "", 0755, '5');
+  tarAdd(tar, "trivox-linux-x86_64/trivox", "#!/bin/sh\necho hi\n", 0755);
+  tarAdd(tar, "trivox-linux-x86_64/licenses/01-SDL.txt", std::string(3000, 'L'), 0644);
+  tarAdd(tar, "trivox-linux-x86_64/link", "", 0777, '2');
+  tar.resize(tar.size() + 1024, 0);
+  std::vector<uint8_t> gz = gzipOf(tar);
+  std::vector<ArchiveEntry> es;
+  CHECK(readTarGz(gz.data(), gz.size(), es, err) && es.size() == 2);
+  stripTopFolder(es);
+  CHECK(es.size() == 2 && es[0].path == "trivox" && es[0].executable && es[1].path == "licenses/01-SDL.txt" &&
+        !es[1].executable && es[1].data.size() == 3000);
+  std::vector<uint8_t> broken = gz;
+  broken[broken.size() / 2] ^= 0x40;
+  CHECK(!readTarGz(broken.data(), broken.size(), es, err));  // (gzip's CRC)
+  CHECK(!readTarGz(gz.data(), gz.size() / 2, es, err));
+  std::vector<uint8_t> evil;
+  tarAdd(evil, "../../.bashrc", "x", 0644);
+  gz = gzipOf(evil);
+  CHECK(!readTarGz(gz.data(), gz.size(), es, err) && err.find("unsafe") != std::string::npos);
+  std::vector<uint8_t> tampered = tar;
+  tampered[600] ^= 1;  // a header that no longer matches its checksum
+  CHECK(!readTar(tampered.data(), tampered.size(), es, err));
+  std::vector<uint8_t> longName;
+  std::string deep = "trivox-linux-x86_64/" + std::string(120, 'd') + "/f.txt";
+  tarAdd(longName, "././@LongLink", deep, 0644, 'L');
+  tarAdd(longName, deep.substr(0, 99), "long", 0644);
+  CHECK(readTar(longName.data(), longName.size(), es, err) && es.size() == 1 && es[0].path == deep);
+
+  // the Windows package: zip
+  mz_zip_archive zw;
+  memset(&zw, 0, sizeof(zw));
+  CHECK(mz_zip_writer_init_heap(&zw, 0, 0));
+  std::string exe = "MZ" + std::string(5000, 'x');
+  mz_zip_writer_add_mem(&zw, "trivox-windows-x86_64/trivox.exe", exe.data(), exe.size(), MZ_DEFAULT_COMPRESSION);
+  mz_zip_writer_add_mem(&zw, "trivox-windows-x86_64/README.md", "read", 4, MZ_DEFAULT_COMPRESSION);
+  void* zbuf = nullptr;
+  size_t zn = 0;
+  CHECK(mz_zip_writer_finalize_heap_archive(&zw, &zbuf, &zn));
+  mz_zip_writer_end(&zw);
+  CHECK(readZip((const uint8_t*)zbuf, zn, es, err) && es.size() == 2);
+  stripTopFolder(es);
+  CHECK(es.size() == 2 && es[0].path == "trivox.exe" && es[0].data.size() == exe.size() && es[1].path == "README.md");
+  ((uint8_t*)zbuf)[30 + 32 + 4] ^= 0x55;  // (after the local header and its name: the first file's data)
+  CHECK(!readZip((const uint8_t*)zbuf, zn, es, err));
+  mz_free(zbuf);
 }
 
 struct Content {
@@ -3851,6 +3976,7 @@ int main(int argc, char** argv) {
   testRotations();
   testJson();
   testNostr();
+  testUpdate();
   testLinkCipher();
   testDirect();
   Content c;

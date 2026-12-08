@@ -34,6 +34,8 @@ struct Settings {
   // commands: the most blocks one may change (force goes past it), and whether visitors may use them
   int commandLimit = 2000000;
   bool visitorCommands = true;
+  // new versions from GitHub releases, downloaded and installed by themselves (copies from there; update/updater.h)
+  bool autoUpdate = true;
   // players whose chat is hidden, and who may not join this player's games (by name; Play together > Players)
   std::vector<std::string> blocked;
   bool isBlocked(const std::string& name) const;

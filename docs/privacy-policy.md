@@ -34,6 +34,13 @@ happens only inside your own network.
 
 The **Check connection** button contacts the same relays and address servers to test your connection.
 
+## Updates
+
+The copies of Trivox downloaded from GitHub (not the one from Google Play, which Google Play updates) check
+github.com for a new version when they start and every few hours, and download it from there. GitHub sees your
+device's internet (IP) address, as with any download, and the version it asks about. You can turn this off under
+Settings > Other > Automatic updates.
+
 ## Chat, blocking and reports
 
 Chat messages go only to the players in your game, encrypted on the way. They are not stored anywhere else.

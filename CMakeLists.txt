@@ -118,6 +118,26 @@ target_compile_definitions(engine PUBLIC JUICE_STATIC)
 # one, a report is copied for the player to send themselves. The store builds set it.
 set(TRIVOX_SUPPORT_EMAIL "" CACHE STRING "The address players' reports are sent to")
 target_compile_definitions(engine PRIVATE "TRIVOX_SUPPORT_EMAIL=\"${TRIVOX_SUPPORT_EMAIL}\"")
+# automatic updates from GitHub releases (src/update/updater.h): CI gives each build its number (the Build
+# workflow's run number) and the repository whose releases it updates from. A build without them, such as one made
+# by hand, never updates itself; the Play Store build turns updating off, because Google Play updates it.
+set(TRIVOX_BUILD 0 CACHE STRING "This build's number: copies update to releases with a higher one (0: never)")
+set(TRIVOX_UPDATE_REPO "" CACHE STRING "The GitHub repository (owner/name) whose releases copies update from")
+option(TRIVOX_SELF_UPDATE "Copies update themselves from GitHub releases (off for the Play Store build)" ON)
+if(NOT TRIVOX_BUILD MATCHES "^[0-9]+$")
+  message(FATAL_ERROR "TRIVOX_BUILD must be a whole number, not '${TRIVOX_BUILD}'")
+endif()
+if(NOT TRIVOX_UPDATE_REPO MATCHES "^([A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+)?$")
+  message(FATAL_ERROR "TRIVOX_UPDATE_REPO must be owner/name, not '${TRIVOX_UPDATE_REPO}'")
+endif()
+if(TRIVOX_SELF_UPDATE)
+  set(TRIVOX_SELF_UPDATE_DEF 1)
+else()
+  set(TRIVOX_SELF_UPDATE_DEF 0)
+endif()
+# (only the updater's file sees them, so a new build number recompiles that file alone)
+set_source_files_properties(src/update/updater.cpp PROPERTIES COMPILE_DEFINITIONS
+  "TRIVOX_BUILD=${TRIVOX_BUILD};TRIVOX_UPDATE_REPO=\"${TRIVOX_UPDATE_REPO}\";TRIVOX_SELF_UPDATE=${TRIVOX_SELF_UPDATE_DEF}")
 if(MSVC)
   target_compile_options(engine PRIVATE /fp:precise /W3)
 else()

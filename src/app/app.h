@@ -73,6 +73,8 @@ class App {
   void drawMultiplayer();
   void drawNetCheck(Rect panel);
   void drawPause();
+  void drawUpdateNotice();          // the title screen's corner: an update on its way, or waiting to start
+  std::string updateStatusText();   // Settings > Other: where updates stand, in words
   void keyEvent(int key, int mods, bool repeat);  // a key pressed (SDL keycode and modifiers)
   void drawWorldTab(Rect area);  // the pause menu's World tab: the world's clock
   int pauseTab_ = 0;

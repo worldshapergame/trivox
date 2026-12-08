@@ -17,6 +17,7 @@
 #include "light/gputrace.h"
 #include "gfx/shaders.h"
 #include "stb_image_write.h"
+#include "update/updater.h"
 
 App* g_app = nullptr;
 
@@ -222,6 +223,10 @@ bool App::init(int argc, char** argv) {
   makeDirs(worldsDir);
   g_settings.load(pathJoin(dataDir, "settings.json"));
   netStartup();
+  // updates from GitHub releases (copies from there; update/updater.h). A test script's run never checks by
+  // itself: its "update" command does.
+  update::Updater::get().init(dataDir, argc, argv);
+  if (testScript.empty()) update::Updater::get().setEnabled(g_settings.autoUpdate);
 
   int cores = SDL_GetNumLogicalCPUCores();
 #if defined(__ANDROID__)
@@ -288,6 +293,7 @@ bool App::reloadContent(std::string& errors) {
 }
 
 void App::quit() {
+  update::Updater::get().stop();
   if (netGame && netGame->busy()) netGame->leave();
   if (game) leaveWorld();
   netGame.reset();
@@ -480,6 +486,7 @@ bool App::iterate() {
   lastTime = now;
   frameNo_++;
   if (testMode_) testStep();
+  if (update::Updater::get().restartAsked()) quitting = true;  // (Restart: SDL_AppQuit then starts the new version)
   if (quitting) return false;
   g_jobs.runMainQueue(0.006);
   if (g_jobs.threadCount() == 0) g_jobs.runInline(0.008);
@@ -598,7 +605,52 @@ void App::drawTitle() {
   y += bh + ui.u(6);
   if (ui.button(ui.id("t_quit"), {x, y, bw, bh}, "Quit")) quitting = true;
 #endif
-  ui.label(ui.u(4), H - ui.u(10), "v" TRIVOX_VERSION, Color(255, 255, 255, 180), 0.5f);
+  int build = update::currentBuild();
+  ui.label(ui.u(4), H - ui.u(10), build > 0 ? strFormat("v%s (build %d)", TRIVOX_VERSION, build) : "v" TRIVOX_VERSION,
+           Color(255, 255, 255, 180), 0.5f);
+  drawUpdateNotice();
+}
+
+void App::drawUpdateNotice() {
+  update::Status s = update::Updater::get().status();
+  std::string text, button;
+  switch (s.state) {
+    case update::State::Downloading: text = strFormat("Downloading Trivox %s: %d%%", s.release.c_str(), (int)(s.progress * 100)); break;
+    case update::State::Installed: text = "Trivox " + s.release + " is installed"; button = "Restart"; break;
+    case update::State::Ready: text = "Trivox " + s.release + " is ready"; button = "Install"; break;
+    case update::State::Installing: text = "Installing Trivox " + s.release + "..."; break;
+    case update::State::Manual: text = "Trivox " + s.release + " is out"; button = "Get it"; break;
+    default: return;
+  }
+  float W = (float)ui.sw, H = (float)ui.sh, mul = 0.75f, px = ui.textPx(mul);
+  float tw = ui.d.textWidth(text, px), bw = button.empty() ? 0 : ui.u(64), h = ui.u(22), pad = ui.u(5);
+  Rect box{W - tw - bw - pad * (button.empty() ? 2 : 3) - ui.u(4), H - h - ui.u(4), tw + bw + pad * (button.empty() ? 2 : 3), h};
+  ui.panel(box, ui.theme.panel);
+  ui.label(box.x + pad, box.y + (h - 8 * px) * 0.5f, text, ui.theme.text, mul);
+  if (!button.empty() && ui.button(ui.id("t_upd"), {box.r() - pad - bw, box.y + ui.u(3), bw, h - ui.u(6)}, button))
+    update::Updater::get().act();
+}
+
+std::string App::updateStatusText() {
+  update::Status s = update::Updater::get().status();
+  std::string where = update::releasesUrl();
+  if (where.rfind("https://", 0) == 0) where = where.substr(8);
+  std::string extra = s.detail.empty() ? "" : " " + s.detail;
+  switch (s.state) {
+    case update::State::Off:
+    case update::State::Idle:
+      return g_settings.autoUpdate ? "New versions come from " + where + " by themselves."
+                                   : strFormat("Off: this copy stays at build %d unless you check.", update::currentBuild());
+    case update::State::Checking: return "Checking for a new version...";
+    case update::State::UpToDate: return strFormat("Up to date (build %d).", update::currentBuild()) + extra;
+    case update::State::Downloading: return strFormat("Downloading Trivox %s: %d%%", s.release.c_str(), (int)(s.progress * 100));
+    case update::State::Installed: return "Trivox " + s.release + " is installed: it starts next time, or now with Restart.";
+    case update::State::Ready: return "Trivox " + s.release + " is downloaded: Install puts it in place." + extra;
+    case update::State::Installing: return "Installing Trivox " + s.release + "...";
+    case update::State::Manual: return s.detail + " Get it from " + where + ".";
+    case update::State::Failed: return s.detail;
+  }
+  return "";
 }
 
 void App::drawWorlds() {
@@ -779,6 +831,12 @@ static const char* kPrivacy =
     "that tell a device its own address (STUN) see your device's internet address, as in any game where devices "
     "connect directly.";
 
+// (only in the copies that update themselves from GitHub; the Play Store build has no such check)
+static const char* kUpdatePrivacy =
+    " This copy also checks github.com for new versions of Trivox when it starts and every few hours, and downloads "
+    "them from there (Settings > Other > Automatic updates). GitHub sees the device's internet address, as with any "
+    "download.";
+
 // The rules everyone agrees to before playing together (Play's rules for content users make require them, apart
 // from the privacy policy). A change that matters gets a new version, and everyone is asked again.
 static const int kRulesVersion = 1;
@@ -815,10 +873,11 @@ void App::drawAbout(Rect panel) {
         for (auto& l : ui.wrap(t, w, px)) aboutLines_.push_back({l, kind});
       }
     };
-    add(std::string("Trivox ") + TRIVOX_VERSION, 1);
+    int build = update::currentBuild();
+    add(std::string("Trivox ") + TRIVOX_VERSION + (build > 0 ? strFormat(" (build %d)", build) : ""), 1);
     add("", 0);
     add("Privacy", 1);
-    add(kPrivacy, 0);
+    add(std::string(kPrivacy) + (update::supported() ? kUpdatePrivacy : ""), 0);
     add("", 0);
     add("Play together rules", 1);
     add(kRules, 0);
@@ -969,6 +1028,26 @@ void App::drawSettings() {
         s.commandLimit = kLimits[std::clamp(li, 0, 4)];
       y += rowH + gap;
       ui.toggle(ui.id("s_vcmd"), {list.x, y, w, rowH}, "Visitors can use commands (when you host)", s.visitorCommands);
+      y += rowH + gap;
+    }
+    if (update::supported()) {
+      // updates from GitHub releases: on by themselves, or only when asked
+      if (ui.toggle(ui.id("s_upd"), {list.x, y, w, rowH}, "Automatic updates", s.autoUpdate)) {
+        update::Updater::get().setEnabled(s.autoUpdate);
+        g_settings.save(pathJoin(dataDir, "settings.json"));
+      }
+      y += rowH + ui.u(2);
+      y += ui.paragraph(list.x, y, w, updateStatusText(), ui.theme.textDim) + gap;
+      update::Status us = update::Updater::get().status();
+      bool busy = us.state == update::State::Checking || us.state == update::State::Downloading || us.state == update::State::Installing;
+      float bw = std::min(w * 0.5f - gap, ui.u(140));
+      if (ui.button(ui.id("s_updnow"), {list.x, y, bw, rowH}, "Check now", !busy)) update::Updater::get().checkNow();
+      const char* act = us.state == update::State::Installed ? "Restart" : us.state == update::State::Ready ? "Install"
+                        : us.state == update::State::Manual ? "Get it" : nullptr;
+      if (act && ui.button(ui.id("s_updact"), {list.x + bw + gap, y, bw, rowH}, act)) {
+        g_settings.save(pathJoin(dataDir, "settings.json"));
+        update::Updater::get().act();
+      }
       y += rowH + gap;
     }
     y += gap;
@@ -1906,6 +1985,21 @@ void App::testStep() {
       continue;
     }
     if (c == "acceptmods") { netGame->acceptMods(true); continue; }
+    if (c == "update") { update::Updater::get().checkNow(); continue; }  // a check now (TRIVOX_UPDATE_URL: a test server)
+    if (c == "waitupdate") {  // waitupdate SECS: until the check (and download and install) has settled
+      update::State st = update::Updater::get().status().state;
+      bool busy = st == update::State::Idle || st == update::State::Checking || st == update::State::Downloading;
+      if (busy) {
+        if (realWaitUntil_ == 0) realWaitUntil_ = SDL_GetTicks() / 1000.0 + f(1, 60);
+        if (SDL_GetTicks() / 1000.0 < realWaitUntil_) { scriptPos_--; return; }
+        logError("[test] FAILED: %s (still busy)", line.c_str());
+        testFailed_ = true;
+      }
+      realWaitUntil_ = 0;
+      update::Status us = update::Updater::get().status();
+      logInfo("[test] update: state %d, release %s, %s", (int)us.state, us.release.c_str(), us.detail.c_str());
+      continue;
+    }
     if (c == "sleep") {  // real seconds (the other test run keeps its own pace)
       if (realWaitUntil_ == 0) realWaitUntil_ = SDL_GetTicks() / 1000.0 + f(1, 1);
       if (SDL_GetTicks() / 1000.0 < realWaitUntil_) { scriptPos_--; return; }

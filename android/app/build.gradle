@@ -6,7 +6,9 @@ plugins {
 // - the store build (-PtrivoxStore=true), uploaded to Google Play: signed with the upload key from the environment
 //   (CI secrets), never with a debug key;
 // - every other build is a test build: its id ends in ".dev" and its name in "(dev)", so it installs beside the
-//   store version, and it is signed with the debug key.
+//   store version, and it is signed with the debug key. It updates itself from GitHub releases (src/update/updater.h):
+//   -PtrivoxVersionCode gives the build its number and -PtrivoxUpdateRepo the repository (owner/name) whose
+//   releases it updates from; without them it never updates itself.
 def isStore = (project.findProperty('trivoxStore') ?: 'false').toBoolean()
 def ksFile = System.getenv('TRIVOX_KEYSTORE')
 def hasKeystore = ksFile != null && !ksFile.isEmpty() && new File(ksFile).exists()
@@ -34,7 +36,10 @@ android {
         externalNativeBuild {
             cmake {
                 arguments '-DANDROID_STL=c++_static', '-DTRIVOX_TESTS=OFF', '-DCMAKE_BUILD_TYPE=Release',
-                    "-DTRIVOX_SUPPORT_EMAIL=${project.findProperty('trivoxSupportEmail') ?: ''}"
+                    "-DTRIVOX_SUPPORT_EMAIL=${project.findProperty('trivoxSupportEmail') ?: ''}",
+                    "-DTRIVOX_BUILD=${project.findProperty('trivoxVersionCode') ?: '0'}",
+                    "-DTRIVOX_UPDATE_REPO=${project.findProperty('trivoxUpdateRepo') ?: ''}",
+                    "-DTRIVOX_SELF_UPDATE=${isStore ? 'OFF' : 'ON'}"
                 abiFilters 'arm64-v8a', 'armeabi-v7a', 'x86_64'
             }
         }
@@ -66,6 +71,20 @@ android {
         }
     }
     sourceSets.main.java.srcDirs += ['../../third_party/SDL3/android-project/app/src/main/java']
+    // Updates from GitHub releases: the installer's half (Updater.java) and the permission it needs, in the test
+    // builds only. The store build has none of it, as Google Play's rules require (it updates the store build).
+    if (!isStore) {
+        sourceSets {
+            debug {
+                manifest.srcFile 'src/selfupdate/AndroidManifest.xml'
+                java.srcDirs += ['src/selfupdate/java']
+            }
+            release {
+                manifest.srcFile 'src/selfupdate/AndroidManifest.xml'
+                java.srcDirs += ['src/selfupdate/java']
+            }
+        }
+    }
 
     lint {
         abortOnError = false
