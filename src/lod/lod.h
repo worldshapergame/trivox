@@ -29,6 +29,7 @@ void lodOverlayEdits(World& w, Registry& reg, CoarseGrid& G);
 
 struct LodStats {
   int columns = 0, tiles = 0, drawn = 0, jobs = 0, queued = 0, levels = 0;
+  int stalled = 0;   // columns made but not shown: no room on the GPU (the coarser level shows there; tried again)
   size_t gpuBytes = 0, cpuBytes = 0;
   double genMs = 0;  // average time to make one tile column (generate, mesh, light)
 };
@@ -66,6 +67,9 @@ class LodManager {
     float hmin = 0, hmax = 0;    // voxel heights it spans (estimated until made)
     double dirtySince = 0;       // an edited chunk inside: made again a little later
     double lastWanted = 0;
+    int fails = 0;               // times in a row its tiles found no room on the GPU
+    double retryAt = 0;          // ...when it is made again at the earliest
+    int needTexels = 0;          // ...and the light texels it needs to be free by then
   };
   static uint64_t colKey(int level, int tx, int tz) {
     return ((uint64_t)level << 58) | ((uint64_t)((uint32_t)tx & 0x1fffffffu) << 29) | ((uint32_t)tz & 0x1fffffffu);

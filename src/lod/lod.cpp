@@ -200,13 +200,34 @@ void LodManager::startJob(Column& c, const SkyState& sky, int prio) {
           c.tys.clear();
           c.light.clear();
           const float s = (float)(1 << level);
+          bool room = true;
           for (auto& m : *meshes) {
             vec3 origin((float)((double)tx * LOD_N * s), (float)((double)m->tile.y * LOD_N * s), (float)((double)tz * LOD_N * s));
-            if (!ren_->uploadLod(tileKey(level, tx, m->tile.y, tz), *m, origin, s)) continue;  // light atlas full
-            for (auto& q : m->quads) std::vector<QuadInst>().swap(q);  // on the GPU now
+            if (!ren_->uploadLod(tileKey(level, tx, m->tile.y, tz), *m, origin, s)) { room = false; break; }
             c.tys.push_back(m->tile.y);
             c.light.push_back(m);
           }
+          if (!room) {
+            // No room on the GPU for all of its tiles. A column that showed only some of them would count as made
+            // and hide the coarser level behind it: a hole where the missing tile is. So none of them is shown,
+            // the coarser level goes on covering the place, and the column is made again later (room comes back
+            // as the camera moves on), waiting longer each time
+            for (int ty : c.tys) ren_->removeLod(tileKey(level, tx, ty, tz));
+            c.tys.clear();
+            c.light.clear();
+            c.occ.reset();
+            c.ready = false;
+            c.fails = std::min(c.fails + 1, 5);
+            c.retryAt = nowSeconds() + 4.0 * (1 << c.fails);  // 8 s, 16 s ... 2 minutes
+            c.needTexels = 0;
+            for (auto& m : *meshes) c.needTexels += ((int)m->faces.size() + LightAtlas::W - 1) / LightAtlas::W * LightAtlas::W;
+            return;
+          }
+          for (auto& m : c.light)
+            for (auto& q : m->quads) std::vector<QuadInst>().swap(q);  // on the GPU now
+          c.fails = 0;
+          c.retryAt = 0;
+          c.needTexels = 0;
           c.occ = occ;
           c.sunDir = sunDir;
           c.sunUp = sunUp;
@@ -324,7 +345,9 @@ void LodManager::update(const Camera& cam, const SkyState& sky, bool enabled, in
         }
         Column& c = it->second;
         c.lastWanted = now;
-        if (!c.ready && !c.inflight && d <= R) wanted_.push_back({(kmax_ - k) * 64 + (int)(d * 8 / T), key});
+        // (a column that found no room for its tiles waits, and for the room it needs: making it costs a job)
+        if (!c.ready && !c.inflight && d <= R && now >= c.retryAt && (c.needTexels == 0 || ren_->lodLight.freeTexels() >= c.needTexels))
+          wanted_.push_back({(kmax_ - k) * 64 + (int)(d * 8 / T), key});
       }
   }
   // start jobs: coarse levels first (they cover everything), then finer, nearest first
@@ -363,13 +386,16 @@ void LodManager::update(const Camera& cam, const SkyState& sky, bool enabled, in
   vis_.clear();
   maskOf_.clear();
   size_t gpu = 0, cpu = 0;
-  int tiles = 0;
+  int tiles = 0, stalled = 0;
   struct Drawn { const LodGPU* g; int level, tx, ty, tz; uint8_t mask; };
   static std::vector<Drawn> drawn;
   drawn.clear();
   for (auto& kv : cols_) {
     const Column& c = kv.second;
-    if (!c.ready) continue;
+    if (!c.ready) {
+      stalled += c.fails > 0 && !c.inflight;
+      continue;
+    }
     if (c.occ) cpu += c.occ->bytes();
     for (size_t i = 0; i < c.tys.size(); i++) {
       int ty = c.tys[i];
@@ -419,6 +445,7 @@ void LodManager::update(const Camera& cam, const SkyState& sky, bool enabled, in
   stats_.tiles = tiles;
   stats_.jobs = inflight_.load();
   stats_.queued = (int)wanted_.size();
+  stats_.stalled = stalled;
   stats_.levels = kmax_;
   stats_.gpuBytes = gpu;
   stats_.cpuBytes = cpu;

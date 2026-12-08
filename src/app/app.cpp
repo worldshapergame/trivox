@@ -1497,8 +1497,10 @@ void App::testStep() {
     logInfo("[test] world settled: %d chunks", game ? game->view.meshedCount() : -1);
     if (game && game->lod.active()) {
       const LodStats& L = game->lod.stats();
-      logInfo("[test] distant terrain: %d levels to %.1f km, %d columns, %d tiles, %.1f ms per column, GPU %.1f MB, CPU %.1f MB", L.levels,
-              game->lod.reach() / 3000.0f, L.columns, L.tiles, L.genMs, L.gpuBytes / 1048576.0, L.cpuBytes / 1048576.0);
+      logInfo("[test] distant terrain: %d levels to %.1f km, %d columns, %d tiles (%d drawn, %d quads), %.1f ms per column, "
+              "GPU %.1f MB, CPU %.1f MB, %d columns coarser for lack of memory",
+              L.levels, game->lod.reach() / 3000.0f, L.columns, L.tiles, L.drawn, game->ren.stats.lodQuads, L.genMs, L.gpuBytes / 1048576.0,
+              L.cpuBytes / 1048576.0, L.stalled);
     }
     waitWorld_ = 0;
   }

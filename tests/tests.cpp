@@ -40,6 +40,8 @@
 #include "gen/coarse.h"
 #include "lod/lodmesh.h"
 #include "lod/lod.h"
+#include "lodcompare.h"
+#include "stb_image.h"
 #include "cmd/host.h"
 #include "cmd/parser.h"
 #include "cmd/lexer.h"
@@ -786,6 +788,159 @@ static void testWorldgen(Content& c) {
   b.generate(cps[0], cb.data());
   CHECK(ca == cb);
   std::printf("worldgen hash (seed 4242): %016llx\n", (unsigned long long)h);
+}
+
+// ---- fixed check values for the generator's output
+// A number for a block state that depends neither on the order states were made in (state ids do: the generator
+// makes states as it goes) nor on what other content there is: its layers, by the names of their model and textures.
+static uint64_t fnv64(uint64_t h, const void* p, size_t n) {
+  const uint8_t* b = (const uint8_t*)p;
+  for (size_t i = 0; i < n; i++) h = (h ^ b[i]) * 1099511628211ull;
+  return h;
+}
+struct StateSigs {
+  const Registry& reg;
+  std::unordered_map<uint32_t, uint64_t> sigs;
+  uint32_t last = 0;
+  uint64_t lastSig = 0;  // air
+  explicit StateSigs(const Registry& r) : reg(r) {}
+  uint64_t of(uint32_t st) {
+    if (st == last) return lastSig;
+    last = st;
+    if (!st) return lastSig = 0;
+    auto it = sigs.find(st);
+    if (it != sigs.end()) return lastSig = it->second;
+    const BlockState& b = reg.state(st);
+    uint64_t h = 1469598103934665603ull;
+    const uint8_t head[2] = {b.n, (uint8_t)b.fixed};
+    h = fnv64(h, head, sizeof head);
+    for (int i = 0; i < b.n; i++) {
+      const Layer& L = b.l[i];
+      const std::string& m = reg.model(L.model).name;
+      const std::string& ta = reg.tex(L.texA).name;
+      const std::string& tb = reg.tex(L.texB).name;
+      h = fnv64(h, m.c_str(), m.size() + 1);
+      h = fnv64(h, ta.c_str(), ta.size() + 1);
+      h = fnv64(h, tb.c_str(), tb.size() + 1);
+      const uint8_t tail[6] = {L.rot, L.mix, L.p[0], L.p[1], L.p[2], L.p[3]};
+      h = fnv64(h, tail, sizeof tail);
+      if (L.xf) h = fnv64(h, &reg.xform(L.xf), sizeof(Xform));
+    }
+    sigs.emplace(st, h);
+    return lastSig = h;
+  }
+  uint64_t chunk(uint64_t h, const uint32_t* cells) {
+    for (int i = 0; i < CS3; i++) h = (h ^ of(cells[i])) * 1099511628211ull;
+    return h;
+  }
+};
+
+// The world a seed makes must stay the world it makes: saved worlds keep only their edits, and players in one game
+// each make the chunks themselves. These numbers are the generator's output today, for the default world, for each
+// biome alone (ground, plants and trees) and for one structure of each kind. A change to the generator that is meant
+// changes them here, in the same commit; any other difference is a mistake.
+static void testWorldgenGolden(Content& c) {
+  static const uint64_t kDefault = 0x53494c4c9bfbac56ull;
+  static const uint64_t kBiome[kLandBiomeCount] = {
+      0x220001dc190742a7ull, 0xe885d3bb12e84929ull, 0x972893c70890c9d9ull, 0xff951b8606daf833ull,
+      0xd7b61a008ce982c3ull, 0xf6dde416db85c187ull, 0xa8047ec4c3bae8d0ull, 0xda06dee2c3721f7cull,
+      0x36b0e3e361f53700ull, 0x0718e36c5d5f52baull, 0x3bb4a5ae2a2702a1ull, 0x70a0e80976a15b2full};
+  static const uint64_t kStructure[5] = {  // house, tower, ruin, well, stilt hut
+      0x6403b0cb55e07f65ull, 0x0a20aa86f8e14843ull, 0x5ae3e45f135b71a6ull, 0x1ffa9fa298db7ba1ull, 0xe9e3312f00146db4ull};
+  static const char* kStructNames[5] = {"house", "tower", "ruin", "well", "stilt hut"};
+  StateSigs sigs(c.reg);
+  std::vector<uint32_t> cells(CS3);
+  const uint64_t h0 = 1469598103934665603ull;
+  bool ok = true;
+  // the default world: the chunks of testWorldgen, and the ground with what stands on it at three places
+  auto ground = [&](const WorldGen& g, uint64_t h, int* nonAir = nullptr) {
+    static const int kAt[3][2] = {{0, 0}, {5, -3}, {-7, 4}};
+    for (const auto& at : kAt) {
+      const int cy = floordiv((int)std::floor(g.column(at[0] * CS + CS / 2, at[1] * CS + CS / 2).height), CS);
+      for (int dy = -1; dy <= 2; dy++) {
+        g.generate(ivec3(at[0], cy + dy, at[1]), cells.data());
+        h = sigs.chunk(h, cells.data());
+        if (nonAir)
+          for (uint32_t s : cells) *nonAir += s != 0;
+      }
+    }
+    return h;
+  };
+  GenParams p;
+  p.seed = 4242;
+  uint64_t hDefault = h0;
+  {
+    WorldGen g;
+    g.init(p, c.reg);
+    const ivec3 cps[4] = {ivec3(0, 0, 0), ivec3(3, -1, -2), ivec3(-5, 0, 7), ivec3(0, 1, 0)};
+    for (const ivec3& cp : cps) {
+      g.generate(cp, cells.data());
+      hDefault = sigs.chunk(hDefault, cells.data());
+    }
+    hDefault = ground(g, hDefault);
+    CHECK(hDefault == kDefault);
+    ok &= hDefault == kDefault;
+  }
+  // each biome alone
+  uint64_t hBiome[kLandBiomeCount];
+  for (int i = 0; i < kLandBiomeCount; i++) {
+    GenParams pb = p;
+    pb.biome = kLandBiomes[i];
+    WorldGen g;
+    g.init(pb, c.reg);
+    int nonAir = 0;
+    hBiome[i] = ground(g, h0, &nonAir);
+    CHECK(nonAir > 3 * CS3);  // (the places hold ground)
+    CHECK(hBiome[i] == kBiome[i]);
+    ok &= hBiome[i] == kBiome[i];
+  }
+  // one structure of each kind: the first of its kind in the regions around the origin, every chunk it reaches
+  // (stilt huts stand in swamps and jungles: those from a world that is all swamp)
+  uint64_t hStruct[5] = {0, 0, 0, 0, 0};
+  bool found[5] = {false, false, false, false, false};
+  for (int pass = 0; pass < 2; pass++) {
+    GenParams ps = p;
+    if (pass == 1) ps.biome = B_SWAMP;
+    WorldGen g;
+    g.init(ps, c.reg);
+    WorldGen::StructPlan P;
+    for (int rz = -12; rz < 12; rz++)
+      for (int rx = -12; rx < 12; rx++) {
+        if (!g.structurePlan(rx, rz, P) || P.kind < 1 || P.kind > 5 || found[P.kind - 1]) continue;
+        if ((P.kind == 5) != (pass == 1)) continue;
+        found[P.kind - 1] = true;
+        const int top = P.floorY + P.stories * P.storyH + std::max(P.w, P.d) / 2 + 12;
+        uint64_t h = h0;
+        const int head[8] = {P.x0, P.z0, P.w, P.d, P.floorY, P.footY, P.stories, P.style};
+        h = fnv64(h, head, sizeof head);
+        for (int cy = floordiv(P.footY - 2, CS); cy <= floordiv(top, CS); cy++)
+          for (int cz = floordiv(P.z0 - 4, CS); cz <= floordiv(P.z0 + P.d + 3, CS); cz++)
+            for (int cx = floordiv(P.x0 - 4, CS); cx <= floordiv(P.x0 + P.w + 3, CS); cx++) {
+              g.generate(ivec3(cx, cy, cz), cells.data());
+              h = sigs.chunk(h, cells.data());
+            }
+        hStruct[P.kind - 1] = h;
+      }
+  }
+  for (int k = 0; k < 5; k++) {
+    CHECK(found[k]);
+    CHECK(hStruct[k] == kStructure[k]);
+    ok &= found[k] && hStruct[k] == kStructure[k];
+  }
+  if (!ok) {
+    // the generator's output is not what it was: the values it has now (see the comment above)
+    std::printf("generator check values now:\n  static const uint64_t kDefault = 0x%016llxull;\n  static const uint64_t kBiome[kLandBiomeCount] = {",
+                (unsigned long long)hDefault);
+    for (int i = 0; i < kLandBiomeCount; i++)
+      std::printf("%s0x%016llxull%s", i % 4 == 0 ? "\n      " : " ", (unsigned long long)hBiome[i], i == kLandBiomeCount - 1 ? "" : ",");
+    std::printf("};\n  static const uint64_t kStructure[5] = {  // house, tower, ruin, well, stilt hut\n      ");
+    for (int k = 0; k < 5; k++) std::printf("0x%016llxull%s", (unsigned long long)hStruct[k], k == 4 ? "" : ", ");
+    std::printf("};\n");
+    for (int i = 0; i < kLandBiomeCount; i++)
+      if (hBiome[i] != kBiome[i]) std::printf("  differs: %s\n", kBiomeNames[kLandBiomes[i]]);
+    for (int k = 0; k < 5; k++)
+      if (hStruct[k] != kStructure[k]) std::printf("  differs: %s\n", kStructNames[k]);
+  }
 }
 
 // World creator settings: the sea level moves the water and not the land; flatness, land and one biome come from
@@ -2264,6 +2419,147 @@ static void testLod(Content& c, const std::string& tmp) {
       CHECK(same * 10 >= cols * 9);
       if (same * 10 < cols * 9) std::printf("lod overlay: %d of %d columns show the generator's ground\n", same, cols);
     }
+  }
+}
+
+// ---- distant terrain against the real voxels (tests/lodcompare.h)
+struct LodSceneResult {
+  bool ok = false;
+  lodcmp::Score score[5];  // levels 1..4 at [1..4]
+  double ms = 0;
+};
+// The cells of levels 1..4 against the generator's chunks of a box of land, from `views` directions. Level 1 is
+// compared on the middle quarter of the box (its picture is four times as big per voxel).
+static LodSceneResult lodScene(Content& c, const GenParams& p, const char* name, int maxRelief, int views, const std::string& outDir = "") {
+  LodSceneResult R;
+  const double t0 = now();
+  // (colours: what states derive from their textures, some made before the textures were there; no renderer has
+  // measured them here, they are the estimates from each texture's palette)
+  c.reg.refreshDerived();
+  WorldGen g;
+  g.init(p, c.reg);
+  ivec3 vmin, vmax;
+  if (!lodcmp::findLandBox(g, 256, maxRelief, vmin, vmax)) return R;
+  lodcmp::Volume real, realMid;
+  lodcmp::realVoxels(g, c.reg, vmin, vmax, real);
+  const ivec3 mmin(vmin.x + 64, vmin.y, vmin.z + 64), mmax(vmax.x - 64, vmax.y, vmax.z - 64);
+  lodcmp::crop(real, mmin, mmax, realMid);
+  const double tReal = now();
+  for (int level = 1; level <= 4; level++) {
+    lodcmp::Volume far;
+    if (level == 1) lodcmp::coarseCells(g, c.reg, level, mmin, mmax, far);
+    else lodcmp::coarseCells(g, c.reg, level, vmin, vmax, far);
+    R.score[level] = lodcmp::scoreLevel(level == 1 ? realMid : real, far, views, outDir, name);
+  }
+  R.ok = real.filled() > 0;
+  R.ms = (now() - t0) * 1000;
+  std::printf("lod %-9s at %d %d %d (%d voxels high, real voxels %.0f ms, all %.0f ms)\n", name, vmin.x, vmin.y, vmin.z, vmax.y - vmin.y,
+              (tReal - t0) * 1000, R.ms);
+  for (int level = 1; level <= 4; level++) {
+    const lodcmp::Score& s = R.score[level];
+    std::printf("  level %d (%2d-voxel cells): cover %.4f  overlap %.3f  colour %5.2f  area %.3f  leak %.4f  early %.4f\n", level, 1 << level,
+                s.cover, s.overlap, s.colour, s.area, s.leak, s.early);
+  }
+  return R;
+}
+
+// A taiga forest: dense trees, where coarse cells lose the most. The numbers are the errors measured when this
+// test was written (majority cells: thin trunks vanish, crowns snap to the grid, no houses); a change that makes
+// distant terrain worse than them fails here. Smaller is better: they are lowered as the terrain gets better.
+static void testLodFidelity(Content& c) {
+  static const double kCover[5] = {0, 0.0364, 0.0293, 0.0373, 0.0478}, kLeak[5] = {0, 0.2286, 0.2955, 0.3265, 0.2396};
+  GenParams p;
+  p.seed = 4242;
+  p.biome = B_TAIGA;
+  LodSceneResult R = lodScene(c, p, "taiga", 90, 2);
+  CHECK(R.ok);
+  for (int level = 1; level <= 4 && R.ok; level++) {
+    CHECK(R.score[level].cover <= kCover[level] * 1.03);
+    CHECK(R.score[level].leak <= kLeak[level] * 1.03);
+  }
+}
+
+// Every scene from six directions, with pictures when TRIVOX_LOD_OUT names a folder (TRIVOX_TEST_ONLY=lodscenes).
+static void lodScenes(Content& c) {
+  const char* out = std::getenv("TRIVOX_LOD_OUT");
+  const std::string outDir = out ? out : "";
+  if (!outDir.empty()) makeDirs(outDir);
+  struct Scene { const char* name; int biome; int relief; };
+  const Scene scenes[] = {{"taiga", B_TAIGA, 90}, {"forest", B_FOREST, 90}, {"jungle", B_JUNGLE, 90}, {"plains", B_PLAINS, 90},
+                          {"savanna", B_SAVANNA, 90}, {"mountains", B_MOUNTAINS, 220}, {"mixed", -1, 120}};
+  for (const Scene& sc : scenes) {
+    GenParams p;
+    p.seed = 4242;
+    p.biome = sc.biome;
+    LodSceneResult R = lodScene(c, p, sc.name, sc.relief, 6, outDir);
+    if (!R.ok) std::printf("lod %s: no land found\n", sc.name);
+  }
+  // where the structures nearest the origin stand in that world (for scripts that look at them: tests/lodcompare.sh)
+  GenParams p;
+  p.seed = 4242;
+  WorldGen g;
+  g.init(p, c.reg);
+  static const char* kKinds[6] = {"", "house", "tower", "ruin", "well", "stilt hut"};
+  WorldGen::StructPlan P;
+  for (int rz = -4; rz < 4; rz++)
+    for (int rx = -4; rx < 4; rx++)
+      if (g.structurePlan(rx, rz, P))
+        std::printf("structure: %-9s at voxel %5d %4d %5d (%.0f %.0f %.0f m), %d x %d, %d storeys, %s\n", kKinds[P.kind], P.x0 + P.w / 2, P.floorY,
+                    P.z0 + P.d / 2, (P.x0 + P.w / 2) / 3.0, P.floorY / 3.0, (P.z0 + P.d / 2) / 3.0, P.w, P.d, P.stories,
+                    kBiomeNames[g.column(P.x0, P.z0).biome]);
+}
+
+// What making distant terrain costs (TRIVOX_TEST_ONLY=lodtime): per level, the time to generate, mesh and light a
+// tile column, on one thread, and the quads and light texels it comes to. Four columns around the origin each.
+static void lodTimes(Content& c) {
+  struct Scene { const char* name; int biome; };
+  const Scene scenes[] = {{"mixed", -1}, {"taiga", B_TAIGA}, {"forest", B_FOREST}, {"jungle", B_JUNGLE}, {"plains", B_PLAINS}};
+  const vec3 sun = normalize(vec3(0.4f, 0.8f, 0.3f));
+  for (const Scene& sc : scenes) {
+    GenParams p;
+    p.seed = 4242;
+    p.biome = sc.biome;
+    WorldGen g;
+    g.init(p, c.reg);
+    { CoarseGrid warm; g.generateCoarse(1, 5, 5, warm); }  // (states and shapes made on first use)
+    std::printf("lodtime %s: ms per tile column (generate + mesh + light), quads, light texels\n", sc.name);
+    double all = 0;
+    for (int level = 1; level <= 6; level++) {
+      double tg = 0, tm = 0, tl = 0;
+      size_t quads = 0, texels = 0;
+      int n = 0;
+      for (int tz = -1; tz <= 0; tz++)
+        for (int tx = -1; tx <= 0; tx++) {
+          const double t0 = now();
+          CoarseGrid G;
+          g.generateCoarse(level, tx, tz, G);
+          const double t1 = now();
+          LodOcc occ;
+          occ.build(c.reg, G);
+          std::vector<LodMesh> ms;
+          int ty0 = floordiv(G.y0, LOD_N), ty1 = floordiv(G.y0 + G.ny - 1, LOD_N);
+          for (int ty = ty0; ty <= ty1; ty++) {
+            LodMesh m;
+            meshLodTile(c.reg, G, ty, m);
+            if (!m.empty()) ms.push_back(std::move(m));
+          }
+          const double t2 = now();
+          for (LodMesh& m : ms) {
+            lightLodTile(occ, level, m.tile.y, sun, true, m);
+            for (int pass = 0; pass < 3; pass++) quads += m.quads[pass].size();
+            texels += m.faces.size();
+          }
+          const double t3 = now();
+          tg += t1 - t0;
+          tm += t2 - t1;
+          tl += t3 - t2;
+          n++;
+        }
+      std::printf("  level %d: %6.1f = %6.1f + %5.1f + %6.1f   %7zu quads  %8zu texels\n", level, (tg + tm + tl) * 1000 / n, tg * 1000 / n,
+                  tm * 1000 / n, tl * 1000 / n, quads / n, texels / n);
+      all += (tg + tm + tl) * 1000 / n;
+    }
+    std::printf("  all six levels: %.1f ms\n", all);
   }
 }
 
@@ -4266,7 +4562,56 @@ static int netCheck(int argc, char** argv) {
   return good >= need ? 0 : 1;
 }
 
+// --imgdiff a.png b.png [sheet.png]: how much two pictures of the same size differ, small detail aside (both are
+// averaged over blocks of 8 x 8 pixels first): the mean difference of the blocks (0..255) and the share of blocks
+// that differ clearly (by more than 16). The sheet shows the two side by side. (tests/lodcompare.sh: distant terrain
+// beside the real voxels of the same view.)
+static int imgDiff(const char* pa, const char* pb, const char* sheet) {
+  int wa = 0, ha = 0, wb = 0, hb = 0, n = 0;
+  unsigned char* a = stbi_load(pa, &wa, &ha, &n, 3);
+  unsigned char* b = stbi_load(pb, &wb, &hb, &n, 3);
+  if (!a || !b || wa != wb || ha != hb) {
+    std::printf("imgdiff: cannot read both pictures, or their sizes differ (%s, %s)\n", pa, pb);
+    return 1;
+  }
+  const int B = 8, bw = wa / B, bh = ha / B;
+  double sum = 0;
+  int changed = 0;
+  for (int by = 0; by < bh; by++)
+    for (int bx = 0; bx < bw; bx++) {
+      double d = 0;
+      for (int k = 0; k < 3; k++) {
+        int sa = 0, sb = 0;
+        for (int y = 0; y < B; y++)
+          for (int x = 0; x < B; x++) {
+            const size_t i = ((size_t)(by * B + y) * wa + bx * B + x) * 3 + k;
+            sa += a[i];
+            sb += b[i];
+          }
+        d += std::fabs(sa - sb) / (B * B);
+      }
+      d /= 3;
+      sum += d;
+      changed += d > 16;
+    }
+  std::printf("imgdiff: mean difference %.2f, %.1f%% of the picture differs clearly\n", sum / std::max(1, bw * bh),
+              100.0 * changed / std::max(1, bw * bh));
+  if (sheet) {
+    const int gap = 8, W = wa * 2 + gap;
+    std::vector<unsigned char> out((size_t)W * ha * 3, 255);
+    for (int y = 0; y < ha; y++) {
+      memcpy(&out[(size_t)y * W * 3], &a[(size_t)y * wa * 3], (size_t)wa * 3);
+      memcpy(&out[((size_t)y * W + wa + gap) * 3], &b[(size_t)y * wa * 3], (size_t)wa * 3);
+    }
+    if (!stbi_write_png(sheet, W, ha, 3, out.data(), W * 3)) std::printf("imgdiff: cannot write %s\n", sheet);
+  }
+  stbi_image_free(a);
+  stbi_image_free(b);
+  return 0;
+}
+
 int main(int argc, char** argv) {
+  if (argc >= 4 && std::string(argv[1]) == "--imgdiff") return imgDiff(argv[2], argv[3], argc > 4 ? argv[4] : nullptr);
   if (argc >= 2 && std::string(argv[1]) == "--net") return netCheck(argc, argv);
   if (argc >= 2 && std::string(argv[1]) == "--nat") return natCheck();
   if (argc >= 2 && std::string(argv[1]) == "--stop") return stopCheck();
@@ -4339,8 +4684,19 @@ int main(int argc, char** argv) {
     testCommands(c, tmp);
   } else if (c.ok && only && std::string(only) == "docs") {
     testDocs(c, tmp);
+  } else if (c.ok && only && std::string(only) == "worldgen") {
+    testWorldgen(c);
+    testWorldgenGolden(c);
+  } else if (c.ok && only && std::string(only) == "lod") {
+    testLod(c, tmp);
+    testLodFidelity(c);
+  } else if (c.ok && only && std::string(only) == "lodscenes") {  // (working on distant terrain: every scene, six views)
+    lodScenes(c);
+  } else if (c.ok && only && std::string(only) == "lodtime") {  // (what making it costs, per level)
+    lodTimes(c);
   } else if (c.ok) {
     testWorldgen(c);
+    testWorldgenGolden(c);
   testGenSettings(c);
   testDecoVariants(c);
     testNoFloating(c);
@@ -4353,6 +4709,7 @@ int main(int argc, char** argv) {
     testModImport(c, tmp);
     testOcclusion(c);
     testLod(c, tmp);
+    testLodFidelity(c);
     testTransforms(c, tmp);
     testCommands(c, tmp);
     testDocs(c, tmp);

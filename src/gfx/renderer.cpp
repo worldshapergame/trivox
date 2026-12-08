@@ -548,7 +548,9 @@ bool Renderer::init() {
 #ifdef __ANDROID__
     lodLight.init(std::max(1024, std::min(4096, (int)maxTex)), true);
 #else
-    lodLight.init(std::max(1024, std::min(8192, (int)maxTex)), true);
+    // (TRIVOX_LOD_ROWS: another size, e.g. a phone's 4096, or a few rows to see what happens when it is full)
+    lodLight.init(getenv("TRIVOX_LOD_ROWS") ? std::clamp(atoi(getenv("TRIVOX_LOD_ROWS")), 16, (int)maxTex)
+                                            : std::max(1024, std::min(8192, (int)maxTex)), true);
 #endif
   }
   return true;
