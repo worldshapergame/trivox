@@ -120,7 +120,7 @@ bool Game::start(const std::string& d, const std::string& n, const GenParams& pa
   lod.init(world.get(), &ren, &view);
   {
     // What distant terrain may take of memory: phones have little to spare. (TRIVOX_LOD_BUDGET_MB: another budget,
-    // "64" for both or "64,48" for GPU and CPU, to see far levels get coarser on any machine.)
+    // "64" for both or "64,48" for GPU and CPU, to see the levels get coarser on any machine.)
 #ifdef __ANDROID__
     size_t gpuMb = 64, cpuMb = 48;
 #else
@@ -2465,7 +2465,7 @@ void Game::drawHUD(UI& ui) {
                                     lodScale_ > 0 ? L.pixels * resAuto_.scale / lodScale_ : L.pixels, L.columns, L.tiles, L.drawn,
                                     rs.lodQuads / 1000, L.jobs, L.queued, L.genMs, L.gpuBytes / 1048576.0, L.gpuBudget / 1048576.0,
                                     L.cpuBytes / 1048576.0, L.cpuBudget / 1048576.0);
-        if (L.pressure) ls2 += strFormat(", far levels coarser to fit (step %d)", L.pressure);
+        if (L.pressure) ls2 += strFormat(", coarser to fit the memory (step %d)", L.pressure);
         if (L.stalled) ls2 += strFormat(", %d coarser for lack of memory", L.stalled);
         line(ls2, ui.theme.textDim);
       }

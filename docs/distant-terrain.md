@@ -18,16 +18,42 @@ Past the full-detail chunks, the terrain continues as **coarse voxels**: real cu
 - not a smooth stand-in surface;
 - not a painted backdrop.
 
-- **Levels.** Level *k* is made of voxels 2^k blocks wide (2, 4, 8 … blocks).
+- **Levels.** Level *k* is made of voxels 2^k blocks wide (2, 4, 8 … blocks). There can be 20 of them.
 - **Tiles.** A tile is 64×64×64 coarse voxels. A tile column covers every height of a 64×64 area.
-- **Where each level reaches.** Level *k* reaches *Q*·2^k blocks from the camera. *Q* is set by *Distant detail*: Low 96, Medium 128, High 192, Ultra 256.
-  - A coarse voxel therefore looks about the same size on screen wherever its level starts.
-  - Every level costs about the same, so the total grows with the **logarithm** of the distance. At 16 km there are 8 levels.
+- **Where each level reaches.** Level *k* reaches *q*·2^k blocks from the camera. A coarse voxel therefore looks the same size on screen wherever its level starts.
 - **Level 1 and the chunks.** Level 1 also reaches past the loaded chunks (*Render distance*), and each level reaches at least half a tile past the one inside it.
+- **The last level** ends at the *View distance* (2 to 256 km).
 - **Eighths of a tile.** Each eighth of a tile (32³ coarse voxels) is drawn only where nothing finer is drawn:
   - For level 1, an eighth is a 2×2×2 group of chunks. Chunks are drawn by whole groups, and only once all 8 chunks of a group are meshed.
-  - For level *k* > 1, an eighth is one level-(k−1) tile column.
+  - For level *k* > 1, an eighth is one tile column of level *k*−1. It is left out when that column is there, or when the four columns of level *k*−2 in its place are, and so on down (`LodManager::covered`).
   - So exactly one level is drawn everywhere, and terrain that is still loading shows coarse rather than as a hole.
+
+### Detail in pixels
+
+*Distant detail* sets how big a coarse voxel may look, in pixels of the 3D picture:
+
+| Setting | A coarse voxel looks at most |
+|---|---|
+| Low | 12 pixels |
+| Medium (phones start here) | 8 pixels |
+| High (computers start here) | 6 pixels |
+| Ultra | 4 pixels |
+
+- *q* = 2 × focal length ÷ pixels. The focal length is half the height of the 3D picture over the tangent of half the *Field of view*.
+- A bigger window, a higher *3D resolution* or a narrower field of view therefore pushes every level out, and distant terrain looks as fine as before. *q* at a field of view of 50°:
+
+  | Height of the 3D picture | Low | Medium | High | Ultra |
+  |---|---|---|---|---|
+  | 432 (a phone screen 1,080 high at 40%) | 76 | 117 | 152 | 235 |
+  | 720 | 128 | 197 | 256 | 395 |
+  | 1,080 | 197 | 279 | 395 | 558 |
+  | 1,440 | 256 | 395 | 512 | 790 |
+
+  Before, *q* was 96, 128, 192 or 256, whatever the picture's size.
+- **Steps.** *q* moves in steps of an eighth of a doubling (9%): 64, 70, 76, 83, 91 … It moves only when the picture has called for a value more than three quarters of a step away, for a second. A size between two steps therefore does not move it back and forth. A change of the setting counts at once. So a coarse voxel looks within 7% of the pixels set.
+- **The tiles stay.** When *q* moves, the levels' rings move, and tile columns are made and dropped at their edges only. Before, a change of detail dropped every tile.
+- **Automatic resolution.** With *3D resolution* on Auto, the picture's size changes with the view: finer over near ground, coarser towards the horizon. The levels follow it down within seconds, and up by a quarter of a percent a second (`LodManager::followScale`). Looking around therefore does not make tiles anew.
+- **Cost.** Every level takes about the same number of tile columns: about 3·(1.1·*q*/64 + ½)², which is 47 at *q* = 197, 75 at 256 and 167 at 395. The total grows with the **logarithm** of the distance. At High in a picture 720 high there are 6 levels to 4 km, 8 to 16 km and 12 to 256 km.
 
 ### Made from the world generator
 
@@ -89,9 +115,20 @@ They are the generator's own: the code that grows a tree in a chunk also writes 
   - *sky visibility* from 13 sky directions.
 - They are lit again as the sun moves: every 1.5° for near levels, up to every 6° for far ones.
 
-**When memory runs out**
+**A memory budget**
+- Distant terrain may take 64 MB on the GPU and 48 MB on the CPU on phones, and 256 MB and 192 MB on computers.
+- What a tile column of each level takes is known from the columns already made. From that, what all the tiles will take is worked out before they are made (`LodManager::fitPressure`).
+- If that is more than 85% of either budget, every level gets coarser, in steps (*pressure*). Each step makes coarse voxels look 9% bigger and takes a sixth of the tiles away. *q* never goes under 64.
+- All levels give the same, because each level takes about as many tiles as any other. Making only the far levels coarser was tried first: to save a third of the memory it made the horizon three times coarser.
+- Pressure rises at once. It is let off one step every 3 seconds, and only when the tiles would then take three quarters of the budget at most, so it does not go up and down.
+- Behind a moving camera some tile columns are kept for a while. If the tiles take more than the whole budget because of them, pressure rises a step too.
+- When a level's ring gets smaller (by pressure, a lower resolution or a shorter view distance), the columns outside it are let go at once.
+- The statistics line says "coarser to fit the memory (step *n*)" then.
+- At the least detail there is, a view to 4 km takes about 12 MB of each. A smaller budget than that cannot be kept: level 1 has to reach past the chunks.
+
+**When the light textures are full**
 - The light of the tiles lives in textures of a fixed size, called pages: 8 MB each on phones, 16 MB on computers. One is always there. Another is added when the tiles need it, up to 3 on phones and 4 on computers, and given back when it is empty.
-  - At the default settings the default world needs about 7 MB. Forests of real trees need more: 8 MB in a world that is all taiga, 11 MB in one that is all jungle. A phone adds its second page there.
+  - At a phone's default settings the default world needs about 7 MB. Forests of real trees need more: 8 MB in a world that is all taiga, 11 MB in one that is all jungle. A phone adds its second page there.
 - A tile column whose tiles find no room in any page is not shown at all. The coarser level goes on covering its place, so the terrain there is coarser, not missing.
 - The column is made again later, once that much room is free, waiting longer after each failed try (8 seconds, then 16, up to 2 minutes).
 - The statistics line counts these columns: "… coarser for lack of memory".
@@ -172,6 +209,12 @@ The values name block states by their model and texture names, so they depend ne
 - *Every structure is there.* Each house, tower, ruin and well near the origin has cells at levels 1–4, unless it is smaller than half a cell's face (`lodStructures`).
 
 `lodCrowns` checks the boxes that stand for trees in 16-block cells against grown trees of every kind: their area seen from three sides, and how much the two overlap.
+
+**The levels.**
+- `testLod` in the unit tests checks, for every step of *q* and every step of pressure, that each level reaches past the one inside it and level 1 past the chunks. It also checks that a size between two steps does not move the levels, that the least detail still reaches 256 km within 20 levels, that less budget never makes anything finer, and how the levels follow an automatic resolution.
+- `lodcover` in a test script takes 6,048 places on the ground around the camera, out to the view distance, and fails unless each is drawn by one level and no more. `tests/lod.txt` runs it on the ground, 400 m up and 2,500 m up.
+- *A resolution that changes* (`setting res 0.5` and back, 1280×720, High): of the 356 tile columns, 16 are made going down and 204 coming back up. `setting fov 90` and back does the same. `lodcover` passes at each stop.
+- *A budget far too small* (`TRIVOX_LOD_BUDGET_MB=8`): pressure goes to its last step, the tiles take 12 MB, `lodcover` finds no hole and `lodsame` no missing quad.
 
 **The drawing leaves out nothing that shows.**
 - `lodsame` in a test script (`tests/lod.txt`) draws the same frame twice: once with every quad of the tiles in view, once with only the quads picked. It fails if a single pixel differs. The animation clock and the exposure stand still meanwhile.

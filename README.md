@@ -138,10 +138,11 @@ Every push to `main` is built for all three platforms. The files are on the [Lat
   - **Light that moves.** A glowing thing you carry, or one that falls or slides, lights what is around it as it moves, every frame, in its own colour; so do explosions, with a flash that fades. Up to 8 of the brightest such lights near you are drawn at once, without shadows, so it costs the same on a phone.
 - **Unlimited view distance.**
   - Past the full-detail chunks, the terrain carries on as real voxels that double in size each time the distance doubles (2, 4, 8 … blocks). Each step outwards costs about the same, so seeing 16 km costs little more than seeing 2 km.
-  - Distant terrain comes straight from the world generator, in the same shapes and materials. Trees stand where they really are, trunks included, and houses, towers, ruins and wells show out to about 1 km. It has sun shadows and sky light, and your edits show in it, walls one block thick included. Nothing is a painted backdrop or a smooth stand-in surface.
+  - Distant terrain comes straight from the world generator, in the same shapes and materials. Trees stand where they really are, trunks included, and houses, towers, ruins and wells show while they are at least half a distant voxel big: out to about 1 km on a phone and 2 km on a full HD computer screen, at the default settings. It has sun shadows and sky light, and your edits show in it, walls one block thick included. Nothing is a painted backdrop or a smooth stand-in surface.
   - Settings > Graphics:
-    - *View distance*: 2 to 64 km. The default is 4 km.
-    - *Distant detail*: Low to Ultra, which sets how big a distant voxel may look.
+    - *View distance*: 2 to 256 km. The default is 4 km.
+    - *Distant detail*: how big a distant voxel may look, in pixels of the 3D picture: 12 (Low), 8 (Medium), 6 (High) or 4 (Ultra). A bigger or sharper picture gets more distant voxels, so it looks as fine as a small one.
+    - Distant terrain keeps to a memory budget (64 MB on phones, 256 MB on computers, of GPU memory). If a setting asks for more, the farthest levels get coarser instead, and the statistics line says so.
     - *Render distance*: still sets how far the full-detail chunks go.
   - How it works, and the measurements: [docs/distant-terrain.md](docs/distant-terrain.md).
 - **Runs on phones.** Every texture is computed per pixel, so phones are limited by how many pixels they shade.
@@ -441,10 +442,11 @@ In a shared world, the host and the visitors can all set the time, and everyone 
 
 ## Settings
 
-Phones and PCs start with the same settings: render distance 5 chunks, 3D resolution Auto, path-traced lighting at
-High quality, GPU light tracing on (PCs that support it), light detail Auto, unlimited view distance on to 4 km at High distant detail, field of view 50,
-sound volume 80%, statistics off. Auto adjusts the 3D resolution and light detail to each device. Each settings
-tab has a Reset button (tap it twice) that puts that tab back to these defaults.
+Phones and PCs start with the same settings, but for two: render distance 5 chunks, 3D resolution Auto, path-traced
+lighting at High quality, GPU light tracing on (PCs that support it), light detail Auto, unlimited view distance on to
+4 km, field of view 50, sound volume 80%, statistics off. The two that differ: reflections are Near on phones and Far
+on PCs, and distant detail is Medium on phones and High on PCs. Auto adjusts the 3D resolution and light detail to
+each device. Each settings tab has a Reset button (tap it twice) that puts that tab back to these defaults.
 
 Settings > Other > **About and licences** shows the game's version, what it does with data (nothing leaves the
 device except what playing together needs; see [the privacy policy](docs/privacy-policy.md)), the Play together

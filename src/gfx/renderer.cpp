@@ -1483,6 +1483,15 @@ void Renderer::renderLodTranslucent(const Camera& cam, const SkyState& sky, floa
   Prog& p = lodProg_;
   lodPass(p, cam, sky, fogStart, fogEnd, 2);
   glUniform1f(p.uZMin, zMin);
+  // The far range: the sea lies less than a voxel over its floor, and tens of kilometres away, seen from high up,
+  // that is less than a step of the depth buffer: the water would win and lose against its own floor from pixel to
+  // pixel. A few steps towards the camera keep it in front. (Nothing else gets behind it by that: in screen space
+  // water lies over nothing but its floor, and where a coarse voxel is in front of it, that is nearer by more.)
+  const bool farRange = zMin > 0;
+  if (farRange) {
+    glEnable(GL_POLYGON_OFFSET_FILL);
+    glPolygonOffset(0.0f, -8.0f);
+  }
   const vec3 anchor = anchored(cam).anchor;
   int page = -1, lightPage = -1;
   for (auto it = draws.rbegin(); it != draws.rend(); ++it) {  // farthest first
@@ -1504,6 +1513,10 @@ void Renderer::renderLodTranslucent(const Camera& cam, const SkyState& sky, floa
   }
   setLodClip(p, cam, false);
   glUniform1f(p.uZMin, -1e30f);
+  if (farRange) {
+    glPolygonOffset(0.0f, 0.0f);
+    glDisable(GL_POLYGON_OFFSET_FILL);
+  }
   glBindVertexArray(0);
   glDepthMask(GL_TRUE);
   glEnable(GL_CULL_FACE);

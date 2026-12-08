@@ -1,12 +1,17 @@
 # Distant terrain: a new world, settled chunks and LOD tiles, views from the ground and from high up.
+# The 3D picture is drawn at full size, so that the levels reach as far on every machine (they go by its pixels).
+# lodcover: every place around, out to the view distance, is drawn by one level and no more (the script fails on a
+# hole, and on two levels drawn over each other).
 # lodsame: each view drawn with only the quads that can show is the same picture, pixel for pixel, as with every
 # quad of the tiles in view (the script fails if not). The picture has to hold still for that: the sun stands,
 # and lodsame waits for the light of each view to come in (120 seconds at most).
 setting stats 1
 setting daycycle 0
+setting res 1
 create 42
 waitready 180
 waitworld 400
+lodcover
 look 30 -2
 shot lod_ground.png
 lodsame 120
@@ -20,6 +25,7 @@ lodsame 120
 fly on
 tp 0 400 0
 waitworld 400
+lodcover
 look 30 -25
 shot lod_high.png
 lodsame 120
@@ -27,6 +33,7 @@ look 200 -70
 lodsame 120
 tp 0 2500 0
 waitworld 400
+lodcover
 look 30 -40
 shot lod_space.png
 lodsame 120

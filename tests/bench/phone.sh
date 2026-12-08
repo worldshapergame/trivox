@@ -93,6 +93,8 @@ first=1
 for s in $SCALES; do
   if [ "$s" = auto ]; then echo "setting res 1"; echo "wait 1"; echo "setting resauto 1"; echo "wait 8";
   else echo "setting res $s"; fi
+  # (distant terrain follows the resolution: its tiles are there before the frames are timed)
+  echo "wait 2"; echo "waitworld 180"
   views "$s" "$first"
   first=0
 done

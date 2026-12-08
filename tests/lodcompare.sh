@@ -8,7 +8,9 @@
 # numbers, see TRIVOX_TEST_ONLY=lodscenes build/trivox_tests (tests/lodcompare.h).
 # usage: tests/lodcompare.sh [path/to/trivox] [path/to/trivox_tests] [workdir]
 #        on Mesa's software renderer by default; needs a display, e.g. xvfb-run -a -s "-screen 0 1280x720x24"
-#        DETAIL=0..3 the Distant detail setting (default 2: High); MODES="far" only the distant terrain pictures;
+#        DETAIL=0..3 the Distant detail setting (default 1: Medium, which in a picture 720 high is the detail High
+#        had before detail went by pixels: level k reaches 197 * 2^k voxels, against 192); MODES="far" only the
+#        distant terrain pictures;
 #        BEFORE=<workdir of an earlier run> also writes each view beside that run's (earlier left)
 set -e
 BIN=$(realpath "${1:-build/trivox}")
@@ -27,7 +29,7 @@ setting res 1
 setting daycycle 0
 setting lod 1
 setting lodkm 4
-setting loddetail ${DETAIL:-2}
+setting loddetail ${DETAIL:-1}
 setting distance $dist
 create $3
 waitready 600

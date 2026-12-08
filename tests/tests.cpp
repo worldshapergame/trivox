@@ -2377,32 +2377,35 @@ static void testLod(Content& c, const std::string& tmp) {
     CHECK(layers);
     CHECK(facesUpDown > 1000 && leftOut * 3 > facesUpDown);  // (over all heights of the camera, half are left out)
   }
-  // 3) levels nest: each reaches past the one inside it, level 1 past the chunks, and coarser voxels look no
-  //    smaller, for every detail a picture can ask for and under every pressure of the memory budget
+  // 3) levels nest: each reaches past the one inside it and level 1 past the chunks, for every detail a picture can
+  //    ask for and under every pressure of the memory budget
   {
     bool nest = true, order = true;
-    for (int step = 0; step <= 20; step++) {
+    for (int step = 0; step <= 40; step++) {
       LodRings r;
       r.q = LodRings::step(step);
+      float qPrev = r.q;
       for (r.pressure = 0; r.pressure <= r.maxPressure(); r.pressure++) {
         float prev = 0;
         for (int k = 1; k <= LOD_MAX_LEVELS; k++) {
           const float rad = r.radius(k, 8 * CS);
           nest &= rad > prev && rad >= (k == 1 ? 8 * CS + 96 : prev + (float)(LOD_N << k) * 0.4999f);
-          order &= r.qAt(k) >= LodRings::kMinQ && (k == 1 || r.qAt(k) <= r.qAt(k - 1));
           prev = rad;
         }
+        // (more pressure: coarser, by an eighth of a doubling a step, and never under the least q)
+        order &= r.qNow() >= LodRings::kMinQ && r.qNow() <= qPrev && (r.pressure == 0 || r.qNow() >= qPrev * 0.9f);
+        qPrev = r.qNow();
       }
       r.pressure = r.maxPressure();
-      order &= r.qAt(1) == LodRings::kMinQ;  // (under the most pressure nothing can get coarser)
+      order &= r.qNow() < LodRings::kMinQ * 1.001f;  // (under the most pressure nothing can get coarser)
     }
     CHECK(nest);
     CHECK(order);
     // the steps of detail: a picture whose size wavers between two of them does not move the levels
-    CHECK(LodRings::stepOf(64) == 0 && LodRings::stepOf(128) == 4 && LodRings::stepOf(1e9f) == 20 && LodRings::stepOf(1) == 0);
+    CHECK(LodRings::stepOf(64) == 0 && LodRings::stepOf(128) == 8 && LodRings::stepOf(1e9f) == 40 && LodRings::stepOf(1) == 0);
     const int st = LodRings::nextStep(-1, 150);
-    CHECK(st == 5 && LodRings::nextStep(st, 135) == 5 && LodRings::nextStep(st, 170) == 5);
-    CHECK(LodRings::nextStep(st, 200) == 7 && LodRings::nextStep(st, 120) == 4);
+    CHECK(st == 10 && LodRings::nextStep(st, 143) == 10 && LodRings::nextStep(st, 160) == 10);
+    CHECK(LodRings::nextStep(st, 165) == 11 && LodRings::nextStep(st, 200) == 13 && LodRings::nextStep(st, 138) == 9);
     // the farthest view at the least detail still ends within the levels there are
     LodRings low;
     low.q = LodRings::kMinQ;
@@ -2428,7 +2431,7 @@ static void testLod(Content& c, const std::string& tmp) {
     }
     CHECK(mono);
     CHECK(fits);
-    CHECK(prevP == r192.maxPressure() && prevP > LodRings::kPressureFar);
+    CHECK(prevP == r192.maxPressure() && prevP > 8);
     // (one of the two budgets alone is enough to ask for it)
     CHECK(LodManager::fitPressure(192, reach, nearV, per, per, 1e12, g0 * 0.5) > 0);
     // automatic resolution: the scale the levels go by starts at the picture's; a dip of two seconds moves it

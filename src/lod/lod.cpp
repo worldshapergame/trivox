@@ -12,7 +12,7 @@
 
 namespace {
 const float kDetailPixels[4] = {12, 8, 6, 4};  // how big a coarse voxel may look where its level begins, per detail setting
-const int kMaxStep = 20;                       // q up to 64 * 2^5 = 2048
+const int kMaxStep = 40;                       // q up to 64 * 2^5 = 2048
 
 }  // namespace
 
@@ -409,31 +409,28 @@ float LodManager::detailPixels(int detail) { return kDetailPixels[std::clamp(det
 float LodManager::followScale(float follow, float scale, float dt) {
   if (follow <= 0) return scale;
   if (dt <= 0) return follow;
-  // (down: most of the way in 5 s, so a dip of a second or two moves nothing; up: 14%, which is what moves the
-  // levels a step, takes most of a minute)
+  // (down: most of the way in 5 s, so a dip of a second moves nothing; up: the 7% that move the levels a step
+  // take half a minute)
   if (scale < follow) return follow + (scale - follow) * (1.0f - std::exp(-dt / 5.0f));
   return std::min(scale, follow * (1.0f + 0.0025f * dt));
 }
 
-int LodRings::stepOf(float q) { return std::clamp((int)std::lround(4.0f * std::log2(std::max(q, 1.0f) / kMinQ)), 0, kMaxStep); }
+int LodRings::stepOf(float q) { return std::clamp((int)std::lround(8.0f * std::log2(std::max(q, 1.0f) / kMinQ)), 0, kMaxStep); }
 int LodRings::nextStep(int now, float q) {
   // (three quarters of a step away before it moves: a q that wavers between two steps stays where it is)
-  const float t = 4.0f * std::log2(std::max(q, 1.0f) / kMinQ);
+  const float t = 8.0f * std::log2(std::max(q, 1.0f) / kMinQ);
   if (now < 0 || std::fabs(t - (float)now) > 0.75f) return stepOf(q);
   return now;
 }
-int LodRings::maxPressure() const { return kPressureFar + std::max(0, (int)std::ceil(4.0f * std::log2(q / kMinQ) - 0.01f)); }
-float LodRings::coarser() const { return std::pow(2.0f, (float)std::clamp(pressure, 0, kPressureFar) / 8.0f); }
-float LodRings::qAt(int level) const {
-  const float base = q * std::pow(2.0f, -0.25f * (float)std::max(0, pressure - kPressureFar));
-  return std::max(kMinQ, base * std::pow(coarser(), -(float)(level - 1)));
-}
+int LodRings::maxPressure() const { return std::max(0, (int)std::ceil(8.0f * std::log2(q / kMinQ) - 0.01f)); }
+float LodRings::qNow() const { return std::max(kMinQ, q * std::pow(2.0f, -0.125f * (float)pressure)); }
 float LodRings::radius(int level, float nearVoxels) const {
   // level k reaches q * 2^k voxels, so its voxels look about as big wherever it starts; level 1 also reaches past
   // the loaded chunks (so a coarser level never draws over them), and each level at least half a tile past the
   // one inside it
-  float r = std::max(qAt(1) * 2.0f, nearVoxels + 96.0f);
-  for (int k = 2; k <= level; k++) r = std::max(qAt(k) * (float)(1 << k), r + (float)(LOD_N << k) * 0.5f);
+  const float qn = qNow();
+  float r = std::max(qn * 2.0f, nearVoxels + 96.0f);
+  for (int k = 2; k <= level; k++) r = std::max(qn * (float)(1 << k), r + (float)(LOD_N << k) * 0.5f);
   return r;
 }
 int LodRings::levels(float reachVoxels, float nearVoxels) const {
@@ -671,17 +668,19 @@ void LodManager::update(const Camera& cam, const SkyState& sky, bool enabled, fl
   // lasted a moment. The tiles stay: the levels' rings move, and columns are made and dropped at their edges.
   {
     const float qWant = 2.0f * std::max(focalPx, 1.0f) / std::max(pixels, 1.0f);
-    const int next = LodRings::nextStep(qStep_, qWant);
+    const int next = LodRings::nextStep(qStep_, qWant), was = qStep_;
     if (qStep_ < 0 || pixels != pixels_) qStep_ = LodRings::stepOf(qWant), qWanted_ = -1;
     else if (next == qStep_) qWanted_ = -1;
     else if (next != qWanted_) qWanted_ = next, qWantedSince_ = now;
     else if (now - qWantedSince_ > 1.0) qStep_ = next, qWanted_ = -1;
     pixels_ = pixels;
     rings_.q = LodRings::step(qStep_);
+    // (what the tiles will take has changed: the budget is looked at before any tile is made for it)
+    if (qStep_ != was || reachVoxels != reach_ || nearVoxels != near_) governAt_ = 0;
   }
   // The memory budget: what a tile column of each level takes is known from those there are, and with it what all
-  // the tiles will take. Over the budget, far levels get coarser at once; pressure is let off a step at a time, and
-  // only when the tiles then take well less than the budget (so that it does not go up and down).
+  // the tiles will take. Over the budget, every level gets coarser at once; pressure is let off a step at a time,
+  // and only when the tiles then take well less than the budget (so that it does not go up and down).
   if (now >= governAt_ || !enabled_) {
     governAt_ = now + 1.0;
     double gpuPer[LOD_MAX_LEVELS + 1], cpuPer[LOD_MAX_LEVELS + 1], g = 0, c = 0;
@@ -693,15 +692,22 @@ void LodManager::update(const Camera& cam, const SkyState& sky, bool enabled, fl
       gpuPer[k] = lvN_[k] ? lvGpu_[k] / lvN_[k] : gAll;
       cpuPer[k] = lvN_[k] ? lvCpu_[k] / lvN_[k] : cAll;
     }
-    const int fit = fitPressure(rings_.q, reachVoxels, nearVoxels, gpuPer, cpuPer, 0.85 * (double)gpuBudget_, 0.85 * (double)cpuBudget_);
+    const double gB = (double)gpuBudget_, cB = (double)cpuBudget_;
+    int fit = fitPressure(rings_.q, reachVoxels, nearVoxels, gpuPer, cpuPer, 0.85 * gB, 0.85 * cB);
+    // (that is worked out for a camera at rest. Behind one that moves, more columns are kept: if the tiles there are
+    // take more than the budget after all, a step more, and time for the columns outside to go before the next)
+    if (enabled_ && now >= easeAt_ && ((double)stats_.gpuBytes > gB || (double)stats_.cpuBytes > cB)) fit = std::max(fit, rings_.pressure + 1);
+    fit = std::min(fit, rings_.maxPressure());
     if (fit > rings_.pressure) {
       rings_.pressure = fit;
       easeAt_ = now + 5.0;
       easing_ = false;
     } else {
-      easing_ = fit < rings_.pressure &&
-                fitPressure(rings_.q, reachVoxels, nearVoxels, gpuPer, cpuPer, 0.7 * (double)gpuBudget_, 0.7 * (double)cpuBudget_) <
-                    rings_.pressure;
+      // a step less (a fifth more tiles) when they would then take three quarters of the budget at most: by what is
+      // worked out, and by what the tiles there are take
+      easing_ = rings_.pressure > 0 &&
+                fitPressure(rings_.q, reachVoxels, nearVoxels, gpuPer, cpuPer, 0.75 * gB, 0.75 * cB) < rings_.pressure &&
+                (double)stats_.gpuBytes * 1.19 <= 0.75 * gB && (double)stats_.cpuBytes * 1.19 <= 0.75 * cB;
       if (easing_ && now >= easeAt_) {
         rings_.pressure--;
         easeAt_ = now + 3.0;
@@ -725,9 +731,14 @@ void LodManager::update(const Camera& cam, const SkyState& sky, bool enabled, fl
 
   // the columns each level wants: within its radius (in 3D, to the heights the column spans)
   wanted_.clear();
+  bool lastThere = true;  // the last level has every column it wants
   for (int k = 1; k <= kmax_; k++) {
     // (nothing is drawn past the reach: the last level ends there, not where its own radius would)
     const float R = std::min(rings_.radius(k, nearVoxels), reachVoxels), keep = R * 1.3f;
+    // (a ring that got smaller, by the detail, the budget or the view distance, lets go of what lies outside it at
+    // once; a camera that moves on keeps some columns behind it)
+    const bool shrunk = R < ringR_[k] - 0.5f;
+    ringR_[k] = R;
     const int T = LOD_N << k;
     int x0 = (int)std::floor((p.x - keep) / T), x1 = (int)std::floor((p.x + keep) / T);
     int z0 = (int)std::floor((p.z - keep) / T), z1 = (int)std::floor((p.z + keep) / T);
@@ -753,12 +764,17 @@ void LodManager::update(const Camera& cam, const SkyState& sky, bool enabled, fl
           it = cols_.emplace(key, c).first;
         }
         Column& c = it->second;
+        if (d <= R) c.letGo = false;
+        else if (shrunk && d > R * 1.05f) c.letGo = true;
+        if (c.letGo) continue;
         c.lastWanted = now;
+        if (k == kmax_ && d <= R && !c.ready) lastThere = false;
         // (a column that found no room for its tiles waits, and for the room it needs: making it costs a job)
         if (!c.ready && !c.inflight && d <= R && now >= c.retryAt && (c.needTexels == 0 || ren_->lodLightFree() >= (size_t)c.needTexels))
           wanted_.push_back({(kmax_ - k) * 64 + std::min(63, (int)(d / R * 63.0f)), key});
       }
   }
+  for (int k = kmax_ + 1; k <= LOD_MAX_LEVELS; k++) ringR_[k] = 0;
   // start jobs: coarse levels first (they cover everything), then finer, nearest first
   std::sort(wanted_.begin(), wanted_.end());
   const int maxJobs = std::max(1, g_jobs.threadCount() / 2);
@@ -777,7 +793,10 @@ void LodManager::update(const Camera& cam, const SkyState& sky, bool enabled, fl
     Column& c = kv.second;
     if (c.inflight || c.relighting) continue;
     if (now - c.lastWanted > 0.5) {
-      if (c.level >= kmax_ || columnReady(c.level + 1, floordiv(c.tx, 2), floordiv(c.tz, 2))) drop.push_back(kv.first);
+      // (a level the view needs no longer, because the levels now reach farther, stays until the last level there
+      // is has all its columns: until then it is what shows in the distance)
+      if (c.level > kmax_ ? lastThere : c.level == kmax_ || columnReady(c.level + 1, floordiv(c.tx, 2), floordiv(c.tz, 2)))
+        drop.push_back(kv.first);
       continue;
     }
     if (!c.ready) continue;
@@ -800,6 +819,8 @@ void LodManager::update(const Camera& cam, const SkyState& sky, bool enabled, fl
   static std::vector<Drawn> drawn;
   drawn.clear();
   for (int k = 0; k <= LOD_MAX_LEVELS; k++) lvGpu_[k] = lvCpu_[k] = 0, lvN_[k] = 0;
+  top_ = kmax_;
+  for (auto& kv : cols_) top_ = std::max(top_, kv.second.level);
   for (auto& kv : cols_) {
     const Column& c = kv.second;
     if (!c.ready) {
@@ -809,7 +830,8 @@ void LodManager::update(const Camera& cam, const SkyState& sky, bool enabled, fl
     size_t cg = 0, cc = c.occ ? c.occ->bytes() : 0;
     // (which quarters of the column finer terrain covers is the same for all its tiles)
     uint8_t open = 0;
-    if (c.level > 1)
+    const bool over = drawnOver(c.level, c.tx, c.tz);  // (a level above still draws its place: it waits)
+    if (c.level > 1 && !over)
       for (int q = 0; q < 4; q++)
         if (!covered(c.level - 1, 2 * c.tx + (q & 1), 2 * c.tz + (q >> 1))) open |= (uint8_t)(1u << q);
     for (size_t i = 0; i < c.tys.size(); i++) {
@@ -823,7 +845,7 @@ void LodManager::update(const Camera& cam, const SkyState& sky, bool enabled, fl
       uint8_t mask = 0;
       for (int o = 0; o < 8; o++) {
         int ox = o & 1, oy = (o >> 1) & 1, oz = (o >> 2) & 1;
-        bool cov = c.level == 1 ? view_->groupComplete(ivec3(2 * c.tx + ox, 2 * ty + oy, 2 * c.tz + oz)) : !((open >> (ox | (oz << 1))) & 1);
+        bool cov = over || (c.level == 1 ? view_->groupComplete(ivec3(2 * c.tx + ox, 2 * ty + oy, 2 * c.tz + oz)) : !((open >> (ox | (oz << 1))) & 1));
         if (!cov) mask |= (uint8_t)(1u << o);
       }
       maskOf_[key] = mask;
@@ -871,8 +893,8 @@ void LodManager::update(const Camera& cam, const SkyState& sky, bool enabled, fl
   stats_.cpuBytes = cpu;
   stats_.genMs = genCount_ ? genMsSum_ / genCount_ : 0;
   stats_.made = genCount_;
-  stats_.pixels = 2.0f * focalPx / rings_.qAt(1);
-  stats_.coarser = rings_.coarser();
+  stats_.pixels = 2.0f * focalPx / rings_.qNow();
+  stats_.coarser = rings_.q / rings_.qNow();
   stats_.pressure = rings_.pressure;
   stats_.gpuBudget = gpuBudget_;
   stats_.cpuBudget = cpuBudget_;
@@ -890,6 +912,20 @@ bool LodManager::covered(int level, int tx, int tz) const {
   return true;
 }
 
+// Whether a level above draws over the place of a column. That is so while its parent is missing and the nearest
+// level above that is there has not got all of that quarter of its own covered by finer columns: a level leaves
+// out whole quarters only. The column then waits (it is not shown), or the two would be drawn over each other. It
+// happens for a moment when the levels come to reach farther and the last of them is being filled in.
+bool LodManager::drawnOver(int level, int tx, int tz) const {
+  for (int L = level + 1; L <= top_; L++) {
+    const int px = floordiv(tx, 2), pz = floordiv(tz, 2);
+    if (columnReady(L, px, pz)) return !covered(L - 1, tx, tz);
+    tx = px;
+    tz = pz;
+  }
+  return false;
+}
+
 void LodManager::coverage(const vec3& p, int& points, int& holes, int& doubles) const {
   points = holes = doubles = 0;
   if (!enabled_ || kmax_ < 1 || !w_) return;
@@ -904,10 +940,10 @@ void LodManager::coverage(const vec3& p, int& points, int& holes, int& doubles) 
       const float h = w_->gen().column((int)std::floor(x), (int)std::floor(z)).height;
       if (std::sqrt(r * r + (p.y - h) * (p.y - h)) > reach_ * 0.9f) continue;
       int n = 0;
-      for (int k = 1; k <= kmax_; k++) {
+      for (int k = 1; k <= LOD_MAX_LEVELS; k++) {  // (a level beyond the last may still be shown: see update)
         const int T = LOD_N << k;
         const int tx = (int)std::floor(x / (float)T), tz = (int)std::floor(z / (float)T);
-        if (!columnReady(k, tx, tz)) continue;
+        if (!columnReady(k, tx, tz) || drawnOver(k, tx, tz)) continue;
         if (k == 1) { n++; continue; }  // (it is drawn, or the chunks are in its place)
         const int ox = (int)std::floor(x / (float)(T / 2)) & 1, oz = (int)std::floor(z / (float)(T / 2)) & 1;
         if (!covered(k - 1, 2 * tx + ox, 2 * tz + oz)) n++;
