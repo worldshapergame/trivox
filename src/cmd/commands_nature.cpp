@@ -63,7 +63,6 @@ int startGrid(Exec& ex, ivec3 lo, ivec3 hi, std::function<void(Grid& g, const Gr
               RegionP keep) {
   RegionP box = boxRegion(lo, hi);
   if (box->empty()) return ex.fail("that area is empty"), RES_ERR;
-  if (!withinLimit(ex, box->volume())) return RES_ERR;
   auto op = std::make_unique<EditOp>();
   op->area = box;
   op->readAir = false;
@@ -563,9 +562,8 @@ int runFlood(Exec& ex, const Stmt& st) {
     }
     return cur == 0 || !(reg.state(cur).flags & (SF_COLLIDE | SF_LIQUID));
   };
-  int64_t max = std::min<int64_t>(ex.force() ? 4000000 : ex.limit(), 2000000);
-  bool fits = floodFill(rd, s, pass, max, cells);
-  if (!fits) return ex.fail("over " + fmtCount(max) + " blocks of water: it would run away (flood somewhere closed in)"), RES_ERR;
+  bool fits = floodFill(rd, s, pass, CommandHost::kSearchMax, cells);  // (within keeps it in reach)
+  if (!fits) return ex.fail("over " + fmtCount(CommandHost::kSearchMax) + " blocks of water: it would run away (flood somewhere closed in)"), RES_ERR;
   if (edge) return ex.fail("the water would run away within " + plural(R, "block", "blocks") + " (flood a basin, or give within more)"), RES_ERR;
   Edits list;
   for (ivec3 p : cells) list.push_back({p, blk->stateAt(reg, p, s, s)});
@@ -948,7 +946,6 @@ int startPath(Exec& ex, const std::vector<vec3>& pts, const std::string& verb) {
   if (thick <= 0 || thick > 64) return ex.fail("a thickness of 1 to 64 blocks"), RES_ERR;
   std::vector<ivec3> cells;
   cellsAlong(pts, (float)thick * 0.5f, cells);
-  if (!withinLimit(ex, (int64_t)cells.size())) return RES_ERR;
   ivec3 lo = cells.empty() ? ivec3(0, 0, 0) : cells[0], hi = lo;
   for (ivec3 c : cells) {
     lo = vmin3(lo, c);

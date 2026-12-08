@@ -31,8 +31,7 @@ struct Settings {
   float volume = 0.8f;        // sound (0 silent .. 1)
   std::string playerName = "Player";
   std::string turnServer, turnUser, turnPass;  // optional TURN relay for strict NATs
-  // commands: the most blocks one may change (force goes past it), and whether visitors may use them
-  int commandLimit = 2000000;
+  // commands: whether visitors may use them
   bool visitorCommands = true;
   // new versions from GitHub releases, downloaded and installed by themselves (copies from there; update/updater.h)
   bool autoUpdate = true;

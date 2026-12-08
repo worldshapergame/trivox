@@ -360,7 +360,7 @@ void Sim::update(float dt, std::vector<BodyRef> bodies) {
         });
         running_ = false;
       },
-      45);
+      kPhysicsJobPriority + 1);
 }
 
 void Sim::setStill(Physics p, bool on) {

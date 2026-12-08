@@ -272,9 +272,9 @@ Commands read like plain English, and several can share one line, separated by `
   `for each $c in tnt within 20 {...}`, `wait`, `after`, `every` (background tasks), `tasks`, `stop`.
 - **Also:** select, pos1/pos2, inspect (prints the exact command that makes the block), count, find, measure, where,
   list, help, calc, tp, give, fly, look, time, say, tell, toast, undo, redo, history, cancel, save.
-- Every command that changes blocks can be undone (`/undo`, `/redo`, `/history`). One command changes at most
-  2,000,000 blocks (Settings > Other; add `force` to go past it). Big ones go in a slice per frame, so the game never
-  stalls, and areas far away load while they are built.
+- Every command that changes blocks can be undone (`/undo`, `/redo`, `/history`). There is no limit on how many
+  blocks one command changes or on how long a line is. Big edits go in a slice per frame, so the game never stalls,
+  and areas far away load while they are built (one too big to keep for undo says so).
 - `/help` lists the commands and `/help fill` explains one. In a shared game the host runs every command; visitors
   can use them unless the host turns **Visitors can use commands** off (Play together screen or Settings > Other).
 
@@ -314,10 +314,11 @@ picture.
   what is wrong, or how the command goes.
 - **PC:** Up/Down pick a suggestion and Enter takes it (with none picked Enter sends the line), Tab completes the word
   (again for the next suggestion, Shift+Tab back), Esc closes the list and then the chat. Up/Down on an empty line (or
-  PageUp/PageDown) bring back lines sent before. Left/Right, Home/End, Ctrl+arrows (a word at a time), Shift to
+  one with only `/`, or PageUp/PageDown anywhere) bring back the lines you sent before, kept between sessions, to send
+  again or change. Left/Right, Home/End, Ctrl+arrows (a word at a time), Shift to
   select, Backspace/Delete (with Ctrl: a word), Ctrl+A/C/X/V.
-- **Phone:** tap a suggestion chip to take it; the **⇥** button beside the input completes the word and **➤** sends.
-  Tap in the text to move the caret.
+- **Phone:** tap a suggestion chip to take it; the **⇥** button beside the input completes the word, **↑**/**↓** bring
+  back the lines you sent before (older/newer) and **➤** sends. Tap in the text to move the caret.
 
 ### Command blocks
 

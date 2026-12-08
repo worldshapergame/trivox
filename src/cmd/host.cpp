@@ -115,7 +115,6 @@ Reader& Exec::reader() {
   if (!reader_) reader_ = std::make_unique<Reader>(world);
   return *reader_;
 }
-int64_t Exec::limit() const { return host.limit; }
 
 bool Exec::playerInfo(int id, PlayerInfo& out) const {
   for (auto& p : env.players())
@@ -649,7 +648,7 @@ bool Exec::pos(const NodeP& n, std::vector<Anchor>& out) {
             if (!r->contains(p, &rd) || !f->matches(reg, rd.get(p))) continue;
             if (n->a == 1) {
               out.push_back(Anchor::at(p));
-              if ((int64_t)out.size() > limit()) return fail("too many places"), false;
+              if ((int64_t)out.size() > CommandHost::kSearchMax) return fail("too many places"), false;
               continue;
             }
             ivec3 d = p - h.cell;
@@ -763,7 +762,7 @@ bool Exec::area(const NodeP& n, RegionP& out) {
         if (n->kid(0) && !filter(n->kid(0), f)) return false;
         uint32_t s0 = rd.get(s.cell);
         const Registry& R = reg;
-        ok = floodFill(rd, s.cell, [&](ivec3, uint32_t st) { return f ? f->matches(R, st) : st == s0; }, limit(), cells);
+        ok = floodFill(rd, s.cell, [&](ivec3, uint32_t st) { return f ? f->matches(R, st) : st == s0; }, CommandHost::kSearchMax, cells);
       } else {
         const Registry& R = reg;
         auto natural = [&](uint32_t st) {
@@ -774,9 +773,9 @@ bool Exec::area(const NodeP& n, RegionP& out) {
           return cat <= 2;
         };
         bool startNatural = natural(rd.get(s.cell));
-        ok = floodFill(rd, s.cell, [&](ivec3, uint32_t st) { return st != 0 && (startNatural || !natural(st)); }, limit(), cells);
+        ok = floodFill(rd, s.cell, [&](ivec3, uint32_t st) { return st != 0 && (startNatural || !natural(st)); }, CommandHost::kSearchMax, cells);
       }
-      if (!ok) return fail("that reaches more than " + fmtCount(limit()) + " blocks"), false;
+      if (!ok) return fail("that reaches more than " + fmtCount(CommandHost::kSearchMax) + " blocks"), false;
       if (cells.empty()) return fail("there is nothing there to follow"), false;
       out = cellsRegion(cells);
       return true;
@@ -1118,7 +1117,7 @@ bool Exec::cmdSpec(const BlockAst& b, std::shared_ptr<const CmdSpec>& out) {
   if (!b.hasCommands && b.trigger.empty() && b.enabled < 0) return true;
   auto sp = std::make_shared<CmdSpec>();
   if (b.hasCommands) {
-    if (b.commands.size() > CMD_TEXT_MAX) return fail("a command block holds at most 64 KB of commands"), false;
+    if (b.commands.size() > CMD_TEXT_MAX) return fail("a command block holds at most 16 MB of commands"), false;
     sp->text = true;
     sp->b.text = b.commands;
   }

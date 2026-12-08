@@ -3587,9 +3587,18 @@ static void testCommands(Content& c, const std::string& tmp) {
   host.run("stop all tasks", 0);
   host.update(5);
   CHECK(!host.busy());
-  // too big without force
-  run("fill from 0 0 0 to 299 29 299 with stone");
-  CHECK(env.failed() && env.last().find("limit") != std::string::npos);
+  // no limit on how many blocks one command changes: a big one starts, goes a slice at a time, and cancel stops it
+  env.out.clear();
+  host.run("fill from 0 200 0 to 299 229 299 with air", 0);
+  CHECK(!env.failed() && host.busy());
+  run("cancel");
+  CHECK(!host.busy());
+  // nor on how long a line is
+  {
+    std::string longLine;
+    for (int i = 0; i < 4000; i++) longLine += "let $x" + std::to_string(i % 7) + " = " + std::to_string(i) + "; ";
+    CHECK(longLine.size() > 60000 && parse(reg, longLine)->ok());
+  }
   // far away: the edit waits for its chunks, the world loads them (pinned), and the blocks are kept
   run("fill from 300 " + Y(0) + " 300 to 301 " + Y(0) + " 301 with stone");
   CHECK(env.said("Filled 4 blocks"));

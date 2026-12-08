@@ -222,6 +222,14 @@ bool App::init(int argc, char** argv) {
   worldsDir = pathJoin(dataDir, "worlds");
   makeDirs(worldsDir);
   g_settings.load(pathJoin(dataDir, "settings.json"));
+  {
+    std::string hist;
+    if (readTextFile(pathJoin(dataDir, "chat_history.json"), hist)) {
+      Json j = Json::parse(hist);
+      for (size_t i = 0; i < j.size(); i++)
+        if (!j[i].str().empty()) chatHistory_.push_back(j[i].str());
+    }
+  }
   netStartup();
   // updates from GitHub releases (copies from there; update/updater.h). A test script's run never checks by
   // itself: its "update" command does.
@@ -330,6 +338,7 @@ bool App::startWorld(const std::string& dir, const std::string& name, const GenP
     reloadContent(err);
   }
   game = std::make_unique<Game>(reg, ren);
+  game->chatHistory = chatHistory_;
   if (!game->start(dir, name, p, isNew)) {
     game.reset();
     message("Could not open the world");
@@ -339,9 +348,18 @@ bool App::startWorld(const std::string& dir, const std::string& name, const GenP
   return true;
 }
 
+void App::keepChatHistory() {
+  if (game) chatHistory_ = game->chatHistory;
+  Json j = Json::array();
+  for (auto& l : chatHistory_)
+    if (l.size() <= (256u << 10)) j.push(l);  // (a whole pasted build stays for this run only)
+  writeTextFile(pathJoin(dataDir, "chat_history.json"), j.dump());
+}
+
 void App::leaveWorld() {
   if (netGame && netGame->busy()) netGame->leave();  // (a visit also ends here: back to the player's own mods)
   if (!game) return;
+  keepChatHistory();
   game->stop();
   game.reset();
   tutorials_.release();  // (the tutorials' pictures and their little world)
@@ -382,7 +400,7 @@ bool App::event(const SDL_Event& e) {
     case SDL_EVENT_QUIT: return false;
     case SDL_EVENT_WILL_ENTER_BACKGROUND:
     case SDL_EVENT_TERMINATING:
-      if (game) game->save();
+      if (game) game->save(), keepChatHistory();
       g_settings.save(pathJoin(dataDir, "settings.json"));
       break;
     // fingers on a touchscreen; a laptop touchpad also reports fingers, but it moves the mouse (handled below), so
@@ -1025,15 +1043,6 @@ void App::drawSettings() {
     ui.textField(ui.id("s_turnp"), {list.x + w * 0.5f, y, w * 0.5f, rowH}, s.turnPass, "password", 64);
     y += rowH + gap;
     {
-      // commands: the most blocks one command may change (adding "force" goes past it)
-      static const int kLimits[] = {100000, 500000, 2000000, 10000000, 50000000};
-      int li = 0;
-      for (int k = 0; k < 5; k++)
-        if (std::abs((double)kLimits[k] - s.commandLimit) < std::abs((double)kLimits[li] - s.commandLimit)) li = k;
-      if (ui.cycle(ui.id("s_cmdlim"), {list.x, y, w, rowH}, "Command size limit (blocks)", li,
-                   {"100,000", "500,000", "2,000,000", "10,000,000", "50,000,000"}))
-        s.commandLimit = kLimits[std::clamp(li, 0, 4)];
-      y += rowH + gap;
       ui.toggle(ui.id("s_vcmd"), {list.x, y, w, rowH}, "Visitors can use commands (when you host)", s.visitorCommands);
       y += rowH + gap;
     }

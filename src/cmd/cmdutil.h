@@ -17,8 +17,6 @@ std::string num1(double v);                                                     
 std::string stateWords(const Registry& reg, uint32_t s);                          // "oak stairs facing north"
 // the area a target names: what blocks in which area ("ice in the selection"), or an area
 bool targetArea(Exec& ex, const Stmt& st, RegionP& area, FilterP& f, std::string& where);
-// not over the limit of blocks one command may change (force goes past it; else it says so)
-bool withinLimit(Exec& ex, int64_t n);
 // the line a finished edit reports: "Filled 4,096 blocks with stone"
 std::function<void(EditOp&)> reporter(Exec& ex, const std::string& verb, const std::string& what);
 // edits: every cell of an area (what each becomes), or a list of cells

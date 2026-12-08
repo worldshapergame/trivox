@@ -512,7 +512,16 @@ void Game::toast(const std::string& s, double secs) {
   toasts.push_back({s, sessionTime + secs});
   while (toasts.size() > 4) toasts.pop_front();
 }
-void Game::addChat(const std::string& s, int kind) {
+void Game::addChat(const std::string& sIn, int kind) {
+  // (a very long line, a whole pasted build, shows its start: it runs in full)
+  const size_t kShown = 600;
+  std::string cut;
+  if (sIn.size() > kShown) {
+    size_t n = kShown;
+    while (n > 0 && ((unsigned char)sIn[n] & 0xC0) == 0x80) n--;
+    cut = sIn.substr(0, n) + " ... (" + cmd::fmtCount((int64_t)(sIn.size() - n)) + " more letters)";
+  }
+  const std::string& s = cut.empty() ? sIn : cut;
   if (kind == 4) {  // a command as typed: one line, its words in their colours
     ChatLine l{s, sessionTime, kind, {}};
     cmd::ParseOpts o;
@@ -1771,7 +1780,6 @@ void Game::frame(float dt, UI& ui) {
     if (simulate) blasts.update(blastClock_);
     cmdClock += dt;
     if (simulate && cmds) {
-      cmds->limit = g_settings.commandLimit;
       double ct0 = nowSeconds();
       bool was = cmds->busy();
       cmds->update(1.5);  // (a slice of a frame: big edits go in over frames)
@@ -2270,13 +2278,17 @@ void Game::drawHUD(UI& ui) {
         chatFocused_ = true;
       }
       const bool touch = !pcControls;
-      const float bw = ui.u(28);
-      float fw = std::min(W - ui.u(140) - (touch ? 2 * bw + ui.u(4) : 0), ui.u(touch ? 280 : 380));
+      const float bw = ui.u(28), hbw = ui.u(24);
+      float fw = std::min(W - ui.u(140) - (touch ? 2 * bw + 2 * hbw + ui.u(8) : 0), ui.u(touch ? 280 : 380));
       tf = {ui.u(62), ui.u(6), fw, ui.u(24)};
       int sent = chatEd.input(ui, reg);
       if (touch) {
-        Rect cb{tf.r() + ui.u(2), tf.y, bw, tf.h}, sb{cb.r() + ui.u(2), tf.y, bw, tf.h};
+        // complete the word, the lines sent before (older, newer: as Up and Down on a keyboard), send
+        Rect cb{tf.r() + ui.u(2), tf.y, bw, tf.h}, ub{cb.r() + ui.u(2), tf.y, hbw, tf.h}, db{ub.r() + ui.u(2), tf.y, hbw, tf.h},
+            sb{db.r() + ui.u(2), tf.y, bw, tf.h};
         if (ui.button(ui.id("chat_complete"), cb, "\xE2\x87\xA5", chatEd.isCommand())) chatEd.completeWord(reg);  // tab arrow
+        if (ui.button(ui.id("chat_older"), ub, "\xE2\x86\x91", chatEd.hasOlder())) chatEd.olderLine(reg);         // up arrow
+        if (ui.button(ui.id("chat_newer"), db, "\xE2\x86\x93", chatEd.hasNewer())) chatEd.newerLine(reg);         // down arrow
         if (ui.button(ui.id("chat_send"), sb, "\xE2\x9E\xA4")) sent = 1;                                       // send arrow
       }
       chatEd.draw(ui, cid, tf, epx, true);

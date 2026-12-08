@@ -9,6 +9,7 @@
 // closed) Up/Down, and PageUp/PageDown, go through the lines sent before.
 // Phone: tap in the text to move the caret, tap a suggestion chip to take it; the Complete and Send buttons beside the
 // field do what Tab and Enter do.
+#include <cstdint>
 #include <functional>
 #include <string>
 #include <vector>
@@ -26,7 +27,7 @@ class CmdEditor {
   bool multiline = false;        // several lines (command blocks): Enter starts a new line (Ctrl+Enter sends), Up
                                  // and Down go from line to line (and through the suggestions while a word is typed),
                                  // Home and End go to the line's ends (with Ctrl: the text's)
-  size_t maxLen = 8000;
+  size_t maxLen = SIZE_MAX;  // (no limit)
   std::vector<std::string>* history = nullptr;  // lines sent before, the newest last
   cmd::CompleteCtx ctx;          // what suggestions know (players, variables, what you look at)
   std::function<bool(const std::string&)> isDefinition;
@@ -44,6 +45,13 @@ class CmdEditor {
   void accept(size_t i, const Registry& reg);           // take suggestion i
   void insertText(const std::string& s, const Registry& reg);  // as if typed (in place of the selection)
   bool escape();                 // closes the suggestions; false when they were not open
+  // lines sent before (Up/Down on an empty line, or one with only /; a phone's arrow buttons): older, newer, and
+  // whether there is one that way
+  void olderLine(const Registry& reg) { showHistory(histPos_ + 1, reg); }
+  void newerLine(const Registry& reg) { showHistory(histPos_ - 1, reg); }
+  bool hasOlder() const { return history && histPos_ + 1 < (int)history->size(); }
+  bool hasNewer() const { return history && histPos_ >= 0; }
+  bool blank() const { return text.empty() || text == "/"; }
   bool listOpen() const { return !listHidden_ && !comp.items.empty() && isCommand(); }
   void refresh(const Registry& reg);  // parse again (the text, or what suggestions know, changed)
 

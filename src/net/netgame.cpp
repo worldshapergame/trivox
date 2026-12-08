@@ -816,7 +816,7 @@ void NetGame::hostMessage(Client& c, const std::vector<uint8_t>& m) {
       uint32_t held = g->world->readState(r);
       bool hasMark = r.u8() != 0;
       ivec3 mark = getIvec(r);
-      if (r.err || line.empty() || line.size() > 65536 || !finite3(p) || !finite3(eye) || !finite3(dir) || !std::isfinite(yaw) ||
+      if (r.err || line.empty() || line.size() > cmd::CMD_TEXT_MAX || !finite3(p) || !finite3(eye) || !finite3(dir) || !std::isfinite(yaw) ||
           !std::isfinite(pitch))
         return;
       if (!g_settings.visitorCommands) {

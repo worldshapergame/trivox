@@ -87,6 +87,9 @@ class App {
   void refreshWorlds();
   bool startWorld(const std::string& dir, const std::string& name, const GenParams& p, bool isNew);
   void leaveWorld();
+  // the lines sent in the chat (Up/Down and the phone's arrows bring them back): kept from world to world and saved
+  std::vector<std::string> chatHistory_;
+  void keepChatHistory();
   bool reloadContent(std::string& errors);
   void importMods(const std::vector<std::string>& paths);
   void message(const std::string& m) { msg_ = m; msgUntil_ = SDL_GetTicks() / 1000.0 + 4; }

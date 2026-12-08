@@ -36,3 +36,8 @@ class JobSystem {
 };
 
 extern JobSystem g_jobs;
+
+// Physics (blocks coming loose and falling as bodies, their fall, falling sand and flowing water) runs one job of each
+// kind at a time, so it goes ahead of the light and the meshes: those keep every worker busy near the camera, and
+// behind them a floating block could wait minutes to fall on a slow machine
+constexpr int kPhysicsJobPriority = 15;

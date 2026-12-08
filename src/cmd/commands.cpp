@@ -117,12 +117,6 @@ bool targetArea(Exec& ex, const Stmt& st, RegionP& area, FilterP& f, std::string
   }
   return true;
 }
-bool withinLimit(Exec& ex, int64_t n) {
-  if (n <= ex.limit() || ex.force()) return true;
-  ex.fail("that is " + fmtCount(n) + " blocks: more than the limit of " + fmtCount(ex.limit()) +
-          " (add `force` to do it anyway)");
-  return false;
-}
 // the line a finished edit reports
 std::function<void(EditOp&)> reporter(Exec& ex, const std::string& verb, const std::string& what) {
   Teller tell = ex.teller();
@@ -139,7 +133,6 @@ std::shared_ptr<const CmdBlock> commandsAt(Exec& ex, ivec3 p) {
 }
 int startArea(Exec& ex, RegionP area, std::function<bool(ivec3, uint32_t, uint32_t&)> fn, std::function<void(EditOp&)> done) {
   if (area->empty()) return ex.fail("that area is empty"), RES_ERR;
-  if (!withinLimit(ex, area->volume())) return RES_ERR;
   auto op = std::make_unique<EditOp>();
   op->area = area;
   op->fn = std::move(fn);
@@ -147,7 +140,6 @@ int startArea(Exec& ex, RegionP area, std::function<bool(ivec3, uint32_t, uint32
   return ex.edit(std::move(op));
 }
 int startList(Exec& ex, Edits list, std::function<void(EditOp&)> done, bool record, Carry carry) {
-  if (!withinLimit(ex, (int64_t)list.size())) return RES_ERR;
   auto op = std::make_unique<EditOp>();
   op->list = std::move(list);
   op->record = record;
@@ -317,7 +309,6 @@ int runPlace(Exec& ex, const Stmt& st) {
     t.cell = t.cell + DIRS[t.face >= 0 ? t.face : 2];  // in front of the face looked at
     at.push_back(Anchor::at(t.cell));
   }
-  if (!withinLimit(ex, (int64_t)(at.size() * std::max<size_t>(1, blk->pieces.size())))) return RES_ERR;
   Edits list;
   Reader& rd = ex.reader();
   for (auto& a : at) {

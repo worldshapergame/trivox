@@ -457,7 +457,6 @@ int runBuild(Exec& ex, const Stmt& st) {
   ivec3 hi(P.x0 + P.w + 3, P.floorY + P.stories * P.storyH + std::max(P.w, P.d) / 2 + 12, P.z0 + P.d + 3);
   auto box = std::const_pointer_cast<Region>(boxRegion(lo, hi));  // (a new one: ours to change)
   box->chunksOnly = true;
-  if (!withinLimit(ex, box->volume())) return RES_ERR;
   World* w = &ex.world;
   auto op = std::make_unique<EditOp>();
   op->area = box;

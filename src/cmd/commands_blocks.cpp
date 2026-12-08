@@ -170,7 +170,7 @@ int runSetCommands(Exec& ex, const Stmt& st) {
   if (!to) return ex.fail("set commands of <place> to { commands }"), RES_ERR;
   if (to->k == N::Group) text = to->s;
   else if (!ex.text(to, text)) return RES_ERR;
-  if (text.size() > CMD_TEXT_MAX) return ex.fail("a command block holds at most 64 KB of commands"), RES_ERR;
+  if (text.size() > CMD_TEXT_MAX) return ex.fail("a command block holds at most 16 MB of commands"), RES_ERR;
   // (the commands are checked now: a block that would only fail when it runs says so here instead)
   ParseOpts o;
   o.chat = false;

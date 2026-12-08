@@ -264,7 +264,10 @@ int CmdEditor::input(UI& ui, const Registry& reg) {
           }
           break;
         }
-        if (listOpen() && histPos_ < 0 && !text.empty()) {
+        // lines sent before: Up on an empty line (or one with only /, as the chat opens for a command), and both
+        // keys while one is shown; otherwise through the suggestions
+        const bool old = histPos_ >= 0 || (!down && blank() && sel < 0 && history && !history->empty());
+        if (!old && listOpen()) {
           int n = (int)comp.items.size();
           sel = down ? (sel + 1) % n : (sel <= 0 ? n - 1 : sel - 1);
         } else {

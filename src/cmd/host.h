@@ -353,7 +353,6 @@ class Exec {
   void setVar(const std::string& name, const Val& v, bool global = false);
   // edits: run one (now when small); RES_OK when done, RES_WAIT while it goes on, RES_ERR
   int edit(std::unique_ptr<EditOp> op);
-  int64_t limit() const;
   bool force() const { return flag("force"); }
   // the default area for "delete ice": the selection, or around you
   RegionP defaultArea(std::string& what);
@@ -468,7 +467,9 @@ class CommandHost {
   // chunks running edits wait for (the world loads them whatever the distance)
   std::vector<ivec3> wantedChunks() const;
   uint32_t wantedVersion() const { return wantedVersion_; }
-  int64_t limit = 2000000;          // blocks one command may change (force goes past it)
+  // a command changes as many blocks as it says (big edits go a slice at a time); only searches that hold every cell
+  // they find (connected stone, every block like this) stop this far, so they cannot fill the memory
+  static constexpr int64_t kSearchMax = 64'000'000;
   size_t undoBytesMax = 64u << 20;  // per player
   size_t undoMax = 100;
   int64_t maxSteps = 1000000;       // statements one run may take

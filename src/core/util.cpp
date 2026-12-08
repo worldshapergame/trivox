@@ -52,7 +52,19 @@ bool readFile(const std::string& path, std::vector<uint8_t>& out) {
   SDL_IOStream* io = SDL_IOFromFile(path.c_str(), "rb");
   if (!io) return false;
   Sint64 sz = SDL_GetIOSize(io);
-  if (sz < 0) { SDL_CloseIO(io); return false; }
+  if (sz < 0) {
+    // (a size nobody knows: a file a phone's picker gives from a cloud drive or another app) read to the end
+    out.clear();
+    uint8_t buf[65536];
+    for (;;) {
+      size_t n = SDL_ReadIO(io, buf, sizeof(buf));
+      out.insert(out.end(), buf, buf + n);
+      if (n < sizeof(buf)) break;
+    }
+    bool ok = SDL_GetIOStatus(io) == SDL_IO_STATUS_EOF || SDL_GetIOStatus(io) == SDL_IO_STATUS_READY;
+    SDL_CloseIO(io);
+    return ok;
+  }
   out.resize((size_t)sz);
   size_t got = sz ? SDL_ReadIO(io, out.data(), (size_t)sz) : 0;
   SDL_CloseIO(io);

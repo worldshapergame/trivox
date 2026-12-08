@@ -123,7 +123,7 @@ void Game::openTweak(ivec3 cell) {
     tweak.ed.setText(tweak.saved.text, reg);
     tweak.ed.caret = tweak.ed.anchor = 0;
   } else {
-    tweak.ed.maxLen = 4000;
+    tweak.ed.maxLen = SIZE_MAX;
     tweak.ed.setText(recreateLine(reg, s, cell, nullptr), reg);
     tweak.saved = cmd::CmdBlock();
     tweak.saved.text = tweak.ed.text;  // (the line as made: it follows the block until it is edited)

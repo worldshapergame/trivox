@@ -601,7 +601,8 @@ history
 cancel
 ```
 
-- One command changes at most 2,000,000 blocks (Settings > Other); `force` goes past it.
+- There is no limit on how many blocks one command changes or on how long a line is (a command that only has to
+  find blocks, such as `delete connected stone`, looks through at most 64,000,000).
 - Big commands are built in slices, a little every frame, so the game never stalls; the toast shows how far along
   they are and `cancel` stops them. Places that are not loaded load while they are built.
 - In a shared game the host runs every command. Visitors' commands go to the host, which runs them and sends the

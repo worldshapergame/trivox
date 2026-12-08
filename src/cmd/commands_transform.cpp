@@ -90,8 +90,6 @@ void boxLines(ivec3 lo, ivec3 hi, std::vector<PreviewShape>& out) {
 // Reads the area, then puts each cell where each map says (a copy each; the original stays with keep), its blocks
 // turned and mirrored with it. Where the original was and no copy lands is air.
 int startMapped(Exec& ex, RegionP area, std::vector<CellMap> maps, bool keep, bool skipAir, std::function<void(EditOp&)> done) {
-  int64_t vol = area->volume() * (int64_t)(maps.size() + (keep ? 0 : 1));
-  if (!withinLimit(ex, vol)) return RES_ERR;
   auto op = std::make_unique<EditOp>();
   op->area = area;
   op->readAir = !skipAir;
@@ -148,7 +146,6 @@ int copyOrCut(Exec& ex, const Stmt& st, bool cut) {
   RegionP area;
   bool isSel;
   if (!subject(ex, st, area, isSel)) return RES_ERR;
-  if (!withinLimit(ex, area->volume())) return RES_ERR;
   bool skipAir = ex.flag("skip air") || area->readsWorld;
   ivec3 anchor = bottomMiddle(area->lo, area->hi);
   CommandHost* host = &ex.host;
@@ -501,7 +498,6 @@ int runRotate(Exec& ex, const Stmt& st) {
     if (handled || r == RES_ERR) return r;
   }
   // any other angle: the build becomes one body, turned the way a grabbed one turns
-  if (!withinLimit(ex, p.area->volume())) return RES_ERR;
   auto bt = std::make_shared<BodyTurn>();
   bt->q = turnQuat(p);
   bt->pivot = turnPivot(p);
@@ -702,8 +698,6 @@ bool resizeParams(Exec& ex, const Stmt& st, ResizeParams& p) {
 int runResize(Exec& ex, const Stmt& st) {
   ResizeParams p;
   if (!resizeParams(ex, st, p)) return RES_ERR;
-  int64_t dvol = (int64_t)(p.dhi.x - p.dlo.x + 1) * (p.dhi.y - p.dlo.y + 1) * (p.dhi.z - p.dlo.z + 1);
-  if (!withinLimit(ex, dvol + p.area->volume())) return RES_ERR;
   bool skipAir = ex.flag("skip air");
   Registry* reg = &ex.reg;
   auto op = std::make_unique<EditOp>();

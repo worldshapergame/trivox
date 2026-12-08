@@ -393,7 +393,6 @@ int runShape(Exec& ex, const Stmt& st) {
   ivec3 lo, hi;
   s.bounds(lo, hi);
   RegionP area = boxRegion(lo, hi);
-  if (!withinLimit(ex, area->volume())) return RES_ERR;
   Registry* reg = &ex.reg;
   auto shape = std::make_shared<Shape>(std::move(s));
   auto fn = [shape, blk, only, keep, reg, lo, hi](ivec3 p, uint32_t cur, uint32_t& out) {

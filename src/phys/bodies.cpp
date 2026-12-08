@@ -404,7 +404,7 @@ void Bodies::startSearch() {
         });
         searching_ = false;
       },
-      40);
+      kPhysicsJobPriority);
 }
 
 void Bodies::finishSearch(std::vector<Found>& found, bool grab, int grabHolder, float grabDist, bool grabAnchored) {
@@ -573,7 +573,7 @@ void Bodies::startStep(float dt) {
         });
         stepping_ = false;
       },
-      35);
+      kPhysicsJobPriority);
 }
 
 // ------------------------------------------------------------------ main thread update

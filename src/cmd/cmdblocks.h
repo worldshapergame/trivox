@@ -35,7 +35,9 @@ enum Trigger : uint8_t {
 const char* triggerName(int t);           // "every", "near"... (saved files)
 int triggerFromName(const std::string& s);  // (-1: unknown)
 
-constexpr size_t CMD_TEXT_MAX = 65536;
+// (as long as anyone would write: a command block's commands and a visitor's line stop here only so one message
+// still fits through the network, see net/transport.cpp)
+constexpr size_t CMD_TEXT_MAX = 16u << 20;
 constexpr int CMD_LOG_LINES = 8;
 
 struct CmdBlock {
