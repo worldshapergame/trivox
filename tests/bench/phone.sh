@@ -6,7 +6,8 @@
 # cost of shading each pixel, which is what limits the game on phones.
 # usage: tests/bench/phone.sh [path/to/trivox] [workdir] [WxH]
 #        needs a display at least that large, e.g. Xvfb :98 -screen 0 2560x1440x24 and DISPLAY=:98
-#        SCALES="1 0.7 0.5 auto" picks the runs; DIST=3 a short render distance (fewer vertices, mostly pixels)
+#        SCALES="1 0.7 0.5 auto" picks the runs; DIST=3 a short render distance (fewer vertices, mostly pixels);
+#        SURFACE=0|1|2 the surface depth (Flat, Shaded, Parallax; unset: the default, which is Parallax on computers)
 set -e
 BIN=$(realpath "${1:-build/trivox}")
 DIR=${2:-/tmp/trivox_phone_bench}
@@ -43,6 +44,7 @@ setting stats 1
 setting light 0
 setting detail 1
 setting distance ${DIST:-8}
+${SURFACE:+setting surface $SURFACE}
 time 0.4
 fly on
 fill 0 -1 -20 14 -1 -6 full stone

@@ -33,10 +33,10 @@ SurfaceDefaults patternSurface(int pattern) {
       {0.85f, 0, 2.5f, PAR_BOND},  // bricks
       {0.85f, 0, 3.0f, PAR_NONE},  // cobble
       {0.35f, 0, 1.5f, PAR_GRID},  // tiles
-      {0.35f, 1, 1.5f, PAR_NONE},  // metal
+      {0.35f, 1, 1.5f, PAR_PANEL}, // metal
       {0.05f, 0, 1.0f, PAR_NONE},  // glass
       {0.8f, 0, 1.5f, PAR_NONE},   // ore
-      {0.4f, 0, 1.5f, PAR_NONE},   // lamp
+      {0.4f, 0, 1.5f, PAR_PANEL},  // lamp
       {0.1f, 0, 2.0f, PAR_NONE},   // crystal
       {0.05f, 0, 1.0f, PAR_NONE},  // water
       {0.6f, 0, 2.0f, PAR_NONE},   // lava

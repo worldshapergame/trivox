@@ -2,6 +2,23 @@
 -- Patterns: solid noise stone speckle strata dirt grass sand gravel planks bark rings leaves bricks cobble
 -- tiles metal glass ore lamp crystal water lava fire smoke fabric ice marble moss plant flower image
 -- (mods can add more with game.pattern{ name=, glsl= }; a pattern can set gGlow, 0..1, to make a texel glow less).
+-- Colours: most patterns shade between c0 (shadow), c1 (base) and c2 (light), and use c3 for a second material
+-- (mortar, grout, cracks, veins, specks). The comment on each pattern in src/gfx/shaders.cpp says what its colours
+-- and params do.
+-- Surfaces: roughness (0 mirror .. 1 matte), metal (0..1), relief (how deep its height runs, 0..4 texels) and parallax
+-- ("none", "bond", "grid", "boards" or "panel": an exact height shape whose joints shift with the view) on
+-- game.texture; roughness, metal and relief on game.pattern are the defaults of its textures. Settings > Graphics >
+-- Surface depth draws the relief: Shaded darkens crevices and lights edges facing the sky, Parallax also shifts the
+-- joints of the shapes. (Roughness and metal are stored for lighting to come.)
+-- A pattern's GLSL assigns c (rgba) from t (the texture), p (the texel), n (the face's axis), lp (the place in the
+-- voxel), r (a random 0..1 per texel), prm (params), s (a seed) and fu, fv, fd (the texel across, up and into the
+-- face), and may set gGlow, gRough and gMetal (they start at the texture's), gHeight (1 at the face, 0 the deepest
+-- crevice) and gSlope (vec2: how much the height rises per texel along fu and fv). Setting none of them is flat.
+-- Helpers for patterns: tdef(t, 2..5) the colours, tone3(t, v) (c0..c1..c2 as v goes 0..0.5..1), vn(p, size, seed)
+-- value noise, noiseRelief(p, n, size, seed) (its height and slope), cellRand(cell, seed) (0..1 per integer cell),
+-- cells4(fu, fv, layer, 1 / size, seed) (stones: xy from the nearest point, z how far in from the edge, w the cell's
+-- random), jointHS(l, size) and setCell(a, b) (bevelled cells of a grid), grain2(bits, k) (a small random tilt),
+-- leafCell(fu, fv, layer, seed, 1 / radii) (oval leaves), texelF(p) (the texel as floats), hsh3 and hf (hashes).
 -- emission = N: the texture glows, showing its own colours N times brighter than lit; the light it gives
 -- is its average colour (as drawn) times N, so a red lamp lights red and a pale one nearly white.
 -- Behaviour (physics, density, flammability, ...) belongs to the texture: anything built from it behaves
@@ -54,7 +71,7 @@ T("mud", "dirt", "322823 4a3b34 625045 736a60", C(G, {params = {0.15, 0.95}}))
 T("clay", "noise", "8c929e 98a0ac a4acb8 b0b8c4", C(G, {params = {0.4, 0.3}}))
 T("sand", "sand", "c4b480 dccf9c ece2b4 8e7e5a", C(G, {physics = "powder", density = 1.5}))
 T("red_sand", "sand", "a65428 c26a34 d6843e 6e3418", C(G, {physics = "powder", density = 1.5}))
-T("gravel", "gravel", "6a6664 7e7a78 928e8c a6a2a0", C(G, {physics = "powder", density = 1.7}))
+T("gravel", "gravel", "797572 908c89 a7a3a0 beb9b7", C(G, {physics = "powder", density = 1.7}))
 T("snow", "noise", "e6eef4 eef4f8 f6fafc ffffff", C(G, {params = {0.5, 0.15}, physics = "powder", density = 0.4}))
 T("ice", "ice", "9cc4ec b0d4f4 d8ecff 8ab0d8", C(G, {params = {0.75}, alpha = "translucent", resist = 0.5}))
 T("packed_ice", "ice", "8ab4e0 9cc0e8 c0dcf8 7aa0d0", C(G, {params = {1.0}}))
@@ -111,7 +128,7 @@ T("stone_bricks", "bricks", "5e5e63 78787d 939398 4e4d4c", B)
 T("sandstone_bricks", "bricks", "b89c66 d2b880 e6d29c 9c8c62", B)
 T("dark_bricks", "bricks", "28282d 383840 4c4c55 161618", B)
 T("cobble", "cobble", "5e5e62 707074 828286 3a3a3e", B)
-T("mossy_cobble", "cobble", "4a6a3a 5e7062 70826a 3a3e3a", B)
+T("mossy_cobble", "cobble", "446236 57675a 677862 363936", C(B, {params = {1.0}}))
 T("tiles_white", "tiles", "cfcfcb e2e2de f4f4f0 9a9a96", C(B, {params = {0.5, 0.15}}))
 T("tiles_dark", "tiles", "27272c 35353b 48484f 131315", C(B, {params = {0.5, 0.3}}))
 T("tiles_terracotta", "tiles", "8e3e22 aa5232 c26840 6a3a26", C(B, {params = {0.5, 0.55}}))
@@ -137,14 +154,14 @@ for _, n in ipairs(order) do
   T("wool_" .. n, "fabric", colours[n], {category = 5, flammability = 0.5, resist = 0.3})
 end
 for _, n in ipairs(order) do
-  T("paint_" .. n, "solid", colours[n], {category = 5, params = {0.15}})
+  T("paint_" .. n, "solid", colours[n], {category = 5, params = {0.15}, roughness = 0.45})
 end
 
--- the command block: a dark brushed-metal panel with engraved circuit traces and a small screen showing an amber
--- `>_` prompt. It is alive: the prompt pulses and its cursor blinks, a faint scanline rolls down the screen, pulses of
--- signal run along the traces and the pads blink like LEDs, each face at its own pace. Only what is lit glows (gGlow
+-- the command block: a dark brushed-metal panel with a bevelled rim, engraved circuit traces and a small screen set into
+-- it showing an amber `>_` prompt. It is alive: the prompt pulses and its cursor blinks, a faint scanline rolls down
+-- the screen, pulses of signal run along the traces and the pads blink like LEDs, each face at its own pace. Only what is lit glows (gGlow
 -- masks a texel's glow: 1 glows fully, 0 not at all). (uTime wraps every hour: every rate here repeats within it.)
-game.pattern{name = "command", glsl = [[
+game.pattern{name = "command", roughness = 0.45, metal = 1.0, relief = 1.5, glsl = [[
     uint lx = fu & 15u, ly = fv & 15u;
     // read the same way from every side: faces whose u runs right-to-left as seen from outside are flipped
     if (n.z < 0 || n.x > 0) lx = 15u - lx;
@@ -155,13 +172,22 @@ game.pattern{name = "command", glsl = [[
     float streak = hf(uvec3(fv, fd, fu >> 3), s) * 0.5 + hf(uvec3(fv, fd, 7u), s + 3u) * 0.3 + r * 0.2;
     c = mix(tdef(t, 2), tdef(t, 3), streak * 0.7);
     gGlow = 0.0;
-    if (lx == 0u || ly == 15u) c *= 1.28;                 // bevel: lit edge
-    else if (lx == 15u || ly == 0u) c = mix(c, tdef(t, 4), 0.7);  // shaded edge
-    else if ((lx == 1u || lx == 14u) && (ly == 1u || ly == 14u)) c = mix(tdef(t, 3), vec4(0.8, 0.8, 0.82, 1.0), 0.35);  // rivets
+    // the panel's rim bevelled (the slope in the face's own u and v; lx and ly may run the other way)
+    uint eu = fu & 15u, ev = fv & 15u;
+    float su = (n.z < 0 || n.x > 0) ? -1.0 : 1.0, sv = n.y > 0 ? -1.0 : 1.0;
+    if (eu == 0u || eu == 15u || ev == 0u || ev == 15u) {
+      gHeight = 0.65;
+      gSlope = vec2(eu == 0u ? 0.5 : (eu == 15u ? -0.5 : 0.0), ev == 0u ? 0.5 : (ev == 15u ? -0.5 : 0.0));
+    }
+    else if ((lx == 1u || lx == 14u) && (ly == 1u || ly == 14u)) { c = mix(tdef(t, 3), vec4(0.8, 0.8, 0.82, 1.0), 0.35); gRough = 0.3; }  // rivets
     else if (lx >= 2u && lx <= 13u && ly >= 2u && ly <= 8u) {
-      // the screen, set into the panel: a dark glass, its frame lit from above
-      if (lx == 2u || lx == 13u || ly == 2u || ly == 8u) c = ly == 8u ? tdef(t, 3) * 1.15 : tdef(t, 4);
-      else {
+      // the screen, set into the panel: a dark glass down inside a frame whose walls slope into it
+      if (lx == 2u || lx == 13u || ly == 2u || ly == 8u) {
+        c = mix(tdef(t, 3), tdef(t, 4), 0.3);
+        gHeight = 0.8;
+        gSlope = vec2((lx == 2u ? -0.5 : (lx == 13u ? 0.5 : 0.0)) * su, (ly == 2u ? -0.5 : (ly == 8u ? 0.5 : 0.0)) * sv);
+      } else {
+        gHeight = 0.55; gMetal = 0.0; gRough = 0.1;
         c = mix(tdef(t, 4) * 0.55, tdef(t, 5), 0.06 + r * 0.03);
         gGlow = 0.06;
         // a scanline rolls down the screen every 4 s
@@ -194,8 +220,8 @@ game.pattern{name = "command", glsl = [[
       if (pad) {  // an LED: dim, lit now and then (each at its own pace)
         c = mix(tdef(t, 3), tdef(t, 5), 0.3) * 1.2;
         if (fract(uTime * 0.25 + hf(uvec3(lx, ly, 9u) + face, s)) < 0.15) { c = tdef(t, 5) * 1.1; gGlow = 1.0; }
-      } else if (on) {
-        c = mix(tdef(t, 4), c, 0.25);
+      } else if (on) {  // engraved
+        c = mix(tdef(t, 4), c, 0.25); gHeight = 0.6;
       }
       if (on) {  // signal running along the traces, left to right
         float q = fract(uTime * 0.5 - (float(lx) + float(ly - 10u) * 3.0) / 16.0 + ph);
@@ -225,9 +251,9 @@ T("lamp_white", "lamp", "e8f0ff f4f8ff 4a4e56 ffffff", C(LI, {emission = 9.2}))
 T("lamp_blue", "lamp", "6ab0ff 9ad0ff 2a3a5a d0e8ff", C(LI, {emission = 8.3}))
 T("lamp_red", "lamp", "ff5a4a ff8a7a 5a2a2a ffd0c8", C(LI, {emission = 8.8}))
 T("lamp_green", "lamp", "6aff7a 9affaa 2a5a32 d0ffd8", C(LI, {emission = 9.5}))
-T("glowstone", "crystal", "d8a040 f0c060 ffe090 fff0c0", C(LI, {emission = 4.5}))
-T("crystal", "crystal", "3ac0d0 5ad8e8 8af0ff c8ffff", C(LI, {emission = 3.3, alpha = "translucent"}))
-T("amethyst", "crystal", "6a3aa0 8a5ac0 aa7ae0 d0b0ff", C(LI, {emission = 3.3, alpha = "translucent"}))
+T("glowstone", "crystal", "e2a743 fbc864 ffea96 fffbc8", C(LI, {emission = 4.5}))
+T("crystal", "crystal", "3cc6d6 5ddfef 8ef7ff ceffff", C(LI, {emission = 3.3, alpha = "translucent"}))
+T("amethyst", "crystal", "713eaa 9360cc b582ee ddbbff", C(LI, {emission = 3.3, alpha = "translucent"}))
 T("ember", "lava", "3d0b04 811c08 cb4411 fe8822", C(LI, {emission = 6.8}))
 
 -- ---------------------------------------------------------------- fluids & effects (category 8)
@@ -243,23 +269,26 @@ T("oil", "water", "141210 201c18 3a3630 5a5248", C(FX, {params = {0.95}, alpha =
 -- ---------------------------------------------------------------- explosives (category 9)
 -- `explosive` is the energy one voxel sets free (TNT 1): a connected lump goes off as one, as strong as its volume.
 -- Fire, lava or another blast sets it off. `blast_fire` sets what the blast reaches on fire.
-game.pattern{name = "dynamite", glsl = [[
-    // a bundle of paper-wrapped sticks along model Y, 4 texels thick, tied with a band in the middle of each voxel
+game.pattern{name = "dynamite", roughness = 0.8, relief = 2.0, glsl = [[
+    // a bundle of paper-wrapped sticks along model Y, 4 texels thick (round: each curves away to its sides), tied
+    // with a band (c3) in the middle of each voxel; on the ends, the sticks' cut faces
     if (n.y == 0) {
-      uint x = fu % 4u, st = fu / 4u;
-      float sh = x == 0u ? 0.3 : (x == 1u ? 0.8 : (x == 2u ? 1.0 : 0.55));
+      uint x = fu & 3u, st = fu >> 2u;
+      gHeight = x == 0u || x == 3u ? 0.6 : 1.0;
+      gSlope = vec2(x == 0u ? 0.7 : (x == 1u ? 0.25 : (x == 2u ? -0.25 : -0.7)), 0.0);
       float paper = vn(p, 3u, s) * 0.18 + r * 0.08;
-      c = ramp(t, clamp(sh * 0.5 + paper, 0.0, 0.66));
-      uint ly = p.y % 16u;
-      if (ly >= 6u && ly <= 9u) c = tdef(t, 5) * (0.5 + 0.5 * sh) * (0.88 + 0.12 * float((fu + p.y) % 2u));
-      uint off = hsh3(uvec3(st, fd, 3u), s) % 32u;
-      if ((p.y + off) % 32u == 0u) c *= 0.45;  // where one stick ends and the next begins
+      c = ramp(t, clamp(0.3 + paper, 0.0, 0.66));
+      uint ly = p.y & 15u;
+      if (ly >= 6u && ly <= 9u) c = tdef(t, 5) * (0.88 + 0.12 * float((fu + p.y) & 1u));
+      uint off = hsh3(uvec3(st, fd, 3u), s) & 31u;
+      if (((p.y + off) & 31u) == 0u) { c *= 0.6; gHeight = 0.0; }  // where one stick ends and the next begins
     } else {
-      uint cx = fu % 4u, cz = fv % 4u;
+      uint cx = fu & 3u, cz = fv & 3u;
       vec2 d = vec2(float(cx) - 1.5, float(cz) - 1.5);
       float r2 = dot(d, d);
-      if (r2 > 4.0) c = tdef(t, 2) * 0.3;
-      else if (r2 > 1.0) c = ramp(t, 0.42 + r * 0.2);
+      gSlope = -d * 0.3;
+      if (r2 > 4.0) { c = tdef(t, 2) * 0.5; gHeight = 0.0; gSlope = vec2(0.0); }
+      else if (r2 > 1.0) { c = ramp(t, 0.42 + r * 0.2); gHeight = 0.8; }
       else {
         c = mix(tdef(t, 5), vec4(0.92, 0.9, 0.85, 1.0), 0.45) * (0.85 + r * 0.15);
         if (hf(uvec3(fu / 4u, fv / 4u, fd), s) > 0.82) c = vec4(0.08, 0.07, 0.06, 1.0);  // a cap with its fuse
@@ -267,7 +296,7 @@ game.pattern{name = "dynamite", glsl = [[
     }
     c.a = 1.0;
 ]]}
-game.pattern{name = "trefoil", glsl = [[
+game.pattern{name = "trefoil", roughness = 0.5, relief = 0.5, glsl = [[
     // warning paint: the radiation trefoil stamped once per voxel face in a staggered grid. Along each row a logo,
     // then a gap; the rows above and below are shifted by one, so their logos sit over this row's gaps. Black on
     // yellow (upright on the sides), the paint a little uneven.
@@ -282,28 +311,23 @@ game.pattern{name = "trefoil", glsl = [[
       bool blade = d > 3.0 && d < 7.5 && mod(atan(q.y, abs(q.x)), 2.0943951) < 1.0471976;
       if (d < 1.8 || blade) c = mix(tdef(t, 4), tdef(t, 5), r * 0.6);
     }
+    gSlope = grain2(uint(r * 16777216.0), 0.1);  // the paint's brushed surface
     c.a = 1.0;
 ]]}
 local EX = {category = 9}
 T("tnt", "dynamite", "6e120c b8241a e8503c d6b886", C(EX, {explosive = 1, resist = 0.5}))
 T("nuclear", "trefoil", "e8b000 f6c81a 141414 2a2722", C(EX, {explosive = 216, blast_fire = true, resist = 2.0}))
 -- what a blast leaves on the surfaces it scorches (mixed into them): charcoal, split into small blocks by deep cracks
-game.pattern{name = "charcoal", glsl = [[
-    vec2 fp = vec2(float(fu & 65535u), float(fv & 65535u)) / 3.5;  // (fu, fv carry a large offset: kept small for a float)
-    vec2 ip = floor(fp);
-    float d1 = 9.0, d2 = 9.0; vec2 bc = vec2(0.0);
-    for (int j = -1; j <= 1; j++) for (int i = -1; i <= 1; i++) {
-      vec2 cell = ip + vec2(i, j);
-      uvec3 hc = uvec3(uvec2(cell + 1048576.0), fd / 16u);
-      vec2 pt = cell + vec2(hf(hc, s), hf(hc, s + 1u));
-      float d = length(fp - pt);
-      if (d < d1) { d2 = d1; d1 = d; bc = cell; } else if (d < d2) d2 = d;
+game.pattern{name = "charcoal", roughness = 0.6, relief = 2.0, glsl = [[
+    // charred blocks about 3.5 texels across (cells4) split by deep cracks (c3), bevelled, each its own shade
+    // between c0 and c1, the edges catching a silvery sheen (c2)
+    vec4 w = cells4(fu, fv, fd >> 4u, 0.2857, s);
+    c = mix(tdef(t, 2), tdef(t, 3), w.w * 0.6 + r * 0.3);
+    if (w.z < 0.13) { c = tdef(t, 5); gHeight = 0.0; }
+    else if (w.z < 0.32) {
+      gHeight = 0.65; gSlope = normalize(w.xy + 1e-4) * -0.5;
+      if (r > 0.55) c = mix(c, tdef(t, 4), 0.55);
     }
-    float cc = hf(uvec3(uvec2(bc + 1048576.0), 5u), s);
-    c = mix(tdef(t, 2), tdef(t, 3), cc * 0.6 + r * 0.3);
-    float e = d2 - d1;
-    if (e < 0.13) c = tdef(t, 5);
-    else if (e < 0.32 && r > 0.55) c = mix(c, tdef(t, 4), 0.55);
     c.a = 1.0;
 ]]}
 T("char", "charcoal", "1a1613 2a2420 5a524a 050404", C(EX, {resist = 0.8}))

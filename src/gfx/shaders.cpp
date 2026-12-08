@@ -144,6 +144,25 @@ vec4 leafCell(uint u, uint v, uint d, uint s, vec2 ir){
   vec2 a = vec2(dot(q, dir), q.x * dir.y - q.y * dir.x) * ir;
   return vec4(a, float(b), dot(a, a));
 }
+// Worley cells across a face, for stones and the like: cells of 1 / k texels, each with a point at random in its middle
+// part, and of those the nearest two among the 2 x 2 cells nearest the texel (where the nearest point almost always
+// is). xy: from the nearest point to the texel (in cells); z: how far in from the edge with the next cell (d2 - d1);
+// w: the nearest cell's random value.
+vec4 cells4(uint u, uint v, uint d, float k, uint s){
+  vec2 fp = (vec2(float(u & 65535u), float(v & 65535u)) + 0.5) * k;
+  vec2 ip = floor(fp);
+  ip += vec2(fp.x - ip.x < 0.5 ? -1.0 : 0.0, fp.y - ip.y < 0.5 ? -1.0 : 0.0);
+  float d1 = 9.0, d2 = 9.0, w1 = 0.0; vec2 q1 = vec2(0.0);
+  for (int j = 0; j < 2; j++) for (int i = 0; i < 2; i++) {
+    uvec2 cu = uvec2(ip + vec2(float(i), float(j)));
+    float b = cellRand(uvec3(cu, d + (cu.x >> 6u) * 5u + (cu.y >> 6u) * 11u), s);  // (cellRand repeats every 64)
+    uint bb = uint(b * 255.0 + 0.5);
+    vec2 q = fp - vec2(cu) - 0.2 - vec2(float(bb & 15u), float(bb >> 4u)) * (0.6 / 15.0);
+    float dd = dot(q, q);
+    if (dd < d1) { d2 = d1; d1 = dd; q1 = q; w1 = b; } else if (dd < d2) d2 = dd;
+  }
+  return vec4(q1, sqrt(d2) - sqrt(d1), w1);
+}
 // smooth relief from value noise of cell size S: height 0..1 and its rise along the face's u and v per texel
 vec3 noiseRelief(uvec3 p, ivec3 n, uint S, uint s){
   uvec3 du = n.x != 0 ? uvec3(0u, 0u, 1u) : uvec3(1u, 0u, 0u), dv = n.y != 0 ? uvec3(0u, 0u, 1u) : uvec3(0u, 1u, 0u);
@@ -164,7 +183,11 @@ vec4 texColor(int t, uvec3 p, ivec3 n, vec3 lp){
   float r = float(rh >> 8) * (1.0 / 16777216.0);
   uint fu, fv, fd; faceUV(p, n, fu, fv, fd);
   vec4 c;
-  if (pat == 0) { c = mix(tdef(t,2), tdef(t,3), r * prm.x); }
+  if (pat == 0) {
+    // solid: a flat colour (c0 to c1, prm.x how uneven), like paint: the faint orange peel of a sprayed coat
+    c = mix(tdef(t, 2), tdef(t, 3), r * prm.x);
+    gSlope = grain2(rh, 0.08);
+  }
   else if (pat <= 4 || pat == 18 || pat == 27) {
     // Rock and its kin share one core: lumps and hollows from noise (the relief), tone from broad and fine noise and
     // the grain of single texels. Then each its own: noise (plain; prm.x its scale, prm.y its contrast, prm.z above
@@ -260,12 +283,28 @@ vec4 texColor(int t, uvec3 p, ivec3 n, vec3 lp){
     c = tone3(t, h * 0.3 + w * 0.35 + r * 0.35);
     if (r > 0.985) c = tdef(t, 5);
   }
-  else if (pat == 8) { // gravel: pebble cells
-    uvec3 q = (p + uvec3(uint(vn(p, 5u, s) * 3.0))) / 3u;
-    float pc = hf(q, s + 1u);
-    c = ramp(t, pc * 0.8 + r * 0.2);
-    uvec3 m = (p + uvec3(uint(vn(p, 5u, s) * 3.0))) % 3u;
-    if (m.x == 0u && m.y == 0u) c *= 0.75;
+  else if (pat == 8 || pat == 14) {
+    // stones in cells (cells4): gravel (8) heaped pebbles about 3 texels across, deep and dark between, a few pale
+    // ones (c3); cobble (14) rounded stones about 5 across set in mortar (c3), and with prm.x above 0.7 mossy: moss
+    // (c0) filling the joints and creeping over the stones. Each stone its own tone, lighter on its crown.
+    bool gr = pat == 8;
+    float k = gr ? 0.3333 : 0.2;
+    vec4 w = cells4(fu, fv, fd >> 4u, k, s);
+    float dome = clamp(1.0 - dot(w.xy, w.xy) * 1.6, 0.0, 1.0);
+    bool joint = w.z < (gr ? 0.08 : 0.12);
+    gHeight = joint ? 0.0 : (w.z < 0.22 ? 0.55 : 0.7 + 0.3 * dome);
+    gSlope = joint ? vec2(0.0) : -w.xy * (3.2 * k) + grain2(rh, 0.1);
+    c = tone3(t, joint ? 0.0 : w.w * 0.6 + dome * 0.3 - 0.05 + (r - 0.5) * 0.15);
+    if (gr) {
+      if (joint) c *= 0.75;
+      else if (w.w > 0.85) c = mix(c, tdef(t, 5), 0.7);
+    } else if (prm.x > 0.7) {
+      float m = vn(p, 6u, s + 3u);
+      if (joint || m > 0.66 + dome * 0.15) {
+        c = mix(tdef(t, 2) * 0.85, tdef(t, 2) * 1.15, m * 0.7 + r * 0.3);
+        gHeight = max(gHeight, 0.5 + r * 0.3); gSlope = grain2(rh, 0.4); gRough = 0.95;
+      }
+    } else if (joint) c = mix(tdef(t, 5), tdef(t, 5) * 0.85, r);
   }
   else if (pat == 9) {
     // planks: boards along model X, 4 texels wide (in rows up the sides, side by side on top), in lengths of 32 with
@@ -396,21 +435,6 @@ vec4 texColor(int t, uvec3 p, ivec3 n, vec3 lp){
       }
     }
   }
-  else if (pat == 14) { // cobble: worley on face plane
-    vec2 fp = vec2(float(fu & 65535u), float(fv & 65535u)) / 5.0;  // (texel coordinates carry OFS: too big for a float)
-    vec2 ip = floor(fp);
-    float d1 = 9.0, d2 = 9.0; vec2 bestc = vec2(0);
-    for (int j = -1; j <= 1; j++) for (int i = -1; i <= 1; i++) {
-      vec2 cell = ip + vec2(i, j);
-      uvec3 hc = uvec3(uvec2(cell + 1048576.0), fd / 16u);
-      vec2 pt = cell + vec2(hf(hc, s), hf(hc, s + 1u));
-      float d = length(fp - pt);
-      if (d < d1) { d2 = d1; d1 = d; bestc = cell; } else if (d < d2) d2 = d;
-    }
-    float cc = hf(uvec3(uvec2(bestc + 1048576.0), 5u), s);
-    c = ramp(t, cc * 0.75 + r * 0.25);
-    if (d2 - d1 < 0.14) c = tdef(t,5);
-  }
   else if (pat == 15) {
     // tiles: a square grid (gridSize(prm.x) texels) set in grout (c3). Each tile its own shade (prm.y how much), the
     // glaze pooled a little lighter toward one corner; prm.z clouds it like stone (polished stone).
@@ -427,32 +451,56 @@ vec4 texColor(int t, uvec3 p, ivec3 n, vec3 lp){
       c = tone3(t, 0.5 + (tt - 0.5) * prm.y * 1.2 + pool * 0.16 + cloud + (r - 0.5) * 0.08);
     }
   }
-  else if (pat == 16) { // metal
-    float br = vn(uvec3(fu, fv / 8u, fd), 2u, s);
-    c = mix(tdef(t,2), tdef(t,3), br * 0.6 + r * 0.15);
-    uint lu = fu % 16u, lv = fv % 16u;
-    if ((lu == 2u || lu == 13u) && (lv == 2u || lv == 13u)) c = tdef(t,4);
-    if (lu == 0u || lv == 0u) c = mix(c, tdef(t,5), 0.5);
+  else if (pat == 16) {
+    // metal: a panel a voxel wide, bevelled down into a seam (c3) at the voxel's edges, brushed (c0 to c1) along the
+    // face's v (up the sides), with a domed rivet (c2) near each corner and a faint tarnish, rougher where it gathers
+    uint lu = fu & 15u, lv = fv & 15u;
+    setCell(jointHS(lu, 16u), jointHS(lv, 16u));
+    float tn = vn(p, 11u, s + 5u);
+    c = mix(tdef(t, 2), tdef(t, 3), vn(uvec3(fu, fv >> 3u, fd), 2u, s) * 0.6 + r * 0.15 + (tn - 0.5) * 0.2);
+    gRough = clamp(gRough + (tn - 0.5) * 0.3, 0.0, 1.0);
+    uint au = lu < 8u ? lu : 15u - lu, av = lv < 8u ? lv : 15u - lv;  // (from the nearer edge)
+    if (au - 2u < 2u && av - 2u < 2u) {  // a rivet, 2 x 2 texels
+      c = tdef(t, 4); gSlope = vec2((lu & 1u) == 0u ? 0.5 : -0.5, (lv & 1u) == 0u ? 0.5 : -0.5); gRough = 0.3;
+    }
+    if (gHeight == 0.0) c = mix(c, tdef(t, 5), 0.6);
   }
-  else if (pat == 17) { // glass
-    uint lu = fu % 16u, lv = fv % 16u;
-    bool frame = lu == 0u || lv == 0u || lu == 15u || lv == 15u;
-    c = frame ? tdef(t,3) : tdef(t,2);
-    if (!frame) {
+  else if (pat == 17) {
+    // glass: a pane (c0, prm.x its opacity), faintly wavy like old glass, with a soft streak of reflected light, set
+    // a little below a thin frame (c1) at the voxel's edges
+    uint lu = fu & 15u, lv = fv & 15u;
+    if (lu == 0u || lv == 0u || lu == 15u || lv == 15u) { c = tdef(t, 3); gRough = 0.5; }
+    else {
+      float f = vn(p, 8u, s);
+      c = tdef(t, 2) * (0.95 + f * 0.1);
       c.a = prm.x;
-      if ((lu + lv) % 11u == 0u && lu > 3u && lu < 9u) c = mix(c, vec4(1.0), 0.5);
+      gHeight = 0.85; gSlope = (f - 0.5) * vec2(0.3, -0.2);
+      int d = int(lu + lv) - 11;
+      if (d * d <= 1 && lu > 2u && lu < 10u) c = mix(c, vec4(1.0), d == 0 ? 0.5 : 0.25);
     }
   }
-  else if (pat == 19) { // lamp
-    uint lu = fu % 16u, lv = fv % 16u;
-    bool frame = lu < 2u || lv < 2u || lu > 13u || lv > 13u;
-    float g = vn(p, 3u, s) * 0.5 + 0.5;
-    c = frame ? tdef(t,4) : mix(tdef(t,2), tdef(t,3), g * (0.8 + 0.2 * r));
-    if (!frame && (lu == 8u || lv == 8u)) c = mix(c, tdef(t,5), 0.35);
+  else if (pat == 19) {
+    // lamp: a frosted diffuser (c0 to c1), brightest in its middle, behind a cross of bars (c3), in a bevelled metal
+    // frame (c2) two texels wide
+    uint lu = fu & 15u, lv = fv & 15u;
+    setCell(jointHS(lu, 16u), jointHS(lv, 16u));
+    if (lu < 2u || lv < 2u || lu > 13u || lv > 13u) { c = tdef(t, 4); gMetal = 1.0; gRough = 0.4; }
+    else {
+      vec2 cc = vec2(float(lu), float(lv)) - 7.5;
+      float g = vn(p, 3u, s) * 0.5 + 0.5;
+      c = mix(tdef(t, 2), tdef(t, 3), clamp(g * (0.8 + 0.2 * r) + 0.2 - dot(cc, cc) * 0.006, 0.0, 1.0));
+      gHeight = 0.8; gRough = 0.3;
+      if (lu == 8u || lv == 8u) { c = mix(c, tdef(t, 5), 0.35); gHeight = 1.0; }
+    }
   }
-  else if (pat == 20) { // crystal facets
-    uint dg = (fu + fv * 2u + fd) / 3u;
-    c = ramp(t, hf(uvec3(dg, fd / 4u, 1u), s) * 0.8 + r * 0.2);
+  else if (pat == 20) {
+    // crystal: facets (cells4, about 6 texels across), each flat and tilted its own way and its own shade (c0 to c2),
+    // the edges between them bright (c3); see-through (alpha 0.85) where the texture is translucent
+    vec4 w = cells4(fu, fv, fd >> 4u, 0.1667, s);
+    uint b = uint(w.w * 255.0 + 0.5);
+    gSlope = (vec2(float(b & 15u), float(b >> 4u)) * (1.0 / 15.0) - 0.5) * 1.2;
+    c = tone3(t, w.w * 0.8 + 0.1 + (r - 0.5) * 0.1);
+    if (w.z < 0.08) { c = mix(c, tdef(t, 5), 0.7); gSlope = vec2(0.0); }
     c.a = 0.85;
   }
   else if (pat == 21) {
@@ -495,9 +543,15 @@ vec4 texColor(int t, uvec3 p, ivec3 n, vec3 lp){
     c = mix(tdef(t,2), tdef(t,3), v);
     c.a = prm.x * (0.5 + v * 0.5);
   }
-  else if (pat == 25) { // fabric
-    bool weave = ((fu / 2u) + (fv / 2u)) % 2u == 0u;
-    c = mix(tdef(t,2), tdef(t,3), (weave ? 0.25 : 0.0) + vn(p, 6u, s) * 0.3 + r * 0.25);
+  else if (pat == 25) {
+    // fabric: knitted wool, columns of V-shaped stitches 4 texels wide and tall, each leg a strand of yarn leaning in
+    // (so the two halves of a V catch the light differently), dark between the strands; the dye a little uneven
+    uint lu = fu & 3u, lv = fv & 3u;
+    bool right = lu >= 2u;
+    bool yarn = lu == (right ? (lv >= 2u ? 3u : 2u) : (lv >= 2u ? 0u : 1u)) || (lv == 0u && (lu == 1u || lu == 2u));
+    gHeight = yarn ? 1.0 : 0.45;
+    gSlope = (yarn ? vec2(right ? 0.45 : -0.45, 0.25) : vec2(0.0)) + grain2(rh, 0.1);
+    c = mix(tdef(t, 4), tdef(t, 3), (yarn ? 0.8 : 0.0) + vn(p, 6u, s) * 0.2 + r * 0.08 - 0.05);
   }
   else if (pat == 26) {
     // ice: clear depths clouding paler, fracture planes inside (c2), trapped bubbles; smooth. prm.x its opacity

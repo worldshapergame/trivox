@@ -15,6 +15,17 @@ Every push to `main` is built for all three platforms. The files are on the [Lat
 ## What's in it
 
 - **Everything is procedural.** There are no image files: textures are generated in world space, so they never tile.
+- **Realistic surfaces.** Every texture is shaded from its own light, base and shadow tones, and has real depth: mortar
+  sits back between bricks, boards and metal panels are bevelled, cobbles are domed, bark is furrowed, leaves curve and
+  tilt, knitted wool has stitches. Each texture also carries roughness, metalness, height and slope, ready for lighting
+  that uses them.
+  - Settings > Graphics > *Surface depth*: *Flat* (cheapest), *Shaded* (crevices darker, edges facing the sky
+    lighter; the default on phones) or *Parallax* (the joints of bricks, tiles, boards and panels also shift with the
+    view, so they look sunken; the default on computers). What each costs a phone: [docs/phone-performance.md](docs/phone-performance.md).
+  - With Show statistics on, *Texture channels* shows one channel at a time: colour, roughness, metal, height or the
+    surface normal.
+  - Mods set them per texture (`roughness`, `metal`, `relief`, `parallax`) and per pixel in their own patterns (see
+    `data/base/textures.lua`).
 - **Worldgen.**
   - The world creator's settings shape the world; a preset only sets the sliders. **Sea level** moves the water, not the land: raise it to drown the lowlands, lower it to drain the seas (rivers still cut down to just under the water). **Flatness** pulls the land toward a flat **ground height** (1 is a flat world), and rivers, caves, trees and plants still come with their own sliders, so a flat world can have rivers, forests, caves and flowers. **Land** gives more land or more sea. **Biome** makes all the land one biome (the sea and shores stay). **Grass**, **Flowers**, **Mushrooms** and **Details** (stones, twigs, fallen leaves, rocks, logs) set each kind; **Vegetation** scales them all. The Flat preset is grass on flat ground at 4 m with everything else off. Worlds saved before keep their land as it was.
   - Terrain is smoothed with slopes. Where a hill turns an inside corner, two slopes share one cell.
@@ -404,7 +415,7 @@ In a shared world, the host and the visitors can all set the time, and everyone 
 
 Phones and PCs start with the same settings: render distance 5 chunks, 3D resolution Auto, path-traced lighting at
 High quality, GPU light tracing on (PCs that support it), light detail Auto, unlimited view distance on to 4 km at High distant detail, field of view 50,
-sound volume 80%, statistics off. Auto adjusts the 3D resolution and light detail to each device. Each settings
+sound volume 80%, statistics off. The one difference is surface depth: Parallax on PCs, Shaded on phones. Auto adjusts the 3D resolution and light detail to each device. Each settings
 tab has a Reset button (tap it twice) that puts that tab back to these defaults.
 
 Settings > Other > **About and licences** shows the game's version, what it does with data (nothing leaves the
