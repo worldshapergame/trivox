@@ -679,8 +679,9 @@ void lodOverlayChunks(Registry& reg, uint32_t worldSeed, CoarseGrid& G, const st
           if (gx < 0 || gy < 0 || gz < 0 || gx >= G.nx || gy >= G.ny || gz >= G.nz) continue;
           const size_t gi = G.idx(gx, gy, gz);
           if (G.cells[gi]) {
-            // decided. What is kept there of trees and thin things, and what stands in water, have cards: their
-            // outlines are wanted, once the outline rule has run without them (it passes over such cells)
+            // decided. What is kept there of trees and thin things, and what stands in water, may have cards (of
+            // leaves and the wood of trees: outlineCards): their outlines are wanted, once the outline rule has run
+            // without them (it passes over such cells)
             const uint8_t gk = G.kind[gi];
             if (cards && (gk == LC_THIN || gk == LC_GROWN || gk == LC_OPEN)) decided.push_back(ivec3(a, b, d));
             continue;

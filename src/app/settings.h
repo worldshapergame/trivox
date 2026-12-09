@@ -26,6 +26,15 @@ struct Settings {
 #endif
   int lodKm = 4;              // how far distant terrain reaches (km), up to kLodKmMax
   static constexpr int kLodKmMax = 256;
+  // distant trees near the chunks: 0 as blocks, 1 as crossed cards cut out as their leaves on the nearest level of
+  // distant terrain, 2 on the three nearest (LodManager::setCardLevels). Phones: blocks, as the cards cost them up
+  // to a tenth more time per frame (docs/distant-terrain.md).
+#ifdef __ANDROID__
+  int lodCards = 0;
+#else
+  int lodCards = 2;
+#endif
+  static int lodCardLevels(int setting) { return setting <= 0 ? 0 : setting == 1 ? 1 : 3; }
   float fov = 50;
   float resScale = 1.0f;      // 3D render resolution scale (0.4-1 per axis)
   bool resAuto = true;        // pick the scale that keeps 60 fps

@@ -116,7 +116,7 @@ They are the generator's own: the code that grows a tree in a chunk also writes 
 
 **Known limits**
 - A house is one box from 16-block cells on: an L-shaped house is a box over all of it, a tower's roof does not narrow.
-- Up to 8-block cells, a thin thing the outline rule keeps (a trunk, a wall one block thick, a fence) is drawn as a whole cell, fatter than it is. Exact tiles do the same: they shrink the real voxels by the same rules. A box thinner than a cell would need places finer than a cell in the quads.
+- Up to 8-block cells, a thin thing the outline rule keeps (a wall one block thick, a fence) is drawn as a whole cell, fatter than it is. Exact tiles do the same: they shrink the real voxels by the same rules. A box thinner than a cell would need places finer than a cell in the quads. Trees are the exception where they are drawn as crossed cards: see [Crossed cards](#crossed-cards-trees-near-the-player).
 - From level 5 on, a forest you cut down still shows the canopy's colour: the mix is the biome's, and edited chunks do not change it there.
 - With 8-block cells, a birch's trunk is thinner than a pole there, so some birch crowns float.
 - With 16-block cells, lone thin trees are drawn in the share they hide: of 208 birches in the test area, 80 show.
@@ -131,14 +131,16 @@ They are the generator's own: the code that grows a tree in a chunk also writes 
   - *sun visibility* from shadow rays through the coarse voxels;
   - *sky visibility* from 13 sky directions.
 - They are lit again as the sun moves: every 1.5° for near levels, up to every 6° for far ones. Two tile columns are lit at a time, those whose light is furthest behind first, so that none is left out when there are more to do than get done.
-- **Leaves.** A coarse voxel of leaves is a closed block, but the crown it stands for is a rough skin of leaves with gaps that show leaves deeper in, much of it in the crown's own shade. So a face of leaves takes only a share of the light: about half of the sun's and 55% of the sky's (`lodShareCode`). The shares were set with far pictures of a forest and a village, path traced with the real trees and drawn as distant terrain: the far crowns are then within 1–5% of the real ones' brightness. Lit like any other face, they were 30–40% too bright.
+- **Leaves.** A coarse voxel of leaves is a closed block, but the crown it stands for is a rough skin of leaves with gaps that show leaves deeper in, much of it in the crown's own shade. So a face of leaves takes only a share of the light: about half of the sun's and 55% of the sky's (`lodShareCode`). The shares were set with far pictures of a forest and a village, path traced with the real trees and drawn as distant terrain: the far crowns are then within 1–5% of the real ones' brightness. Lit like any other face, they were 30–40% too bright. Crossed cards take the light in full: see [Crossed cards](#crossed-cards-trees-near-the-player).
 
 **A memory budget**
 - Distant terrain may take 64 MB on the GPU and 48 MB on the CPU on phones, and 256 MB and 192 MB on computers.
 - What a tile column of each level takes is known from the columns already made. From that, what all the tiles will take is worked out before they are made (`LodManager::fitPressure`).
 - If that is more than 85% of either budget, distant terrain gets coarser, in steps (*pressure*):
-  - The first step gives up the half-cell tops of the ground on levels 3 and up (they take about a third more quads there). Tile columns are made again with whole cells, nearest first.
-  - Each step after it makes every level coarser: coarse voxels look 9% bigger and a sixth of the tiles go. *q* never goes under 64.
+  - The first step gives up the crossed cards, where levels have them (see [Crossed cards](#crossed-cards-trees-near-the-player)): in a forest they take half again of the GPU memory of their levels and more than twice the CPU memory. The tile columns of those levels are made again without them, nearest first. The statistics line says "trees without cards to fit the memory" then.
+  - The next gives up the half-cell tops of the ground on levels 3 and up (they take about a third more quads there). Tile columns are made again with whole cells, nearest first.
+  - Each step after that makes every level coarser: coarse voxels look 9% bigger and a sixth of the tiles go. *q* never goes under 64.
+- What cards take is known from the columns that have them, as a share of the same columns without them. Given up, cards are no longer there to say what they take, so the share they took last stands for them: worked out afresh, cards given up in a forest would seem cheap, come back and be given up again, every few seconds. Before any column with cards is made, they are taken to add what they add in the default world (0.9 times a column's GPU memory and 1.4 times its CPU memory).
 - All levels give the same, because each level takes about as many tiles as any other. Making only the far levels coarser was tried first: to save a third of the memory it made the horizon three times coarser.
 - Pressure rises at once. It is let off one step every 3 seconds, and only when the tiles would then take three quarters of the budget at most, so it does not go up and down.
 - Behind a moving camera some tile columns are kept for a while. If the tiles take more than the whole budget because of them, pressure rises a step too.
@@ -205,8 +207,50 @@ What it costs, on one thread (`TRIVOX_TEST_ONLY=lodexact build/trivox_tests`: fo
 **Known limits of exact tiles**
 - A cave seen through its mouth ends where the chunks taken end.
 - What the generator leaves hanging on nothing (rock cut free by a cave) falls when its chunk is loaded. In the exact tiles of a chunk not loaded it hangs where the generator put it, as in the generator's tiles.
-- They shrink by the same rules as the generator's tiles: a thin thing is drawn as a whole cell.
+- They shrink by the same rules as the generator's tiles: a thin thing is drawn as a whole cell, unless it is drawn as crossed cards (below).
 - In multiplayer, the edits shown are those this game has.
+
+### Crossed cards: trees near the player
+
+A crown is mostly air, with leaves all over its outline. The outline rule keeps a cell of it as a whole cube, so near distant trees were stacks of cubes: pines without their points, round crowns boxy, every tree fatter than it is. Near the player, the cells that hold leaves or the wood of trees are drawn as **crossed cards** instead (`CoarseGrid::cards`, `meshLodTile`).
+
+- **What a card is.** Three squares through the middle of the cell, one across each axis. Each is cut out as the cell's real outline seen along that axis, in 4 × 4 parts (`OutlineCells::masks4`). Where the outline rule kept the cell, its cards take the place of its cube. Where it did not (a cell a crown only reaches into), the cards show what the cube left out.
+- **Which cells.** Those that hold leaves or the wood of trees (bark, log ends: `OutlineCells::cardable`), whether the outline rule kept them or not. Not a cell that is ground or a structure's, or a tree's cell that is whole from every side: a cube shows those as they are. Sand left on a slope, a stone or a plank wall stay cubes: on a beach, cards of sand stood inside the ground and showed as black specks.
+- **Which levels.** Levels 1 to 3 on computers. None on phones: on the phone benchmark, cards on level 1 alone took up to a tenth more time per frame (see *With crossed cards* under [How it is checked](#how-it-is-checked)). *Distant trees* in Settings > Graphics picks blocks, cards on the nearest level, or on the nearest three (`LodManager::setCardLevels`; `TRIVOX_LOD_CARDS=<levels>` sets another number whatever the setting, 0 for none). Farther away a tree is smaller than a cell. Cards are made the same way in the generator's tiles and in exact tiles, and not at all for a level drawn without them.
+- **Drawing.** Cards are a pass of their own: the flat shader with a cut-out (a pixel whose part of the outline is empty is discarded), seen and lit from either side. Each face cell of a card has two texels: the light of the side facing along the axis with the cell's colour, then the light of the other side with the cut-out. Cards side by side in one slice merge into one quad, as other faces do.
+- **Light.** A card is lit from inside its own cell: its sun and sky rays start a quarter of a cell in front of it and pass through its own cell. It takes the light in full, not the share a cube of leaves takes (see *Leaves* under *Light* above): its holes are real, and the crown's shade shows in the cards deeper in. Beside the same taiga in real voxels, seen from near, a forest of cards was 28% darker with the shares of a cube, and is within 0–8% in full.
+- **Memory.** Cards are what the memory budget gives up first (see *A memory budget* above). In the game, the taiga seen from far (`tests/lodcompare.sh`: 1280×720, Medium, to 4 km) takes 59 MB of GPU memory and 53 MB of CPU memory with cards, against 46 MB and 35 MB without; the village 44 MB and 40 MB, against 38 MB and 32 MB.
+
+What they change, against the real voxels, in the nine scenes from six directions (`TRIVOX_LOD_CARDS=1 TRIVOX_TEST_ONLY=lodscenes build/trivox_tests`), as the outline's error (cover) without cards → with them:
+
+| Scene | 2-block cells | 4-block cells | 8-block cells |
+|---|---|---|---|
+| Taiga | 0.0074 → 0.0025 | 0.0087 → 0.0051 | 0.0134 → 0.0110 |
+| Forest | 0.0076 → 0.0027 | 0.0097 → 0.0051 | 0.0150 → 0.0100 |
+| Jungle | 0.0121 → 0.0039 | 0.0175 → 0.0092 | 0.0248 → 0.0177 |
+| Birch forest | 0.0124 → 0.0040 | 0.0138 → 0.0080 | 0.0192 → 0.0156 |
+| Swamp | 0.0086 → 0.0032 | 0.0105 → 0.0054 | 0.0160 → 0.0120 |
+| Plains | 0.0044 → 0.0020 | 0.0062 → 0.0036 | 0.0115 → 0.0085 |
+| Savanna | 0.0040 → 0.0021 | 0.0055 → 0.0031 | 0.0097 → 0.0075 |
+| Mountains | 0.0067 → 0.0025 | 0.0069 → 0.0042 | 0.0122 → 0.0098 |
+| Mixed (default world) | 0.0061 → 0.0024 | 0.0083 → 0.0044 | 0.0143 → 0.0099 |
+
+- The outline's error falls by half to two thirds with 2-block cells, by two fifths to a half with 4-block cells and by a fifth to a third with 8-block cells. In taiga, forest and jungle it is 7–11% of what it was before the rewrite with 2-block cells and 15–18% with 4-block cells (see the tables under *How it is checked*). The plan asked for a quarter.
+- Rays that stop before the real thing (*early*) fall four- to tenfold with 2-block cells in the forests (taiga: 6.5% → 1.1%) and two- to threefold in open land. The colour's error falls by a fifth to two fifths with 2-block cells, and by up to a fifth with 8-block cells.
+- More rays pass where real leaves are (*leak*) with 2- and 4-block cells: taiga 1.1% → 1.9% and 2.2% → 2.9%, jungle 1.5% → 3.0% and 1.9% → 5.2%. A ray that grazes a corner of a cell can pass it without crossing any of the three cards. With 8-block cells fewer pass (taiga 3.1% → 0.6%, birch forest 9.3% → 1.5%).
+
+What they cost, per tile column, on one thread (`TRIVOX_TEST_ONLY=lodtime build/trivox_tests`, which meshes and lights each column of levels 1 to 3 with cards as well):
+
+| Level | Default world: mesh + light | Quads (of cards) | Light texels | GPU / CPU memory | Taiga: GPU / CPU memory |
+|---|---|---|---|---|---|
+| 1 | 29 → 36 ms | 8,983 → 9,650 (6,147) | 21,329 → 43,448 | +43% / +104% | +52% / +136% |
+| 2 | 20 → 25 ms | 6,572 → 5,894 (3,316) | 16,995 → 34,757 | +35% / +105% | +53% / +152% |
+| 3 | 15 → 17 ms | 4,423 → 4,740 (1,926) | 14,656 → 25,952 | +39% / +77% | +66% / +144% |
+
+- A tile column takes about as many quads as before: the cards replace cubes with up to five faces each. Their face cells take two texels each, so the light texels about double, and the CPU memory with them (the light is kept for when the sun moves on).
+- Jungle takes the most: +51–57% of GPU memory and +122–163% of CPU memory at levels 1–3. Plains take the least: +9–17% and +16–25%.
+- Generating a column takes 3–6% longer with cards at level 1 and 0–2% longer at levels 2 and 3 (the "generated" lines of `lodtime`): the cards are worked out from the outlines the outline rule needs anyway.
+- **On phones.** By the phones' compilers (`tests/shaderstats`) a pixel of a card costs 180 instructions on an Adreno 630, 4.0 cycles on a Mali-G52 and 1.75 on a Mali-G57: 1.1–1.2 times a pixel of the flat shader (149, 3.3 and 1.6), for the cut-out. A corner costs 7% more on the Adreno (362 instructions against 339) and the same on Mali (12 + 12 and 9 + 9 cycles). What costs more is that there are more of them, side by side and one behind another, and that a pixel discarded by the cut-out keeps a phone from skipping what is behind it. On the phone benchmark, cards on level 1 took 9–11% more time per frame in two of the four views (see *With crossed cards* under [How it is checked](#how-it-is-checked)), against 5% allowed. So phones draw trees as blocks unless *Distant trees* says otherwise.
 
 ### Drawing it cheaply
 
@@ -281,6 +325,7 @@ The values name block states by their model and texture names, so they depend ne
 | colour | colour difference where either shows something (0 to 255) |
 
 - The unit tests run this on a taiga forest from two directions (`testLodFidelity`) and fail when distant terrain gets worse than the recorded numbers. Structures drawn as boxes are drawn as boxes here too.
+- They run it with crossed cards as well (drawn as cards in the pictures too). With cards the outline's error must be less than without at levels 1–3, and at most a quarter of what it was before the rewrite at levels 1 and 2. In the generator's grids of that forest and in its exact tiles, every card must be of leaves or the wood of trees, in a cell that is open, kept or grown, each once and in the order of their cells; a grid made for a level without cards must have none and be the same otherwise.
 - They also run it on bare ground, with half-cell tops and with whole cells. The half tops take about four tenths off the outline's error up to 8-block cells, and a quarter with 16-block cells:
 
   | Bare ground, cover | 2-block cells | 4-block cells | 8-block cells | 16-block cells |
@@ -290,7 +335,7 @@ The values name block states by their model and texture names, so they depend ne
   | Whole cells, before the heights were taken half a block up and along the slope | — | 0.0033 | — | — |
 
   What is left is the width of a cell: a slope that rises a block at a time is drawn as one step per cell. Half tops do not halve the error, as hoped: at 4-block cells it is 58% of what it was. Rays that should hit the ground and pass it fall by half with 4-block cells (0.0017 against 0.0034 of them), by four tenths with 8- and 16-block cells and by a seventh with 2-block cells.
-- `TRIVOX_TEST_ONLY=lodscenes build/trivox_tests` runs seven scenes from six directions. With `TRIVOX_LOD_OUT=<folder>` it also writes the pictures.
+- `TRIVOX_TEST_ONLY=lodscenes build/trivox_tests` runs nine scenes from six directions. With `TRIVOX_LOD_OUT=<folder>` it also writes the pictures, and with `TRIVOX_LOD_CARDS=1` it draws crossed cards.
 
 **Trees and houses at their places.** `lodTruths` in the unit tests makes the land of six biomes twice, as real chunks and as tiles, and checks levels 1–4 (`TRIVOX_TEST_ONLY=lodtruth build/trivox_tests` prints the counts):
 - *Every tree is there.* Up to 4-block cells, every tree has a coarse voxel in its place. With 8-block cells, every tree whose crown is a cell wide has one, and at least half of the thin ones (birch, acacia, palm).
@@ -310,7 +355,7 @@ In the game, the statistics line counts the exact columns, those still to make a
 
 **The levels.**
 - `testLod` in the unit tests checks, for every step of *q* and every step of pressure, that each level reaches past the one inside it and level 1 past the chunks. It also checks that a size between two steps does not move the levels, that the least detail still reaches 256 km within 20 levels, that less budget never makes anything finer, and how the levels follow an automatic resolution.
-- `lodcover` in a test script takes 6,048 places on the ground around the camera, out to the view distance, and fails unless each is drawn by one level and no more. `tests/lod.txt` runs it on the ground, 400 m up and 2,500 m up.
+- `lodcover` in a test script takes 6,048 places on the ground around the camera, out to the view distance, and fails unless each is drawn by one level and no more. `tests/lod.txt` runs it on the ground, 400 m up and 2,500 m up, and on the ground again after *Distant trees* is switched to Blocks and back (the columns with cards are made again).
   - It leaves out the places among the chunks. Levels 2 and up are never drawn there, and the chunks and level 1 share the ground by the chunks' groups (see [What replaced it](#what-replaced-it)).
 - *A resolution that changes* (`setting res 0.5` and back, 1280×720, High): of the 356 tile columns, 16 are made going down and 204 coming back up. `setting fov 90` and back does the same. `lodcover` passes at each stop.
 - *While the levels change* (`tests/lodchange.txt`): the resolution goes up, then the detail down and up, and `lodcover` is asked every few frames meanwhile. Two things it found are fixed:
@@ -323,6 +368,8 @@ In the game, the statistics line counts the exact columns, those still to make a
 **The drawing leaves out nothing that shows.**
 - `lodsame` in a test script (`tests/lod.txt`) draws the same frame twice: once with every quad of the tiles in view, once with only the quads picked. It fails if a single pixel differs. The animation clock and the exposure stand still meanwhile.
 - `testLod` checks the layer tables against every height the camera can have, under and over the tile too: no top or underside a draw leaves out can face the camera.
+- It meshes a tile with crossed cards: a crown kept as a cube, leaves beside it, lava and water with cards in them. Without cards asked for there are none. With them, the crown's cube is gone and its cards are there, one across each axis its outline shows on, merged with the card beside them in their slice, never across slices; each face cell has its two texels, the second with the outline seen across that axis. What glows stays a cube, and so does water a card stands in.
+- It checks that the memory budget gives up the cards first: with cards that do not fit, the first step of pressure takes them away and changes nothing else; the half tops go at the next step, and the levels get coarser only after that.
 - It also meshes a tile with a house and a hall as boxes, a hill, a pond and a forest of trees much smaller than the cells. Each box gets a top and four sides, one quad in each eighth of the tile it reaches into, with a face cell per cell of a quad's size in the colours of its roof and walls; the tops of each eighth stay in the order of their layers, the boxes' among the ground's; the forest's colour is on the top cells and their sides, half of it where half the ground is covered, and none on the ground under the pond.
 
 From six directions, as cover / leak, with the trees and structures of the generator and the ground's tops in half-cell steps (`TRIVOX_TEST_ONLY=lodscenes`):
@@ -460,6 +507,18 @@ Before trees and structures were the generator's own (a cell was a tree when mor
   - The chunks alone are faster: a quad is drawn as a strip of 4 corners, where it took 6.
   - Along the ground the new distant terrain costs more than the old, and the frame is about as fast as before: from 3% faster to 9% slower in three rounds (3% slower in the middle one), and 23% slower in a fourth in which everything ran slower (a tile column took 75 ms to make instead of 65). Held for 30 seconds, that view kept the thread that drives the drawing (it also shades the corners in llvmpipe) as busy in both builds, 0.82 of a core, and the four threads that shade pixels a little less busy than before.
   - Timed as the benchmark did until now, as soon as the tiles were made after Auto was switched on, the views found the distant terrain still made for the bigger picture Auto starts from (296 tile columns instead of 148), with its replacements being made: 12% slower than before looking wide and 17% along the ground. The old build's distant terrain did not follow the resolution, so it was not affected. The benchmark now waits 30 seconds for Auto and the levels to settle. The *Automatic* columns of the two tables above were timed the old way.
+- *With crossed cards*: the same benchmark (a phone's settings, exact tiles at level 1, a fixed 40%, each view timed once its light had settled), the same build with cards on level 1 and without, three rounds taking turns. In ms a frame, the middle of three; in brackets, the middle of the rounds' differences:
+
+  | View | No cards → cards on level 1 | Distant quads drawn |
+  |---|---|---|
+  | Looking wide | 100 → 103 (+0%) | 80,767 → 81,508 |
+  | Looking down | 37 → 39 (+9%) | none |
+  | Along the ground | 130 → 131 (+1%) | 120,774 → 134,702 |
+  | Over the lake | 137 → 150 (+11%) | 131,764 → 161,968 |
+
+  - Over the lake the cards of the forest beyond add 23% to the quads drawn, and the frame takes 11% longer. Looking down no distant terrain is drawn: the time goes to the cards' light, worked out while the view was timed (402,000–521,000 texels against 255,000–328,000), on the four cores llvmpipe draws with. A phone lights on cores of its own and should lose less there; elsewhere it should lose as much or more, as a pixel the cut-out discards keeps it from skipping what lies behind (see *On phones* under [Crossed cards](#crossed-cards-trees-near-the-player)).
+  - The plan allowed 5%. So phones draw trees as blocks (*Distant trees* on Blocks), and computers keep cards on levels 1 to 3.
+  - With cards off, as phones now have them, against the build before the cards: the same benchmark, six rounds taking turns. The two drew the same distant quads and the same chunks in every view. In the middle of the rounds' differences: along the ground +2%, over the lake −4%, looking down 0%. Looking wide it was 7–22% slower in all six rounds (+10% in the middle). That view timed alone, four rounds taking turns, was 3% faster (99–113 ms against 103–133), and as fast with distant terrain off (80–99 ms in both). With cards off, nothing they add runs while a frame is drawn.
 - *Shading it* (`tests/shaderstats`, see [phone-performance.md](phone-performance.md); `STAGE=vertex` gives the vertex shaders):
 
   | | Adreno 630 | Mali-G52 | Mali-G57 |
@@ -468,6 +527,8 @@ Before trees and structures were the generator's own (a cell was a tree when mor
   | A pixel before: one texture's path through the world shader | 1,680–2,060 instructions | 43–52 cycles | 12–15 cycles |
   | A corner, flat shader | 339 instructions | 12 + 12 cycles | 9 + 9 cycles |
   | A corner before | 252 instructions | 10 + 14 cycles | 5 + 12 cycles |
+  | A pixel of a crossed card | 180 instructions | 4.0 cycles | 1.75 cycles |
+  | A corner of a crossed card | 362 instructions | 12 + 12 cycles | 9 + 9 cycles |
 
   - A pixel costs 7–9%, 6–8% and 11–14% of what it did. The corners cost as much as before on Mali (its two numbers: the vertex shader's two parts) and a third more on the Adreno, where the reflection is worked out.
   - The flat shader's corners first cost 396 instructions, 17 + 21 and 13 + 18 cycles: the search for a quad's run (see *Vertex pulling* above) and two tables. Where a quad is one or two pixels big, as far away and at a phone's low resolutions, the corners are most of what distant terrain costs (a corner is shaded for every quad drawn, a pixel only where one shows), and on a Mali-G57 the flat shader then cost more than the world shader had. The chunks' vertex shader lost its table too: 119 to 114 instructions, 9 to 8 and 7 to 6 cycles.

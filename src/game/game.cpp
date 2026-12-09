@@ -146,15 +146,9 @@ bool Game::start(const std::string& d, const std::string& n, const GenParams& pa
     if (const char* e = getenv("TRIVOX_LOD_EXACT_SHARE")) exactShare = (float)atof(e);
     lod.setExactLevels(exact);
     lod.setExactShare(exactShare);
-    // Trees and thin things as crossed cards, cut out as their outlines (meshLodTile), on the levels where a voxel is
-    // an eighth of a cell or more (TRIVOX_LOD_CARDS: another number of levels, 0 for none)
-#ifdef __ANDROID__
-    int cardLevels = 1;
-#else
-    int cardLevels = 3;
-#endif
-    if (const char* e = getenv("TRIVOX_LOD_CARDS")) cardLevels = atoi(e);
-    lod.setCardLevels(cardLevels);
+    // Leaves and the wood of trees as crossed cards, cut out as their outlines (meshLodTile), on the levels the
+    // Distant trees setting names (TRIVOX_LOD_CARDS: another number of levels, 0 for none, whatever the setting)
+    if (const char* e = getenv("TRIVOX_LOD_CARDS")) lodCardsEnv_ = std::max(0, atoi(e));
   }
   ren.seaTop = (float)world->gen().seaLevelVox() + 0.875f;  // as chunks draw it: the top of the sea's cells, 1/8 low
   ren.chunkVisible = [this](ivec3 c) { return lod.chunkVisible(c); };
@@ -1892,6 +1886,7 @@ void Game::frame(float dt, UI& ui) {
     lodScale_ = g_settings.resAuto ? LodManager::followScale(lodScale_, resAuto_.scale, (float)std::min(interval, 0.5)) : resAuto_.scale;
     const float focalPx = (float)ui.fh * lodScale_ * 0.5f / std::tan(cam.fovDeg * PI / 360.0f);
     lod.setShaded(ren.surfaceRelief() > 0);
+    lod.setCardLevels(lodCardsEnv_ >= 0 ? lodCardsEnv_ : Settings::lodCardLevels(g_settings.lodCards));
     lod.update(cam, sky, g_settings.lod, LodManager::detailPixels(g_settings.lodDetail), focalPx,
                (float)g_settings.lodKm * 1000.0f * VOXELS_PER_METER, (float)(R + 1) * CS);
   }

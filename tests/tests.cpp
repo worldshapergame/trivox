@@ -4098,6 +4098,28 @@ static void lodTimes(Content& c) {
       all += (tg + tm + tl) * 1000 / n;
     }
     std::printf("  all six levels: %.1f ms  (meshes %016llx)\n", all, (unsigned long long)meshHash);
+    // what the crossed cards add to generating a column: the same columns made with them and without, twice, taking
+    // turns (the first of a pair warms what the second uses)
+    for (int level = 1; level <= LOD_MAX_FEATURE_LEVEL; level++) {
+      double with = 0, without = 0;
+      int n = 0;
+      size_t cards = 0;
+      for (int rep = 0; rep < 2; rep++)
+        for (int tz = -1; tz <= 0; tz++)
+          for (int tx = -1; tx <= 0; tx++) {
+            for (int k = 0; k < 2; k++) {
+              const bool on = ((k + rep + tx + tz) & 1) != 0;
+              CoarseGrid G;
+              const double a = now();
+              g.generateCoarse(level, tx, tz, G, true, on);
+              (on ? with : without) += now() - a;
+              if (on) cards += G.cards.size();
+            }
+            n++;
+          }
+      std::printf("  level %d generated: %6.1f ms with cards, %6.1f without (%+.0f%%), %zu cards\n", level, with * 1000 / n,
+                  without * 1000 / n, 100.0 * with / std::max(1e-9, without) - 100.0, cards / n);
+    }
     // the far levels (a view of hundreds of kilometres): what a column costs there, and the heights it spans
     if (sc.biome != -1) continue;
     for (int level = 8; level <= LOD_MAX_LEVELS; level += 2) {

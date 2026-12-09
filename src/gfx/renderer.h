@@ -296,7 +296,8 @@ class Renderer {
   bool freeLod(uint64_t key);  // gives a tile's quads and light back; false when there is no such tile
   void dropEmptyLodLight();    // pages of light at the end that hold nothing are given back (the first one stays)
   Prog lodProg_;                                    // LOD tiles by the world shader: quads read from the quad texture
-  Prog lodFlatProg_, lodFlatClipProg_, lodCardProg_;              // ...and drawn flat (without and with the discard of coarse tiles)
+  Prog lodFlatProg_, lodFlatClipProg_;              // ...and drawn flat (without and with the discard of coarse tiles)
+  Prog lodCardProg_;                                // ...and their crossed cards (LOD_CARD)
   void lodPass(Prog& p, const Camera& cam, const SkyState& sky, float fogStart, float fogEnd, int pass);
   bool lodClipped(const Camera& cam, const LodDraw& d) const;  // a coarse tile reaching into the chunks' cylinder
   void setLodClip(Prog& p, const Camera& cam, bool on);

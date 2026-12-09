@@ -978,6 +978,15 @@ void App::drawSettings() {
                                   LodManager::detailPixels(s.lodDetail)),
                         ui.theme.textDim) +
            gap;
+      ui.cycle(ui.id("s_lodcards"), {list.x, y, w, rowH}, "Distant trees", s.lodCards, {"Blocks", "Cards, near", "Cards"});
+      y += rowH + ui.u(2);
+      y += ui.paragraph(list.x, y, w,
+                        s.lodCards == 0 ? "Trees past the chunks are blocks of their real shape"
+                        : s.lodCards == 1
+                            ? "Trees just past the chunks are crossed cards cut out as their leaves, farther ones blocks. On a phone this takes up to a tenth more time per frame"
+                            : "Trees past the chunks are crossed cards cut out as their leaves, on the three nearest levels of distant terrain. On a phone this takes more time than Cards, near",
+                        ui.theme.textDim) +
+           gap;
     }
     ui.slider(ui.id("s_fov"), {list.x, y, w, rowH}, "Field of view", s.fov, 50, 110, "%.0f");
     y += rowH + gap;
@@ -1978,6 +1987,7 @@ void App::testStep() {
       if (k == "lod") g_settings.lod = f(2) != 0;
       if (k == "lodkm") g_settings.lodKm = std::clamp((int)f(2), 1, Settings::kLodKmMax);
       if (k == "loddetail") g_settings.lodDetail = std::clamp((int)f(2), 0, 3);
+      if (k == "lodcards") g_settings.lodCards = std::clamp((int)f(2), 0, 2);
       if (k == "detail") g_settings.lightDetail = std::clamp((int)f(2), 1, Lighting::kMaxDetail), g_settings.lightDetailAuto = false;
       if (k == "detailauto") g_settings.lightDetailAuto = f(2) != 0;
       if (k == "lightcull") g_settings.lightCull = f(2) != 0;

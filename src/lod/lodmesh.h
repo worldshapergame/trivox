@@ -72,8 +72,8 @@ struct LodLayers {
 // The passes of a tile. Nearly all of it is drawn flat: every face cell in one colour, the average of what the
 // block shows on that side (leaves as a closed surface, darker by what shows through them), whatever it is made of,
 // so its faces merge across materials that reflect alike. Blocks that glow are drawn by the world's shader with their
-// material, as chunks are; water, ice and glass too, after everything else. Crossed cards (trees and thin things
-// near the player: see meshLodTile) are drawn flat too, cut out, after all that is opaque.
+// material, as chunks are; water, ice and glass too, after everything else. Crossed cards (leaves and the wood
+// of trees near the player: see meshLodTile) are drawn flat too, cut out, after all that is opaque.
 enum { LOD_FLAT = 0, LOD_MATERIAL = 1, LOD_CLEAR = 2, LOD_CARD = 3, LOD_PASSES = 4 };
 
 // How a flat face reflects the sun and the sky, in the few steps its quad can tell the flat program (QuadInst::c):

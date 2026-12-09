@@ -182,7 +182,8 @@ class LodManager {
   // Whether the tiles' colours are those the world shader shows with surface depth on (see meshLodTile). When it
   // changes, every tile column is made again, a few at a time, the earlier ones showing until then.
   void setShaded(bool on);
-  // Crossed cards for the trees and thin things of levels 1 to n (meshLodTile; 0: none. Computers 3, phones 1).
+  // Crossed cards for the leaves and the wood of trees of levels 1 to n (meshLodTile; 0: none). The Distant trees
+  // setting: computers 3, phones none.
   // When it changes, the columns of the levels concerned are made again, a few at a time.
   void setCardLevels(int n) { rings_.cardLevels = std::clamp(n, 0, LOD_MAX_FEATURE_LEVEL); }
   int cardLevels() const { return rings_.cardLevels; }

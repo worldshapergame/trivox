@@ -18,6 +18,17 @@ lodsame 120
 look 210 -2
 shot lod_ground2.png
 lodsame 120
+# trees as blocks (Distant trees on Blocks, a phone's default): the columns with crossed cards are made again
+# without them, the earlier ones showing until then; then back
+setting lodcards 0
+wait 1
+waitworld 400
+lodcover
+lodsame 120
+setting lodcards 2
+wait 1
+waitworld 400
+lodcover
 look 120 40
 lodsame 120
 look 300 -35

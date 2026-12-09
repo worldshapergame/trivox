@@ -18,6 +18,7 @@ void Settings::resetTab(int tab) {
     lod = d.lod;
     lodDetail = d.lodDetail;
     lodKm = d.lodKm;
+    lodCards = d.lodCards;
     fov = d.fov;
     resScale = d.resScale;
     resAuto = d.resAuto;
@@ -55,6 +56,7 @@ void Settings::load(const std::string& path) {
     lod = j["lod2"].boolean(lod);
     lodDetail = std::clamp(j["lodDetail2"].i(lodDetail), 0, 3);  // (since detail goes by pixels)
     lodKm = std::clamp(j["lodKm"].i(lodKm), 1, kLodKmMax);
+    lodCards = std::clamp(j["lodCards"].i(lodCards), 0, 2);
     fov = (float)j["fov2"].num(fov);
     resScale = std::clamp((float)j["resScale"].num(resScale), 0.4f, 1.0f);
     resAuto = j["resAuto"].boolean(resAuto);
@@ -97,6 +99,7 @@ void Settings::save(const std::string& path) const {
   j["lod2"] = lod;
   j["lodDetail2"] = lodDetail;
   j["lodKm"] = lodKm;
+  j["lodCards"] = lodCards;
   j["surface2"] = surface;
   j["reflections"] = reflections;
   j["guiScale"] = guiScale;
