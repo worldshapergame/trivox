@@ -41,13 +41,18 @@ constexpr int LOD_MAX_LEVELS = 20;  // (cells of a million voxels: a level reach
 //      q * 2^(k-1) voxels, so there it looks 2 / q of the focal length big: q = 2 * focal length / pixels makes that
 //      a set number of pixels. q moves in steps of an eighth of a doubling (step()), so that a window pulled a little
 //      wider or a resolution going up and down does not move every level.
-//   pressure: 0 as set. When the tiles would take more memory than the budget, every level is made coarser: by an
-//      eighth of a doubling with each step, down to kMinQ. (All levels alike: each takes about as many tiles as
+//   pressure: 0 as set. When the tiles would take more memory than the budget, the first step gives up the half
+//      tops of the ground on the levels past kHalfNear (halfTops()); with each further step every level is made
+//      coarser, by an eighth of a doubling, down to kMinQ. (All levels alike: each takes about as many tiles as
 //      any other, so the far ones alone would have to get several times coarser to save as much.)
 struct LodRings {
   static constexpr float kMinQ = 64;
+  static constexpr int kHalfSteps = 1;  // steps of pressure before any level gets coarser
+  static constexpr int kHalfNear = 2;   // the levels whose ground keeps its half tops under pressure
   float q = 192;
   int pressure = 0;
+  bool halfTops(int level) const { return pressure < kHalfSteps || level <= kHalfNear; }
+  int coarserSteps() const { return pressure > kHalfSteps ? pressure - kHalfSteps : 0; }
   static float step(int n) { return kMinQ * std::pow(2.0f, (float)n * 0.125f); }  // the n-th q there is
   static int stepOf(float q);                                // the step nearest to a q
   static int nextStep(int now, float q);                      // the step to use for a q wanted, coming from step `now`
@@ -70,9 +75,17 @@ struct LodStats {
   float pixels = 0;  // how big a cell looks where its level begins, in pixels of the 3D picture (near levels)
   float coarser = 1; // how much bigger the budget makes coarse voxels look than the setting asks (1: as set)
   int pressure = 0;  // steps taken to stay within the memory budget (LodRings)
+  bool wholeTops = false;  // ...the first of them: far ground in whole cells, without its half tops
+  int coarserSteps = 0;    // ...and those that made every level coarser
   size_t gpuBudget = 0, cpuBudget = 0;
   bool settling = false;  // the levels are about to move: the picture changed its size, or memory has room again
   float relightLoad = 0;  // seconds of work a second that lighting the tiles again takes as the sun moves (lately)
+};
+
+// What a tile column of each level takes in bytes (index: level, up to LOD_MAX_LEVELS), made with whole cells [0]
+// and with half tops [1].
+struct LodCosts {
+  double gpu[2][LOD_MAX_LEVELS + 1] = {}, cpu[2][LOD_MAX_LEVELS + 1] = {};
 };
 
 class LodManager {
@@ -97,10 +110,9 @@ class LodManager {
   // Whether the tiles' colours are those the world shader shows with surface depth on (see meshLodTile). When it
   // changes, every tile column is made again, a few at a time, the earlier ones showing until then.
   void setShaded(bool on);
-  // The least pressure at which the tiles fit the budgets: gpuPerColumn and cpuPerColumn are what a tile column of
-  // each level takes (index: level, up to LOD_MAX_LEVELS). gpu and cpu: what they take then.
-  static int fitPressure(float q, float reachVoxels, float nearVoxels, const double* gpuPerColumn, const double* cpuPerColumn,
-                         double gpuBudget, double cpuBudget, double* gpu = nullptr, double* cpu = nullptr);
+  // The least pressure at which the tiles fit the budgets. gpu and cpu: what they take then.
+  static int fitPressure(float q, float reachVoxels, float nearVoxels, const LodCosts& perColumn, double gpuBudget, double cpuBudget,
+                         double* gpu = nullptr, double* cpu = nullptr);
   // tests: of points all around the camera out to the reach, those no level draws and those more than one draws
   void coverage(const vec3& p, int& points, int& holes, int& doubles) const;
   // tests: every other tile column of a level is taken away, as if its tiles had found no room on the GPU (it is not
@@ -121,6 +133,7 @@ class LodManager {
   struct Column {
     int level = 0, tx = 0, tz = 0;
     bool ready = false, inflight = false, relighting = false;
+    bool half = true;            // its tiles were made with half tops (LodRings::halfTops when its job began)
     uint32_t gen = 0;            // bumped when regenerated: stale results are dropped
     std::vector<int> tys;        // its tiles on the GPU
     std::shared_ptr<LodOcc> occ; // light-stopping cells (re-lighting when the sun moves)
@@ -170,8 +183,9 @@ class LodManager {
   float pixels_ = 0;                   // the setting at the last update
   bool easing_ = false;                // the budget lets the levels get finer again, a step at a time
   float ringR_[LOD_MAX_LEVELS + 1] = {};  // how far each level reached at the last update
-  double lvGpu_[LOD_MAX_LEVELS + 1] = {}, lvCpu_[LOD_MAX_LEVELS + 1] = {};  // bytes the columns of each level take
-  int lvN_[LOD_MAX_LEVELS + 1] = {};                                        // ...and how many there are
+  // bytes the columns of each level take, and how many there are: made with whole cells [0], with half tops [1]
+  double lvGpu_[2][LOD_MAX_LEVELS + 1] = {}, lvCpu_[2][LOD_MAX_LEVELS + 1] = {};
+  int lvN_[2][LOD_MAX_LEVELS + 1] = {};
   bool covered(int level, int tx, int tz) const;
   bool drawnOver(const Column& c) const;
   bool amongChunks(const vec3& p, const vec3& mn, const vec3& mx) const;

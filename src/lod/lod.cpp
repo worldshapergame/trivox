@@ -19,7 +19,8 @@ const int kMaxStep = 40;                       // q up to 64 * 2^5 = 2048
 // Edited and saved chunks laid over the generated coarse voxels. All voxels of such a chunk are known, so its cells
 // are made from them, in two rounds (so that no chunk's cells depend on which chunk came first):
 //   1. What each cell is for the most part: ground (most of it is matter other than leaves; it shows what the
-//      ground's top is made of), leaves, water or air.
+//      ground's top is made of), leaves, water or air. Ground has a half top where its lower half is half full
+//      at least and its upper half less than that, as the generator's has.
 //      What the generator drew there of a tree, a rock or a house stays as it drew it, while its material is still
 //      in the cell. A chunk that is saved because water ran or sand fell in it, or that is edited elsewhere, so
 //      shows them exactly as before; a felled tree goes.
@@ -60,6 +61,7 @@ void lodOverlayChunks(Registry& reg, uint32_t worldSeed, CoarseGrid& G, const st
     G.ny = ny;
     G.cells.resize((size_t)G.nx * G.nz * ny, 0);  // (layers lie one after the other: see CoarseGrid::idx)
     G.kind.resize(G.cells.size(), LC_OPEN);
+    if (!G.half.empty()) G.half.resize(G.cells.size(), 0);
   };
   // (when the function is left: the layers added that nothing was put in go again)
   struct Trim {
@@ -67,6 +69,7 @@ void lodOverlayChunks(Registry& reg, uint32_t worldSeed, CoarseGrid& G, const st
     int ny0;
     decltype(setHeight)& set;
     ~Trim() {
+      coarseHalfTops(G);  // (what was put on a half cell of ground makes it a whole one)
       int ny = G.ny;
       const size_t layer = (size_t)G.nx * G.nz;
       while (ny > ny0 && std::all_of(G.cells.begin() + (ptrdiff_t)(layer * (size_t)(ny - 1)), G.cells.begin() + (ptrdiff_t)(layer * (size_t)ny),
@@ -200,6 +203,8 @@ void lodOverlayChunks(Registry& reg, uint32_t worldSeed, CoarseGrid& G, const st
   };
   std::vector<Cell> grounds;  // cells of ground: what they show comes from the ground's top
   std::vector<Cell> later;    // 16-voxel cells the generator drew that hold no leaves: stay if something stands
+  std::vector<Cell> raises;   // air to become ground in its lower half at the end (half tops)
+  std::vector<OutlineKeep> raised;  // ...of all chunks: the cell and what it shows
   // (16-voxel cells: bit per cell of each chunk that holds leaves, for the second round)
   std::vector<uint8_t> leafy(shares && outlines ? list.size() : 0, 0);
   // a vote for what most of some voxels are (Boyer-Moore)
@@ -214,6 +219,7 @@ void lodOverlayChunks(Registry& reg, uint32_t worldSeed, CoarseGrid& G, const st
     const ivec3 at((c.x * CS) / s - G.x0, (c.y * CS) / s - G.y0, (c.z * CS) / s - G.z0);  // its first cell in the grid
     grounds.clear();
     later.clear();
+    raises.clear();
     auto put = [&](const Cell& k) {
       const int gx = at.x + k.a, gy = at.y + k.b, gz = at.z + k.d;
       const size_t gi = G.idx(gx, gy, gz);
@@ -233,7 +239,7 @@ void lodOverlayChunks(Registry& reg, uint32_t worldSeed, CoarseGrid& G, const st
         for (int a = 0; a < per; a++) {
           const int gx = at.x + a, gy = at.y + b, gz = at.z + d;
           if (gx < 0 || gy < 0 || gz < 0 || gx >= G.nx || gy >= G.ny || gz >= G.nz) continue;
-          int n[4] = {0, 0, 0, 0}, leaves = 0, cnt = 0, leafCnt = 0;
+          int n[4] = {0, 0, 0, 0}, leaves = 0, cnt = 0, leafCnt = 0, upper = 0;
           uint32_t cand = 0, leafCand = 0, liq = 0;  // (cand: of what is not leaves)
           for (int y = 0; y < s; y++)
             for (int z = 0; z < s; z++)
@@ -248,6 +254,7 @@ void lodOverlayChunks(Registry& reg, uint32_t worldSeed, CoarseGrid& G, const st
                   vote(leafCand, leafCnt, st);
                 } else {
                   vote(cand, cnt, cubeOf(st));
+                  upper += y * 2 >= s;
                 }
               }
           if (!leafy.empty() && leaves >= 4) leafy[li] |= (uint8_t)(1u << ((b * per + d) * per + a));
@@ -265,6 +272,19 @@ void lodOverlayChunks(Registry& reg, uint32_t worldSeed, CoarseGrid& G, const st
             k.out = cubeOf(leafCand);
           } else if (n[1] * 2 > vol) {
             k.out = cubeOf(liq);
+          }
+          // Half tops, as the generator makes them (WorldGen::generateCoarse): ground whose lower half is at
+          // least half full and whose upper half is less than half full is ground in its lower half. Where that
+          // is most of the cell, it is ground here with a half top; where it is less, the cell is air for now and
+          // becomes ground at the end, if nothing was put there and it has ground under it and air over it.
+          if (!G.half.empty()) {
+            const bool lowerHalf = (other - upper) * 4 >= vol && upper * 4 < vol;
+            G.half[gi] = k.made == LC_GROUND && lowerHalf;
+            if (lowerHalf && k.made == LC_OPEN && !k.out && (was == LC_OPEN || was == LC_GROUND)) {
+              Cell r = k;
+              r.out = cand;
+              raises.push_back(r);
+            }
           }
           // (a thin thing the generator drew in a cell that is ground for the most part, a trunk's foot: the
           // ground decides)
@@ -292,12 +312,12 @@ void lodOverlayChunks(Registry& reg, uint32_t worldSeed, CoarseGrid& G, const st
           }
           put(k);
         }
-    if (grounds.empty() && later.empty()) continue;
+    if (grounds.empty() && later.empty() && raises.empty()) continue;
     findGround(at);
     // What a cell of ground shows: what the ground's top is made of, where that lies in the cell or in the one
     // above (a layer of grass one voxel thick over dirt leaves the cell above mostly air: this one is the top
-    // cell then, and shows the grass, not the dirt under it). Else what most of it is.
-    for (const Cell& k : grounds) {
+    // cell then, and shows the grass, not the dirt under it). Else what most of it is (0: nothing found).
+    auto topOf = [&](const Cell& k) -> uint32_t {
       // (counted per material: a few lie there, and no one of them need be most of it. Where there are more than
       // the counters, the rarest give way)
       constexpr int kTops = 6;
@@ -336,7 +356,13 @@ void lodOverlayChunks(Registry& reg, uint32_t worldSeed, CoarseGrid& G, const st
       int best = 0;
       for (int i = 1; i < kTops; i++)
         if (topCnt[i] > topCnt[best]) best = i;
-      if (topCnt[best] > 0) G.cells[G.idx(at.x + k.a, at.y + k.b, at.z + k.d)] = tops[best];
+      return topCnt[best] > 0 ? tops[best] : 0;
+    };
+    for (const Cell& k : grounds)
+      if (const uint32_t top = topOf(k)) G.cells[G.idx(at.x + k.a, at.y + k.b, at.z + k.d)] = top;
+    for (const Cell& k : raises) {
+      const uint32_t top = topOf(k);
+      if (top || k.out) raised.push_back({G.idx(at.x + k.a, at.y + k.b, at.z + k.d), top ? top : k.out});
     }
     // (16-voxel cells: as much as a quarter of a layer that is not leaves)
     for (const Cell& k : later) {
@@ -348,7 +374,21 @@ void lodOverlayChunks(Registry& reg, uint32_t worldSeed, CoarseGrid& G, const st
       if (other * 4 < s * s) put(k);
     }
   }
-  if (!outlines) return;
+  // (when all is put: the air that is ground in its lower half)
+  auto raiseHalves = [&]() {
+    const size_t layer = (size_t)G.nx * G.nz;
+    for (const OutlineKeep& r : raised) {
+      if (G.cells[r.gi] || r.gi < layer || G.kind[r.gi - layer] != LC_GROUND) continue;
+      if (r.gi + layer < G.cells.size() && G.cells[r.gi + layer]) continue;
+      G.cells[r.gi] = r.st;
+      G.kind[r.gi] = LC_GROUND;
+      G.half[r.gi] = 1;
+    }
+  };
+  if (!outlines) {
+    raiseHalves();
+    return;
+  }
 
   // ---- the outlines of what is left
   static thread_local OutlineCells V;
@@ -402,6 +442,7 @@ void lodOverlayChunks(Registry& reg, uint32_t worldSeed, CoarseGrid& G, const st
       G.kind[k.gi] = LC_THIN;
     }
   }
+  raiseHalves();
 }
 
 float LodManager::detailPixels(int detail) { return kDetailPixels[std::clamp(detail, 0, 3)]; }
@@ -422,8 +463,8 @@ int LodRings::nextStep(int now, float q) {
   if (now < 0 || std::fabs(t - (float)now) > 0.75f) return stepOf(q);
   return now;
 }
-int LodRings::maxPressure() const { return std::max(0, (int)std::ceil(8.0f * std::log2(q / kMinQ) - 0.01f)); }
-float LodRings::qNow() const { return std::max(kMinQ, q * std::pow(2.0f, -0.125f * (float)pressure)); }
+int LodRings::maxPressure() const { return kHalfSteps + std::max(0, (int)std::ceil(8.0f * std::log2(q / kMinQ) - 0.01f)); }
+float LodRings::qNow() const { return std::max(kMinQ, q * std::pow(2.0f, -0.125f * (float)coarserSteps())); }
 float LodRings::radius(int level, float nearVoxels) const {
   // level k reaches q * 2^k voxels, so its voxels look about as big wherever it starts; level 1 also reaches past
   // the loaded chunks (so a coarser level never draws over them), and each level at least half a tile past the
@@ -443,8 +484,8 @@ double LodRings::columns(int level, float nearVoxels) const {
   return 3.14159265358979 * r * r / (T * T);
 }
 
-int LodManager::fitPressure(float q, float reachVoxels, float nearVoxels, const double* gpuPerColumn, const double* cpuPerColumn,
-                            double gpuBudget, double cpuBudget, double* gpu, double* cpu) {
+int LodManager::fitPressure(float q, float reachVoxels, float nearVoxels, const LodCosts& per, double gpuBudget, double cpuBudget,
+                            double* gpu, double* cpu) {
   LodRings r;
   r.q = q;
   const int most = r.maxPressure();
@@ -457,8 +498,9 @@ int LodManager::fitPressure(float q, float reachVoxels, float nearVoxels, const 
         const double T = (double)(LOD_N << k), rr = 1.1 * std::min(r.radius(k, nearVoxels), reachVoxels) + 0.5 * T;
         n = 3.14159265358979 * rr * rr / (T * T);
       }
-      g += n * gpuPerColumn[k];
-      c += n * cpuPerColumn[k];
+      const int half = r.halfTops(k) ? 1 : 0;
+      g += n * per.gpu[half][k];
+      c += n * per.cpu[half][k];
     }
     if (gpu) *gpu = g;
     if (cpu) *cpu = c;
@@ -541,14 +583,14 @@ void LodManager::startJob(Column& c, const SkyState& sky, int prio) {
   World* w = w_;
   std::weak_ptr<int> alive = alive_;
   const uint64_t key = colKey(level, tx, tz);
-  const bool shaded = shaded_;
+  const bool shaded = shaded_, half = rings_.halfTops(level);
   g_jobs.submit(
-      [this, w, level, tx, tz, sunDir, sunUp, gen, key, alive, shaded]() {
+      [this, w, level, tx, tz, sunDir, sunUp, gen, key, alive, shaded, half]() {
         if (alive.expired()) { g_jobs.postMain([this]() { inflight_--; }); return; }
         double t0 = nowSeconds();
         Registry& reg = w->reg();
         CoarseGrid G;
-        w->gen().generateCoarse(level, tx, tz, G);
+        w->gen().generateCoarse(level, tx, tz, G, half);
         lodOverlayEdits(*w, reg, G);
         auto occ = std::make_shared<LodOcc>();
         occ->build(reg, G);
@@ -564,7 +606,7 @@ void LodManager::startJob(Column& c, const SkyState& sky, int prio) {
         const float s = (float)G.s;
         float hmin = G.y0 * s, hmax = (G.y0 + G.ny) * s;
         double ms = (nowSeconds() - t0) * 1000.0;
-        g_jobs.postMain([this, level, tx, tz, gen, key, alive, occ, meshes, hmin, hmax, ms, sunDir, sunUp]() {
+        g_jobs.postMain([this, level, tx, tz, gen, key, alive, occ, meshes, hmin, hmax, ms, sunDir, sunUp, half]() {
           inflight_--;
           if (alive.expired()) return;
           auto it = cols_.find(key);
@@ -610,6 +652,7 @@ void LodManager::startJob(Column& c, const SkyState& sky, int prio) {
           c.sunUp = sunUp;
           c.hmin = hmin;
           c.hmax = hmax;
+          c.half = half;
           c.ready = true;
           genMsSum_ += ms;
           genCount_++;
@@ -699,17 +742,27 @@ void LodManager::update(const Camera& cam, const SkyState& sky, bool enabled, fl
   // and only when the tiles then take well less than the budget (so that it does not go up and down).
   if (now >= governAt_ || !enabled_) {
     governAt_ = now + 1.0;
-    double gpuPer[LOD_MAX_LEVELS + 1], cpuPer[LOD_MAX_LEVELS + 1], g = 0, c = 0;
-    int n = 0;
-    for (int k = 1; k <= LOD_MAX_LEVELS; k++) g += lvGpu_[k], c += lvCpu_[k], n += lvN_[k];
-    // (a level that has no column yet: what the others take; before any is made: what the default world's take)
-    const double gAll = n ? g / n : 120e3, cAll = n ? c / n : 110e3;
-    for (int k = 0; k <= LOD_MAX_LEVELS; k++) {
-      gpuPer[k] = lvN_[k] ? lvGpu_[k] / lvN_[k] : gAll;
-      cpuPer[k] = lvN_[k] ? lvCpu_[k] / lvN_[k] : cAll;
+    // What a column takes, with half tops and without: from the columns there are of its level; with none of its
+    // kind there, from those of the other kind (half tops add about a sixth on the GPU and a tenth on the CPU);
+    // with none of its level, from the other levels; before any is made, what the default world's take.
+    constexpr double kHalfGpu = 1.16, kHalfCpu = 1.10;
+    LodCosts per;
+    double all[2] = {0, 0}, allC[2] = {0, 0};
+    int allN[2] = {0, 0};
+    for (int h = 0; h < 2; h++)
+      for (int k = 1; k <= LOD_MAX_LEVELS; k++) all[h] += lvGpu_[h][k], allC[h] += lvCpu_[h][k], allN[h] += lvN_[h][k];
+    for (int h = 0; h < 2; h++) {
+      const int o = 1 - h;
+      const double fg = h ? kHalfGpu : 1.0 / kHalfGpu, fc = h ? kHalfCpu : 1.0 / kHalfCpu;
+      const double gAll = allN[h] ? all[h] / allN[h] : allN[o] ? all[o] / allN[o] * fg : 120e3 * (h ? kHalfGpu : 1.0);
+      const double cAll = allN[h] ? allC[h] / allN[h] : allN[o] ? allC[o] / allN[o] * fc : 110e3 * (h ? kHalfCpu : 1.0);
+      for (int k = 0; k <= LOD_MAX_LEVELS; k++) {
+        per.gpu[h][k] = lvN_[h][k] ? lvGpu_[h][k] / lvN_[h][k] : lvN_[o][k] ? lvGpu_[o][k] / lvN_[o][k] * fg : gAll;
+        per.cpu[h][k] = lvN_[h][k] ? lvCpu_[h][k] / lvN_[h][k] : lvN_[o][k] ? lvCpu_[o][k] / lvN_[o][k] * fc : cAll;
+      }
     }
     const double gB = (double)gpuBudget_, cB = (double)cpuBudget_;
-    int fit = fitPressure(rings_.q, reachVoxels, nearVoxels, gpuPer, cpuPer, 0.85 * gB, 0.85 * cB);
+    int fit = fitPressure(rings_.q, reachVoxels, nearVoxels, per, 0.85 * gB, 0.85 * cB);
     // (that is worked out for a camera at rest. Behind one that moves, more columns are kept: if the tiles there are
     // take more than the budget after all, a step more, and time for the columns outside to go before the next)
     if (enabled_ && now >= easeAt_ && ((double)stats_.gpuBytes > gB || (double)stats_.cpuBytes > cB)) fit = std::max(fit, rings_.pressure + 1);
@@ -722,7 +775,7 @@ void LodManager::update(const Camera& cam, const SkyState& sky, bool enabled, fl
       // a step less (a fifth more tiles) when they would then take three quarters of the budget at most: by what is
       // worked out, and by what the tiles there are take
       easing_ = rings_.pressure > 0 &&
-                fitPressure(rings_.q, reachVoxels, nearVoxels, gpuPer, cpuPer, 0.75 * gB, 0.75 * cB) < rings_.pressure &&
+                fitPressure(rings_.q, reachVoxels, nearVoxels, per, 0.75 * gB, 0.75 * cB) < rings_.pressure &&
                 (double)stats_.gpuBytes * 1.19 <= 0.75 * gB && (double)stats_.cpuBytes * 1.19 <= 0.75 * cB;
       if (easing_ && now >= easeAt_) {
         rings_.pressure--;
@@ -817,6 +870,9 @@ void LodManager::update(const Camera& cam, const SkyState& sky, bool enabled, fl
       continue;
     }
     if (!c.ready) continue;
+    // (made with half tops where the budget now wants whole cells, or the other way round: made again, as after
+    // an edit, the tiles there are showing until then)
+    if (c.half != rings_.halfTops(c.level) && c.dirtySince <= 0) c.dirtySince = now - 3.0;
     if (c.dirtySince > 0 && now - c.dirtySince > 3.0 && inflight_.load() - relights_ < maxJobs) {
       c.dirtySince = 0;
       startJob(c, sky, 30);
@@ -843,7 +899,8 @@ void LodManager::update(const Camera& cam, const SkyState& sky, bool enabled, fl
   struct Drawn { const LodGPU* g; int level, tx, ty, tz; uint8_t mask; };
   static std::vector<Drawn> drawn;
   drawn.clear();
-  for (int k = 0; k <= LOD_MAX_LEVELS; k++) lvGpu_[k] = lvCpu_[k] = 0, lvN_[k] = 0;
+  for (int h = 0; h < 2; h++)
+    for (int k = 0; k <= LOD_MAX_LEVELS; k++) lvGpu_[h][k] = lvCpu_[h][k] = 0, lvN_[h][k] = 0;
   top_ = kmax_;
   for (auto& kv : cols_) top_ = std::max(top_, kv.second.level);
   overStamp_++;
@@ -888,9 +945,9 @@ void LodManager::update(const Camera& cam, const SkyState& sky, bool enabled, fl
     gpu += cg;
     cpu += cc;
     const int lv = std::clamp(c.level, 0, LOD_MAX_LEVELS);
-    lvGpu_[lv] += (double)cg;
-    lvCpu_[lv] += (double)cc;
-    lvN_[lv]++;
+    lvGpu_[c.half][lv] += (double)cg;
+    lvCpu_[c.half][lv] += (double)cc;
+    lvN_[c.half][lv]++;
   }
   // seam faces show only where the terrain across them is drawn at another level (finer ground may be lower,
   // coarser ground too): across an eighth's side lies another eighth of this tile or one of the next tile
@@ -930,6 +987,8 @@ void LodManager::update(const Camera& cam, const SkyState& sky, bool enabled, fl
   stats_.pixels = 2.0f * focalPx / rings_.qNow();
   stats_.coarser = rings_.q / rings_.qNow();
   stats_.pressure = rings_.pressure;
+  stats_.wholeTops = rings_.pressure >= LodRings::kHalfSteps;
+  stats_.coarserSteps = rings_.coarserSteps();
   stats_.gpuBudget = gpuBudget_;
   stats_.cpuBudget = cpuBudget_;
   stats_.settling = qWanted_ >= 0 || easing_;

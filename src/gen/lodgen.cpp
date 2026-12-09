@@ -51,7 +51,7 @@ float canopyCover(Biome b) {
 }
 }  // namespace
 
-void WorldGen::generateCoarse(int level, int tx, int tz, CoarseGrid& G) const {
+void WorldGen::generateCoarse(int level, int tx, int tz, CoarseGrid& G, bool halfTops) const {
   Registry& reg = *reg_;
   const int s = 1 << level, P = LOD_PAD, N = LOD_N;
   G.level = level;
@@ -79,6 +79,9 @@ void WorldGen::generateCoarse(int level, int tx, int tz, CoarseGrid& G) const {
       C.c = column(X0 + i * s + s / 2, Z0 + l * s + s / 2);
       const float* cr = &corner[(size_t)l * (nx + 1) + i];
       C.h = 0.5f * C.c.height + 0.125f * (cr[0] + cr[1] + cr[nx + 1] + cr[nx + 2]);
+      // (a column's height is that of the voxel column at its coordinates, whose middle lies half a voxel past
+      // them: the samples lie half a voxel off the cell's middle, both ways. Taken back along the slope)
+      C.h -= 0.25f * ((cr[1] + cr[nx + 2] - cr[0] - cr[nx + 1]) + (cr[nx + 1] + cr[nx + 2] - cr[0] - cr[1])) / (float)s;
       minH = std::min(minH, C.h);
       maxH = std::max(maxH, C.h);
     }
@@ -104,10 +107,17 @@ void WorldGen::generateCoarse(int level, int tx, int tz, CoarseGrid& G) const {
   G.cells.assign((size_t)nx * ny * nz, 0);
   G.waterY.assign((size_t)nx * nz, -1);
   G.waterFrac.assign((size_t)nx * nz, 0);
+  G.half.clear();
+  if (halfTops) G.half.assign(G.cells.size(), 0);
 
   // ---- solid where most of the cell is ground (density at its centre), sea where any of it is below sea level and
-  // the ground there is under the sea (land a little above the sea stays land in cells much taller than that)
+  // the ground there is under the sea (land a little above the sea stays land in cells much taller than that).
+  // With half tops the land's height goes in steps of half a cell: a cell the ground fills to between a quarter
+  // and three quarters is to be ground in its lower half. Here such cells are only marked (1: ground, to lose its
+  // upper half; 2: air, to gain a lower half): what stands on the ground is placed first, in whole cells as ever,
+  // and the half tops are made of what is still bare (see the end). The sea's floor keeps whole cells.
   constexpr uint32_t SOLID = 0xffffffffu, WATER = 0xfffffffeu;
+  const float quarter = 0.25f * s;
   for (int l = 0; l < nz; l++)
     for (int i = 0; i < nx; i++) {
       const Col& C = cols[(size_t)l * nx + i];
@@ -116,11 +126,14 @@ void WorldGen::generateCoarse(int level, int tx, int tz, CoarseGrid& G) const {
       for (int j = 0; j < ny; j++) {
         const int yb = (G.y0 + j) * s;
         const float yc = yb + s * 0.5f;
-        float d = C.h - yc;
+        // (the top of the ground's highest voxel lies half a voxel above its height, on average)
+        float d = C.h + 0.5f - yc;
         if (useOver && d > -ohAmp - s && d < ohAmp + s) d += (float)(nOver.n3(x / (VPM * 26.0), yc / (VPM * 16.0), z / (VPM * 26.0)) * amp);
         uint32_t v = 0;
+        const bool sea = yb <= seaY_ && C.h < seaY_ + 1;
         if (d > 0) v = SOLID;
-        else if (yb <= seaY_ && C.h < seaY_ + 1) v = WATER;
+        else if (sea) v = WATER;
+        if (halfTops && !sea && d < quarter && d >= -quarter) G.half[G.idx(i, j, l)] = d > 0 ? 1 : 2;
         G.cells[G.idx(i, j, l)] = v;
       }
     }
@@ -211,6 +224,36 @@ void WorldGen::generateCoarse(int level, int tx, int tz, CoarseGrid& G) const {
         }
       }
   }
+  // ---- half tops. Air marked to gain a lower half becomes ground where it is still air, stands on ground and has
+  // air above it; then every half top that something stands on, or that is no longer ground, is given up.
+  if (halfTops) {
+    const size_t layer = (size_t)nx * nz;
+    for (int l = 0; l < nz; l++)
+      for (int i = 0; i < nx; i++) {
+        const Col& C = cols[(size_t)l * nx + i];
+        for (int j = 1; j < ny; j++) {
+          const size_t g = G.idx(i, j, l);
+          if (G.half[g] != 2) continue;
+          G.half[g] = 0;
+          if (G.cells[g] || G.kind[g - layer] != LC_GROUND || (j + 1 < ny && G.cells[g + layer])) continue;
+          const int yb = (G.y0 + j) * s;
+          G.cells[g] = topMaterial(C.c, X0 + i * s + s / 2, std::clamp((int)std::floor(C.h), yb, yb + s - 1), Z0 + l * s + s / 2, C.steep);
+          G.kind[g] = LC_GROUND;
+          G.half[g] = 1;
+        }
+      }
+  }
+  coarseHalfTops(G);
+}
+
+// A cell of ground filled to half keeps its half top only while it is the ground it was made as and has air above
+// it: under a trunk, a wall or an overhang it is a whole cell (what stands on it would hang half a cell up).
+void coarseHalfTops(CoarseGrid& G) {
+  if (G.half.empty()) return;
+  if (G.half.size() != G.cells.size()) { G.half.clear(); return; }
+  const size_t layer = (size_t)G.nx * G.nz;
+  for (size_t i = 0; i < G.half.size(); i++)
+    if (G.half[i] && (G.kind[i] != LC_GROUND || (i + layer < G.cells.size() && G.cells[i + layer] != 0))) G.half[i] = 0;
 }
 
 // ------------------------------------------------------------------ structures
@@ -284,6 +327,8 @@ void WorldGen::coarseStructures(CoarseGrid& G) const {
             int gi, gj, gl;
             if (!gridOf(cx, cy, cz, gi, gj, gl)) continue;
             const size_t ci = A.cell(cx, cy, cz), g = G.idx(gi, gj, gl);
+            // (the ground a structure stands on was levelled for it: whole cells there, as the structure's are)
+            if (!G.half.empty()) G.half[g] = 0;
             if (A.most(ci)) {
               G.cells[g] = A.material(ci);
               G.kind[g] = LC_BUILT;

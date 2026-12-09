@@ -2466,7 +2466,8 @@ void Game::drawHUD(UI& ui) {
                                     lodScale_ > 0 ? L.pixels * resAuto_.scale / lodScale_ : L.pixels, L.columns, L.tiles, L.drawn,
                                     rs.lodQuads / 1000, L.jobs, L.queued, L.genMs, L.gpuBytes / 1048576.0, L.gpuBudget / 1048576.0,
                                     L.cpuBytes / 1048576.0, L.cpuBudget / 1048576.0);
-        if (L.pressure) ls2 += strFormat(", coarser to fit the memory (step %d)", L.pressure);
+        if (L.wholeTops) ls2 += ", far ground in whole steps to fit the memory";
+        if (L.coarserSteps) ls2 += strFormat(", coarser to fit the memory (step %d)", L.coarserSteps);
         if (L.stalled) ls2 += strFormat(", %d coarser for lack of memory", L.stalled);
         line(ls2, ui.theme.textDim);
       }

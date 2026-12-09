@@ -88,8 +88,9 @@ class WorldGen {
   uint32_t previewColor(int x, int z, const ColumnInfo& c) const;  // RGBA for top-down map
   uint32_t sliceColor(int x, int y, int z) const;
   uint32_t biomeSurfaceColor(Biome b, float heightVox) const;
-  // LOD: coarse voxels of size 2^level for a column of LOD tiles (see gen/coarse.h)
-  void generateCoarse(int level, int tx, int tz, CoarseGrid& out) const;
+  // LOD: coarse voxels of size 2^level for a column of LOD tiles (see gen/coarse.h). halfTops: the land's height
+  // in steps of half a cell (CoarseGrid::half), else of whole cells
+  void generateCoarse(int level, int tx, int tz, CoarseGrid& out, bool halfTops = true) const;
   // trees, boulders and logs written into the outlines of coarse voxels (the same code, the same voxels as chunks get)
   void coarseFeatures(OutlineCells& v) const;
   // ...and where cells are too big for that (16 voxels): each tree where it stands, as boxes the size of its crown

@@ -1069,6 +1069,7 @@ void main(){
   vec3 N = vec3(0.0);
   N[int(face >> 1u)] = (face & 1u) == 0u ? 1.0 : -1.0;
   float cF = max(0.0, dot(N, uSunDir));
+  float ss = 1.0 - LOD_SUN_STEP * float((q.z >> 4u) & 7u);  // what the face takes of the sun (leaves: see lodSunCode)
 #if LOD_SPEC
   // The world shader's light on a texel (see "Physically based light" there) with the face's normal, for the quad's
   // gloss (lodGloss: q.z): a2 and how much of it is metal. A non-metal reflects by an index of refraction of 1.5
@@ -1095,12 +1096,12 @@ void main(){
   // (where a cell sees no sky it reflects what is around it, lit about as it is, a fifth of it: taken here for a
   // cell that sees most of the sky, as most of what shows does)
   float Fe = dm * Fd + m * AB.y, near = 0.2 * Fe * (1.0 - 0.7 * up);
-  vK = vec3(dm * (1.0 - Fd) * cF + m * (1.0 - p5) * hl,
+  vK = vec3((dm * (1.0 - Fd) * cF + m * (1.0 - p5) * hl) * ss,
             dm * (1.0 - Fd) + m * AB.x * up * lum,
-            (dm * (0.04 + 0.96 * p5) + m * p5) * hl + near * cF);
+            ((dm * (0.04 + 0.96 * p5) + m * p5) * hl + near * cF) * ss);
   vSky = sky * (Fe * up) + uAmb * near;
 #else
-  vK = vec3(cF, 1.0, 0.0);
+  vK = vec3(cF * ss, 1.0, 0.0);
   vSky = vec3(0.0);
 #endif
   gl_Position = uViewProj * vec4(vp, 1.0);
@@ -1556,9 +1557,10 @@ void main(){
 
 std::string worldQuadVS() { return rotTable() + kPackVS + kQuadVS; }
 std::string lodVS() { return rotTable() + kPackVS + kLodVS; }
-std::string lodFlatVS(bool reflect, const float a2[4]) {
-  char b[160];
-  snprintf(b, sizeof b, "#define LOD_SPEC %d\nconst float LOD_A2[4] = float[4](%.4f, %.4f, %.4f, %.4f);\n", reflect ? 1 : 0, a2[0], a2[1], a2[2], a2[3]);
+std::string lodFlatVS(bool reflect, const float a2[4], float sunStep) {
+  char b[200];
+  snprintf(b, sizeof b, "#define LOD_SPEC %d\n#define LOD_SUN_STEP %.4f\nconst float LOD_A2[4] = float[4](%.4f, %.4f, %.4f, %.4f);\n", reflect ? 1 : 0,
+           sunStep, a2[0], a2[1], a2[2], a2[3]);
   return std::string(b) + kLodFlatVS;
 }
 std::string lodFlatFS(bool clip, int debug) {

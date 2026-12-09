@@ -55,6 +55,7 @@ struct Volume {
     v.assign((size_t)nx * ny * nz, 0);
     looks.assign(1, Look());
     byState_.clear();
+    halves_.clear();
     last_ = 0; lastLook_ = 0;
   }
   size_t idx(int x, int y, int z) const { return ((size_t)y * nz + z) * nx + x; }
@@ -92,6 +93,19 @@ struct Volume {
     byState_.emplace(st, id);
     return lastLook_ = id;
   }
+  // the look of ground that fills the lower half of its cell (CoarseGrid::isHalf): the same, half as high
+  uint16_t halfOf(uint16_t id) {
+    if (!id) return 0;
+    auto it = halves_.find(id);
+    if (it != halves_.end()) return it->second;
+    Look L = looks[id];
+    L.full = false;
+    L.hi[1] = L.lo[1] + 0.5f * (L.hi[1] - L.lo[1]);
+    looks.push_back(L);
+    const uint16_t h = (uint16_t)(looks.size() - 1);
+    halves_.emplace(id, h);
+    return h;
+  }
   // after the cells are set
   void finish() {
     bx = (nx + 7) / 8; by = (ny + 7) / 8; bz = (nz + 7) / 8;
@@ -112,6 +126,7 @@ struct Volume {
 
  private:
   std::unordered_map<uint32_t, uint16_t> byState_;
+  std::unordered_map<uint16_t, uint16_t> halves_;
   uint32_t last_ = 0;
   uint16_t lastLook_ = 0;
 };
@@ -160,18 +175,20 @@ inline void addCoarseCells(const Registry& reg, const CoarseGrid& G, Volume& V) 
       if (cx < 0 || cz < 0 || cx >= V.nx || cz >= V.nz) continue;
       for (int cy = 0; cy < V.ny; cy++) {
         const int j = cy + floordiv(V.org.y, s) - G.y0;
-        V.v[V.idx(cx, cy, cz)] = j < 0 ? below : j >= G.ny ? 0 : V.lookOf(reg, G.cells[G.idx(i, j, l)]);
+        uint16_t look = j < 0 ? below : j >= G.ny ? 0 : V.lookOf(reg, G.cells[G.idx(i, j, l)]);
+        if (look && j >= 0 && j < G.ny && G.isHalf(G.idx(i, j, l))) look = V.halfOf(look);
+        V.v[V.idx(cx, cy, cz)] = look;
       }
     }
 }
 // ...for every tile column of a level that touches the box
-inline void coarseCells(const WorldGen& g, const Registry& reg, int level, ivec3 vmin, ivec3 vmax, Volume& V) {
+inline void coarseCells(const WorldGen& g, const Registry& reg, int level, ivec3 vmin, ivec3 vmax, Volume& V, bool halfTops = true) {
   const int s = 1 << level, T = LOD_N * s;
   V.init(vmin, ivec3((vmax.x - vmin.x) / s, (vmax.y - vmin.y) / s, (vmax.z - vmin.z) / s), s);
   for (int tz = floordiv(vmin.z, T); tz <= floordiv(vmax.z - 1, T); tz++)
     for (int tx = floordiv(vmin.x, T); tx <= floordiv(vmax.x - 1, T); tx++) {
       CoarseGrid G;
-      g.generateCoarse(level, tx, tz, G);
+      g.generateCoarse(level, tx, tz, G, halfTops);
       addCoarseCells(reg, G, V);
     }
   V.finish();

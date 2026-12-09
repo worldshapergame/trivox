@@ -2284,31 +2284,115 @@ static void testLod(Content& c, const std::string& tmp) {
   auto groundTop = [&](const CoarseGrid& G, int x, int z) {  // voxel y just above the highest ground cell, or -1
     for (int y = G.ny - 1; y >= 0; y--) {
       uint32_t s = G.cells[G.idx(x, y, z)];
-      if (s && (reg.state(s).flags & SF_FULL_OPAQUE) && !(reg.state(s).flags & SF_LIQUID)) return (G.y0 + y + 1) * G.s;
+      // (a half top lies half a cell lower)
+      if (s && (reg.state(s).flags & SF_FULL_OPAQUE) && !(reg.state(s).flags & SF_LIQUID))
+        return (G.y0 + y + 1) * G.s - (G.isHalf(G.idx(x, y, z)) ? G.s / 2 : 0);
     }
     return -1;
   };
-  // 1) the ground of each level against the generator's own surface height: off by about a cell at most
+  // 1) the ground of each level against the generator's own surface (the tops of the cell's voxel columns, with
+  //    their overhangs): its tops go in steps of half a cell, so they lie a quarter of a cell off at most where
+  //    the ground is even, an eighth on average
   for (int level : {1, 3, 5}) {
     CoarseGrid G;
     g.generateCoarse(level, 1, -1, G);
     CHECK(G.s == (1 << level) && G.nx == LOD_N + 2 * LOD_PAD && G.nz == G.nx);
-    double err = 0;
-    int n = 0, far = 0;
+    CHECK(G.half.size() == G.cells.size());
+    double err = 0, bias = 0;
+    int n = 0, far = 0, halves = 0;
     for (int z = LOD_PAD; z < LOD_PAD + LOD_N; z += 5)
       for (int x = LOD_PAD; x < LOD_PAD + LOD_N; x += 5) {
         int top = groundTop(G, x, z);
         if (top < 0) continue;
-        float h = g.column((G.x0 + x) * G.s + G.s / 2, (G.z0 + z) * G.s + G.s / 2).height;
-        float e = std::fabs((float)top - (std::floor(h) + 1));
+        const int ax = (G.x0 + x) * G.s, az = (G.z0 + z) * G.s, m = std::min(G.s, 4);
+        double real = 0;
+        for (int b = 0; b < m; b++)
+          for (int a = 0; a < m; a++) real += g.surfaceY(ax + (a * 2 + 1) * G.s / (2 * m), az + (b * 2 + 1) * G.s / (2 * m)) + 1;
+        real /= m * m;
+        const double e = std::fabs(top - real);
         err += e;
+        bias += top - real;
         n++;
-        far += e > 2.0f * G.s;
+        far += e > 1.0 * G.s;
+        for (int y = 0; y < G.ny; y++) halves += G.isHalf(G.idx(x, y, z));
       }
     CHECK(n > 50);
-    CHECK(err / std::max(1, n) < 1.0 * G.s + 1);  // mean within a cell
-    CHECK(far * 10 <= n);                        // and hardly any column more than two cells off
+    CHECK(err / std::max(1, n) < 0.25 * G.s);          // (whole cells: a quarter of a cell on even ground, and more)
+    CHECK(std::fabs(bias) / std::max(1, n) < 0.1 * G.s);  // neither too high nor too low on the whole
+    CHECK(far * 20 <= n);                               // and hardly any column a cell off
+    CHECK(halves * 5 > n && halves < n);                // about half the columns end in a half top
     if (level == 1) std::printf("lod: level 1 ground off by %.2f voxels on average over %d columns\n", err / std::max(1, n), n);
+    // ...and made with whole cells only: no half tops, and the same cells but for the ground's top ones
+    CoarseGrid W;
+    g.generateCoarse(level, 1, -1, W, false);
+    CHECK(W.half.empty() && W.cells.size() == G.cells.size() && W.y0 == G.y0);
+    size_t differ = 0, differOther = 0;
+    for (size_t k = 0; k < W.cells.size() && k < G.cells.size(); k++) {
+      if (W.kind[k] == G.kind[k] && (W.cells[k] == G.cells[k] || G.kind[k] == LC_GROUND)) continue;
+      differ++;
+      // (air that gained a lower half, and nothing else)
+      differOther += !(W.kind[k] == LC_OPEN && G.kind[k] == LC_GROUND && G.isHalf(k));
+    }
+    CHECK(differ > 0 && differOther == 0);
+  }
+  // 1b) the same ground from the real voxels: chunks of bare land laid over the tile as edited chunks are. The
+  //     tops stay where the generator put them, but for the columns whose share of ground lies at a border of
+  //     the rule (its heights are a mean of five samples; the chunk's are counted)
+  {
+    GenParams bp = p;
+    bp.trees = 0;
+    bp.details = 0;
+    bp.mushrooms = 0;
+    bp.structures = 0;
+    WorldGen bare;
+    bare.init(bp, reg);
+    const ivec3 c0(5, -1, -4), cn(2, 3, 2);
+    std::vector<uint32_t> vox((size_t)cn.x * cn.y * cn.z * CS3);
+    std::vector<ivec3> chunks;
+    for (int y = 0; y < cn.y; y++)
+      for (int z = 0; z < cn.z; z++)
+        for (int x = 0; x < cn.x; x++) {
+          chunks.push_back(c0 + ivec3(x, y, z));
+          bare.generate(chunks.back(), vox.data() + (((size_t)y * cn.z + z) * cn.x + x) * CS3);
+        }
+    auto top2 = [&](const CoarseGrid& G, int x, int z, uint32_t& st) {  // the ground's top in half cells, and its block
+      for (int y = G.ny - 1; y >= 0; y--) {
+        const size_t i = G.idx(x, y, z);
+        if (G.kind[i] != LC_GROUND) continue;
+        st = G.cells[i];
+        return (G.y0 + y + 1) * 2 - (G.isHalf(i) ? 1 : 0);
+      }
+      st = 0;
+      return -1 << 20;
+    };
+    for (int level = 1; level <= 4; level++) {
+      const int s = 1 << level, T = LOD_N * s;
+      CoarseGrid G, E;
+      bare.generateCoarse(level, floordiv(c0.x * CS, T), floordiv(c0.z * CS, T), G);
+      E = G;
+      lodOverlayChunks(reg, (uint32_t)bp.seed, E, chunks, [&](ivec3 cc, uint32_t* out) {
+        const ivec3 r = cc - c0;
+        if (r.x < 0 || r.y < 0 || r.z < 0 || r.x >= cn.x || r.y >= cn.y || r.z >= cn.z) return false;
+        std::memcpy(out, vox.data() + (((size_t)r.y * cn.z + r.z) * cn.x + r.x) * CS3, (size_t)CS3 * sizeof(uint32_t));
+        return true;
+      });
+      CHECK(E.half.size() == E.cells.size());
+      int n = 0, same = 0, off1 = 0, halves = 0, blocks = 0;
+      for (int z = c0.z * CS / s; z < (c0.z + cn.z) * CS / s; z++)
+        for (int x = c0.x * CS / s; x < (c0.x + cn.x) * CS / s; x++) {
+          uint32_t sg = 0, se = 0;
+          const int a = top2(G, x - G.x0, z - G.z0, sg), b = top2(E, x - E.x0, z - E.z0, se);
+          n++;
+          same += a == b;
+          off1 += std::abs(a - b) <= 1;
+          halves += b & 1;
+          blocks += a == b && sg == se;
+        }
+      CHECK(n == (cn.x * CS / s) * (cn.z * CS / s));
+      CHECK(same * 10 >= n * 7 && off1 * 100 >= n * 99);  // (measured: 78%, 86%, 94% and 88% the same)
+      CHECK(halves * 5 > n && halves < n);
+      CHECK(blocks * 10 >= same * 9);
+    }
   }
   // 2) meshing: quads in group order, each in its group's face and eighth, never across an eighth, light texels
   //    for every cell of every quad
@@ -2317,7 +2401,7 @@ static void testLod(Content& c, const std::string& tmp) {
     g.generateCoarse(2, 0, 0, G);
     static const int kFaceOf[6] = {2, 0, 1, 4, 5, 3};
     int ty0 = floordiv(G.y0, LOD_N), ty1 = floordiv(G.y0 + G.ny - 1, LOD_N), meshed = 0;
-    bool order = true, inGroup = true, inside = true, texels = true, sea = true, layers = true;
+    bool order = true, inGroup = true, inside = true, texels = true, sea = true, layers = true, halfRows = true;
     size_t facesUpDown = 0, leftOut = 0;
     for (int ty = ty0; ty <= ty1; ty++) {
       LodMesh m;
@@ -2332,13 +2416,15 @@ static void testLod(Content& c, const std::string& tmp) {
           order &= gs[k] <= gs[k + 1];
           for (uint32_t i = gs[k]; i < gs[k + 1] && i < m.quads[pass].size(); i++) {
             const QuadInst& q = m.quads[pass][i];
-            int f = (q.b >> 20) & 7, oct = (q.b >> 23) & 7, w = (q.b & 1023) / 8, h = ((q.b >> 10) & 1023) / 8;
+            // (sizes in eighths of a cell: the side of a half top is half a cell high, and has one row of texels)
+            int f = (q.b >> 20) & 7, oct = (q.b >> 23) & 7, w = q.b & 1023, h = (q.b >> 10) & 1023;
             inGroup &= f == kFaceOf[k >> 4] && oct == (k & 7);
-            int pos[3] = {(int)(q.a & 1023) / 8, (int)((q.a >> 10) & 1023) / 8, (int)((q.a >> 20) & 1023) / 8};
+            int pos[3] = {(int)(q.a & 1023), (int)((q.a >> 10) & 1023), (int)((q.a >> 20) & 1023)};
             const int U[6] = {2, 2, 0, 0, 0, 0}, V[6] = {1, 1, 2, 2, 1, 1};
             int u0 = pos[U[f]], v0 = pos[V[f]];
-            inside &= (u0 < 32) == (u0 + w <= 32) && (v0 < 32) == (v0 + h <= 32);
-            cells += (size_t)w * h;
+            inside &= (u0 < 256) == (u0 + w <= 256) && (v0 < 256) == (v0 + h <= 256);
+            halfRows &= w % 8 == 0 && (h % 8 == 0 || (h == 4 && pass == LOD_FLAT && f != 2 && f != 3));
+            cells += (size_t)(w / 8) * ((h + 7) / 8);
             if ((q.b >> 29) & 1) sea &= f == 2 && pass == 2;
           }
         }
@@ -2373,6 +2459,7 @@ static void testLod(Content& c, const std::string& tmp) {
     CHECK(inGroup);
     CHECK(inside);
     CHECK(texels);
+    CHECK(halfRows);
     CHECK(sea);
     CHECK(layers);
     CHECK(facesUpDown > 1000 && leftOut * 3 > facesUpDown);  // (over all heights of the camera, half are left out)
@@ -2437,7 +2524,7 @@ static void testLod(Content& c, const std::string& tmp) {
         const bool isTop = f == 2 && (int)((q.a >> 10) & 1023) == 5 * 8;
         // a flat quad carries its gloss and nothing else: the tops of the rock one, of grass and dirt another
         const bool onRock = isTop && rock((int)(q.a & 1023) / 8, (int)((q.a >> 20) & 1023) / 8);
-        plain &= q.c < 16 && (!isTop || q.c == (onRock ? glossS : glossG));
+        plain &= q.c < 128 && (!isTop || q.c == (onRock ? glossS : glossG));
         tops += isTop;
         rocks += onRock;
         for (int i = 0; i < w * h; i++) col[m.faces[q.d + i] & 0x1fffffu] = m.color[q.d + i];
@@ -2474,6 +2561,9 @@ static void testLod(Content& c, const std::string& tmp) {
       for (uint32_t fc : m.faces) anyShade |= (fc >> 28) != 0;
       CHECK(shaded || !anyShade);
     }
+    // what a flat quad says of its faces: the steps of its highlight's width and of the sun it takes
+    CHECK(lodGloss(0.1f, 0) == 0 && lodGloss(0.37f, 0) == 1 && lodGloss(0.6f, 0) == 2 && lodGloss(1.0f, 0) == 3 && lodGloss(1.0f, 1.0f) == 11);
+    CHECK(lodSunCode(1.0f) == 0 && lodSunCode(0.84f) == 2 && lodSunCode(0.0f) == 7 && lodSunCode(1.5f) == 0);
     // the colours a face is stored in: 5, 6 and 5 bits of the square root
     CHECK(lodPackColor(vec3(1, 1, 1)) == 0xffff && lodPackColor(vec3(0, 0, 0)) == 0);
     const vec3 back = lodUnpackColor(lodPackColor(vec3(0.25f, 0.5f, 0.04f)));
@@ -2514,11 +2604,14 @@ static void testLod(Content& c, const std::string& tmp) {
     CHECK(low.levels(256000.0f * 3, 6 * CS) < LOD_MAX_LEVELS && low.radius(low.levels(256000.0f * 3, 6 * CS), 6 * CS) >= 256000.0f * 3);
     // the memory budget: with less room far levels get coarser, never finer; what the tiles take then fits, down
     // to where nothing can get coarser
-    double per[LOD_MAX_LEVELS + 1];
-    for (double& v : per) v = 100e3;
+    LodCosts per;
+    for (int k = 0; k <= LOD_MAX_LEVELS; k++) {
+      per.gpu[1][k] = per.cpu[1][k] = 100e3;  // (with half tops, and without)
+      per.gpu[0][k] = per.cpu[0][k] = 85e3;
+    }
     const float reach = 12000, nearV = 6 * CS;
     double g0 = 0, c0 = 0;
-    CHECK(LodManager::fitPressure(192, reach, nearV, per, per, 1e12, 1e12, &g0, &c0) == 0);
+    CHECK(LodManager::fitPressure(192, reach, nearV, per, 1e12, 1e12, &g0, &c0) == 0);
     CHECK(g0 == c0 && g0 > 150 * 100e3 && g0 < 400 * 100e3);  // (about 250 columns, as the game has them there)
     LodRings r192;
     r192.q = 192;
@@ -2526,7 +2619,7 @@ static void testLod(Content& c, const std::string& tmp) {
     bool mono = true, fits = true;
     for (double b = g0; b > g0 / 64; b *= 0.8) {
       double g = 0, c = 0;
-      const int pr = LodManager::fitPressure(192, reach, nearV, per, per, b, b, &g, &c);
+      const int pr = LodManager::fitPressure(192, reach, nearV, per, b, b, &g, &c);
       mono &= pr >= prevP;
       fits &= g <= b || pr == r192.maxPressure();
       prevP = pr;
@@ -2535,7 +2628,21 @@ static void testLod(Content& c, const std::string& tmp) {
     CHECK(fits);
     CHECK(prevP == r192.maxPressure() && prevP > 8);
     // (one of the two budgets alone is enough to ask for it)
-    CHECK(LodManager::fitPressure(192, reach, nearV, per, per, 1e12, g0 * 0.5) > 0);
+    CHECK(LodManager::fitPressure(192, reach, nearV, per, 1e12, g0 * 0.5) > 0);
+    // the first step: the far levels' ground goes back to whole cells and no level gets coarser. It is enough
+    // where a tenth is missing
+    {
+      double g = 0, c = 0;
+      CHECK(LodManager::fitPressure(192, reach, nearV, per, g0 * 0.92, 1e12, &g, &c) == LodRings::kHalfSteps);
+      CHECK(g < g0 * 0.92 && g > g0 * 0.85);
+      LodRings r;
+      r.q = 192;
+      CHECK(r.halfTops(1) && r.halfTops(9) && r.coarserSteps() == 0);
+      r.pressure = LodRings::kHalfSteps;
+      CHECK(r.qNow() == r.q && r.halfTops(LodRings::kHalfNear) && !r.halfTops(LodRings::kHalfNear + 1) && r.coarserSteps() == 0);
+      r.pressure++;
+      CHECK(r.qNow() < r.q && r.coarserSteps() == 1 && !r.halfTops(5));
+    }
     // automatic resolution: the scale the levels go by starts at the picture's; a dip of two seconds moves it
     // less than what moves the levels a step (14%); a lasting fall is followed within 15 seconds; a rise takes
     // most of a minute for a step and minutes for twice the scale, whatever the frame rate
@@ -2797,7 +2904,8 @@ struct LodSceneResult {
 };
 // The cells of levels 1..4 against the generator's chunks of a box of land, from `views` directions. Level 1 is
 // compared on the middle quarter of the box (its picture is four times as big per voxel).
-static LodSceneResult lodScene(Content& c, const GenParams& p, const char* name, int maxRelief, int views, const std::string& outDir = "") {
+static LodSceneResult lodScene(Content& c, const GenParams& p, const char* name, int maxRelief, int views, const std::string& outDir = "",
+                               bool halfTops = true) {
   LodSceneResult R;
   const double t0 = now();
   // (colours: what states derive from their textures, some made before the textures were there; no renderer has
@@ -2814,8 +2922,8 @@ static LodSceneResult lodScene(Content& c, const GenParams& p, const char* name,
   const double tReal = now();
   for (int level = 1; level <= 4; level++) {
     lodcmp::Volume far;
-    if (level == 1) lodcmp::coarseCells(g, c.reg, level, mmin, mmax, far);
-    else lodcmp::coarseCells(g, c.reg, level, vmin, vmax, far);
+    if (level == 1) lodcmp::coarseCells(g, c.reg, level, mmin, mmax, far, halfTops);
+    else lodcmp::coarseCells(g, c.reg, level, vmin, vmax, far, halfTops);
     R.score[level] = lodcmp::scoreLevel(level == 1 ? realMid : real, far, views, outDir, name);
   }
   R.ok = real.filled() > 0;
@@ -2836,7 +2944,7 @@ static LodSceneResult lodScene(Content& c, const GenParams& p, const char* name,
 // thin trunks vanished and crowns snapped to the grid: cover 0.0364 0.0293 0.0373 0.0478, leak 0.2286 0.2955 0.3265
 // 0.2396.)
 static void testLodFidelity(Content& c) {
-  static const double kCover[5] = {0, 0.0069, 0.0095, 0.0154, 0.0234}, kLeak[5] = {0, 0.0098, 0.0232, 0.0324, 0.0338};
+  static const double kCover[5] = {0, 0.0068, 0.0094, 0.0152, 0.0233}, kLeak[5] = {0, 0.0092, 0.0228, 0.0321, 0.0335};
   GenParams p;
   p.seed = 4242;
   p.biome = B_TAIGA;
@@ -2845,6 +2953,24 @@ static void testLodFidelity(Content& c) {
   for (int level = 1; level <= 4 && R.ok; level++) {
     CHECK(R.score[level].cover <= kCover[level] * 1.03);
     CHECK(R.score[level].leak <= kLeak[level] * 1.03);
+  }
+  // Bare ground, with its tops in steps of half a cell and of whole cells: the half tops take four tenths off the
+  // outline's error where a cell is up to 8 voxels (what is left of it is the cell's width: a slope of single
+  // voxels drawn as one step), and from 4-voxel cells on rays pass the ground half as often.
+  static const double kBare[5] = {0, 0.0011, 0.0019, 0.0033, 0.0058};
+  GenParams b;
+  b.seed = 4242;
+  b.biome = B_PLAINS;
+  b.trees = 0;
+  b.details = 0;
+  b.mushrooms = 0;
+  b.structures = 0;
+  LodSceneResult H = lodScene(c, b, "bare", 90, 2), W = lodScene(c, b, "bare, whole cells", 90, 2, "", false);
+  CHECK(H.ok && W.ok);
+  for (int level = 1; level <= 4 && H.ok && W.ok; level++) {
+    CHECK(H.score[level].cover <= kBare[level] * 1.03 + 0.00005);
+    CHECK(H.score[level].cover <= W.score[level].cover * (level <= 3 ? 0.7 : 0.8));
+    CHECK(H.score[level].leak <= W.score[level].leak * (level == 1 ? 1.0 : 0.7));
   }
 }
 

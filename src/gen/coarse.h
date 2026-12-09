@@ -37,6 +37,10 @@ struct CoarseGrid {
   int nx = 0, ny = 0, nz = 0;
   std::vector<uint32_t> cells;     // block states (full cubes), index (y * nz + z) * nx + x
   std::vector<uint8_t> kind;       // what each cell was made as (LC_...), same index
+  // Ground whose top lies half a cell up: the cell's lower half is ground, its upper half air (1, same index; empty
+  // in a grid made with whole cells only). Only where the cell is still ground and nothing stands on it: see isHalf
+  // and coarseHalfTops.
+  std::vector<uint8_t> half;
   std::vector<int32_t> waterY;     // per column (z * nx + x): grid y of the top water / ice cell, -1 none
   std::vector<uint8_t> waterFrac;  // its surface height inside that cell, 1/8 cell units (1..8)
   uint32_t below = 0;              // what lies under the grid (solid ground)
@@ -47,10 +51,13 @@ struct CoarseGrid {
     if (y >= ny || x < 0 || z < 0 || x >= nx || z >= nz) return 0;
     return cells[idx(x, y, z)];
   }
+  bool isHalf(size_t i) const { return !half.empty() && half[i] && kind[i] == LC_GROUND; }
   // the voxel box of the grid
   ivec3 voxelMin() const { return ivec3(x0 * s, y0 * s, z0 * s); }
 };
 
+// After anything was put into a grid: half tops stay only where the cell is still ground and has air above it
+void coarseHalfTops(CoarseGrid& G);
 // The full cube with the material of the layer of a state that fills most of its voxel (what a coarse voxel of it
 // shows)
 uint32_t coarseCube(Registry& reg, uint32_t state);
