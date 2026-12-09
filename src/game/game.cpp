@@ -131,6 +131,15 @@ bool Game::start(const std::string& d, const std::string& n, const GenParams& pa
     }
 #endif
     lod.setBudget(gpuMb << 20, cpuMb << 20);
+    // The levels made again from the real voxels once they are there (exact tiles): each level costs four times the
+    // one before. (TRIVOX_LOD_EXACT: another number of levels, 0 for none.)
+#ifdef __ANDROID__
+    int exact = 1;
+#else
+    int exact = 3;
+#endif
+    if (const char* e = getenv("TRIVOX_LOD_EXACT")) exact = atoi(e);
+    lod.setExactLevels(exact);
   }
   ren.seaTop = (float)world->gen().seaLevelVox() + 0.875f;  // as chunks draw it: the top of the sea's cells, 1/8 low
   ren.chunkVisible = [this](ivec3 c) { return lod.chunkVisible(c); };
@@ -2469,6 +2478,8 @@ void Game::drawHUD(UI& ui) {
         if (L.wholeTops) ls2 += ", far ground in whole steps to fit the memory";
         if (L.coarserSteps) ls2 += strFormat(", coarser to fit the memory (step %d)", L.coarserSteps);
         if (L.stalled) ls2 += strFormat(", %d coarser for lack of memory", L.stalled);
+        if (lod.exactLevels() > 0)
+          ls2 += strFormat(", %d exact (%d to make, %.0f ms each)", L.exact, std::max(0, L.exactWaiting), L.exactMs);
         line(ls2, ui.theme.textDim);
       }
     }

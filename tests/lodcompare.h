@@ -498,11 +498,12 @@ inline Score compare(const Image& T, const Image& L, float cell) {
 static const float kViews[6][2] = {{35, 22}, {118, 40}, {215, 30}, {300, 18}, {70, 65}, {160, 10}};
 
 // The mean score of the coarse cells of a level against the real voxels of the same box, over `views` of kViews.
-// outDir (optional): the pictures, as <outDir>/<name>_l<level>_<view>_{real,far}.png
+// outDir (optional): the pictures, as <outDir>/<name>_l<level>_<view>_{real,far}.png; px: how many pixels wide a
+// coarse cell is in them
 inline Score scoreLevel(const Volume& real, const Volume& coarse, int views, const std::string& outDir = "",
-                        const std::string& name = "") {
-  const ivec3 vmin = real.org, vmax = real.org + ivec3(real.nx, real.ny, real.nz);
-  const float ppv = kTau / coarse.cs;
+                        const std::string& name = "", float px = kTau) {
+  const ivec3 vmin = real.org, vmax = real.org + ivec3(real.nx, real.ny, real.nz) * real.cs;
+  const float ppv = px / coarse.cs;
   Score sum;
   for (int v = 0; v < views; v++) {
     const View w = makeView(vmin, vmax, kViews[v][0], kViews[v][1]);

@@ -37,14 +37,36 @@ void lodOverlayChunks(Registry& reg, uint32_t seed, CoarseGrid& G, const std::ve
 // Exact tiles: a tile column made from the real voxels of the chunks that hold its surface, laid over the column the
 // generator made (G, from generateCoarse) as edited chunks are. So it shows what chunks show there, shrunk by the same
 // rules: overhangs, the mouths of caves, sand that slid, every edit.
-//   The chunks: under each column of chunks of the tile (not its pad), from the lowest top of the ground the grid has
-//   there, less `below` voxels (how far overhangs reach under it), to its highest cell; and the modified chunks of
-//   the whole grid, pad and all (`modified`), as lodOverlayEdits lays them over a tile that is not exact.
+//   The chunks, found as they are made (LodExactList):
+//   - first, under each column of chunks of the tile (not its pad), from the lowest top of the ground the grid has
+//     there, less `below` voxels (how far overhangs reach under it), to its highest cell; and the modified chunks of
+//     the whole grid, pad and all (`modified`), as lodOverlayEdits lays them over a tile that is not exact
+//     (lodExactChunks gives these);
+//   - then what the real voxels hold over those, in the tile's columns: a chunk with matter in its top layer brings
+//     in the one over it (the sparse top of a crown, which the outline rule left out of the grid; a roof), and a
+//     chunk so brought in that holds matter at a side, the one beside it.
 void lodExactChunks(const CoarseGrid& G, int below, const std::vector<ivec3>& modified, std::vector<ivec3>& list);
+class LodExactList {
+ public:
+  std::vector<ivec3> chunks;  // to be made: the first ones, then those brought in, in the order they came
+  void start(const CoarseGrid& G, int below, const std::vector<ivec3>& modified);
+  // chunks[i] was made (cells: its voxels): the chunks it brings in join the list
+  void made(const Registry& reg, size_t i, const uint32_t* cells);
+  // the chunks in the order lodOverlayChunks takes them (what the outline rule keeps of one chunk can depend on what
+  // it kept of a chunk before)
+  std::vector<ivec3> ordered() const;
+
+ private:
+  std::unordered_set<ivec3, IVec3Hash> have_;
+  std::vector<int> top_;  // per column of chunks of the tile: its highest first chunk (the surface's)
+  int cx0_ = 0, cz0_ = 0, n_ = 0, ymax_ = 0;  // the tile's columns of chunks; the highest chunk brought in
+  size_t first_ = 0;
+  int column(ivec3 c) const;  // (-1: not in the tile's columns)
+};
 //   realCells(chunk, out): its CS^3 voxels as they are (World::realCells), asked for once per chunk. Returns how
-//   many chunks were laid over.
+//   many chunks were laid over; made (optional): which, in the order they were laid.
 int lodMakeExact(Registry& reg, uint32_t seed, CoarseGrid& G, int below, const std::vector<ivec3>& modified,
-                 const std::function<void(ivec3, uint32_t*)>& realCells);
+                 const std::function<void(ivec3, uint32_t*)>& realCells, std::vector<ivec3>* made = nullptr);
 // The modified chunks of the world that reach into a grid (and above it, as far as a building may stand)
 void lodModifiedIn(World& w, const CoarseGrid& G, std::vector<ivec3>& list);
 
@@ -94,7 +116,15 @@ struct LodStats {
   size_t gpuBudget = 0, cpuBudget = 0;
   bool settling = false;  // the levels are about to move: the picture changed its size, or memory has room again
   float relightLoad = 0;  // seconds of work a second that lighting the tiles again takes as the sun moves (lately)
+  int exact = 0;          // columns made from the real voxels (exact tiles: LodManager::setExactLevels)
+  int exactWaiting = 0;   // ...shown columns of those levels still to be made so, or being made
+  double exactMs = 0;     // average work to make one exact column (all its batches)
+  int exactMade = 0;      // exact columns made since the world was opened
+  double exactWorkMs = 0; // ...the work of all their batches, those still being made too
 };
+
+struct LodTiles;      // a column's tiles as a job made them (lod.cpp)
+struct LodExactWork;  // a column being made exact, in batches (lod.cpp)
 
 // What a tile column of each level takes in bytes (index: level, up to LOD_MAX_LEVELS), made with whole cells [0]
 // and with half tops [1].
@@ -121,6 +151,12 @@ class LodManager {
   static float followScale(float follow, float scale, float dt);
   // The memory the tiles may take (bytes in use on the GPU and on the CPU). Over it, every level gets coarser.
   void setBudget(size_t gpuBytes, size_t cpuBytes) { gpuBudget_ = gpuBytes; cpuBudget_ = cpuBytes; }
+  // Exact tiles: the columns of levels 1 to n that are drawn are made again from the real voxels (lodMakeExact),
+  // nearest first, in batches of a few chunks at the lowest priority, so that nothing else waits for them; and not
+  // while many quick columns wait to be made. They show what chunks show, shrunk: overhangs, cave mouths, sand that
+  // slid, every edit. 0: none (phones 1, computers 3).
+  void setExactLevels(int n) { exactMax_ = std::clamp(n, 0, 5); }
+  int exactLevels() const { return exactMax_; }
   // Whether the tiles' colours are those the world shader shows with surface depth on (see meshLodTile). When it
   // changes, every tile column is made again, a few at a time, the earlier ones showing until then.
   void setShaded(bool on);
@@ -161,6 +197,10 @@ class LodManager {
     double retryAt = 0;          // ...when it is made again at the earliest
     int needTexels = 0;          // ...and the light texels it needs to be free by then
     bool letGo = false;          // outside a ring that got smaller: not kept for a camera that might come back
+    bool exact = false;          // its tiles were made from the real voxels (setExactLevels)
+    double exactAfter = 0;       // ...not tried again before then (its exact tiles found no room on the GPU)
+    bool shown = false;          // some of its tiles were drawn at the last update
+    std::shared_ptr<LodExactWork> work;  // being made from the real voxels: what is gathered so far
     mutable bool over = false;   // drawnOver(), worked out once an update
     mutable uint32_t overAt = 0;
   };
@@ -176,6 +216,10 @@ class LodManager {
     return it != cols_.end() && it->second.ready;
   }
   void startJob(Column& c, const SkyState& sky, int prio);
+  struct ExactJob;
+  void startExact(Column& c, const SkyState& sky);  // making it exact, on from where it was left
+  void exactBatch(const std::shared_ptr<ExactJob>& job);
+  void takeTiles(Column& c, const LodTiles& t, bool half, bool exact, double ms);  // a job's tiles, made
   void startRelight(Column& c, const SkyState& sky);
   void dropColumn(uint64_t key);
   void clearAll();
@@ -209,6 +253,12 @@ class LodManager {
   std::unordered_map<uint64_t, float> heightEst_;
   std::atomic<int> inflight_{0};
   int relights_ = 0;
+  int exactMax_ = 0;   // levels made exact
+  int exactJobs_ = 0;  // exact columns being made (not counted against the quick columns' jobs)
+  std::atomic<bool> exactPause_{false};  // a quick column waits: exact columns hand their workers back
+  double exactMsSum_ = 0;
+  int exactCount_ = 0;
+  std::atomic<int64_t> exactWorkUs_{0};  // the work of all exact batches (microseconds)
   double relightMs_ = 0, relightSince_ = 0;  // the work of the re-lighting jobs that came back since then
   float relightLoad_ = 0;
   double genMsSum_ = 0;
@@ -217,7 +267,7 @@ class LodManager {
   // to each eighth (its seam faces show there); what faces the camera is worked out per frame
   struct Vis { const LodGPU* g; uint8_t mask; uint8_t seams[8]; };
   std::vector<Vis> vis_;
-  std::unordered_map<uint64_t, uint8_t> maskOf_;  // tile key -> eighths drawn
+  std::unordered_map<uint64_t, uint16_t> maskOf_;  // tile key -> eighths drawn, +256 when its column is exact
   LodStats stats_;
   std::shared_ptr<int> alive_ = std::make_shared<int>(1);
   std::vector<std::pair<int, uint64_t>> wanted_;  // missing columns, best first (level-major: coarse first)

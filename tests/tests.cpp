@@ -3063,6 +3063,209 @@ static LodSceneResult lodScene(Content& c, const GenParams& p, const char* name,
   return R;
 }
 
+// Exact tiles (lodMakeExact).
+//   1) They take all of the real voxels that can be seen: laid over the same grid with two more chunks under and one
+//      over each column of the chunks they were made from, they look the same from four sides, as lodcompare.h
+//      compares distant terrain (their pads too, which hide the cut sides of the ground). In hills, amplified
+//      mountains and caves, at levels 1 to 3. What can differ: a cave seen through its mouth goes deeper with more
+//      chunks. (TRIVOX_EXACT_TILES=12: twelve tiles at levels 1 and 2 and three at level 3, in each world)
+//   2) In a world they are made from the chunks as the world has them: edited, loaded or neither (World::realCells).
+//      A pillar built and a pit dug show in them.
+static void testLodExact(Content& c, const std::string& tmp) {
+  Registry& reg = c.reg;
+  // the cells of a grid, pad and all, as lodcompare.h draws them
+  auto toVolume = [&](const CoarseGrid& G, int ny, lodcmp::Volume& V) {
+    V.init(G.voxelMin(), ivec3(G.nx, ny, G.nz), G.s);
+    for (int y = 0; y < std::min(ny, G.ny); y++)
+      for (int z = 0; z < G.nz; z++)
+        for (int x = 0; x < G.nx; x++) {
+          const size_t i = G.idx(x, y, z);
+          uint16_t look = V.lookOf(reg, G.cells[i]);
+          if (look && G.isHalf(i)) look = V.halfOf(look);
+          V.v[V.idx(x, y, z)] = look;
+        }
+    V.finish();
+  };
+  // A against B (B as the truth), from the four sides (the first four views of lodcompare.h), a cell 3 pixels wide
+  // (and so 36 rays: a cell missing anywhere it shows is missed by some of them)
+  auto pictures = [&](const CoarseGrid& A, const CoarseGrid& B) {
+    const int ny = std::max(A.ny, B.ny);
+    lodcmp::Volume VA, VB;
+    toVolume(A, ny, VA);
+    toVolume(B, ny, VB);
+    return lodcmp::scoreLevel(VB, VA, 4, "", "", 3.0f);
+  };
+  // 1) the chunks that hold the surface, against more of them
+  const double t0 = now();
+  int tested = 0, brought = 0;
+  for (int preset : {0, 1, 3}) {  // hills; amplified mountains; caves (overhangs half again and twice as deep)
+    GenParams p;
+    p.seed = 5150;
+    p.applyPreset(preset);
+    WorldGen g;
+    g.init(p, reg);
+    const int below = g.overhangReach();
+    // (two tiles at level 1, one at level 2, and one at level 3, where a tile takes 700 chunks or more, in the first
+    // world only)
+    const int many = std::getenv("TRIVOX_EXACT_TILES") ? std::atoi(std::getenv("TRIVOX_EXACT_TILES")) : 0;
+    for (int level = 1; level <= 3; level++) {
+      const int n = many ? (level == 3 ? std::max(1, many / 4) : many) : level == 1 ? 2 : level == 2 ? 1 : preset == 0;
+      for (int t = level == 3; t < (level == 3) + n; t++) {  // (level 3 from the second)
+        const int tx = (t % 4) * 3 - 1 - (t / 4) * 7, tz = 1 - (t % 3) * 2 + (t / 3) * 5;
+        CoarseGrid E;
+        g.generateCoarse(level, tx, tz, E);
+        CoarseGrid R = E;
+        std::vector<ivec3> first, list;
+        lodExactChunks(E, below, {}, first);
+        CHECK(!first.empty());
+        // (each chunk made once, kept as the world keeps chunks; those that will be asked for, made beforehand on four
+        // threads: the first ones, and two under and one over each column of them)
+        std::unordered_map<ivec3, PalettedStorage, IVec3Hash> chunks;
+        {
+          std::map<std::pair<int, int>, std::pair<int, int>> ys;
+          for (const ivec3& cc : first) {
+            auto it = ys.find({cc.x, cc.z});
+            if (it == ys.end()) ys[{cc.x, cc.z}] = {cc.y, cc.y};
+            else it->second = {std::min(it->second.first, cc.y), std::max(it->second.second, cc.y)};
+          }
+          std::vector<ivec3> all;
+          for (auto& kv : ys)
+            for (int cy = kv.second.first - 2; cy <= kv.second.second + 1; cy++) all.push_back(ivec3(kv.first.first, cy, kv.first.second));
+          std::vector<PalettedStorage> made(all.size());
+          std::atomic<size_t> next{0};
+          auto work = [&]() {
+            std::vector<uint32_t> out(CS3);
+            for (size_t k; (k = next.fetch_add(1)) < all.size();) {
+              g.generate(all[k], out.data());
+              made[k].encode(out.data());
+            }
+          };
+          std::vector<std::thread> th;
+          for (int k = 1; k < 4; k++) th.emplace_back(work);
+          work();
+          for (auto& t : th) t.join();
+          for (size_t k = 0; k < all.size(); k++) chunks.emplace(all[k], std::move(made[k]));
+        }
+        auto chunkAt = [&](ivec3 cc, uint32_t* out) {
+          auto it = chunks.find(cc);
+          if (it != chunks.end()) {
+            it->second.decode(out);
+            return;
+          }
+          g.generate(cc, out);
+          chunks[cc].encode(out);
+        };
+        lodMakeExact(reg, (uint32_t)p.seed, E, below, {}, chunkAt, &list);
+        CHECK(list.size() >= first.size());
+        // (more: two chunks under each column of chunks it was made from, and one over)
+        std::map<std::pair<int, int>, std::pair<int, int>> span;
+        for (const ivec3& cc : list) {
+          auto it = span.find({cc.x, cc.z});
+          if (it == span.end()) span[{cc.x, cc.z}] = {cc.y, cc.y};
+          else it->second = {std::min(it->second.first, cc.y), std::max(it->second.second, cc.y)};
+        }
+        std::vector<ivec3> more;
+        for (auto& kv : span)
+          for (int cy = kv.second.first - 2; cy <= kv.second.second + 1; cy++) more.push_back(ivec3(kv.first.first, cy, kv.first.second));
+        std::sort(more.begin(), more.end(), [](const ivec3& a, const ivec3& b) { return a.y != b.y ? a.y < b.y : a.z != b.z ? a.z < b.z : a.x < b.x; });
+        lodOverlayChunks(reg, (uint32_t)p.seed, R, more, [&](ivec3 cc, uint32_t* out) {
+          chunkAt(cc, out);
+          return true;
+        });
+        const lodcmp::Score d = pictures(E, R);
+        // (of 81 tiles, 79 were the same to the pixel and two differed in 1 and 3 rays of 100,000. A cave whose mouth
+        // opens at the surface goes deeper with more chunks: seen into, it would end sooner, early)
+        const bool same = d.cover <= 0.0001 && d.leak <= 0.0001 && d.early <= 0.0005 && d.colour <= 0.1;
+        CHECK(same);
+        tested++;
+        brought += (int)(list.size() - first.size());
+        if (!same || std::getenv("TRIVOX_LOD_EXACT_PRINT"))
+          std::printf("exact tiles, preset %d, level %d, tile %d %d: %d chunks (%d brought in over the first, %d more to compare): cover %.5f leak "
+                      "%.5f early %.5f colour %.2f\n",
+                      preset, level, tx, tz, (int)list.size(), (int)(list.size() - first.size()), (int)(more.size() - list.size()), d.cover,
+                      d.leak, d.early, d.colour);
+      }
+    }
+  }
+  std::printf("exact tiles: %d tiles of 3 worlds look as they do with more chunks under and over (%d chunks brought in over "
+              "the first), %.1f s\n", tested, brought, now() - t0);
+  // 2) in a world, with edits
+  {
+    GenParams p;
+    p.seed = 5150;
+    p.structures = 0;
+    p.trees = 0;  // (nothing stands where the pillar goes)
+    World w(reg);
+    w.init(p, pathJoin(tmp, "lodexact"));
+    const WorldGen& g = w.gen();
+    // a place on land in tile column (0, 0) of level 1 (voxels 0 to 127), whose chunk leaves room in the next ones
+    // for the pillar and the pit (the chunks around it are loaded)
+    int ax = 40, az = 40, ay = -1000;
+    for (int k = 0; k < 81 && ay < -999; k++) {
+      const int x = 32 * (k % 3) + 4 + 4 * ((k / 3) % 3), z = 32 * ((k / 9) % 3) + 4 + 8 * (k / 27);
+      const int h = g.surfaceY(x, z);
+      if (h > g.seaLevelVox() + 1) ax = x, az = z, ay = h;
+    }
+    CHECK(ay > -1000);
+    if (ay < -999) std::printf("exact tile in a world: no land in tile column (0, 0) of seed %d\n", (int)p.seed);
+    CHECK(loadAround(w, vec3((float)ax, (float)ay, (float)az)));
+    auto topAt = [&](int x, int z) {
+      int y = ay + 40;
+      while (y > ay - 40 && !(w.get(x, y, z) && (reg.state(w.get(x, y, z)).flags & SF_COLLIDE))) y--;
+      return y;
+    };
+    const int top = topAt(ax, az), px = ax + 10, topP = topAt(px + 4, az + 4);
+    CHECK(top > ay - 40 && topP > ay - 40);
+    // a pillar of stone 6 x 6 voxels, 24 high, on the ground; beside it a pit 8 x 8, 12 deep
+    const uint32_t stone = reg.simple(reg.modelFull, reg.textureId("stone"));
+    bool built = true;
+    for (int y = top + 1; y <= top + 24; y++)
+      for (int z = az; z < az + 6; z++)
+        for (int x = ax; x < ax + 6; x++) built &= w.set(ivec3(x, y, z), stone, 0);
+    for (int y = topP - 11; y <= topP + 8; y++)
+      for (int z = az; z < az + 8; z++)
+        for (int x = px; x < px + 8; x++)
+          if (w.get(ivec3(x, y, z))) built &= w.set(ivec3(x, y, z), 0, 0);
+    CHECK(built);
+    CoarseGrid Q, E;
+    g.generateCoarse(1, 0, 0, Q);
+    E = Q;
+    CoarseGrid R = Q;
+    std::vector<ivec3> mods, list;
+    lodModifiedIn(w, E, mods);
+    CHECK(!mods.empty());
+    lodMakeExact(reg, (uint32_t)p.seed, E, g.overhangReach(), mods, [&](ivec3 cc, uint32_t* out) { w.realCells(cc, out); }, &list);
+    // the same, voxel by voxel: what the world has where chunks are loaded, else what the generator makes
+    int loaded = 0;
+    lodOverlayChunks(reg, (uint32_t)p.seed, R, list, [&](ivec3 cc, uint32_t* out) {
+      if (w.chunkReady(cc)) {
+        loaded++;
+        for (int y = 0; y < CS; y++)
+          for (int z = 0; z < CS; z++)
+            for (int x = 0; x < CS; x++) out[cidx(x, y, z)] = w.get(cc * CS + ivec3(x, y, z));
+      } else g.generate(cc, out);
+      return true;
+    });
+    CHECK(loaded > 0 && loaded < (int)list.size());
+    CHECK(E.ny == R.ny && E.cells == R.cells && E.kind == R.kind && E.half == R.half);
+    // the pillar stands, the pit is open (the cells wholly in them)
+    auto cell = [&](const CoarseGrid& G, int x, int y, int z) -> uint32_t {
+      const int gx = floordiv(x, 2) - G.x0, gy = floordiv(y, 2) - G.y0, gz = floordiv(z, 2) - G.z0;
+      return gy < 0 ? G.below : gy >= G.ny ? 0 : G.cells[G.idx(gx, gy, gz)];
+    };
+    int pillar = 0, pit = 0, pillarQ = 0, pitQ = 0;
+    for (int y = top + 3; y <= top + 22; y += 2)
+      for (int z = az + 2; z < az + 4; z += 2)
+        for (int x = ax + 2; x < ax + 4; x += 2) pillar += cell(E, x, y, z) != 0, pillarQ += cell(Q, x, y, z) != 0;
+    for (int y = topP - 9; y <= topP - 2; y += 2)
+      for (int z = az + 2; z < az + 6; z += 2)
+        for (int x = px + 2; x < px + 6; x += 2) pit += cell(E, x, y, z) == 0, pitQ += cell(Q, x, y, z) == 0;
+    CHECK(pillar == 10 && pillarQ == 0);
+    CHECK(pit == 16 && pitQ == 0);
+    if (pillar != 10 || pit != 16) std::printf("exact tile in a world: pillar %d of 10 cells, pit %d of 16\n", pillar, pit);
+  }
+}
+
 // A taiga forest: dense trees, where coarse cells lose the most. The numbers are the errors measured with every
 // tree grown by the generator's own code and shrunk by the outline rule; a change that makes distant terrain worse
 // than them fails here. Smaller is better: they are lowered as the terrain gets better. (With majority cells, where
@@ -3768,19 +3971,18 @@ static void lodExactTimes(Content& c) {
           tq += now() - t0;
           CoarseGrid E = Q;
           double inGen = 0;
+          std::vector<ivec3> list;
           t0 = now();
           chunks += lodMakeExact(c.reg, (uint32_t)p.seed, E, g.overhangReach(), none, [&](ivec3 cc, uint32_t* out) {
             const double a = now();
             g.generate(cc, out);
             inGen += now() - a;
-          });
+          }, &list);
           const double all = now() - t0;
           tc += inGen;
           to += all - inGen;
           // (what the same chunks cost a world without trees, plants and houses: how much of it is theirs)
           {
-            std::vector<ivec3> list;
-            lodExactChunks(Q, g.overhangReach(), none, list);
             std::vector<uint32_t> out(CS3);
             const double a = now();
             for (const ivec3& cc : list) bare.generate(cc, out.data());
@@ -5962,6 +6164,7 @@ int main(int argc, char** argv) {
     testWorldgenGolden(c);
   } else if (c.ok && only && std::string(only) == "lod") {
     testLod(c, tmp);
+    testLodExact(c, tmp);
     testLodFidelity(c);
     lodCrowns(c, false);
     lodTruths(c, false);
@@ -5990,6 +6193,7 @@ int main(int argc, char** argv) {
     testModImport(c, tmp);
     testOcclusion(c);
     testLod(c, tmp);
+    testLodExact(c, tmp);
     testLodFidelity(c);
     lodCrowns(c, false);
     lodTruths(c, false);

@@ -1495,7 +1495,8 @@ void App::testStep() {
     // (distant terrain is busy too while its levels are about to move: the picture changed its size, or the memory
     // budget lets far levels get finer again)
     bool lodBusy = game && game->lod.active() &&
-                   (game->lod.stats().jobs > 0 || game->lod.stats().queued > 0 || game->lod.stats().settling);
+                   (game->lod.stats().jobs > 0 || game->lod.stats().queued > 0 || game->lod.stats().settling ||
+                    game->lod.stats().exactWaiting > 0);
     if (cnt != worldCount_ || !game || !game->ready || game->view.pending() > 0 || lodBusy) {
       worldCount_ = cnt;
       worldChanged_ = now;
@@ -1511,6 +1512,9 @@ void App::testStep() {
               L.cpuBytes / 1048576.0, L.stalled, game->ren.lodLightBytes(true) / 1048576.0, game->ren.lodLightPages(),
               game->ren.lodLightBytes(false) / 1048576.0 / std::max(1, game->ren.lodLightPages()), L.pixels, L.pressure, L.made,
               (double)L.relightLoad * 1000.0);
+      if (game->lod.exactLevels() > 0)
+        logInfo("[test] exact tiles: levels 1 to %d, %d columns, %d to make, %.0f ms per column", game->lod.exactLevels(), L.exact,
+                L.exactWaiting, L.exactMs);
     }
     waitWorld_ = 0;
   }
@@ -1885,6 +1889,14 @@ void App::testStep() {
       bench_.rays0 = ls.rays;
       bench_.up0 = ls.uploaded;
       return;
+    }
+    if (c == "lodstats" && game) {  // lodstats label: what distant terrain has made so far, and the work it took
+      const LodStats& L = game->lod.stats();
+      logInfo("[test] lodstats %s: %d columns made, %.0f ms each; %d exact, %d to make, %d made, %.0f ms each, %.1f s of "
+              "work in all; %d jobs, %d waiting",
+              a.size() > 1 ? a[1].c_str() : "", L.made, L.genMs, L.exact, L.exactWaiting, L.exactMade, L.exactMs,
+              L.exactWorkMs / 1000.0, L.jobs, L.queued);
+      continue;
     }
     if (c == "lodcover" && game) {
       // lodcover: every place around the camera, out to the view distance, is drawn by one level of distant terrain:
