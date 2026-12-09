@@ -1854,6 +1854,14 @@ void Game::frame(float dt, UI& ui) {
   lighting.update(cam, sky, dt);
   meterExposure(dt);
   ren.exposure = exposure;
+  // where the chunks are (loaded around the player's chunk: R across, max(3, R / 2) up and down), coarse distant
+  // terrain is not drawn (see Renderer::lodClipR); a chunk and a half less, so the edge never opens a gap
+  {
+    int vR = std::max(3, R / 2), pcy = ifloor(player.pos.y) >> CS_BITS;
+    ren.lodClipR = std::max(0.0f, ((float)R - 1.5f) * CS);
+    ren.lodClipY0 = (float)((pcy - vR + 1) * CS);
+    ren.lodClipY1 = (float)((pcy + vR) * CS);
+  }
   {
     // (the 3D picture may be smaller than the window: its height counts, not the window's; a resolution that is
     // picked automatically moves with the view, and the levels follow it slowly)
@@ -1864,14 +1872,6 @@ void Game::frame(float dt, UI& ui) {
   }
   if (g_settings.lightDetailAuto) g_settings.lightDetail = lighting.stats.autoDetail;  // the slider shows Auto's pick
 
-  // where the chunks are (loaded around the player's chunk: R across, max(3, R / 2) up and down), coarse distant
-  // terrain is not drawn (see Renderer::lodClipR); a chunk and a half less, so the edge never opens a gap
-  {
-    int vR = std::max(3, R / 2), pcy = ifloor(player.pos.y) >> CS_BITS;
-    ren.lodClipR = std::max(0.0f, ((float)R - 1.5f) * CS);
-    ren.lodClipY0 = (float)((pcy - vR + 1) * CS);
-    ren.lodClipY1 = (float)((pcy + vR) * CS);
-  }
   // render 3D, at the chosen resolution (scene_ stretches it over the screen)
   gpuTimer_.begin();
   scene_.begin(ui.fw, ui.fh, resAuto_.scale);

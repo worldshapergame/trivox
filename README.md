@@ -142,7 +142,7 @@ Every push to `main` is built for all three platforms. The files are on the [Lat
   - Settings > Graphics:
     - *View distance*: 2 to 256 km. The default is 4 km.
     - *Distant detail*: how big a distant voxel may look, in pixels of the 3D picture: 12 (Low), 8 (Medium), 6 (High) or 4 (Ultra). A bigger or sharper picture gets more distant voxels, so it looks as fine as a small one.
-    - Distant terrain keeps to a memory budget (64 MB on phones, 256 MB on computers, of GPU memory). If a setting asks for more, the farthest levels get coarser instead, and the statistics line says so.
+    - Distant terrain keeps to a memory budget (64 MB on phones, 256 MB on computers, of GPU memory). If a setting asks for more, distant voxels get bigger instead (all of them by the same share), and the statistics line says so.
     - *Render distance*: still sets how far the full-detail chunks go.
   - How it works, and the measurements: [docs/distant-terrain.md](docs/distant-terrain.md).
 - **Runs on phones.** Every texture is computed per pixel, so phones are limited by how many pixels they shade.

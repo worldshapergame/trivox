@@ -23,10 +23,12 @@ Past the full-detail chunks, the terrain continues as **coarse voxels**: real cu
 - **Where each level reaches.** Level *k* reaches *q*·2^k blocks from the camera. A coarse voxel therefore looks the same size on screen wherever its level starts.
 - **Level 1 and the chunks.** Level 1 also reaches past the loaded chunks (*Render distance*), and each level reaches at least half a tile past the one inside it.
 - **The last level** ends at the *View distance* (2 to 256 km).
+  - The generator and the meshes work at every one of the 20 levels (a column of level 20 takes as long to make as one of level 8). What ends the list at 256 km is the depth buffer: there a coarse voxel is still 34 depth steps deep at High in a picture 720 high, and 4 at Ultra on a 4K screen, so neighbours are told apart. Twice as far it would be half that.
 - **Eighths of a tile.** Each eighth of a tile (32³ coarse voxels) is drawn only where nothing finer is drawn:
   - For level 1, an eighth is a 2×2×2 group of chunks. Chunks are drawn by whole groups, and only once all 8 chunks of a group are meshed.
   - For level *k* > 1, an eighth is one tile column of level *k*−1. It is left out when that column is there, or when the four columns of level *k*−2 in its place are, and so on down (`LodManager::covered`).
   - So exactly one level is drawn everywhere, and terrain that is still loading shows coarse rather than as a hole.
+- **Among the chunks** only level 1 is drawn, in the groups of chunks that are not whole. Levels 2 and up are cut away inside a cylinder around the camera that ends a chunk and a half before the last loaded chunks: while finer levels are on their way, a coarse voxel's ground or sea can stand above the real ground there, even above the camera.
 
 ### Detail in pixels
 
@@ -113,7 +115,7 @@ They are the generator's own: the code that grows a tree in a chunk also writes 
 - Each coarse face gets two light values, like the *Shadows* mode:
   - *sun visibility* from shadow rays through the coarse voxels;
   - *sky visibility* from 13 sky directions.
-- They are lit again as the sun moves: every 1.5° for near levels, up to every 6° for far ones.
+- They are lit again as the sun moves: every 1.5° for near levels, up to every 6° for far ones. Two tile columns are lit at a time, those whose light is furthest behind first, so that none is left out when there are more to do than get done.
 
 **A memory budget**
 - Distant terrain may take 64 MB on the GPU and 48 MB on the CPU on phones, and 256 MB and 192 MB on computers.
@@ -128,7 +130,7 @@ They are the generator's own: the code that grows a tree in a chunk also writes 
 
 **When the light textures are full**
 - The light of the tiles lives in textures of a fixed size, called pages: 8 MB each on phones, 16 MB on computers. One is always there. Another is added when the tiles need it, up to 3 on phones and 4 on computers, and given back when it is empty.
-  - At a phone's default settings the default world needs about 7 MB. Forests of real trees need more: 8 MB in a world that is all taiga, 11 MB in one that is all jungle. A phone adds its second page there.
+  - At a phone's default settings, with a 3D picture 720 pixels high, the default world needs about 7 MB. Forests of real trees need more: 9 MB in a world that is all taiga or all jungle. A phone adds its second page there, and for the default world at its full resolution (1,080 high: 9 MB).
 - A tile column whose tiles find no room in any page is not shown at all. The coarser level goes on covering its place, so the terrain there is coarser, not missing.
 - The column is made again later, once that much room is free, waiting longer after each failed try (8 seconds, then 16, up to 2 minutes).
 - The statistics line counts these columns: "… coarser for lack of memory".
@@ -150,6 +152,7 @@ A tile column holds about 4,000–9,000 quads, up to 11,500 in jungle (greedy me
   - Near things (up to the chunk distance) are drawn first, into the front half of the depth buffer, then distant terrain into the back half. Both keep their precision: 0.1 block up close, kilometres far away.
   - Far terrain hidden behind near hills is rejected by the depth test before it is shaded.
   - The sky is drawn last, only where nothing else is.
+  - Distant water is drawn 8 depth steps towards the camera. The sea lies less than a block over its floor wherever it is shallower than half a coarse voxel. Seen from kilometres up and tens of kilometres away, that is less than one step of the depth buffer, and the water lost against its own floor from pixel to pixel: from 10 km up, 6% of the pixels of the far sea showed sand. Nothing else can get behind the water by those 8 steps: on screen it lies over nothing but its floor.
 - **No cracks.** Mesh positions are exact relative to an anchor near the camera (snapped to 1024 blocks), and the camera's offset from it goes into the matrix. Meshes that share an edge put it on exactly the same pixels, so no hairline cracks open between tiles or chunks.
 
 ## Measurements
@@ -213,7 +216,13 @@ The values name block states by their model and texture names, so they depend ne
 **The levels.**
 - `testLod` in the unit tests checks, for every step of *q* and every step of pressure, that each level reaches past the one inside it and level 1 past the chunks. It also checks that a size between two steps does not move the levels, that the least detail still reaches 256 km within 20 levels, that less budget never makes anything finer, and how the levels follow an automatic resolution.
 - `lodcover` in a test script takes 6,048 places on the ground around the camera, out to the view distance, and fails unless each is drawn by one level and no more. `tests/lod.txt` runs it on the ground, 400 m up and 2,500 m up.
+  - It leaves out the places among the chunks. Levels 2 and up are never drawn there, and the chunks and level 1 share the ground by the chunks' groups (see [What replaced it](#what-replaced-it)).
 - *A resolution that changes* (`setting res 0.5` and back, 1280×720, High): of the 356 tile columns, 16 are made going down and 204 coming back up. `setting fov 90` and back does the same. `lodcover` passes at each stop.
+- *While the levels change* (`tests/lodchange.txt`): the resolution goes up, then the detail down and up, and `lodcover` is asked every few frames meanwhile. Two things it found are fixed:
+  - When the levels come to reach farther, fewer of them are needed. The level no longer needed was dropped after half a second, seconds before the last level had been filled in out to the view distance: a hole in the distance (12% of the places, going from Low to Ultra). It now stays until the last level has every column it wants.
+  - A level leaves out whole quarters of a tile only. A column whose parent is missing would be drawn over by the level above that, until its three neighbours are there too. It now waits for them, and so does everything finer in its place (`LodManager::drawnOver`).
+  - Level 1 does not wait where it reaches in among the chunks: no level above is drawn there, so nothing would be.
+- *Columns that find no room* (`lodstall` at the end of `tests/lodchange.txt`): every other tile column of a level is taken away, as when its tiles find no room in memory, for levels 3, 2, 4 and 1 in turn. `lodcover` has to go on finding every place drawn once.
 - *A budget far too small* (`TRIVOX_LOD_BUDGET_MB=8`): pressure goes to its last step, the tiles take 12 MB, `lodcover` finds no hole and `lodsame` no missing quad.
 
 **The drawing leaves out nothing that shows.**
@@ -278,32 +287,53 @@ Before that (a cell was a tree when more than half of it was; no structures):
 
   Generating takes longer where real trees are grown, at level 4 most: every tree's place and kind is worked out there. Meshing got two to six times faster. Together a column takes less time than before at every level but the fourth (30 ms against 27).
 
-- *In the game*, High detail to 4 km, 1280×720 (`tests/lodcompare.sh`, chunks to 3):
+- *In the game*, Medium detail to 4 km, 1280×720 at full resolution (`tests/lodcompare.sh`, chunks to 3). Medium there is what High was before detail went by pixels (*q* 197 against 192):
 
   | View | Tiles | Drawn | Quads drawn | GPU memory | CPU memory |
   |---|---|---|---|---|---|
-  | Village | 557 | 155 | 201k (197k before) | 26 MB (22) | 28 MB (26) |
-  | Taiga | 544 | 144 | 262k (250k) | 33 MB (27) | 31 MB (27) |
+  | Village | 560 | 154 | 207k | 26 MB | 28 MB |
+  | Taiga | 570 | 152 | 272k | 35 MB | 32 MB |
+- *Memory by detail*, to 4 km in the default world (the spawn of seed 42), 3D picture 720 pixels high:
 
-  Beside the same views in real voxels, the near pictures differ by 13.7 (village) and 13.9 (taiga) on average, on a scale of 0 to 255; before by 16.5 and 19.6.
-- *Memory at the default settings* (High detail, 4 km), at the spawn of seed 42, GPU and CPU:
+  | Distant detail | Levels | Tile columns | Tiles | GPU memory | CPU memory | Of that, light |
+  |---|---|---|---|---|---|---|
+  | Low | 7 | 148 | 278 | 16 MB | 16 MB | 4 MB |
+  | Medium | 6 | 256 | 478 | 29 MB | 28 MB | 7 MB |
+  | High | 6 | 356 | 660 | 41 MB | 40 MB | 10 MB |
+  | Ultra | 5 | 724 | 1,340 | 86 MB | 86 MB | 21 MB |
 
-  | World | Now | Before |
-  |---|---|---|
-  | Default | 27 MB and 26 MB | 22 MB and 23 MB |
-  | All taiga | 39 MB and 31 MB | 29 MB and 26 MB |
-  | All jungle | 52 MB and 39 MB | 31 MB and 27 MB |
+  - A picture 1,080 high at High is the last row too (*q* 395): 3 times what it took before, when *q* was 192 on every screen (255 tile columns, 28 MB and 26 MB).
+  - Farther costs little: from 3,000 m up at High in a picture 1,080 high, a view to 64 km takes 692 tile columns (66 MB and 47 MB), one to 256 km 988 (98 MB and 64 MB).
+- *Memory in forests*, to 4 km, 3D picture 720 pixels high, GPU and CPU:
 
-- *On a phone-sized screen* (`tests/bench/phone.sh`: 2,400×1,080, OpenGL ES, Mesa llvmpipe, the 3D view at full size), in ms a frame, four rounds each:
+  | World | Phone (Medium, 64 MB and 48 MB allowed) | Computer (High) | Before (one detail for both) |
+  |---|---|---|---|
+  | Default | 29 MB and 28 MB | 41 MB and 40 MB | 27 MB and 26 MB |
+  | All taiga | 42 MB and 33 MB | 59 MB and 47 MB | 39 MB and 31 MB |
+  | All jungle | 43 MB and 32 MB, two steps coarser | 79 MB and 60 MB | 52 MB and 39 MB |
 
-  | View | Now | Before | Distant quads drawn, now | Before |
+  - In jungle the phone's budget is at work: the tiles as set would take more than 85% of the 48 MB, so coarse voxels look 9.3 pixels big instead of 7.8.
+  - A phone at full resolution (2,400×1,080) is two steps coarser in the default world as well: 9.9 pixels, 38 MB and 37 MB.
+- *On a phone-sized screen* (`tests/bench/phone.sh`: 2,400×1,080, OpenGL ES, Mesa llvmpipe, a phone's settings and memory budget), in ms a frame, before detail went by pixels and now. Four runs each; a view with no distant terrain in it (looking down) differs by up to 5% from run to run:
+
+  | View | 3D resolution 100% | 70% | 50% | Automatic (40% here) |
   |---|---|---|---|---|
-  | Looking wide | 173 | 173 | 129k | 144k |
-  | Looking down | 80 | 80 | 0 | 2k |
-  | Along the ground | 195 | 192 | 181k | 207k |
-  | Over the lake | 243 | 246 | 193k | 232k |
+  | Looking wide | 167 → 178 | 121 → 124 | 97 → 92 | 85 → 77 |
+  | Looking down | 77 → 78 | 51 → 51 | 37 → 37 | 29 → 31 |
+  | Along the ground | 191 → 199 | 144 → 142 | 113 → 111 | 102 → 91 |
+  | Over the lake | 240 → 243 | 166 → 165 | 124 → 119 | 110 → 99 |
 
-  The real trees and houses added quads; drawing only what can show took more away.
+  Distant quads drawn, in thousands (before: 129, 182 and 193 at every resolution):
+
+  | View | 100% | 70% | 50% | Automatic |
+  |---|---|---|---|---|
+  | Looking wide | 190 | 141 | 121 | 82 |
+  | Along the ground | 232 | 184 | 153 | 105 |
+  | Over the lake | 252 | 205 | 177 | 137 |
+
+  - Before, a coarse voxel looked 12 pixels big at 100%, 8 at 70%, 6 at 50% and 5 at 40%: the same tiles whatever the picture. Now it looks 8 pixels big at each (10 at 100%, where the memory budget is at work).
+  - So a phone at full resolution shows finer distant terrain than before, for up to 7% of the frame time in the widest view. At 70% both are the same. Below that it shows coarser terrain and is up to a tenth faster; *Distant detail* on High gives what it showed before at 50%.
+  - With *Distant detail* on Low at 100% (12 pixels, as before) the times are those of before: 170, 76, 193 and 241 ms.
 - *Shading a pixel of it*: distant terrain is drawn by the world's own shader (13,950 instructions on an Adreno 630). One texture's path through it takes 1,680–2,060 instructions there, 43–52 cycles on a Mali-G52 and 12–15 on a Mali-G57 (`tests/shaderstats`, see [phone-performance.md](phone-performance.md)).
 
 **In the game.** `tests/lodcompare.sh` draws four views with chunks ending 3 chunks from the camera, so everything beyond is distant terrain: a village (houses, a well, a tower, and a small house built by hand with walls one block thick) and a taiga forest, each from near and from far. The two near views are drawn again with chunks out to 12, and each pair is written side by side with how much it differs. `BEFORE=<folder of an earlier run>` also puts each view beside that run's.

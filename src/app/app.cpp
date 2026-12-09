@@ -1506,10 +1506,11 @@ void App::testStep() {
       const LodStats& L = game->lod.stats();
       logInfo("[test] distant terrain: %d levels to %.1f km, %d columns, %d tiles (%d drawn, %d quads), %.1f ms per column, "
               "GPU %.1f MB, CPU %.1f MB, %d columns coarser for lack of memory, light %.1f MB in %d pages of %.1f MB, "
-              "voxels up to %.1f px, budget step %d, %d columns made so far",
+              "voxels up to %.1f px, budget step %d, %d columns made so far, re-lighting %.0f ms a second",
               L.levels, game->lod.reach() / 3000.0f, L.columns, L.tiles, L.drawn, game->ren.stats.lodQuads, L.genMs, L.gpuBytes / 1048576.0,
               L.cpuBytes / 1048576.0, L.stalled, game->ren.lodLightBytes(true) / 1048576.0, game->ren.lodLightPages(),
-              game->ren.lodLightBytes(false) / 1048576.0 / std::max(1, game->ren.lodLightPages()), L.pixels, L.pressure, L.made);
+              game->ren.lodLightBytes(false) / 1048576.0 / std::max(1, game->ren.lodLightPages()), L.pixels, L.pressure, L.made,
+              (double)L.relightLoad * 1000.0);
     }
     waitWorld_ = 0;
   }
@@ -1896,6 +1897,10 @@ void App::testStep() {
         testFailed_ = true;
       }
       return;
+    }
+    if (c == "lodstall" && game) {  // lodstall LEVEL: every other tile column of that level is gone, as for lack of memory
+      game->lod.testStall((int)f(1, 2));
+      continue;
     }
     if (c == "lodsame" && game) {
       // lodsame [SECS]: the distant terrain drawn with only the quads that can show is the same picture as with every

@@ -72,6 +72,7 @@ struct LodStats {
   int pressure = 0;  // steps taken to stay within the memory budget (LodRings)
   size_t gpuBudget = 0, cpuBudget = 0;
   bool settling = false;  // the levels are about to move: the picture changed its size, or memory has room again
+  float relightLoad = 0;  // seconds of work a second that lighting the tiles again takes as the sun moves (lately)
 };
 
 class LodManager {
@@ -99,6 +100,9 @@ class LodManager {
                          double gpuBudget, double cpuBudget, double* gpu = nullptr, double* cpu = nullptr);
   // tests: of points all around the camera out to the reach, those no level draws and those more than one draws
   void coverage(const vec3& p, int& points, int& holes, int& doubles) const;
+  // tests: every other tile column of a level is taken away, as if its tiles had found no room on the GPU (it is not
+  // made again). The levels around have to go on covering its place.
+  void testStall(int level);
   bool active() const { return enabled_; }
   float reach() const { return reach_; }
   // the tiles to draw, nearest first, for a frame drawn in two depth ranges: `far` for farCam (from just before
@@ -127,6 +131,8 @@ class LodManager {
     double retryAt = 0;          // ...when it is made again at the earliest
     int needTexels = 0;          // ...and the light texels it needs to be free by then
     bool letGo = false;          // outside a ring that got smaller: not kept for a camera that might come back
+    mutable bool over = false;   // drawnOver(), worked out once an update
+    mutable uint32_t overAt = 0;
   };
   static uint64_t colKey(int level, int tx, int tz) {
     return ((uint64_t)level << 58) | ((uint64_t)((uint32_t)tx & 0x1fffffffu) << 29) | ((uint32_t)tz & 0x1fffffffu);
@@ -163,12 +169,16 @@ class LodManager {
   double lvGpu_[LOD_MAX_LEVELS + 1] = {}, lvCpu_[LOD_MAX_LEVELS + 1] = {};  // bytes the columns of each level take
   int lvN_[LOD_MAX_LEVELS + 1] = {};                                        // ...and how many there are
   bool covered(int level, int tx, int tz) const;
-  bool drawnOver(int level, int tx, int tz) const;
+  bool drawnOver(const Column& c) const;
+  bool amongChunks(const vec3& p, const vec3& mn, const vec3& mx) const;
   int top_ = 0;                // the highest level there are columns of
+  mutable uint32_t overStamp_ = 1;
   std::unordered_map<uint64_t, Column> cols_;
   std::unordered_map<uint64_t, float> heightEst_;
   std::atomic<int> inflight_{0};
   int relights_ = 0;
+  double relightMs_ = 0, relightSince_ = 0;  // the work of the re-lighting jobs that came back since then
+  float relightLoad_ = 0;
   double genMsSum_ = 0;
   int genCount_ = 0;
   // the tiles drawn after the last update: which eighths, and in which directions a different level is drawn next

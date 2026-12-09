@@ -490,6 +490,8 @@ void LodManager::shutdown() {
   heightEst_.clear();
   enabled_ = false;
   relights_ = 0;
+  relightMs_ = relightSince_ = 0;
+  relightLoad_ = 0;
 }
 
 void LodManager::clearAll() {
@@ -624,6 +626,7 @@ void LodManager::startRelight(Column& c, const SkyState& sky) {
   g_jobs.submit(
       [this, occ, lights, level, tx, tz, sunDir, sunUp, gen, key, alive]() {
         auto res = std::make_shared<std::vector<std::vector<uint16_t>>>();
+        const double t0 = nowSeconds();
         if (!alive.expired())
           for (auto& m : lights) {
             LodMesh tmp;
@@ -632,10 +635,12 @@ void LodManager::startRelight(Column& c, const SkyState& sky) {
             lightLodTile(*occ, level, m->tile.y, sunDir, sunUp, tmp, true);
             res->push_back(std::move(tmp.light));
           }
-        g_jobs.postMain([this, res, level, tx, tz, sunDir, sunUp, gen, key, alive]() {
+        const double ms = (nowSeconds() - t0) * 1000.0;
+        g_jobs.postMain([this, res, level, tx, tz, sunDir, sunUp, gen, key, alive, ms]() {
           inflight_--;
           if (alive.expired()) return;
           relights_--;
+          relightMs_ += ms;
           auto it = cols_.find(key);
           if (it == cols_.end() || it->second.gen != gen) return;
           Column& c = it->second;
@@ -789,6 +794,7 @@ void LodManager::update(const Camera& cam, const SkyState& sky, bool enabled, fl
   if (relightCos[0] == 0)
     for (int k = 0; k < 16; k++) relightCos[k] = std::cos(std::min(6.0f, 1.5f * (1.0f + 0.5f * std::max(0, k - 2))) * 3.14159265f / 180.0f);
   std::vector<uint64_t> drop;
+  std::pair<float, Column*> stale[2] = {{0.0f, nullptr}, {0.0f, nullptr}};  // the two whose light is furthest behind
   for (auto& kv : cols_) {
     Column& c = kv.second;
     if (c.inflight || c.relighting) continue;
@@ -805,9 +811,17 @@ void LodManager::update(const Camera& cam, const SkyState& sky, bool enabled, fl
       startJob(c, sky, 30);
       continue;
     }
-    // re-lit when the sun has moved 1.5 degrees (near levels) to 6 (far levels, where shadows are a cell or two)
-    if (relights_ < 2 && (dot(c.sunDir, sky.sunDir) < relightCos[std::min(c.level, 15)] || c.sunUp != sunUp)) startRelight(c, sky);
+    // re-lit when the sun has moved 1.5 degrees (near levels) to 6 (far levels, where shadows are a cell or two):
+    // those furthest behind first, so that none is left out when there are more to do than get done
+    const float lim = relightCos[std::min(c.level, 15)], d = dot(c.sunDir, sky.sunDir);
+    if (d < lim || c.sunUp != sunUp) {
+      const float behind = c.sunUp != sunUp ? 1e9f : (1.0f - d) / (1.0f - lim);
+      if (behind > stale[0].first) stale[1] = stale[0], stale[0] = {behind, &c};
+      else if (behind > stale[1].first) stale[1] = {behind, &c};
+    }
   }
+  for (auto& st : stale)
+    if (st.second && relights_ < 2) startRelight(*st.second, sky);
   for (uint64_t k : drop) dropColumn(k);
 
   // what is drawn: each eighth of a tile unless something finer covers it
@@ -821,6 +835,7 @@ void LodManager::update(const Camera& cam, const SkyState& sky, bool enabled, fl
   for (int k = 0; k <= LOD_MAX_LEVELS; k++) lvGpu_[k] = lvCpu_[k] = 0, lvN_[k] = 0;
   top_ = kmax_;
   for (auto& kv : cols_) top_ = std::max(top_, kv.second.level);
+  overStamp_++;
   for (auto& kv : cols_) {
     const Column& c = kv.second;
     if (!c.ready) {
@@ -830,7 +845,7 @@ void LodManager::update(const Camera& cam, const SkyState& sky, bool enabled, fl
     size_t cg = 0, cc = c.occ ? c.occ->bytes() : 0;
     // (which quarters of the column finer terrain covers is the same for all its tiles)
     uint8_t open = 0;
-    const bool over = drawnOver(c.level, c.tx, c.tz);  // (a level above still draws its place: it waits)
+    const bool over = drawnOver(c);  // (a level above still draws its place: it waits)
     if (c.level > 1 && !over)
       for (int q = 0; q < 4; q++)
         if (!covered(c.level - 1, 2 * c.tx + (q & 1), 2 * c.tz + (q >> 1))) open |= (uint8_t)(1u << q);
@@ -845,7 +860,15 @@ void LodManager::update(const Camera& cam, const SkyState& sky, bool enabled, fl
       uint8_t mask = 0;
       for (int o = 0; o < 8; o++) {
         int ox = o & 1, oy = (o >> 1) & 1, oz = (o >> 2) & 1;
-        bool cov = over || (c.level == 1 ? view_->groupComplete(ivec3(2 * c.tx + ox, 2 * ty + oy, 2 * c.tz + oz)) : !((open >> (ox | (oz << 1))) & 1));
+        bool cov;
+        if (c.level == 1) {
+          // (where the chunks are, no level above is drawn: there level 1 does not wait for one, or nothing would
+          // be drawn in the groups of chunks that are not whole)
+          const ivec3 grp(2 * c.tx + ox, 2 * ty + oy, 2 * c.tz + oz);
+          const float G = (float)LOD_N;  // (an eighth of a level-1 tile: half of its 64 cells of 2 voxels)
+          const vec3 lo((float)grp.x * G, (float)grp.y * G, (float)grp.z * G);
+          cov = view_->groupComplete(grp) || (over && !amongChunks(p, lo, lo + vec3(G, G, G)));
+        } else cov = over || !((open >> (ox | (oz << 1))) & 1);
         if (!cov) mask |= (uint8_t)(1u << o);
       }
       maskOf_[key] = mask;
@@ -899,6 +922,15 @@ void LodManager::update(const Camera& cam, const SkyState& sky, bool enabled, fl
   stats_.gpuBudget = gpuBudget_;
   stats_.cpuBudget = cpuBudget_;
   stats_.settling = qWanted_ >= 0 || easing_;
+  // (how much work the re-lighting is: it comes in bursts as the sun moves on, so it is evened out over half a minute)
+  if (relightSince_ <= 0 || now < relightSince_) relightSince_ = now;
+  if (now - relightSince_ >= 1.0) {
+    const double rate = relightMs_ * 0.001 / (now - relightSince_);
+    relightLoad_ += (float)((rate - (double)relightLoad_) * (1.0 - std::exp(-(now - relightSince_) / 30.0)));
+    relightMs_ = 0;
+    relightSince_ = now;
+  }
+  stats_.relightLoad = relightLoad_;
 }
 
 // Whether the place of a tile column is drawn all over by its level or finer ones: the column is there, or all four
@@ -912,23 +944,43 @@ bool LodManager::covered(int level, int tx, int tz) const {
   return true;
 }
 
-// Whether a level above draws over the place of a column. That is so while its parent is missing and the nearest
-// level above that is there has not got all of that quarter of its own covered by finer columns: a level leaves
-// out whole quarters only. The column then waits (it is not shown), or the two would be drawn over each other. It
-// happens for a moment when the levels come to reach farther and the last of them is being filled in.
-bool LodManager::drawnOver(int level, int tx, int tz) const {
-  for (int L = level + 1; L <= top_; L++) {
+// Whether a level above draws over the place of a column that is there. The nearest level above that is there
+// draws this quarter of its own unless finer columns cover all of it (a level leaves out whole quarters only): so it
+// does while the column's parent is missing and one of the parent's other three quarters is not covered. And what is
+// drawn over that level is drawn over this column too. The column then waits (it is not shown), or the two would be
+// drawn over each other. It happens for a moment when the levels come to reach farther and the last of them is being
+// filled in, and for longer where a column found no room for its tiles.
+bool LodManager::drawnOver(const Column& c) const {
+  if (c.overAt == overStamp_) return c.over;
+  bool over = false;
+  int tx = c.tx, tz = c.tz;
+  for (int L = c.level + 1; L <= top_; L++) {
     const int px = floordiv(tx, 2), pz = floordiv(tz, 2);
-    if (columnReady(L, px, pz)) return !covered(L - 1, tx, tz);
+    auto it = cols_.find(colKey(L, px, pz));
+    if (it != cols_.end() && it->second.ready) {
+      over = !covered(L - 1, tx, tz) || drawnOver(it->second);
+      break;
+    }
     tx = px;
     tz = pz;
   }
-  return false;
+  c.over = over;
+  c.overAt = overStamp_;
+  return over;
+}
+
+// Whether a box reaches in among the chunks: into the cylinder around the camera where levels 2 and up are not
+// drawn (Renderer::lodClipR). p: the camera.
+bool LodManager::amongChunks(const vec3& p, const vec3& mn, const vec3& mx) const {
+  if (!ren_ || ren_->lodClipR <= 0 || mx.y <= ren_->lodClipY0 || mn.y >= ren_->lodClipY1) return false;
+  const float dx = std::max({0.0f, mn.x - p.x, p.x - mx.x}), dz = std::max({0.0f, mn.z - p.z, p.z - mx.z});
+  return dx * dx + dz * dz < ren_->lodClipR * ren_->lodClipR;
 }
 
 void LodManager::coverage(const vec3& p, int& points, int& holes, int& doubles) const {
   points = holes = doubles = 0;
   if (!enabled_ || kmax_ < 1 || !w_) return;
+  overStamp_++;  // (columns may have been made since the last update)
   const int A = 96, N = 64;
   for (int a = 0; a < A; a++)
     for (int i = 0; i < N; i++) {
@@ -939,19 +991,42 @@ void LodManager::coverage(const vec3& p, int& points, int& holes, int& doubles) 
       // the point on the ground there; past the reach (the camera may be high above the ground) nothing is drawn
       const float h = w_->gen().column((int)std::floor(x), (int)std::floor(z)).height;
       if (std::sqrt(r * r + (p.y - h) * (p.y - h)) > reach_ * 0.9f) continue;
+      points++;
+      // (among the chunks no level above the first is drawn: there it is the chunks or level 1, by the chunks'
+      // groups. That goes for the whole of a group that reaches in among them: see update)
+      const float G = (float)LOD_N;  // (an eighth of a level-1 tile: half of its 64 cells of 2 voxels)
+      const vec3 lo(std::floor(x / G) * G, std::floor(h / G) * G, std::floor(z / G) * G);
+      if (amongChunks(p, lo, lo + vec3(G, G, G))) continue;
       int n = 0;
       for (int k = 1; k <= LOD_MAX_LEVELS; k++) {  // (a level beyond the last may still be shown: see update)
         const int T = LOD_N << k;
         const int tx = (int)std::floor(x / (float)T), tz = (int)std::floor(z / (float)T);
-        if (!columnReady(k, tx, tz) || drawnOver(k, tx, tz)) continue;
+        auto it = cols_.find(colKey(k, tx, tz));
+        if (it == cols_.end() || !it->second.ready) continue;
+        const bool over = drawnOver(it->second);
+        if (over) continue;
         if (k == 1) { n++; continue; }  // (it is drawn, or the chunks are in its place)
         const int ox = (int)std::floor(x / (float)(T / 2)) & 1, oz = (int)std::floor(z / (float)(T / 2)) & 1;
         if (!covered(k - 1, 2 * tx + ox, 2 * tz + oz)) n++;
       }
-      points++;
       holes += n == 0;
       doubles += n > 1;
     }
+}
+
+void LodManager::testStall(int level) {
+  for (auto& kv : cols_) {
+    Column& c = kv.second;
+    if (c.level != level || !c.ready || c.inflight || c.relighting || ((c.tx + c.tz) & 1)) continue;
+    for (int ty : c.tys) ren_->removeLod(tileKey(c.level, c.tx, ty, c.tz));
+    c.tys.clear();
+    c.light.clear();
+    c.occ.reset();
+    c.ready = false;
+    c.fails = 5;
+    c.retryAt = nowSeconds() + 1e6;
+    c.needTexels = 0;
+  }
 }
 
 bool LodManager::chunkVisible(ivec3 c) const {

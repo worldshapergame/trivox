@@ -1,6 +1,8 @@
 # Distant terrain while its levels change: the 3D resolution goes up, then the detail down and up. lodcover is asked
 # every few frames meanwhile, not only when all is made: at no moment may a place around be drawn by no level (a
 # hole) or by two (terrain drawn over terrain). The script fails if one is.
+# At the end tile columns are taken away, every other one of a level (lodstall LEVEL), as when their tiles find no
+# room in memory: the levels above have to go on covering their places, and nothing finer may be drawn over by them.
 setting stats 1
 setting daycycle 0
 setting light 0
@@ -85,5 +87,19 @@ lodcover
 wait 4
 lodcover
 waitworld 600
+lodcover
+lodstall 3
+wait 3
+lodcover
+lodstall 2
+wait 3
+lodcover
+lodstall 4
+wait 3
+lodcover
+lodstall 1
+wait 3
+lodcover
+waitworld 60
 lodcover
 quit
