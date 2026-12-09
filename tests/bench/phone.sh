@@ -91,7 +91,10 @@ lightbench warm 400 all
 S
 first=1
 for s in $SCALES; do
-  if [ "$s" = auto ]; then echo "setting res 1"; echo "wait 1"; echo "setting resauto 1"; echo "wait 8";
+  # (Auto starts from 100% and comes down over some seconds, and distant terrain follows it a few seconds later:
+  # timed before both have settled, the first views showed tiles made for a larger picture, twice as many, with
+  # their replacements being made behind)
+  if [ "$s" = auto ]; then echo "setting res 1"; echo "wait 1"; echo "setting resauto 1"; echo "wait 8"; echo "sleep 30";
   else echo "setting res $s"; fi
   # (distant terrain follows the resolution: its tiles are there before the frames are timed)
   echo "wait 2"; echo "waitworld 180"
