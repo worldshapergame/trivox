@@ -88,18 +88,22 @@ constexpr int LOD_MAX_LEVELS = 20;  // (cells of a million voxels: a level reach
 //      q * 2^(k-1) voxels, so there it looks 2 / q of the focal length big: q = 2 * focal length / pixels makes that
 //      a set number of pixels. q moves in steps of an eighth of a doubling (step()), so that a window pulled a little
 //      wider or a resolution going up and down does not move every level.
-//   pressure: 0 as set. When the tiles would take more memory than the budget, the first step gives up the half
-//      tops of the ground on the levels past kHalfNear (halfTops()); with each further step every level is made
-//      coarser, by an eighth of a doubling, down to kMinQ. (All levels alike: each takes about as many tiles as
-//      any other, so the far ones alone would have to get several times coarser to save as much.)
+//   pressure: 0 as set. When the tiles would take more memory than the budget, the first step gives up the crossed
+//      cards (cards(), where the levels have them), the next the half tops of the ground on the levels past
+//      kHalfNear (halfTops()); with each further step every level is made coarser, by an eighth of a doubling, down
+//      to kMinQ. (All levels alike: each takes about as many tiles as any other, so the far ones alone would have to
+//      get several times coarser to save as much.)
 struct LodRings {
   static constexpr float kMinQ = 64;
-  static constexpr int kHalfSteps = 1;  // steps of pressure before any level gets coarser
+  static constexpr int kHalfSteps = 1;  // steps of pressure on the ground's tops before any level gets coarser
   static constexpr int kHalfNear = 2;   // the levels whose ground keeps its half tops under pressure
   float q = 192;
   int pressure = 0;
-  bool halfTops(int level) const { return pressure < kHalfSteps || level <= kHalfNear; }
-  int coarserSteps() const { return pressure > kHalfSteps ? pressure - kHalfSteps : 0; }
+  int cardLevels = 0;  // the levels with crossed cards, as set (LodManager::setCardLevels)
+  int cardSteps() const { return cardLevels > 0 ? 1 : 0; }  // steps of pressure on the cards (the first)
+  bool cards(int level) const { return level <= cardLevels && pressure < cardSteps(); }
+  bool halfTops(int level) const { return pressure < cardSteps() + kHalfSteps || level <= kHalfNear; }
+  int coarserSteps() const { return pressure > cardSteps() + kHalfSteps ? pressure - cardSteps() - kHalfSteps : 0; }
   static float step(int n) { return kMinQ * std::pow(2.0f, (float)n * 0.125f); }  // the n-th q there is
   static int stepOf(float q);                                // the step nearest to a q
   static int nextStep(int now, float q);                      // the step to use for a q wanted, coming from step `now`
@@ -122,7 +126,8 @@ struct LodStats {
   float pixels = 0;  // how big a cell looks where its level begins, in pixels of the 3D picture (near levels)
   float coarser = 1; // how much bigger the budget makes coarse voxels look than the setting asks (1: as set)
   int pressure = 0;  // steps taken to stay within the memory budget (LodRings)
-  bool wholeTops = false;  // ...the first of them: far ground in whole cells, without its half tops
+  bool cardsOff = false;   // ...the first of them: no crossed cards
+  bool wholeTops = false;  // ...then far ground in whole cells, without its half tops
   int coarserSteps = 0;    // ...and those that made every level coarser
   size_t gpuBudget = 0, cpuBudget = 0;
   bool settling = false;  // the levels are about to move: the picture changed its size, or memory has room again
@@ -143,6 +148,7 @@ struct LodExactWork;  // a column being made exact, in batches (lod.cpp)
 // and with half tops [1].
 struct LodCosts {
   double gpu[2][LOD_MAX_LEVELS + 1] = {}, cpu[2][LOD_MAX_LEVELS + 1] = {};
+  double cardGpu[LOD_MAX_LEVELS + 1] = {}, cardCpu[LOD_MAX_LEVELS + 1] = {};  // ...and what its crossed cards add
 };
 
 class LodManager {
@@ -176,9 +182,14 @@ class LodManager {
   // Whether the tiles' colours are those the world shader shows with surface depth on (see meshLodTile). When it
   // changes, every tile column is made again, a few at a time, the earlier ones showing until then.
   void setShaded(bool on);
-  // The least pressure at which the tiles fit the budgets. gpu and cpu: what they take then.
+  // Crossed cards for the trees and thin things of levels 1 to n (meshLodTile; 0: none. Computers 3, phones 1).
+  // When it changes, the columns of the levels concerned are made again, a few at a time.
+  void setCardLevels(int n) { rings_.cardLevels = std::clamp(n, 0, LOD_MAX_FEATURE_LEVEL); }
+  int cardLevels() const { return rings_.cardLevels; }
+  // The least pressure at which the tiles fit the budgets. gpu and cpu: what they take then. cardLevels: as
+  // setCardLevels.
   static int fitPressure(float q, float reachVoxels, float nearVoxels, const LodCosts& perColumn, double gpuBudget, double cpuBudget,
-                         double* gpu = nullptr, double* cpu = nullptr);
+                         double* gpu = nullptr, double* cpu = nullptr, int cardLevels = 0);
   // tests: of points all around the camera out to the reach, those no level draws and those more than one draws
   void coverage(const vec3& p, int& points, int& holes, int& doubles) const;
   // tests: every other tile column of a level is taken away, as if its tiles had found no room on the GPU (it is not
@@ -214,6 +225,8 @@ class LodManager {
     int needTexels = 0;          // ...and the light texels it needs to be free by then
     bool letGo = false;          // outside a ring that got smaller: not kept for a camera that might come back
     bool exact = false;          // its tiles were made from the real voxels (setExactLevels)
+    bool cards = false;          // ...with crossed cards (LodRings::cards when its job began)
+    size_t cardGpu = 0, cardCpu = 0;  // ...the bytes those take
     double exactAfter = 0;       // ...not tried again before then (its exact tiles found no room on the GPU)
     bool shown = false;          // some of its tiles were drawn at the last update
     std::shared_ptr<LodExactWork> work;  // being made from the real voxels: what is gathered so far
@@ -235,7 +248,7 @@ class LodManager {
   struct ExactJob;
   void startExact(Column& c, const SkyState& sky);  // making it exact, on from where it was left
   void exactBatch(const std::shared_ptr<ExactJob>& job);
-  void takeTiles(Column& c, const LodTiles& t, bool half, bool exact, double ms);  // a job's tiles, made
+  void takeTiles(Column& c, const LodTiles& t, bool half, bool cards, bool exact, double ms);  // a job's tiles, made
   void startRelight(Column& c, const SkyState& sky);
   void dropColumn(uint64_t key);
   void clearAll();
@@ -260,6 +273,11 @@ class LodManager {
   // bytes the columns of each level take, and how many there are: made with whole cells [0], with half tops [1]
   double lvGpu_[2][LOD_MAX_LEVELS + 1] = {}, lvCpu_[2][LOD_MAX_LEVELS + 1] = {};
   int lvN_[2][LOD_MAX_LEVELS + 1] = {};
+  double lvCardGpu_[LOD_MAX_LEVELS + 1] = {}, lvCardCpu_[LOD_MAX_LEVELS + 1] = {};  // ...their crossed cards
+  int lvCardN_[LOD_MAX_LEVELS + 1] = {};
+  // what crossed cards add to a column of each level, as a share of the column, on the GPU [0] and the CPU [1]: as
+  // they took when last there (init: as in the default world)
+  double cardShare_[2][LOD_MAX_LEVELS + 1] = {};
   bool covered(int level, int tx, int tz) const;
   bool drawnOver(const Column& c) const;
   bool amongChunks(const vec3& p, const vec3& mn, const vec3& mx) const;

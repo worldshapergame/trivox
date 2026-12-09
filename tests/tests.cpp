@@ -8,6 +8,7 @@
 #include <mutex>
 #include <thread>
 #include <random>
+#include <unordered_set>
 #include "core/jobs.h"
 #include "core/util.h"
 #include "core/json.h"
@@ -2694,6 +2695,92 @@ static void testLod(Content& c, const std::string& tmp) {
     CHECK(std::fabs(green(hillTop) - green(leaf)) < 0.02f && std::fabs(green(hillSide) - green(leaf)) < 0.03f);
     CHECK(std::fabs(hillLow.y - rockSide.y) < 0.005f && std::fabs(pondBed.y - pondRock.y) < 0.005f);
   }
+  // 2d) crossed cards (CoarseGrid::cards): none unless asked for. Asked for, a crown kept as a block is drawn as its
+  //     cards instead: one across each axis its outline shows on, through the cell's middle, merged with the card
+  //     beside it in their slice (they reflect alike), never with one in the next slice; each face cell of a card has
+  //     two texels, the second with the outline seen across that axis. What glows stays a block, and so does water a
+  //     card stands in.
+  {
+    const uint32_t stone = reg.simple(reg.modelFull, reg.textureId("stone")), leaves = reg.simple(reg.modelFull, reg.textureId("leaves"));
+    const uint32_t lava = reg.simple(reg.modelFull, reg.textureId("lava")), water = reg.simple(reg.modelFull, reg.textureId("water"));
+    const int P = LOD_PAD;
+    CoarseGrid G;
+    G.level = 1; G.s = 2;
+    G.x0 = G.z0 = -P;
+    G.nx = G.nz = LOD_N + 2 * P;
+    G.ny = 12;
+    G.cells.assign((size_t)G.nx * G.ny * G.nz, 0);
+    G.kind.assign(G.cells.size(), LC_OPEN);
+    G.waterY.assign((size_t)G.nx * G.nz, -1);
+    G.waterFrac.assign((size_t)G.nx * G.nz, 0);
+    G.below = stone;
+    for (int z = 0; z < G.nz; z++)
+      for (int x = 0; x < G.nx; x++)
+        for (int y = 0; y <= 4; y++) {
+          G.cells[G.idx(x, y, z)] = stone;
+          G.kind[G.idx(x, y, z)] = LC_GROUND;
+        }
+    // a crown kept at (20, 6, 20), leaves not kept beside it at (21, 6, 20), lava kept at (30, 6, 30), and in water at
+    // (40, 5, 40) leaves seen from above only. Outlines: across x 0x0ff0, across y 0x6666, across z 0x9999
+    const uint64_t mk = 0x0ff0ull | (0x6666ull << 16) | (0x9999ull << 32);
+    auto gidx = [&](int x, int y, int z) { return G.idx(x + P, y, z + P); };
+    G.cells[gidx(20, 6, 20)] = leaves;
+    G.kind[gidx(20, 6, 20)] = LC_THIN;
+    G.cells[gidx(30, 6, 30)] = lava;
+    G.kind[gidx(30, 6, 30)] = LC_GROWN;
+    G.cells[gidx(40, 5, 40)] = water;
+    G.cards = {{(uint32_t)gidx(20, 6, 20), leaves, mk}, {(uint32_t)gidx(21, 6, 20), leaves, mk}, {(uint32_t)gidx(30, 6, 30), lava, mk},
+               {(uint32_t)gidx(40, 5, 40), leaves, 0xffffull << 16}};
+    std::sort(G.cards.begin(), G.cards.end(), [](const CoarseCard& a, const CoarseCard& b) { return a.gi < b.gi; });
+    LodMesh off, on;
+    meshLodTile(reg, G, 0, off);
+    meshLodTile(reg, G, 0, on, true, true);
+    CHECK(off.quads[LOD_CARD].empty() && off.cardTexels == 0 && off.groupStart[LOD_CARD][LOD_GROUPS] == 0);
+    // (by face cell and face: whether a flat or material quad has it)
+    auto faceCells = [&](const LodMesh& m) {
+      std::unordered_set<uint32_t> s;
+      for (int pass : {LOD_FLAT, LOD_MATERIAL, LOD_CLEAR})
+        for (const QuadInst& q : m.quads[pass]) {
+          const int w = std::max(1, (int)(q.b & 1023) / 8), h = std::max(1, (int)((q.b >> 10) & 1023) / 8);
+          for (int i = 0; i < w * h; i++) s.insert(m.faces[q.d + i] & 0x1fffffu);
+        }
+      return s;
+    };
+    const std::unordered_set<uint32_t> fOff = faceCells(off), fOn = faceCells(on);
+    auto has = [](const std::unordered_set<uint32_t>& s, int x, int y, int z, int f) { return s.count(LodFace::pack(x, y, z, f, 0, false, 0)) != 0; };
+    CHECK(has(fOff, 20, 6, 20, 2) && has(fOff, 20, 6, 20, 0) && !has(fOn, 20, 6, 20, 2) && !has(fOn, 20, 6, 20, 0));
+    CHECK(off.quads[LOD_MATERIAL].size() == 6 && on.quads[LOD_MATERIAL].size() == 6);  // (the lava)
+    CHECK(!off.quads[LOD_CLEAR].empty() && on.quads[LOD_CLEAR].size() == off.quads[LOD_CLEAR].size());  // (the water)
+    // the cards: across x two (x = 20 and 21), across y and z one each of two cells, in the water one across y
+    const uint32_t* gs = on.groupStart[LOD_CARD];
+    CHECK(on.quads[LOD_CARD].size() == 5 && gs[0] == 0 && gs[LOD_GROUPS] == 5);
+    int across[3] = {0, 0, 0};
+    size_t texels = 0;
+    bool placed = true, outlines = true, faces = true, sorted = true;
+    for (int k = 0; k < LOD_GROUPS; k++) sorted &= gs[k] <= gs[k + 1];
+    for (const QuadInst& q : on.quads[LOD_CARD]) {
+      const int f = (q.b >> 20) & 7, w = (q.b & 1023) / 8, h = ((q.b >> 10) & 1023) / 8, n = f / 2;
+      const int pos[3] = {(int)(q.a & 1023), (int)((q.a >> 10) & 1023), (int)((q.a >> 20) & 1023)};
+      if (f & 1) { faces = false; continue; }
+      across[n]++;
+      placed &= pos[n] % 8 == 4 && ((q.b >> 28) & 1) && q.c < 4096;
+      const bool inWater = pos[1] == 5 * 8 + 4 && n == 1;
+      if (inWater) placed &= pos[0] == 40 * 8 && pos[2] == 40 * 8 && w == 1 && h == 1;
+      else if (n == 0) placed &= (pos[0] == 20 * 8 + 4 || pos[0] == 21 * 8 + 4) && pos[1] == 48 && pos[2] == 160 && w == 1 && h == 1;
+      else placed &= pos[0] == 160 && pos[n] == (n == 1 ? 6 : 20) * 8 + 4 && (n == 1 ? pos[2] : pos[1]) == (n == 1 ? 160 : 48) && w == 2 && h == 1;
+      const uint16_t want = inWater ? 0xffff : (uint16_t)((mk >> (16 * n)) & 0xffff);
+      for (int i = 0; i < w * h; i++) {
+        const uint32_t a = on.faces[q.d + 2 * i], b = on.faces[q.d + 2 * i + 1];
+        faces &= ((a >> 18) & 7) == (uint32_t)f && ((b >> 18) & 7) == (uint32_t)f + 1 && (a & 0x3ffffu) == (b & 0x3ffffu);
+        outlines &= on.color[q.d + 2 * i + 1] == want && on.color[q.d + 2 * i] != 0;
+      }
+      texels += (size_t)(2 * w * h);
+    }
+    CHECK(across[0] == 2 && across[1] == 2 && across[2] == 1);
+    CHECK(placed && outlines && faces && sorted);
+    CHECK(on.cardTexels == texels && texels == 14 && on.color.size() == on.faces.size());
+    CHECK(on.faces.size() == off.faces.size() - 6 + texels);  // (less the crown's six faces)
+  }
   // 3) levels nest: each reaches past the one inside it and level 1 past the chunks, for every detail a picture can
   //    ask for and under every pressure of the memory budget
   {
@@ -2767,6 +2854,25 @@ static void testLod(Content& c, const std::string& tmp) {
       CHECK(r.qNow() == r.q && r.halfTops(LodRings::kHalfNear) && !r.halfTops(LodRings::kHalfNear + 1) && r.coarserSteps() == 0);
       r.pressure++;
       CHECK(r.qNow() < r.q && r.coarserSteps() == 1 && !r.halfTops(5));
+    }
+    // with crossed cards on the nearest levels, they are what the budget gives up first: that step leaves the tiles
+    // as they are without cards; the half tops go next
+    {
+      LodCosts pc = per;
+      for (int k = 0; k <= LOD_MAX_LEVELS; k++) pc.cardGpu[k] = pc.cardCpu[k] = 30e3;
+      double g = 0, c = 0, gc = 0, cc = 0;
+      CHECK(LodManager::fitPressure(192, reach, nearV, pc, 1e12, 1e12, &gc, &cc, 3) == 0);
+      CHECK(gc > g0 * 1.05 && cc > c0 * 1.05);
+      CHECK(LodManager::fitPressure(192, reach, nearV, pc, g0 * 1.001, 1e12, &g, &c, 3) == 1 && g == g0);
+      CHECK(LodManager::fitPressure(192, reach, nearV, pc, g0 * 0.92, 1e12, &g, &c, 3) == 1 + LodRings::kHalfSteps);
+      LodRings r;
+      r.q = 192;
+      r.cardLevels = 3;
+      CHECK(r.cards(1) && r.cards(3) && !r.cards(4) && r.maxPressure() == r192.maxPressure() + 1);
+      r.pressure = 1;
+      CHECK(!r.cards(1) && r.halfTops(9) && r.coarserSteps() == 0 && r.qNow() == r.q);
+      r.pressure = r.maxPressure();
+      CHECK(r.qNow() < LodRings::kMinQ * 1.001f);
     }
     // automatic resolution: the scale the levels go by starts at the picture's; a dip of two seconds moves it
     // less than what moves the levels a step (14%); a lasting fall is followed within 15 seconds; a rise takes
@@ -3030,7 +3136,7 @@ struct LodSceneResult {
 // The cells of levels 1..4 against the generator's chunks of a box of land, from `views` directions. Level 1 is
 // compared on the middle quarter of the box (its picture is four times as big per voxel).
 static LodSceneResult lodScene(Content& c, const GenParams& p, const char* name, int maxRelief, int views, const std::string& outDir = "",
-                               bool halfTops = true, bool exact = false) {
+                               bool halfTops = true, bool exact = false, bool cards = false) {
   LodSceneResult R;
   const double t0 = now();
   // (colours: what states derive from their textures, some made before the textures were there; no renderer has
@@ -3047,8 +3153,8 @@ static LodSceneResult lodScene(Content& c, const GenParams& p, const char* name,
   const double tReal = now();
   for (int level = 1; level <= 4; level++) {
     lodcmp::Volume far;
-    if (level == 1) lodcmp::coarseCells(g, c.reg, level, mmin, mmax, far, halfTops, exact);
-    else lodcmp::coarseCells(g, c.reg, level, vmin, vmax, far, halfTops, exact && level <= 3);
+    if (level == 1) lodcmp::coarseCells(g, c.reg, level, mmin, mmax, far, halfTops, exact, cards);
+    else lodcmp::coarseCells(g, c.reg, level, vmin, vmax, far, halfTops, exact && level <= 3, cards && level <= LOD_MAX_FEATURE_LEVEL);
     R.score[level] = lodcmp::scoreLevel(level == 1 ? realMid : real, far, views, outDir, name);
   }
   R.ok = real.filled() > 0;
@@ -3299,6 +3405,58 @@ static void testLodFidelity(Content& c) {
     CHECK(R.score[level].cover <= kCover[level] * 1.03);
     CHECK(R.score[level].leak <= kLeak[level] * 1.03);
   }
+  // The same with crossed cards (levels 1 to 3): at levels 1 and 2 at most a quarter of the error of majority cells
+  static const double kCards[4] = {0, 0.0020, 0.0061, 0.0122};
+  LodSceneResult K = lodScene(c, p, "taiga, cards", 90, 2, "", true, false, true);
+  CHECK(K.ok);
+  for (int level = 1; level <= 3 && K.ok; level++) {
+    CHECK(K.score[level].cover <= kCards[level] * 1.03);
+    CHECK(K.score[level].cover < R.score[level].cover);
+  }
+  CHECK(K.score[1].cover <= 0.0364 / 4 && K.score[2].cover <= 0.0293 / 4);
+  // Which cells have cards, in the generator's grids of the taiga and made from the real voxels (lodMakeExact): only
+  // leaves and the wood of trees (sand left on a slope was drawn as cards in a beach's exact tiles, black: lit from
+  // inside the ground), only in cells open, kept or grown (none where the ground's half tops were laid after them),
+  // each once, in the order of their cells. And none in a grid made for a level drawn without cards.
+  {
+    WorldGen g;
+    g.init(p, c.reg);
+    auto check = [&](const CoarseGrid& G, size_t least) {
+      bool kinds = true, order = true, mats = true;
+      for (size_t i = 0; i < G.cards.size(); i++) {
+        const CoarseCard& k = G.cards[i];
+        const uint8_t kd = G.kind[k.gi];
+        kinds &= kd == LC_OPEN || kd == LC_THIN || kd == LC_GROWN;
+        order &= i == 0 || G.cards[i - 1].gi < k.gi;
+        const int pat = c.reg.propTex(c.reg.state(k.st), 0).pattern;
+        mats &= pat == PAT_LEAVES || pat == PAT_BARK || pat == PAT_RINGS;
+      }
+      if (!(G.cards.size() >= least && kinds && order && mats))
+        std::printf("cards of a level-%d grid: %zu (at least %zu), kinds %d, order %d, materials %d\n", G.level, G.cards.size(), least,
+                    (int)kinds, (int)order, (int)mats);
+      CHECK(G.cards.size() >= least && kinds && order && mats);
+    };
+    auto exact = [&](CoarseGrid& G) {
+      lodMakeExact(c.reg, (uint32_t)p.seed, G, g, {}, [&](ivec3 cc, uint32_t* out, const ColumnInfo* cols) { g.generate(cc, out, nullptr, cols); });
+    };
+    // (the tile columns of the forest the scene above looks at, around (-200, -200))
+    for (int level = 1; level <= 3; level++) {
+      CoarseGrid G, N;
+      const int t = floordiv(-200, LOD_N << level);
+      g.generateCoarse(level, t, t, G);
+      g.generateCoarse(level, t, t, N, true, false);
+      check(G, 5000);  // (10,750 to 11,950)
+      CHECK(N.cards.empty() && !N.withCards && N.cells == G.cells && N.kind == G.kind);
+    }
+    CoarseGrid E, EN;
+    const int t = floordiv(-200, LOD_N << 1);
+    g.generateCoarse(1, t, t, E);
+    g.generateCoarse(1, t, t, EN, true, false);
+    exact(E);
+    exact(EN);
+    check(E, 5000);
+    CHECK(EN.cards.empty() && EN.cells == E.cells && EN.kind == E.kind);
+  }
   // Bare ground, with its tops in steps of half a cell and of whole cells: the half tops take four tenths off the
   // outline's error where a cell is up to 8 voxels (what is left of it is the cell's width: a slope of single
   // voxels drawn as one step), and from 4-voxel cells on rays pass the ground half as often.
@@ -3328,13 +3486,15 @@ static void lodScenes(Content& c) {
   const Scene scenes[] = {{"taiga", B_TAIGA, 90}, {"forest", B_FOREST, 90}, {"jungle", B_JUNGLE, 90}, {"birch", B_BIRCH, 90},
                           {"swamp", B_SWAMP, 90}, {"plains", B_PLAINS, 90}, {"savanna", B_SAVANNA, 90}, {"mountains", B_MOUNTAINS, 220},
                           {"mixed", -1, 120}};
-  // (TRIVOX_LOD_EXACT=1: levels 1 to 3 made from the real voxels, as exact tiles are)
+  // (TRIVOX_LOD_EXACT=1: levels 1 to 3 made from the real voxels, as exact tiles are; TRIVOX_LOD_CARDS=1: with crossed
+  // cards)
   const bool exact = std::getenv("TRIVOX_LOD_EXACT") && std::atoi(std::getenv("TRIVOX_LOD_EXACT")) > 0;
+  const bool cards = std::getenv("TRIVOX_LOD_CARDS") && std::atoi(std::getenv("TRIVOX_LOD_CARDS")) > 0;
   for (const Scene& sc : scenes) {
     GenParams p;
     p.seed = 4242;
     p.biome = sc.biome;
-    LodSceneResult R = lodScene(c, p, sc.name, sc.relief, 6, outDir, true, exact);
+    LodSceneResult R = lodScene(c, p, sc.name, sc.relief, 6, outDir, true, exact, cards);
     if (!R.ok) std::printf("lod %s: no land found\n", sc.name);
   }
   // where the structures nearest the origin stand in that world (for scripts that look at them: tests/lodcompare.sh)
@@ -3874,8 +4034,8 @@ static void lodTimes(Content& c) {
     double all = 0;
     uint64_t meshHash = 0;  // (of every quad, face and light value: a change that should leave the tiles as they are shows here)
     for (int level = 1; level <= 6; level++) {
-      double tg = 0, tm = 0, tl = 0;
-      size_t quads = 0, texels = 0;
+      double tg = 0, tm = 0, tl = 0, tc = 0;
+      size_t quads = 0, texels = 0, cardQuads = 0, cardTexels = 0, withQuads = 0, withTexels = 0;
       int n = 0;
       for (int tz = -1; tz <= 0; tz++)
         for (int tx = -1; tx <= 0; tx++) {
@@ -3891,6 +4051,21 @@ static void lodTimes(Content& c) {
             LodMesh m;
             meshLodTile(c.reg, G, ty, m);
             if (!m.empty()) ms.push_back(std::move(m));
+          }
+          // (with crossed cards: what they take, and the tiles with them in all, meshed and lit)
+          if (level <= LOD_MAX_FEATURE_LEVEL) {
+            const double c0 = now();
+            for (int ty = ty0; ty <= ty1; ty++) {
+              LodMesh m;
+              meshLodTile(c.reg, G, ty, m, true, true);
+              if (m.empty()) continue;
+              lightLodTile(occ, level, ty, sun, true, m);
+              cardQuads += m.quads[LOD_CARD].size();
+              cardTexels += m.cardTexels;
+              for (int pass = 0; pass < LOD_PASSES; pass++) withQuads += m.quads[pass].size();
+              withTexels += m.faces.size();
+            }
+            tc += now() - c0;
           }
           const double t2 = now();
           for (LodMesh& m : ms) {
@@ -3909,8 +4084,17 @@ static void lodTimes(Content& c) {
           tl += t3 - t2;
           n++;
         }
+      tm -= tc;  // (the cards' meshing and light apart)
       std::printf("  level %d: %6.1f = %6.1f + %5.1f + %6.1f   %7zu quads  %8zu texels\n", level, (tg + tm + tl) * 1000 / n, tg * 1000 / n,
                   tm * 1000 / n, tl * 1000 / n, quads / n, texels / n);
+      if (level <= LOD_MAX_FEATURE_LEVEL)
+        std::printf("    with cards: %6.1f ms meshed and lit, %7zu quads (%zu of cards), %8zu texels (%zu of cards): GPU %+.0f%%, CPU %+.0f%%; "
+                    "cards' own %.0f%% and %.0f%% of the column without\n",
+                    tc * 1000 / n, withQuads / n, cardQuads / n, withTexels / n, cardTexels / n,
+                    100.0 * ((double)withQuads * 16 + (double)withTexels * Renderer::kLodTexelBytes) / std::max(1.0, (double)quads * 16 + (double)texels * Renderer::kLodTexelBytes) - 100.0,
+                    100.0 * (double)withTexels / std::max<size_t>(1, texels) - 100.0,
+                    100.0 * ((double)cardQuads * 16 + (double)cardTexels * Renderer::kLodTexelBytes) / std::max(1.0, (double)quads * 16 + (double)texels * Renderer::kLodTexelBytes),
+                    100.0 * (double)cardTexels / std::max<size_t>(1, texels));
       all += (tg + tm + tl) * 1000 / n;
     }
     std::printf("  all six levels: %.1f ms  (meshes %016llx)\n", all, (unsigned long long)meshHash);

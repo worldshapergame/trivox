@@ -614,12 +614,14 @@ bool Renderer::recompileWorld() {
   const std::string lfv = lodFlatVS(relief_ > 0, kLodGlossA2, kLodShareStep);
   GLuint lf = glCompileProgram("lod_flat", lfv.c_str(), lodFlatFS(false, texDebug_).c_str());
   GLuint lc = glCompileProgram("lod_flat_clip", lfv.c_str(), lodFlatFS(true, texDebug_).c_str());
-  if (!q || !o || !t || !lq || !lf || !lc) {
-    for (GLuint id : {q, o, t, lq, lf, lc})
+  // (crossed cards: cut out, with the discard of coarse tiles too)
+  GLuint lk = glCompileProgram("lod_cards", lodFlatVS(relief_ > 0, kLodGlossA2, kLodShareStep, true).c_str(), lodFlatFS(true, texDebug_, true).c_str());
+  if (!q || !o || !t || !lq || !lf || !lc || !lk) {
+    for (GLuint id : {q, o, t, lq, lf, lc, lk})
       if (id) glDeleteProgram(id);
     return false;
   }
-  for (Prog* p : {&quadProg_, &opaqueProg_, &triProg_, &lodProg_, &lodFlatProg_, &lodFlatClipProg_})
+  for (Prog* p : {&quadProg_, &opaqueProg_, &triProg_, &lodProg_, &lodFlatProg_, &lodFlatClipProg_, &lodCardProg_})
     if (p->id) glDeleteProgram(p->id);
   loadProg(quadProg_, q);
   loadProg(opaqueProg_, o);
@@ -627,6 +629,7 @@ bool Renderer::recompileWorld() {
   loadProg(lodProg_, lq);
   loadProg(lodFlatProg_, lf);
   loadProg(lodFlatClipProg_, lc);
+  loadProg(lodCardProg_, lk);
   clearIconCache();
   return true;
 }
@@ -1290,7 +1293,8 @@ bool Renderer::uploadLod(uint64_t key, const LodMesh& m, vec3 origin, float scal
   g.bmin = origin + m.bmin.f() * scale;
   g.bmax = origin + m.bmax.f() * scale;
   g.lightCount = (int)m.faces.size();
-  g.quadCount = (int)(m.quads[0].size() + m.quads[1].size() + m.quads[2].size());
+  g.quadCount = 0;
+  for (const auto& q : m.quads) g.quadCount += (int)q.size();
   if (g.quadCount > LightAtlas::W * kLodQuadRows) return false;
   // its quads: one block in a page of the quad texture (a new page when none has room)
   for (size_t i = 0; i < lodQuadPages_.size() && g.quadBase < 0; i++) {
@@ -1325,7 +1329,7 @@ bool Renderer::uploadLod(uint64_t key, const LodMesh& m, vec3 origin, float scal
   std::vector<QuadInst> all;
   all.reserve((size_t)g.quadCount);
   uint32_t off = 0;
-  for (int p = 0; p < 3; p++) {
+  for (int p = 0; p < LOD_PASSES; p++) {
     g.count[p] = (int)m.quads[p].size();
     all.insert(all.end(), m.quads[p].begin(), m.quads[p].end());
     for (int k = 0; k <= LOD_GROUPS; k++) g.group[p][k] = off + m.groupStart[p][k];
@@ -1514,6 +1518,38 @@ void Renderer::renderLod(const Camera& cam, const SkyState& sky, float fogStart,
       drawLodTile(p, p.uRuns, d, list, anchor, cam.pos.y);
     }
     if (begun && run > 0) setLodClip(p, cam, false);
+  }
+  // Crossed cards, cut out (no early depth writes: after all that is opaque, so what it hides is not shaded), seen
+  // from either side: every face direction may show
+  {
+    Prog& p = lodCardProg_;
+    bool begun = false;
+    int page = -1, lightPage = -1;
+    for (const LodDraw& d0 : draws) {
+      if (!d0.g->count[LOD_CARD]) continue;
+      if (!begun) {
+        lodPass(p, cam, sky, fogStart, fogEnd, 1);
+        glDisable(GL_CULL_FACE);
+        begun = true;
+      }
+      setLodClip(p, cam, lodClipped(cam, d0));
+      if (d0.g->page != page) {
+        page = d0.g->page;
+        glActiveTexture(GL_TEXTURE5); glBindTexture(GL_TEXTURE_2D, lodQuadPages_[(size_t)page]->tex);
+      }
+      if (d0.g->lightPage != lightPage) {
+        lightPage = d0.g->lightPage;
+        glActiveTexture(GL_TEXTURE2); glBindTexture(GL_TEXTURE_2D, lodLight_[(size_t)lightPage]->tex);
+        glActiveTexture(GL_TEXTURE9); glBindTexture(GL_TEXTURE_2D, lodColor_[(size_t)lightPage]);
+      }
+      LodDraw d = d0;
+      for (int o = 0; o < 8; o++) d.faces[o] = d.faces[o] ? 63 : 0;
+      drawLodTile(p, p.uRuns, d, LOD_CARD, anchor, cam.pos.y);
+    }
+    if (begun) {
+      setLodClip(p, cam, false);
+      glEnable(GL_CULL_FACE);
+    }
   }
   stats.lodTiles += (int)draws.size();
   glBindVertexArray(0);

@@ -63,6 +63,11 @@ const OutlineCells::Info& OutlineCells::info(uint32_t st) {
 }
 
 bool OutlineCells::opaque(uint32_t cube) const { return cube && reg->state(cube).alpha[0] == AlphaMode::Opaque; }
+bool OutlineCells::cardable(uint32_t cube) const {
+  if (!cube) return false;
+  const int p = reg->propTex(reg->state(cube), 0).pattern;
+  return p == PAT_LEAVES || p == PAT_BARK || p == PAT_RINGS;
+}
 bool OutlineCells::counts(uint32_t st) { return st && info(st).axes != 0; }
 bool OutlineCells::flat(uint32_t st) { return st && info(st).flat; }
 
@@ -196,6 +201,67 @@ int OutlineCells::lowestRow(size_t ci) const {
   else b = bits[ci * 3] | bits[ci * 3 + 2];
   if (!b) return m;
   return __builtin_ctzll(b) / m;
+}
+
+uint64_t OutlineCells::masks4(size_t ci) const {
+  if (m == 4) return bits[ci] & 0xffffffffffffull;
+  uint64_t out = 0;
+  for (int a = 0; a < 3; a++) {
+    uint32_t o = 0;
+    if (m == 2) {
+      const uint32_t b = (uint32_t)(bits[ci] >> (16 * a)) & 15u;
+      for (int r = 0; r < 4; r++)
+        for (int c = 0; c < 4; c++)
+          if ((b >> ((r >> 1) * 2 + (c >> 1))) & 1) o |= 1u << (r * 4 + c);
+    } else if (m == 8) {
+      const uint64_t b = bits[ci * 3 + a];
+      for (int r = 0; r < 4; r++)
+        for (int c = 0; c < 4; c++)
+          if ((b >> (2 * r * 8 + 2 * c)) & 0x303ull) o |= 1u << (r * 4 + c);
+    }
+    out |= (uint64_t)o << (16 * a);
+  }
+  return out;
+}
+
+void outlineCardCells(const OutlineCells& V, const CoarseGrid& G, ivec3 at, uint32_t kinds, std::vector<uint32_t>& out) {
+  for (int cy = 0; cy < V.ny; cy++) {
+    const int gy = at.y + cy;
+    if (gy < 0 || gy >= G.ny) continue;
+    for (int cz = 0; cz < V.nz; cz++) {
+      const int gz = at.z + cz;
+      if (gz < LOD_PAD || gz >= LOD_PAD + LOD_N) continue;
+      for (int cx = 0; cx < V.nx; cx++) {
+        const int gx = at.x + cx;
+        if (gx < LOD_PAD || gx >= LOD_PAD + LOD_N) continue;
+        const size_t vi = V.cell(cx, cy, cz);
+        if (!V.any(vi) || !V.material(vi)) continue;
+        const size_t g = G.idx(gx, gy, gz);
+        const uint8_t k = G.kind[g];
+        if (k != LC_OPEN && !((kinds >> k) & 1)) continue;
+        out.push_back((uint32_t)g);
+      }
+    }
+  }
+}
+
+void outlineCards(const OutlineCells& V, CoarseGrid& G, ivec3 at, const std::vector<uint32_t>& cand) {
+  const size_t layer = (size_t)G.nx * G.nz;
+  for (const uint32_t g : cand) {
+    const int gy = (int)(g / layer), gz = (int)((g % layer) / (size_t)G.nx), gx = (int)(g % (size_t)G.nx);
+    const int cx = gx - at.x, cy = gy - at.y, cz = gz - at.z;
+    if (!V.inCells(cx, cy, cz)) continue;
+    const size_t vi = V.cell(cx, cy, cz);
+    const uint64_t mk = V.masks4(vi);
+    if (!mk) continue;
+    const uint8_t k = G.kind[g];
+    if (k == LC_GROWN && mk == 0xffffffffffffull) continue;  // (whole from every side: the block)
+    const bool kept = k == LC_THIN || k == LC_GROWN;
+    const uint32_t st = kept ? G.cells[g] : V.material(vi);
+    // (leaves and the wood of trees only: sand left on a slope, a stone, a plank wall are what they are as blocks)
+    if (!V.cardable(st)) continue;
+    G.cards.push_back({g, st, mk});
+  }
 }
 
 uint32_t lodDither(int level, int cx, int cz, uint32_t seed) {

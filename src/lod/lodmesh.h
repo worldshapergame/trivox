@@ -18,6 +18,9 @@ class Registry;
 //   28-31 shade: how much less of the sky's light than of the sun's the face shows, in steps of 2% (a flat face of
 //   a material with crevices: they darken it more out of the sun than in it, see Material::shaded)
 struct LodFace {
+  // frac of a card's face cell (a box's or the sea's faces have 0 to 8): lit from the card's own cell, which hides
+  // nothing of it (see lightLodTile)
+  static constexpr int kCard = 15;
   static uint32_t pack(int x, int y, int z, int f, int frac, bool seam, int depth, int shade = 0) {
     return (uint32_t)x | ((uint32_t)y << 6) | ((uint32_t)z << 12) | ((uint32_t)f << 18) | ((uint32_t)frac << 21) |
            ((uint32_t)seam << 25) | ((uint32_t)std::min(depth, 3) << 26) | ((uint32_t)shade << 28);
@@ -69,8 +72,9 @@ struct LodLayers {
 // The passes of a tile. Nearly all of it is drawn flat: every face cell in one colour, the average of what the
 // block shows on that side (leaves as a closed surface, darker by what shows through them), whatever it is made of,
 // so its faces merge across materials that reflect alike. Blocks that glow are drawn by the world's shader with their
-// material, as chunks are; water, ice and glass too, after everything else.
-enum { LOD_FLAT = 0, LOD_MATERIAL = 1, LOD_CLEAR = 2 };
+// material, as chunks are; water, ice and glass too, after everything else. Crossed cards (trees and thin things
+// near the player: see meshLodTile) are drawn flat too, cut out, after all that is opaque.
+enum { LOD_FLAT = 0, LOD_MATERIAL = 1, LOD_CLEAR = 2, LOD_CARD = 3, LOD_PASSES = 4 };
 
 // How a flat face reflects the sun and the sky, in the few steps its quad can tell the flat program (QuadInst::c):
 // bits 0-1 how wide its highlight is (the world shader's a2 from far away; kLodGlossA2 has each step's value), bits
@@ -90,14 +94,19 @@ inline int lodShareCode(float share) { return std::clamp((int)std::lround((1.0f 
 struct LodMesh {
   int level = 0;
   ivec3 tile;
-  std::vector<QuadInst> quads[3];  // per pass (LOD_...)
+  std::vector<QuadInst> quads[LOD_PASSES];  // per pass (LOD_...)
   std::vector<uint32_t> faces;     // per light texel (LodFace), in the order the quads index them
   std::vector<uint16_t> light;     // per light texel: sun visibility (low byte) and sky visibility (high byte)
   std::vector<uint16_t> color;     // per light texel: the face cell's colour (lodPackColor; flat quads only)
+  uint32_t cardTexels = 0;         // light texels of crossed cards (LOD_CARD)
   ivec3 bmin{0, 0, 0}, bmax{0, 0, 0};  // cells with faces (tile-local, bmax exclusive)
-  uint32_t groupStart[3][LOD_GROUPS + 1] = {};  // per pass: where each group's quads start (and the end)
-  LodLayers layers[2];                          // flat and material: the layers of the faces up and down
-  bool empty() const { return quads[0].empty() && quads[1].empty() && quads[2].empty(); }
+  uint32_t groupStart[LOD_PASSES][LOD_GROUPS + 1] = {};  // per pass: where each group's quads start (and the end)
+  LodLayers layers[2];                                   // flat and material: the layers of the faces up and down
+  bool empty() const {
+    for (const auto& q : quads)
+      if (!q.empty()) return false;
+    return true;
+  }
 };
 
 // Which coarse cells stop light, for a whole tile column (shared by its tiles and kept to re-light them when the
@@ -114,7 +123,12 @@ struct LodOcc {
 };
 
 // tile ty of a grid (coarse y from ty * 64): quads, light texels, colours and bounds. shaded: the colours are those
-// the world shader shows with surface depth on (darker by the crevices of each material), else the plain ones
-void meshLodTile(const Registry& reg, const CoarseGrid& g, int ty, LodMesh& out, bool shaded = true);
+// the world shader shows with surface depth on (darker by the crevices of each material), else the plain ones.
+// cards: the grid's cards are drawn (CoarseGrid::cards): each such cell as three cards through its middle, one
+// across each axis, cut out as its outline seen along that axis (LOD_CARD), in place of the block kept there. Such a
+// block hides nothing then: the faces beside it show through the cards' holes. The cards of a slice merge where
+// they lie side by side and reflect alike; a card's face cell has two light texels: the light of its side across
+// the axis (+) with the cell's colour, then that of the other side (-) with the cut-out (its 16 bits for a colour).
+void meshLodTile(const Registry& reg, const CoarseGrid& g, int ty, LodMesh& out, bool shaded = true, bool cards = false);
 // sun and sky visibility of every light texel (coarse rays: the sun reaches 220 voxels like in chunks, the sky 28)
 void lightLodTile(const LodOcc& occ, int level, int ty, vec3 sunDir, bool sunUp, LodMesh& m, bool sunOnly = false);

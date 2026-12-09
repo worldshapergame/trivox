@@ -8,11 +8,13 @@
 //   colour   the colour difference where either shows something (0..255, display values)
 //   leak     rays that hit real voxels but pass the coarse cells, or hit them more than 2.5 cells farther on
 //   early    rays the coarse cells stop more than 2.5 cells before the real voxels
-// Liquids and things one walks through (grass, flowers) are left out on both sides.
+// Liquids and things one walks through (grass, flowers) are left out on both sides. Cells drawn as crossed cards
+// (CoarseGrid::cards) are drawn so here too: three cards through the cell's middle, cut out as its outlines.
 #include <algorithm>
 #include <atomic>
 #include <cmath>
 #include <cstdio>
+#include <map>
 #include <mutex>
 #include <string>
 #include <thread>
@@ -31,11 +33,13 @@ namespace lodcmp {
 constexpr float kTau = 6.0f;  // a coarse cell is this many pixels wide in the pictures compared
 constexpr int kSS = 2;        // rays per pixel, each way
 
-// what a ray meets in a cell: the whole cell or a box inside it, in one colour
+// what a ray meets in a cell: the whole cell, a box inside it, or crossed cards, in one colour
 struct Look {
   bool full = true;
   float lo[3] = {0, 0, 0}, hi[3] = {1, 1, 1};  // (cell units)
   float col[3] = {0, 0, 0};                    // linear
+  bool cards = false;                          // crossed cards: per axis the card across it (CoarseCard's masks)
+  uint16_t card[3] = {0, 0, 0};
 };
 
 // cells of `cs` voxels, each empty or with a look
@@ -57,6 +61,7 @@ struct Volume {
     looks.assign(1, Look());
     byState_.clear();
     halves_.clear();
+    cards_.clear();
     last_ = 0; lastLook_ = 0;
   }
   size_t idx(int x, int y, int z) const { return ((size_t)y * nz + z) * nx + x; }
@@ -107,6 +112,23 @@ struct Volume {
     halves_.emplace(id, h);
     return h;
   }
+  // the look of a cell drawn as crossed cards (CoarseCard)
+  uint16_t cardOf(const Registry& reg, uint32_t st, uint64_t masks) {
+    const auto key = std::make_pair(st, masks);
+    auto it = cards_.find(key);
+    if (it != cards_.end()) return it->second;
+    Look L;
+    L.full = false;
+    L.cards = true;
+    for (int a = 0; a < 3; a++) L.card[a] = (uint16_t)(masks >> (16 * a));
+    const vec3 c = reg.state(st).albedo;
+    L.col[0] = c.x; L.col[1] = c.y; L.col[2] = c.z;
+    if (looks.size() >= 65535) return lookOf(reg, st);  // (out of looks: the block)
+    looks.push_back(L);
+    const uint16_t id = (uint16_t)(looks.size() - 1);
+    cards_.emplace(key, id);
+    return id;
+  }
   // after the cells are set
   void finish() {
     bx = (nx + 7) / 8; by = (ny + 7) / 8; bz = (nz + 7) / 8;
@@ -128,6 +150,7 @@ struct Volume {
  private:
   std::unordered_map<uint32_t, uint16_t> byState_;
   std::unordered_map<uint16_t, uint16_t> halves_;
+  std::map<std::pair<uint32_t, uint64_t>, uint16_t> cards_;
   uint32_t last_ = 0;
   uint16_t lastLook_ = 0;
 };
@@ -166,8 +189,9 @@ inline void realVoxels(const WorldGen& g, const Registry& reg, ivec3 vmin, ivec3
 }
 
 // The cells of a column of distant-terrain tiles that lie in a voxel box (on cell borders), as whole cubes: what
-// LodManager draws for them. Under the grid lies solid ground, as there.
-inline void addCoarseCells(const Registry& reg, const CoarseGrid& G, Volume& V) {
+// LodManager draws for them. Under the grid lies solid ground, as there. cards: its cards are drawn (in place of the
+// block where there is one: CoarseGrid::cards)
+inline void addCoarseCells(const Registry& reg, const CoarseGrid& G, Volume& V, bool cards = false) {
   const int s = G.s;
   const uint16_t below = V.lookOf(reg, G.below);
   for (int l = LOD_PAD; l < LOD_PAD + LOD_N; l++)
@@ -181,6 +205,14 @@ inline void addCoarseCells(const Registry& reg, const CoarseGrid& G, Volume& V) 
         V.v[V.idx(cx, cy, cz)] = look;
       }
     }
+  if (!cards) return;
+  const size_t layer = (size_t)G.nx * G.nz;
+  for (const CoarseCard& k : G.cards) {
+    const int j = (int)(k.gi / layer), l = (int)((k.gi % layer) / (size_t)G.nx), i = (int)(k.gi % (size_t)G.nx);
+    const int cx = (G.x0 + i) - floordiv(V.org.x, s), cy = (G.y0 + j) - floordiv(V.org.y, s), cz = (G.z0 + l) - floordiv(V.org.z, s);
+    if (cx < 0 || cy < 0 || cz < 0 || cx >= V.nx || cy >= V.ny || cz >= V.nz) continue;
+    V.v[V.idx(cx, cy, cz)] = V.cardOf(reg, k.st, k.masks);
+  }
 }
 // ...and its boxes (structures smaller than its cells: CoarseGrid::boxes), in its own columns: in each cell a box
 // reaches into that holds nothing else, the part of the box in it, in the colour of its top or of its sides
@@ -205,9 +237,10 @@ inline void addCoarseBoxes(const Registry& reg, const CoarseGrid& G, Volume& V) 
           V.v[V.idx(cx, cy, cz)] = (uint16_t)(V.looks.size() - 1);
         }
 }
-// ...for every tile column of a level that touches the box. exact: made from the real voxels (lodMakeExact)
+// ...for every tile column of a level that touches the box. exact: made from the real voxels (lodMakeExact); cards:
+// with crossed cards
 inline void coarseCells(const WorldGen& g, Registry& reg, int level, ivec3 vmin, ivec3 vmax, Volume& V, bool halfTops = true,
-                        bool exact = false) {
+                        bool exact = false, bool cards = false) {
   const int s = 1 << level, T = LOD_N * s;
   V.init(vmin, ivec3((vmax.x - vmin.x) / s, (vmax.y - vmin.y) / s, (vmax.z - vmin.z) / s), s);
   std::vector<CoarseGrid> grids;
@@ -218,7 +251,7 @@ inline void coarseCells(const WorldGen& g, Registry& reg, int level, ivec3 vmin,
       if (exact)
         lodMakeExact(reg, (uint32_t)g.params().seed, grids.back(), g, {},
                      [&](ivec3 c, uint32_t* out, const ColumnInfo* cols) { g.generate(c, out, nullptr, cols); });
-      addCoarseCells(reg, grids.back(), V);
+      addCoarseCells(reg, grids.back(), V, cards);
     }
   for (const CoarseGrid& G : grids) addCoarseBoxes(reg, G, V);  // (after every tile's cells: a box may reach into the next)
   V.finish();
@@ -349,7 +382,27 @@ inline Hit trace(const Volume& V, const float o[3], const float d[3]) {
       const Look& L = V.looks[id];
       float th = t;
       int f = enter * 2 + (d[enter] > 0 ? 1 : 0);
-      if (!L.full) {
+      if (L.cards) {
+        // the nearest of the three cards through the cell's middle, where its cut-out holds (rows and columns of the
+        // card across x: y and z; across y: z and x; across z: y and x)
+        static const int kRow[3] = {1, 2, 1}, kCol[3] = {2, 0, 0};
+        const float c0[3] = {g0[0] + x * cs, g0[1] + y * cs, g0[2] + z * cs};
+        float best = 1e30f;
+        int bf = -1;
+        for (int a = 0; a < 3; a++) {
+          if (!L.card[a] || std::fabs(d[a]) < 1e-9f) continue;
+          const float ta = (c0[a] + 0.5f * cs - o[a]) / d[a];
+          if (ta >= best) continue;
+          const float pr = (o[kRow[a]] + d[kRow[a]] * ta - c0[kRow[a]]) / cs, pc = (o[kCol[a]] + d[kCol[a]] * ta - c0[kCol[a]]) / cs;
+          if (pr < 0 || pr >= 1 || pc < 0 || pc >= 1) continue;
+          if (!((L.card[a] >> (std::min(3, (int)(pr * 4)) * 4 + std::min(3, (int)(pc * 4)))) & 1)) continue;
+          best = ta;
+          bf = a * 2 + (d[a] > 0 ? 1 : 0);
+        }
+        if (bf < 0) return false;
+        th = best;
+        f = bf;
+      } else if (!L.full) {
         const float c0[3] = {g0[0] + x * cs, g0[1] + y * cs, g0[2] + z * cs};
         float lo[3], hi[3];
         for (int a = 0; a < 3; a++) { lo[a] = c0[a] + L.lo[a] * cs; hi[a] = c0[a] + L.hi[a] * cs; }

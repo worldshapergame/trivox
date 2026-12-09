@@ -39,6 +39,16 @@ struct CoarseBox {
   uint32_t top, side;
 };
 
+// A cell that may be drawn as crossed cards (see meshLodTile): three cards through its middle, one across each axis,
+// each cut out as the cell's outline seen along that axis, in 4 x 4 parts. The masks are laid out as OutlineCells
+// keeps outlines: x at bit 0 (rows by y, columns by z), y at bit 16 (rows by z, columns by x), z at bit 32 (rows by
+// y, columns by x).
+struct CoarseCard {
+  uint32_t gi;     // the cell's index in the grid
+  uint32_t st;     // the block it shows
+  uint64_t masks;
+};
+
 // A column of LOD tiles (64 x 64 coarse columns, plus LOD_PAD around), all heights that have terrain.
 struct CoarseGrid {
   int level = 1, s = 2;
@@ -57,6 +67,12 @@ struct CoarseGrid {
   // of the ground their crowns cover (0..255) and the block they are, laid over the colour of the ground's top cell
   std::vector<uint8_t> canopy;
   std::vector<uint32_t> canopySt;
+  // Up to LOD_MAX_FEATURE_LEVEL: the cells of the tile (not its pad) that hold leaves or the wood of trees, whether
+  // the outline rule kept them or not, with their outlines (by index, each once: coarseSortCards). Drawn as crossed
+  // cards where cards are on (in place of the block where it was kept); cells, kind and light go by the outline rule
+  // as ever. Made only when withCards is set (WorldGen::generateCoarse's `cards`: a level drawn without needs none).
+  std::vector<CoarseCard> cards;
+  bool withCards = true;
   std::vector<int32_t> waterY;     // per column (z * nx + x): grid y of the top water / ice cell, -1 none
   std::vector<uint8_t> waterFrac;  // its surface height inside that cell, 1/8 cell units (1..8)
   uint32_t below = 0;              // what lies under the grid (solid ground)
@@ -74,6 +90,10 @@ struct CoarseGrid {
 
 // After anything was put into a grid: half tops stay only where the cell is still ground and has air above it
 void coarseHalfTops(CoarseGrid& G);
+// ...and its cards in the order of their cells (meshLodTile looks them up so), without those of cells that became
+// ground or a structure's after the cards were made (the half-cell tops of the ground, laid last): what is there now
+// is drawn
+void coarseSortCards(CoarseGrid& G);
 // The full cube with the material of the layer of a state that fills most of its voxel (what a coarse voxel of it
 // shows)
 uint32_t coarseCube(Registry& reg, uint32_t state);

@@ -51,7 +51,7 @@ float canopyCover(Biome b) {
 }
 }  // namespace
 
-void WorldGen::generateCoarse(int level, int tx, int tz, CoarseGrid& G, bool halfTops) const {
+void WorldGen::generateCoarse(int level, int tx, int tz, CoarseGrid& G, bool halfTops, bool cards) const {
   Registry& reg = *reg_;
   const int s = 1 << level, P = LOD_PAD, N = LOD_N;
   G.level = level;
@@ -112,6 +112,8 @@ void WorldGen::generateCoarse(int level, int tx, int tz, CoarseGrid& G, bool hal
   G.boxes.clear();
   G.canopy.clear();
   G.canopySt.clear();
+  G.cards.clear();
+  G.withCards = cards && level <= LOD_MAX_FEATURE_LEVEL;
 
   // ---- solid where most of the cell is ground (density at its centre), sea where any of it is below sea level and
   // the ground there is under the sea (land a little above the sea stays land in cells much taller than that).
@@ -244,6 +246,7 @@ void WorldGen::generateCoarse(int level, int tx, int tz, CoarseGrid& G, bool hal
   }
   coarseHalfTops(G);
   if (boxed) coarseStructureBoxes(G);  // (on the ground as it is drawn, half tops and all)
+  coarseSortCards(G);
 }
 
 // A cell of ground filled to half keeps its half top only while it is the ground it was made as and has air above
@@ -254,6 +257,16 @@ void coarseHalfTops(CoarseGrid& G) {
   const size_t layer = (size_t)G.nx * G.nz;
   for (size_t i = 0; i < G.half.size(); i++)
     if (G.half[i] && (G.kind[i] != LC_GROUND || (i + layer < G.cells.size() && G.cells[i + layer] != 0))) G.half[i] = 0;
+}
+
+void coarseSortCards(CoarseGrid& G) {
+  G.cards.erase(std::remove_if(G.cards.begin(), G.cards.end(),
+                               [&](const CoarseCard& k) {
+                                 const uint8_t kd = k.gi < G.kind.size() ? G.kind[k.gi] : LC_GROUND;
+                                 return kd != LC_OPEN && kd != LC_THIN && kd != LC_GROWN;
+                               }),
+                G.cards.end());
+  std::sort(G.cards.begin(), G.cards.end(), [](const CoarseCard& a, const CoarseCard& b) { return a.gi < b.gi; });
 }
 
 // ------------------------------------------------------------------ structures
@@ -506,6 +519,12 @@ void WorldGen::coarseTrees(CoarseGrid& G, const std::vector<float>& ground) cons
     return;
   }
 
+  // (the cells that may be drawn as crossed cards: those of the trees that hold no ground or structure, before the
+  // trees are put in)
+  static thread_local std::vector<uint32_t> cardCells;
+  cardCells.clear();
+  if (G.withCards) outlineCardCells(V, G, ivec3(i0, 0, i0), 0, cardCells);
+
   // ---- cells that are tree or rock for the most part (they stand in air, not in the ground or the sea)
   for (int l = 0; l < n; l++)
     for (int i = 0; i < n; i++)
@@ -526,4 +545,5 @@ void WorldGen::coarseTrees(CoarseGrid& G, const std::vector<float>& ground) cons
       outlineColumn(V, G, ivec3(i0, 0, i0), i, l, seed32 + LOD_DITHER_SALT, [&](int cy) { return h + 1 - (G.y0 + cy) * s; }, keep);
     }
   apply();
+  if (G.withCards) outlineCards(V, G, ivec3(i0, 0, i0), cardCells);
 }

@@ -108,13 +108,13 @@ struct ChunkGPU {
 
 struct RenderStats { int chunksDrawn = 0, quads = 0, tris = 0, drawCalls = 0, occluded = 0, lodTiles = 0, lodQuads = 0, lodDraws = 0, lodRuns = 0; };
 
-// one LOD tile on the GPU: coarse voxels of size `scale`, its quads in a quad texture. Per pass (LOD_FLAT: a colour
-// and a light value per face cell; LOD_MATERIAL and LOD_CLEAR: by the world shaders)
+// one LOD tile on the GPU: coarse voxels of size `scale`, its quads in a quad texture. Per pass (LOD_FLAT and
+// LOD_CARD: a colour and a light value per face cell; LOD_MATERIAL and LOD_CLEAR: by the world shaders)
 struct LodGPU {
   int page = -1, quadBase = -1, quadCount = 0;  // where its quads are (Renderer::lodQuads_)
-  uint32_t group[3][LOD_GROUPS + 1] = {};       // per pass: where each group of quads starts (see lodGroup)
+  uint32_t group[LOD_PASSES][LOD_GROUPS + 1] = {};  // per pass: where each group of quads starts (see lodGroup)
   LodLayers layers[2];                          // flat and material: where the layers of the faces up and down end
-  int count[3] = {0, 0, 0};
+  int count[LOD_PASSES] = {};
   int lightPage = -1, lightBase = -1, lightCount = 0;  // where its light and colours are (lodLight_, lodColor_)
   vec3 origin;     // world position of the tile's corner (voxels)
   float scale = 2;
@@ -296,7 +296,7 @@ class Renderer {
   bool freeLod(uint64_t key);  // gives a tile's quads and light back; false when there is no such tile
   void dropEmptyLodLight();    // pages of light at the end that hold nothing are given back (the first one stays)
   Prog lodProg_;                                    // LOD tiles by the world shader: quads read from the quad texture
-  Prog lodFlatProg_, lodFlatClipProg_;              // ...and drawn flat (without and with the discard of coarse tiles)
+  Prog lodFlatProg_, lodFlatClipProg_, lodCardProg_;              // ...and drawn flat (without and with the discard of coarse tiles)
   void lodPass(Prog& p, const Camera& cam, const SkyState& sky, float fogStart, float fogEnd, int pass);
   bool lodClipped(const Camera& cam, const LodDraw& d) const;  // a coarse tile reaching into the chunks' cylinder
   void setLodClip(Prog& p, const Camera& cam, bool on);

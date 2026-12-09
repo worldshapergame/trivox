@@ -17,6 +17,10 @@ constexpr int N = LOD_N, H = LOD_N / 2;
 // real trees and drawn as distant terrain: with these, the crowns' far colour is within 1-5% of the real one in both
 // (and every kind of leaves takes about half of the sun and 55% of the sky).
 constexpr float kLeafSun = 0.567f, kLeafSky = 0.59f, kThroughSun = 0.05f, kThroughSky = 0.3f;
+// Crossed cards of leaves (meshLodTile) take the light in full: their holes are cut out, and each card is lit from
+// inside its own cell (lightLodTile), so the crown's shade shows as it is: in the cards deeper in, and in what shows
+// through. With the shares of a block's face, a forest of cards was 28% darker than the real one; in full it is within
+// 0-8% (a taiga from near, against the same view in real voxels).
 
 // How distant terrain draws a block state: looked up once per tile and state
 struct FarState {
@@ -34,6 +38,7 @@ struct FarState {
   uint16_t gloss[3] = {3, 3, 3};  // how it reflects and what it takes of the sun and the sky (see lodGloss)
   vec3 lin[3] = {vec3(0, 0, 0), vec3(0, 0, 0), vec3(0, 0, 0)};  // its colour (linear), as stored
   float leafLight[3] = {1, 1, 1};  // leaves: about what they take of the light (the mean of the two shares)
+  uint16_t cardGloss[3] = {3, 3, 3};  // ...as a crossed card (see kLeafSun)
 };
 void farState(const Registry& reg, uint32_t st, bool shaded, FarState& S) {
   const BlockState& bs = reg.state(st);
@@ -60,6 +65,7 @@ void farState(const Registry& reg, uint32_t st, bool shaded, FarState& S) {
     float cv = -1;
     if (S.alpha == 1) cv = M.cover[k];
     else if ((int)S.texA < reg.textureCount() && reg.tex(S.texA).alpha == AlphaMode::Cutout) cv = reg.tex(S.texA).faceCover[k];
+    S.cardGloss[k] = S.gloss[k];  // (in full: see kLeafSun)
     if (cv >= 0) {
       const float sun = cv * kLeafSun + (1.0f - cv) * kThroughSun, sky = cv * kLeafSky + (1.0f - cv) * kThroughSky;
       S.gloss[k] |= (uint16_t)((lodShareCode(sun) << 4) | (lodShareCode(sky) << 8));
@@ -129,11 +135,12 @@ void LodOcc::build(const Registry& reg, const CoarseGrid& g) {
   }
 }
 
-void meshLodTile(const Registry& reg, const CoarseGrid& g, int ty, LodMesh& out, bool shaded) {
+void meshLodTile(const Registry& reg, const CoarseGrid& g, int ty, LodMesh& out, bool shaded, bool cards) {
   for (auto& q : out.quads) q.clear();
   out.faces.clear();
   out.light.clear();
   out.color.clear();
+  out.cardTexels = 0;
   out.level = g.level;
   out.tile = ivec3(g.tx, ty, g.tz);
   const int P = LOD_PAD, yoff = ty * N - g.y0;  // grid y of tile cell 0
@@ -152,6 +159,28 @@ void meshLodTile(const Registry& reg, const CoarseGrid& g, int ty, LodMesh& out,
   };
   const int E = N + 2;
   auto ci = [&](int x, int y, int z) { return ((size_t)(y + 1) * E + (z + 1)) * E + (x + 1); };
+  // Crossed cards (CoarseGrid::cards): those of the tile's cells, and which cells of the tile and the cells around it
+  // have them (a block kept there is not drawn, and hides nothing)
+  static thread_local std::vector<const CoarseCard*> tileCards;
+  static thread_local std::vector<uint8_t> cardAt;
+  tileCards.clear();
+  bool cardsAround = false;
+  if (cards && !g.cards.empty()) {
+    cardAt.assign((size_t)E * E * E, 0);
+    const size_t layer = (size_t)g.nx * g.nz;
+    const int ylo = std::max(0, yoff - 1), yhi = std::min(g.ny, yoff + N + 1);
+    auto it = std::lower_bound(g.cards.begin(), g.cards.end(), (uint32_t)((size_t)ylo * layer),
+                               [](const CoarseCard& c, uint32_t v) { return c.gi < v; });
+    for (; it != g.cards.end() && (size_t)it->gi < (size_t)yhi * layer; ++it) {
+      const int gy = (int)(it->gi / layer), gz = (int)((it->gi % layer) / (size_t)g.nx), gx = (int)(it->gi % (size_t)g.nx);
+      const int x = gx - P, y = gy - yoff, z = gz - P;
+      if (x < -1 || z < -1 || x > N || z > N) continue;
+      if (far(it->st).pass != LOD_FLAT) continue;  // (what glows stays a block)
+      cardAt[ci(x, y, z)] = 1;
+      cardsAround = true;
+      if (x >= 0 && z >= 0 && y >= 0 && x < N && z < N && y < N) tileCards.push_back(&*it);
+    }
+  }
   cells.assign((size_t)E * E * E, 0);
   frac.assign((size_t)E * E * E, 0);
   half.assign((size_t)E * E * E, 0);  // ground whose top lies half a cell up (CoarseGrid::isHalf)
@@ -166,6 +195,10 @@ void meshLodTile(const Registry& reg, const CoarseGrid& g, int ty, LodMesh& out,
     for (int z = -1; z <= N; z++)
       for (int x = -1; x <= N; x++) {
         uint32_t s = g.at(x + P, y + yoff, z + P);
+        if (s && cardsAround && cardAt[ci(x, y, z)]) {
+          const uint8_t k = g.kind[g.idx(x + P, y + yoff, z + P)];
+          if (k == LC_THIN || k == LC_GROWN) s = 0;  // (water a card stands in stays)
+        }
         cells[ci(x, y, z)] = s;
         if (!s) continue;
         empty = false;
@@ -174,7 +207,7 @@ void meshLodTile(const Registry& reg, const CoarseGrid& g, int ty, LodMesh& out,
       }
     layerEmpty[y + 1] = empty;
   }
-  if (!any) return;
+  if (!any && tileCards.empty()) return;
   for (int z = -1; z <= N; z++)
     for (int x = -1; x <= N; x++) {
       int wy = g.waterY[(size_t)(z + P) * g.nx + (x + P)];
@@ -274,8 +307,8 @@ void meshLodTile(const Registry& reg, const CoarseGrid& g, int ty, LodMesh& out,
   const ivec3 cell0(g.tx * N, ty * N, g.tz * N);  // the tile's first cell, in cells of its level
   ivec3 bmin(N, N, N), bmax(0, 0, 0);
   uint32_t lightCount = 0;
-  static thread_local std::vector<uint8_t> keys[3];    // the group of each quad (see lodGroup)
-  static thread_local std::vector<uint8_t> layerOf[3];  // ...and the layer it lies in along its normal
+  static thread_local std::vector<uint8_t> keys[LOD_PASSES];    // the group of each quad (see lodGroup)
+  static thread_local std::vector<uint8_t> layerOf[LOD_PASSES];  // ...and the layer it lies in along its normal
   for (auto& k : keys) k.clear();
   for (auto& k : layerOf) k.clear();
   for (int f = 0; f < 6; f++) {
@@ -551,6 +584,108 @@ void meshLodTile(const Registry& reg, const CoarseGrid& g, int ty, LodMesh& out,
       }
     }
   }
+  // Crossed cards: per axis, slice by slice, the cards of the slice's card cells as greedy quads (cards that reflect
+  // alike merge, never across an octant), lying through the cells' middle. Two light texels for each cell of a quad:
+  // the side across the axis (+), with the cell's colour; the other side (-), with the card's cut-out.
+  if (!tileCards.empty()) {
+    static thread_local std::vector<uint16_t> ckey;    // per (v, u) of a slice: 1 + how the card reflects (0: none)
+    static thread_local std::vector<uint32_t> cwhich;  // ...and which card it is (tileCards)
+    static thread_local std::vector<uint32_t> bySlice;  // the cards in order of their slice along the axis
+    static thread_local std::vector<uint32_t> sliceStart;
+    ckey.assign((size_t)N * N, 0);
+    cwhich.assign((size_t)N * N, 0);
+    const size_t layer = (size_t)g.nx * g.nz;
+    auto cellOf = [&](const CoarseCard& k, int c[3]) {
+      c[1] = (int)(k.gi / layer) - yoff;
+      c[2] = (int)((k.gi % layer) / (size_t)g.nx) - P;
+      c[0] = (int)(k.gi % (size_t)g.nx) - P;
+    };
+    for (int n = 0; n < 3; n++) {
+      const int f = n * 2, U = kU[f], V = kV[f];
+      const int kind = n == 1 ? 0 : 1, kindBack = n == 1 ? 2 : 1;  // the + side's colour: the top or a side
+      sliceStart.assign((size_t)N + 1, 0);
+      for (const CoarseCard* k : tileCards) {
+        int c[3];
+        cellOf(*k, c);
+        if ((k->masks >> (16 * n)) & 0xffffu) sliceStart[(size_t)c[n] + 1]++;
+      }
+      for (int sl = 0; sl < N; sl++) sliceStart[(size_t)sl + 1] += sliceStart[(size_t)sl];
+      bySlice.resize(sliceStart[N]);
+      {
+        std::vector<uint32_t> fill(sliceStart.begin(), sliceStart.end() - 1);
+        for (uint32_t i = 0; i < (uint32_t)tileCards.size(); i++) {
+          int c[3];
+          cellOf(*tileCards[i], c);
+          if ((tileCards[i]->masks >> (16 * n)) & 0xffffu) bySlice[fill[(size_t)c[n]]++] = i;
+        }
+      }
+      for (int sl = 0; sl < N; sl++) {
+        const uint32_t a = sliceStart[(size_t)sl], b = sliceStart[(size_t)sl + 1];
+        if (a == b) continue;
+        for (uint32_t j = a; j < b; j++) {
+          const CoarseCard& k = *tileCards[bySlice[j]];
+          int c[3];
+          cellOf(k, c);
+          const size_t mi = (size_t)c[V] * N + c[U];
+          ckey[mi] = (uint16_t)(1 + far(k.st).cardGloss[kind]);
+          cwhich[mi] = bySlice[j];
+        }
+        for (uint32_t j = a; j < b; j++) {
+          int c0[3];
+          cellOf(*tileCards[bySlice[j]], c0);
+          const int u = c0[U], v = c0[V];
+          const size_t mi = (size_t)v * N + u;
+          const uint16_t key = ckey[mi];
+          if (!key) continue;  // (taken by a quad already)
+          // (the cards of a slice come row by row, as the grid's index orders them: a quad's first card is its corner)
+          const int uEnd = u < H ? H : N, vEnd = v < H ? H : N;
+          int w = 1;
+          while (u + w < uEnd && ckey[mi + w] == key) w++;
+          int h = 1;
+          for (bool ok = true; v + h < vEnd && ok;) {
+            const size_t row = (size_t)(v + h) * N + u;
+            for (int q = 0; q < w; q++)
+              if (ckey[row + q] != key) { ok = false; break; }
+            if (ok) h++;
+          }
+          int o[3], cc[3];
+          o[n] = sl * 8 + 4;
+          o[U] = u * 8;
+          o[V] = v * 8;
+          cc[n] = sl; cc[U] = u; cc[V] = v;
+          const uint32_t oct = (uint32_t)(cc[0] >= H) | ((uint32_t)(cc[1] >= H) << 1) | ((uint32_t)(cc[2] >= H) << 2);
+          QuadInst q;
+          q.a = (uint32_t)o[0] | ((uint32_t)o[1] << 10) | ((uint32_t)o[2] << 20);
+          q.b = (uint32_t)(w * 8) | ((uint32_t)(h * 8) << 10) | ((uint32_t)f << 20) | (oct << 23) | (1u << 28);
+          q.c = (uint32_t)(key - 1);
+          q.d = lightCount;
+          out.quads[LOD_CARD].push_back(q);
+          keys[LOD_CARD].push_back((uint8_t)lodGroup(f, false, (int)oct));
+          layerOf[LOD_CARD].push_back((uint8_t)sl);
+          for (int hh = 0; hh < h; hh++)
+            for (int q2 = 0; q2 < w; q2++) {
+              const size_t at = (size_t)(v + hh) * N + u + q2;
+              const CoarseCard& k = *tileCards[cwhich[at]];
+              const FarState& S = far(k.st);
+              int p3[3];
+              p3[n] = sl; p3[U] = u + q2; p3[V] = v + hh;
+              out.faces.push_back(LodFace::pack(p3[0], p3[1], p3[2], f, LodFace::kCard, false, 0, S.shade[kind]));
+              out.color.push_back(farColor(S, kind, cellDither(cell0.x + p3[0], cell0.y + p3[1], cell0.z + p3[2])));
+              out.faces.push_back(LodFace::pack(p3[0], p3[1], p3[2], f + 1, LodFace::kCard, false, 0, S.shade[kindBack]));
+              out.color.push_back((uint16_t)((k.masks >> (16 * n)) & 0xffffu));
+              lightCount += 2;
+              out.cardTexels += 2;
+              ckey[at] = 0;
+            }
+          int bl[3], bh[3];
+          bl[n] = sl; bh[n] = sl + 1;
+          bl[U] = u; bh[U] = u + w;
+          bl[V] = v; bh[V] = v + h;
+          for (int ax = 0; ax < 3; ax++) { bmin[ax] = std::min(bmin[ax], bl[ax]); bmax[ax] = std::max(bmax[ax], bh[ax]); }
+        }
+      }
+    }
+  }
   out.bmin = bmin;
   out.bmax = bmax;
   // each pass's quads in group order, and in a group by layer along their normal (stable: the light texels stay
@@ -558,7 +693,7 @@ void meshLodTile(const Registry& reg, const CoarseGrid& g, int ty, LodMesh& out,
   static thread_local std::vector<QuadInst> sorted;
   static thread_local std::vector<uint32_t> bucket;
   constexpr size_t kBuckets = (size_t)LOD_GROUPS * 32;
-  for (int p = 0; p < 3; p++) {
+  for (int p = 0; p < LOD_PASSES; p++) {
     const size_t nq = out.quads[p].size();
     bucket.assign(kBuckets + 1, 0u);
     for (size_t i = 0; i < nq; i++) bucket[(size_t)keys[p][i] * 32 + (layerOf[p][i] & 31u) + 1]++;
@@ -612,8 +747,8 @@ const std::array<vec3, 13>& skyDirs() {
 }
 
 // true if the ray from p (grid cells) along d hits a light-stopping cell within len cells; leaving the grid sideways
-// or upward escapes, downward hits the ground under it
-bool traceOcc(const LodOcc& o, vec3 p, vec3 d, float len) {
+// or upward escapes, downward hits the ground under it. fromInside: the cell p lies in stops nothing
+bool traceOcc(const LodOcc& o, vec3 p, vec3 d, float len, bool fromInside = false) {
   int x = (int)std::floor(p.x), y = (int)std::floor(p.y), z = (int)std::floor(p.z);
   int sx = d.x > 0 ? 1 : -1, sy = d.y > 0 ? 1 : -1, sz = d.z > 0 ? 1 : -1;
   float tdx = d.x != 0 ? std::fabs(1.0f / d.x) : 1e30f, tdy = d.y != 0 ? std::fabs(1.0f / d.y) : 1e30f,
@@ -622,10 +757,10 @@ bool traceOcc(const LodOcc& o, vec3 p, vec3 d, float len) {
   float ty = d.y != 0 ? ((d.y > 0 ? (y + 1 - p.y) : (p.y - y)) * tdy) : 1e30f;
   float tz = d.z != 0 ? ((d.z > 0 ? (z + 1 - p.z) : (p.z - z)) * tdz) : 1e30f;
   float t = 0;
-  while (t <= len) {
+  for (bool first = true; t <= len; first = false) {
     if (y < 0) return true;
     if (y >= o.ny || x < 0 || z < 0 || x >= o.nx || z >= o.nz) return false;
-    if (o.at(x, y, z)) return true;
+    if (o.at(x, y, z) && !(first && fromInside)) return true;
     if (tx < ty && tx < tz) { t = tx; tx += tdx; x += sx; }
     else if (ty < tz) { t = ty; ty += tdy; y += sy; }
     else { t = tz; tz += tdz; z += sz; }
@@ -650,7 +785,12 @@ void lightLodTile(const LodOcc& occ, int level, int ty, vec3 sunDir, bool sunUp,
     // the face centre in grid cells, just in front of the face
     vec3 c((float)(x + P) + 0.5f, (float)y + yoff + 0.5f, (float)(z + P) + 0.5f);
     vec3 p = c + nrm * 0.501f;
-    if (fr && f == 2) p.y = (float)y + yoff + fr / 8.0f + 0.001f;
+    // a card: from the middle of the half of its cell on that side, through the rest of the cell (its own leaves,
+    // which a cell kept as a block would count as stopping the light). What lies next to it may hide it on that side
+    // and leave it the light that comes in past its edges
+    const bool card = fr == LodFace::kCard;
+    if (card) p = c + nrm * 0.25f;
+    else if (fr && f == 2) p.y = (float)y + yoff + fr / 8.0f + 0.001f;
     else if (fr && f != 3) p.y = (float)y + yoff + std::min(fr, 7) / 8.0f;  // half a side: the middle of what shows
     if (seam) p = vec3(c.x, c.y + dp + 0.501f, c.z);  // lit like the ground surface it belongs to
     const int ua = f < 2 ? 2 : 0, va = f < 2 ? 1 : (f < 4 ? 2 : 1);
@@ -664,7 +804,7 @@ void lightLodTile(const LodOcc& occ, int level, int ty, vec3 sunDir, bool sunUp,
       int lit = 0;
       for (int k = 0; k < 4; k++) {
         vec3 q = p + tu * ((k & 1) ? 1.0f : -1.0f) + tv * ((k & 2) ? 1.0f : -1.0f);
-        lit += !traceOcc(occ, q, sunDir, sunLen);
+        lit += !traceOcc(occ, q, sunDir, sunLen, card);
       }
       sun = lit * 255 / 4;
     }
@@ -679,7 +819,7 @@ void lightLodTile(const LodOcc& occ, int level, int ty, vec3 sunDir, bool sunUp,
         wsum += wgt;
         vec3 q = p + tu * ((k & 1) ? 1.0f : -1.0f) + tv * ((k & 2) ? 1.0f : -1.0f);
         k++;
-        if (!traceOcc(occ, q, sd, skyLen)) vis += wgt;
+        if (!traceOcc(occ, q, sd, skyLen, card)) vis += wgt;
       }
       vis = wsum > 0 ? vis / wsum : 0;
       if (nrm.y < -0.5f) vis *= 0.5f;  // undersides only see light bounced off the ground

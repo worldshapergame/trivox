@@ -60,11 +60,15 @@ struct OutlineCells {
   int rowsHeld(size_t ci, int fromRow) const;  // how many rows from fromRow up hold matter
   // whether every row from fromRow up holds matter, seen along axis a (0 or 2): something stands the whole height
   bool rowsFull(size_t ci, int a, int fromRow) const;
+  // a cell's three outlines in 4 x 4 parts, as CoarseCard keeps them (2-voxel cells: each bit made four; 8-voxel
+  // cells: a part is matter where any of its four bits is)
+  uint64_t masks4(size_t ci) const;
   bool any(size_t ci) const { return weight[ci] != 0; }
   bool most(size_t ci) const { return (uint32_t)weight[ci] * 2 >= full_; }  // at least half its volume is matter
   uint32_t fullWeight() const { return full_; }  // a cell's whole volume, as `weight` counts it
   uint32_t material(size_t ci) const { return cand[ci]; }
   bool opaque(uint32_t cube) const;  // a material without holes (wood, stone: what can be a pole)
+  bool cardable(uint32_t cube) const;  // what may be drawn as crossed cards: leaves, and the wood of trees
   // a state as the rule sees it: whether a voxel of it counts at all, and whether it is a thin layer lying flat
   bool counts(uint32_t st);
   bool flat(uint32_t st);
@@ -94,6 +98,15 @@ struct OutlineCells {
 // number lies is given by the number of the column it is part of. So what is drawn at one level stays, as far as
 // it can, where the next level draws it. (cx, cz: the column in cells of that level, anywhere in the world.)
 uint32_t lodDither(int level, int cx, int cz, uint32_t seed);
+
+// ---- crossed cards (CoarseGrid::cards), levels 1 to 3. The cells of V that hold matter, inside the tile (not its
+// pad), and are kept by the outline rule, grown, or not drawn at all: those whose index `cand` lists (the caller's
+// choice of cells that are not ground or a structure's, made before the outline rule ran). Grown cells whose
+// outlines are whole from every side stay blocks: a block shows them as they are. at: where in the grid V's cell
+// (0, 0, 0) lies.
+void outlineCards(const OutlineCells& V, CoarseGrid& G, ivec3 at, const std::vector<uint32_t>& cand);
+// the grid cells of V's cells that hold matter, inside the tile, that are open or of the kinds given (bits by kind)
+void outlineCardCells(const OutlineCells& V, const CoarseGrid& G, ivec3 at, uint32_t kinds, std::vector<uint32_t>& out);
 
 // ---- the rule for the cells of one column, where a voxel is at least an eighth of a cell (levels 1 to 3)
 // V: the outlines of what stands there, the ground left out. G: the tile's grid with the cells that are matter for

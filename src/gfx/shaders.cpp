@@ -1053,6 +1053,9 @@ uniform vec3 uZenith; uniform vec3 uHorizon; uniform vec3 uAmb;
 #endif
 out vec3 vView; out vec2 vCells;
 flat out uint vLight; flat out uint vSize;
+#ifdef LOD_CARD
+flat out uint vBack;  // the camera sees the card's side away from the axis (-): its face cells' second texels
+#endif
 // the light of the sun (x) and of the sky (y) that the cell scatters in its own colour, per unit of each; the sun's
 // that it reflects as it is (z); and the sky it reflects, where it sees the sky
 out vec3 vK; out vec3 vSky;
@@ -1077,6 +1080,11 @@ void main(){
   vSize = uint(max(1.0, w * uScale.x)) | (uint(max(1.0, h * uScale.x)) << 6u);
   vec3 N = vec3(0.0);
   N[int(face >> 1u)] = (face & 1u) == 0u ? 1.0 : -1.0;
+#ifdef LOD_CARD
+  // a card (see meshLodTile) is seen from either side, lit as the side the camera sees
+  vBack = dot(N, vView) > 0.0 ? 1u : 0u;
+  if (vBack == 1u) N = -N;
+#endif
   float cF = max(0.0, dot(N, uSunDir));
   // what the face takes of the sun and of the sky (leaves: see lodShareCode)
   float ss = 1.0 - LOD_SHARE_STEP * float((q.z >> 4u) & 15u), ks = 1.0 - LOD_SHARE_STEP * float((q.z >> 8u) & 15u);
@@ -1121,6 +1129,9 @@ void main(){
 static const char* kLodFlatFS = R"(
 in vec3 vView; in vec2 vCells;
 flat in uint vLight; flat in uint vSize;
+#ifdef LOD_CARD
+flat in uint vBack;
+#endif
 in vec3 vK; in vec3 vSky;
 uniform sampler2D uLight;          // per face cell: how much of the sun and of the sky it sees
 uniform highp usampler2D uLodCol;  // per face cell: its colour (lodPackColor)
@@ -1134,8 +1145,19 @@ void main(){
   if (dot(vView.xz, vView.xz) < uClip.x && vView.y > uClip.y && vView.y < uClip.z) discard;  // the chunks are there
 #endif
   uint w = vSize & 63u, h = vSize >> 6u;
-  uint i = vLight + min(uint(max(vCells.y, 0.0)), h - 1u) * w + min(uint(max(vCells.x, 0.0)), w - 1u);
-  ivec2 at = ivec2(int(i & 1023u), int(i >> 10u));
+  uvec2 cell = uvec2(min(uint(max(vCells.x, 0.0)), w - 1u), min(uint(max(vCells.y, 0.0)), h - 1u));
+#ifdef LOD_CARD
+  // a card's face cell has two texels: the light of the side across its axis and the cell's colour, then the light
+  // of the other side and the card's cut-out (4 x 4 parts of the cell, by rows along v)
+  uint i = vLight + 2u * (cell.y * w + cell.x);
+  ivec2 at = ivec2(int(i & 1023u), int(i >> 10u)), at2 = ivec2(int((i + 1u) & 1023u), int((i + 1u) >> 10u));
+  uvec2 part = uvec2(clamp((vCells - vec2(cell)) * 4.0, 0.0, 3.0));
+  if (((texelFetch(uLodCol, at2, 0).r >> (part.y * 4u + part.x)) & 1u) == 0u) discard;
+  ivec2 atL = vBack == 1u ? at2 : at;
+#else
+  uint i = vLight + cell.y * w + cell.x;
+  ivec2 at = ivec2(int(i & 1023u), int(i >> 10u)), atL = at;
+#endif
   uint ci = texelFetch(uLodCol, at, 0).r;
   vec3 c = vec3(float(ci >> 11u), float((ci >> 5u) & 63u), float(ci & 31u)) * vec3(1.0 / 31.0, 1.0 / 63.0, 1.0 / 31.0);
 #if TEX_DEBUG > 0
@@ -1143,7 +1165,7 @@ void main(){
 #else
   // lit as the world's shader lights distant terrain: the sun where the cell sees it, the sky by how much it sees;
   // scattered in the cell's colour, and reflected (see the vertex shader)
-  vec2 sv = texelFetch(uLight, at, 0).rg;
+  vec2 sv = texelFetch(uLight, atL, 0).rg;
   c *= c;
   vec3 col = uSunCol * (sv.x * (c * vK.x + vK.z)) + c * uAmb * (vK.y * (0.08 + 0.92 * sv.y)) + vSky * sv.y;
   col = toneMap(col * uExposure);
@@ -1567,16 +1589,17 @@ void main(){
 
 std::string worldQuadVS() { return rotTable() + kPackVS + kStripVS + kQuadVS; }
 std::string lodVS() { return rotTable() + kPackVS + kStripVS + kLodRunsVS + kLodVS; }
-std::string lodFlatVS(bool reflect, const float a2[4], float shareStep) {
+std::string lodFlatVS(bool reflect, const float a2[4], float shareStep, bool card) {
   // (the roughness of each gloss class in a vec4, not an array: an array indexed by a variable is a read from memory
   // on Mali)
   char b[200];
   snprintf(b, sizeof b, "#define LOD_SPEC %d\n#define LOD_SHARE_STEP %.4f\nconst vec4 LOD_A2 = vec4(%.4f, %.4f, %.4f, %.4f);\n", reflect ? 1 : 0,
            shareStep, a2[0], a2[1], a2[2], a2[3]);
-  return std::string(b) + kStripVS + kLodRunsVS + kLodFlatVS;
+  return std::string(card ? "#define LOD_CARD 1\n" : "") + b + kStripVS + kLodRunsVS + kLodFlatVS;
 }
-std::string lodFlatFS(bool clip, int debug) {
+std::string lodFlatFS(bool clip, int debug, bool card) {
   std::string d = clip ? "#define LOD_CLIP 1\n" : "";
+  if (card) d += "#define LOD_CARD 1\n";
   d += "#define TEX_DEBUG " + std::to_string(debug) + "\n";
   return d + kToneMap + kLodFlatFS;
 }

@@ -3,6 +3,7 @@
 #include <climits>
 #include <cmath>
 #include <thread>
+#include <unordered_set>
 #include <chrono>
 #include "core/jobs.h"
 #include "core/util.h"
@@ -32,6 +33,7 @@ struct LodTiles {
 // kilobytes where their voxels take 128)
 struct LodExactWork {
   bool half = true;   // with half tops (as when it began)
+  bool cards = false; // ...and crossed cards
   bool begun = false; // the grid and the list are made
   CoarseGrid G;
   LodExactList list;
@@ -59,14 +61,15 @@ constexpr int kExactPriority = 40 + 64 * (LOD_MAX_LEVELS + 2);
 // ...and while more quick columns than this wait for a job, none is begun or gone on with
 constexpr int kExactPauseQuick = 8;
 
-// The tiles of a column from its grid: faces, light, and what stops the light (kept for re-lighting)
-void makeTiles(Registry& reg, const CoarseGrid& G, int level, vec3 sunDir, bool sunUp, bool shaded, LodTiles& out) {
+// The tiles of a column from its grid: faces, light, and what stops the light (kept for re-lighting). cards: with
+// crossed cards (meshLodTile)
+void makeTiles(Registry& reg, const CoarseGrid& G, int level, vec3 sunDir, bool sunUp, bool shaded, bool cards, LodTiles& out) {
   out.occ = std::make_shared<LodOcc>();
   out.occ->build(reg, G);
   const int ty0 = floordiv(G.y0, LOD_N), ty1 = floordiv(G.y0 + G.ny - 1, LOD_N);
   for (int ty = ty0; ty <= ty1; ty++) {
     auto m = std::make_shared<LodMesh>();
-    meshLodTile(reg, G, ty, *m, shaded);
+    meshLodTile(reg, G, ty, *m, shaded, cards);
     if (m->empty()) continue;
     lightLodTile(*out.occ, level, ty, sunDir, sunUp, *m);
     out.meshes.push_back(m);
@@ -290,7 +293,10 @@ void lodOverlayChunks(Registry& reg, uint32_t worldSeed, CoarseGrid& G, const st
       coarseHalfTops(G);  // (what was put on a half cell of ground makes it a whole one)
       int ny = G.ny;
       const size_t layer = (size_t)G.nx * G.nz;
-      while (ny > ny0 && std::all_of(G.cells.begin() + (ptrdiff_t)(layer * (size_t)(ny - 1)), G.cells.begin() + (ptrdiff_t)(layer * (size_t)ny),
+      // (and the layers that hold cards: see CoarseGrid::cards)
+      coarseSortCards(G);
+      const int low = std::max(ny0, G.cards.empty() ? 0 : (int)(G.cards.back().gi / layer) + 1);
+      while (ny > low && std::all_of(G.cells.begin() + (ptrdiff_t)(layer * (size_t)(ny - 1)), G.cells.begin() + (ptrdiff_t)(layer * (size_t)ny),
                                      [](uint32_t c) { return c == 0; }))
         ny--;
       if (ny != G.ny) set(ny);
@@ -355,6 +361,9 @@ void lodOverlayChunks(Registry& reg, uint32_t worldSeed, CoarseGrid& G, const st
   const int per = CS / s, vol = s * s * s;
   const bool outlines = level <= LOD_MAX_OUTLINE_LEVEL;  // (the outlines' counters hold cells up to 16 voxels)
   const bool shares = level > LOD_MAX_FEATURE_LEVEL;       // trees are drawn in shares, not from their voxels
+  // the cells of leaves and of the wood of trees have cards (CoarseGrid::cards), made here anew
+  const bool cards = !shares && G.withCards;
+  std::unordered_set<ivec3, IVec3Hash> overlaid;  // (the chunks whose cells are made here)
   // The ground of the chunk in `cells`, whose first cell lies at `at` in the grid: its height over the chunk's floor
   // per voxel column (see above). Counted from the top of the highest cell of the column that is ground for the
   // most part (what is under that, caves and all, does not matter) and lies no more than a cell above the
@@ -436,6 +445,7 @@ void lodOverlayChunks(Registry& reg, uint32_t worldSeed, CoarseGrid& G, const st
     const ivec3 c = list[li];
     if (!voxelsOf(c, cells.data())) continue;
     const ivec3 at((c.x * CS) / s - G.x0, (c.y * CS) / s - G.y0, (c.z * CS) / s - G.z0);  // its first cell in the grid
+    if (cards) overlaid.insert(c);
     grounds.clear();
     later.clear();
     raises.clear();
@@ -608,6 +618,17 @@ void lodOverlayChunks(Registry& reg, uint32_t worldSeed, CoarseGrid& G, const st
     for (const OutlineKeep& t : tops)
       if (t.gi + layer >= G.cells.size() || G.kind[t.gi + layer] != LC_GROUND) G.cells[t.gi] = t.st;
   };
+  // (the cards the generator made in those chunks go: the voxels known now make them anew)
+  if (!overlaid.empty() && !G.cards.empty()) {
+    const size_t layer = (size_t)G.nx * G.nz;
+    G.cards.erase(std::remove_if(G.cards.begin(), G.cards.end(),
+                                 [&](const CoarseCard& k) {
+                                   const int gy = (int)(k.gi / layer), gz = (int)((k.gi % layer) / (size_t)G.nx), gx = (int)(k.gi % (size_t)G.nx);
+                                   return overlaid.count(ivec3(floordiv((G.x0 + gx) * s, CS), floordiv((G.y0 + gy) * s, CS),
+                                                               floordiv((G.z0 + gz) * s, CS))) != 0;
+                                 }),
+                  G.cards.end());
+  }
   if (!outlines) {
     finish();
     return;
@@ -616,6 +637,8 @@ void lodOverlayChunks(Registry& reg, uint32_t worldSeed, CoarseGrid& G, const st
   // ---- the outlines of what is left
   static thread_local OutlineCells V;
   static thread_local std::vector<OutlineKeep> keep;
+  static thread_local std::vector<uint32_t> cardCells;
+  static thread_local std::vector<ivec3> decided;  // (cells decided before whose outlines the cards want)
   std::vector<uint8_t> rows((size_t)per * per * per);
   const uint32_t seed = worldSeed + LOD_DITHER_SALT;
   for (size_t li = 0; li < list.size(); li++) {
@@ -624,45 +647,67 @@ void lodOverlayChunks(Registry& reg, uint32_t worldSeed, CoarseGrid& G, const st
     const ivec3 at((c.x * CS) / s - G.x0, (c.y * CS) / s - G.y0, (c.z * CS) / s - G.z0);
     V.init(&reg, level, c * CS, ivec3(per, per, per));
     findGround(at);
+    // the voxels of V's cell (a, b, d) that are not ground (whether any is set)
+    auto fill = [&](int a, int b, int d) {
+      bool set = false;
+      for (int z = 0; z < s; z++)
+        for (int x = 0; x < s; x++) {
+          const int lx = a * s + x, lz = d * s + z;
+          for (int y = std::max(0, (int)ground[(size_t)lz * CS + lx] - b * s); y < s; y++) {
+            const int ly = b * s + y;
+            const uint32_t st = cells[(size_t)cidx(lx, ly, lz)];
+            if (!st) continue;
+            const uint8_t k = kindOf(st);
+            if (k == 1 || (shares && (k & 4)) || !V.counts(st)) continue;
+            const ivec3 v = c * CS + ivec3(lx, ly, lz);
+            if (!V.flat(st)) V.set(v.x, v.y, v.z, st);
+            // (a thin layer lying flat counts where it lies on nothing: a floor over air. In the chunk's
+            // lowest row, what is under it is not known: there it counts as lying on something)
+            else if (ly > 0 && (kindOf(cells[(size_t)cidx(lx, ly - 1, lz)]) & 3) != 2) V.setFlat(v.x, v.y, v.z, st);
+            else continue;
+            set = true;
+          }
+        }
+      return set;
+    };
     bool any = false;
+    decided.clear();
     for (int b = 0; b < per; b++)
       for (int d = 0; d < per; d++)
         for (int a = 0; a < per; a++) {
           const int gx = at.x + a, gy = at.y + b, gz = at.z + d;
           if (gx < 0 || gy < 0 || gz < 0 || gx >= G.nx || gy >= G.ny || gz >= G.nz) continue;
-          if (G.cells[G.idx(gx, gy, gz)]) continue;  // decided
+          const size_t gi = G.idx(gx, gy, gz);
+          if (G.cells[gi]) {
+            // decided. What is kept there of trees and thin things, and what stands in water, have cards: their
+            // outlines are wanted, once the outline rule has run without them (it passes over such cells)
+            const uint8_t gk = G.kind[gi];
+            if (cards && (gk == LC_THIN || gk == LC_GROWN || gk == LC_OPEN)) decided.push_back(ivec3(a, b, d));
+            continue;
+          }
           // (16-voxel cells: what stands among leaves is a tree, and whether a tree shows there is decided)
           if (!leafy.empty() && ((leafy[li] >> ((b * per + d) * per + a)) & 1)) continue;
           rows[V.cell(a, b, d)] = (uint8_t)(groundLayers(a, b, d) >> V.ushift);
-          for (int z = 0; z < s; z++)
-            for (int x = 0; x < s; x++) {
-              const int lx = a * s + x, lz = d * s + z;
-              for (int y = std::max(0, (int)ground[(size_t)lz * CS + lx] - b * s); y < s; y++) {
-                const int ly = b * s + y;
-                const uint32_t st = cells[(size_t)cidx(lx, ly, lz)];
-                if (!st) continue;
-                const uint8_t k = kindOf(st);
-                if (k == 1 || (shares && (k & 4)) || !V.counts(st)) continue;
-                const ivec3 v = c * CS + ivec3(lx, ly, lz);
-                if (!V.flat(st)) V.set(v.x, v.y, v.z, st);
-                // (a thin layer lying flat counts where it lies on nothing: a floor over air. In the chunk's
-                // lowest row, what is under it is not known: there it counts as lying on something)
-                else if (ly > 0 && (kindOf(cells[(size_t)cidx(lx, ly - 1, lz)]) & 3) != 2) V.setFlat(v.x, v.y, v.z, st);
-                else continue;
-                any = true;
-              }
-            }
+          any |= fill(a, b, d);
         }
-    if (!any) continue;
-    keep.clear();
-    for (int d = 0; d < per; d++)
-      for (int a = 0; a < per; a++) {
-        if (at.x + a < 0 || at.z + d < 0 || at.x + a >= G.nx || at.z + d >= G.nz) continue;
-        outlineColumn(V, G, at, a, d, seed, [&](int cy) { return (int)rows[V.cell(a, cy, d)]; }, keep);
+    if (any) {
+      keep.clear();
+      for (int d = 0; d < per; d++)
+        for (int a = 0; a < per; a++) {
+          if (at.x + a < 0 || at.z + d < 0 || at.x + a >= G.nx || at.z + d >= G.nz) continue;
+          outlineColumn(V, G, at, a, d, seed, [&](int cy) { return (int)rows[V.cell(a, cy, d)]; }, keep);
+        }
+      for (const OutlineKeep& k : keep) {
+        G.cells[k.gi] = k.st;
+        G.kind[k.gi] = LC_THIN;
       }
-    for (const OutlineKeep& k : keep) {
-      G.cells[k.gi] = k.st;
-      G.kind[k.gi] = LC_THIN;
+    }
+    if (cards) {
+      for (const ivec3& e : decided) any |= fill(e.x, e.y, e.z);
+      if (!any) continue;
+      cardCells.clear();
+      outlineCardCells(V, G, at, (1u << LC_THIN) | (1u << LC_GROWN), cardCells);
+      outlineCards(V, G, at, cardCells);
     }
   }
   finish();
@@ -686,7 +731,7 @@ int LodRings::nextStep(int now, float q) {
   if (now < 0 || std::fabs(t - (float)now) > 0.75f) return stepOf(q);
   return now;
 }
-int LodRings::maxPressure() const { return kHalfSteps + std::max(0, (int)std::ceil(8.0f * std::log2(q / kMinQ) - 0.01f)); }
+int LodRings::maxPressure() const { return cardSteps() + kHalfSteps + std::max(0, (int)std::ceil(8.0f * std::log2(q / kMinQ) - 0.01f)); }
 float LodRings::qNow() const { return std::max(kMinQ, q * std::pow(2.0f, -0.125f * (float)coarserSteps())); }
 float LodRings::radius(int level, float nearVoxels) const {
   // level k reaches q * 2^k voxels, so its voxels look about as big wherever it starts; level 1 also reaches past
@@ -708,9 +753,10 @@ double LodRings::columns(int level, float nearVoxels) const {
 }
 
 int LodManager::fitPressure(float q, float reachVoxels, float nearVoxels, const LodCosts& per, double gpuBudget, double cpuBudget,
-                            double* gpu, double* cpu) {
+                            double* gpu, double* cpu, int cardLevels) {
   LodRings r;
   r.q = q;
+  r.cardLevels = cardLevels;
   const int most = r.maxPressure();
   for (r.pressure = 0;; r.pressure++) {
     const int L = r.levels(reachVoxels, nearVoxels);
@@ -722,8 +768,8 @@ int LodManager::fitPressure(float q, float reachVoxels, float nearVoxels, const 
         n = 3.14159265358979 * rr * rr / (T * T);
       }
       const int half = r.halfTops(k) ? 1 : 0;
-      g += n * per.gpu[half][k];
-      c += n * per.cpu[half][k];
+      g += n * (per.gpu[half][k] + (r.cards(k) ? per.cardGpu[k] : 0.0));
+      c += n * (per.cpu[half][k] + (r.cards(k) ? per.cardCpu[k] : 0.0));
     }
     if (gpu) *gpu = g;
     if (cpu) *cpu = c;
@@ -747,6 +793,9 @@ void LodManager::init(World* w, Renderer* r, WorldView* v) {
   exactCpuUs_ = 0;
   exactAllowUs_ = INT64_MAX;
   exactAllowAt_ = 0;
+  // (what cards add before any is made: what they add in the default world at levels 1 and 2, TRIVOX_TEST_ONLY=lodtime.
+  // In forests a tenth more on the GPU and a fifth more on the CPU, in plains a quarter of it)
+  for (int k = 0; k <= LOD_MAX_LEVELS; k++) cardShare_[0][k] = 0.9, cardShare_[1][k] = 1.4;
 }
 
 void LodManager::shutdown() {
@@ -817,24 +866,24 @@ void LodManager::startJob(Column& c, const SkyState& sky, int prio) {
   World* w = w_;
   std::weak_ptr<int> alive = alive_;
   const uint64_t key = colKey(level, tx, tz);
-  const bool shaded = shaded_, half = rings_.halfTops(level);
+  const bool shaded = shaded_, half = rings_.halfTops(level), cards = rings_.cards(level);
   g_jobs.submit(
-      [this, w, level, tx, tz, sunDir, sunUp, gen, key, alive, shaded, half]() {
+      [this, w, level, tx, tz, sunDir, sunUp, gen, key, alive, shaded, half, cards]() {
         if (alive.expired()) { g_jobs.postMain([this]() { inflight_--; }); return; }
         double t0 = nowSeconds();
         Registry& reg = w->reg();
         CoarseGrid G;
-        w->gen().generateCoarse(level, tx, tz, G, half);
+        w->gen().generateCoarse(level, tx, tz, G, half, cards);
         lodOverlayEdits(*w, reg, G);
         auto tiles = std::make_shared<LodTiles>();
-        makeTiles(reg, G, level, sunDir, sunUp, shaded, *tiles);
+        makeTiles(reg, G, level, sunDir, sunUp, shaded, cards, *tiles);
         double ms = (nowSeconds() - t0) * 1000.0;
-        g_jobs.postMain([this, gen, key, alive, tiles, ms, half]() {
+        g_jobs.postMain([this, gen, key, alive, tiles, ms, half, cards]() {
           inflight_--;
           if (alive.expired()) return;
           auto it = cols_.find(key);
           if (it == cols_.end() || it->second.gen != gen) return;
-          takeTiles(it->second, *tiles, half, false, ms);
+          takeTiles(it->second, *tiles, half, cards, false, ms);
         });
       },
       prio);
@@ -844,6 +893,7 @@ void LodManager::startExact(Column& c, const SkyState& sky) {
   if (!c.work) {
     c.work = std::make_shared<LodExactWork>();
     c.work->half = rings_.halfTops(c.level);
+    c.work->cards = rings_.cards(c.level);
   }
   c.inflight = true;
   inflight_++;
@@ -875,7 +925,7 @@ void LodManager::exactBatch(const std::shared_ptr<ExactJob>& job) {
     Registry& reg = w->reg();
     if (!work.begun) {
       // the first batch: the generator's grid, and the chunks that hold its surface, edited ones too
-      w->gen().generateCoarse(job->level, job->tx, job->tz, work.G, work.half);
+      w->gen().generateCoarse(job->level, job->tx, job->tz, work.G, work.half, work.cards);
       std::vector<ivec3> mods;
       if (work.G.s <= CS) lodModifiedIn(*w, work.G, mods);
       work.list.start(work.G, w->gen(), mods);
@@ -903,7 +953,7 @@ void LodManager::exactBatch(const std::shared_ptr<ExactJob>& job) {
         return true;
       });
       decltype(work.kept)().swap(work.kept);
-      makeTiles(reg, work.G, job->level, job->sunDir, job->sunUp, job->shaded, *tiles);
+      makeTiles(reg, work.G, job->level, job->sunDir, job->sunUp, job->shaded, work.cards, *tiles);
       work.G = CoarseGrid();
       done = true;
     }
@@ -933,11 +983,11 @@ void LodManager::exactBatch(const std::shared_ptr<ExactJob>& job) {
     c.work.reset();
     exactMsSum_ += wp->ms;
     exactCount_++;
-    takeTiles(c, *tiles, wp->half, true, -1);
+    takeTiles(c, *tiles, wp->half, wp->cards, true, -1);
   });
 }
 
-void LodManager::takeTiles(Column& c, const LodTiles& t, bool half, bool exact, double ms) {
+void LodManager::takeTiles(Column& c, const LodTiles& t, bool half, bool cards, bool exact, double ms) {
   const int level = c.level, tx = c.tx, tz = c.tz;
   c.inflight = false;
   for (int ty : c.tys) ren_->removeLod(tileKey(level, tx, ty, tz));
@@ -976,6 +1026,12 @@ void LodManager::takeTiles(Column& c, const LodTiles& t, bool half, bool exact, 
     for (auto& m : t.meshes) c.needTexels += ((int)m->faces.size() + LightAtlas::W - 1) / LightAtlas::W * LightAtlas::W;
     return;
   }
+  // (what the cards take: their quads and their light texels, which are kept to re-light them)
+  c.cardGpu = c.cardCpu = 0;
+  for (auto& m : c.light) {
+    c.cardGpu += m->quads[LOD_CARD].size() * sizeof(QuadInst) + (size_t)m->cardTexels * Renderer::kLodTexelBytes;
+    c.cardCpu += (size_t)m->cardTexels * 6;
+  }
   for (auto& m : c.light) {
     for (auto& q : m->quads) std::vector<QuadInst>().swap(q);  // on the GPU now
     std::vector<uint16_t>().swap(m->color);                    // (the light stays: the sun moves on)
@@ -989,6 +1045,7 @@ void LodManager::takeTiles(Column& c, const LodTiles& t, bool half, bool exact, 
   c.hmin = t.hmin;
   c.hmax = t.hmax;
   c.half = half;
+  c.cards = cards;
   c.exact = exact;
   c.ready = true;
   if (ms >= 0) {
@@ -1097,8 +1154,19 @@ void LodManager::update(const Camera& cam, const SkyState& sky, bool enabled, fl
         per.cpu[h][k] = lvN_[h][k] ? lvCpu_[h][k] / lvN_[h][k] : lvN_[o][k] ? lvCpu_[o][k] / lvN_[o][k] * fc : cAll;
       }
     }
+    // ...and what its crossed cards add: from the columns of its level that have them, as a share of the column
+    // without them. Where there are none (the cards given up), the share they took when last there: were it worked
+    // out afresh, cards given up in a forest would be thought cheap, come back, and be given up again
+    for (int k = 0; k <= LOD_MAX_LEVELS; k++) {
+      if (lvCardN_[k] && per.gpu[1][k] > 0 && per.cpu[1][k] > 0) {
+        cardShare_[0][k] = lvCardGpu_[k] / lvCardN_[k] / per.gpu[1][k];
+        cardShare_[1][k] = lvCardCpu_[k] / lvCardN_[k] / per.cpu[1][k];
+      }
+      per.cardGpu[k] = cardShare_[0][k] * per.gpu[1][k];
+      per.cardCpu[k] = cardShare_[1][k] * per.cpu[1][k];
+    }
     const double gB = (double)gpuBudget_, cB = (double)cpuBudget_;
-    int fit = fitPressure(rings_.q, reachVoxels, nearVoxels, per, 0.85 * gB, 0.85 * cB);
+    int fit = fitPressure(rings_.q, reachVoxels, nearVoxels, per, 0.85 * gB, 0.85 * cB, nullptr, nullptr, rings_.cardLevels);
     // (that is worked out for a camera at rest. Behind one that moves, more columns are kept: if the tiles there are
     // take more than the budget after all, a step more, and time for the columns outside to go before the next)
     if (enabled_ && now >= easeAt_ && ((double)stats_.gpuBytes > gB || (double)stats_.cpuBytes > cB)) fit = std::max(fit, rings_.pressure + 1);
@@ -1111,7 +1179,7 @@ void LodManager::update(const Camera& cam, const SkyState& sky, bool enabled, fl
       // a step less (a fifth more tiles) when they would then take three quarters of the budget at most: by what is
       // worked out, and by what the tiles there are take
       easing_ = rings_.pressure > 0 &&
-                fitPressure(rings_.q, reachVoxels, nearVoxels, per, 0.75 * gB, 0.75 * cB) < rings_.pressure &&
+                fitPressure(rings_.q, reachVoxels, nearVoxels, per, 0.75 * gB, 0.75 * cB, nullptr, nullptr, rings_.cardLevels) < rings_.pressure &&
                 (double)stats_.gpuBytes * 1.19 <= 0.75 * gB && (double)stats_.cpuBytes * 1.19 <= 0.75 * cB;
       if (easing_ && now >= easeAt_) {
         rings_.pressure--;
@@ -1211,7 +1279,7 @@ void LodManager::update(const Camera& cam, const SkyState& sky, bool enabled, fl
     if (!c.ready) continue;
     // (made with half tops where the budget now wants whole cells, or the other way round: made again, as after
     // an edit, the tiles there are showing until then)
-    if (c.half != rings_.halfTops(c.level) && c.dirtySince <= 0) c.dirtySince = now - 3.0;
+    if ((c.half != rings_.halfTops(c.level) || c.cards != rings_.cards(c.level)) && c.dirtySince <= 0) c.dirtySince = now - 3.0;
     if (c.dirtySince > 0 && now - c.dirtySince > 3.0) {
       // (an exact column is made exact again, and shows as it was until then: made by the generator first, it would
       // go back to the generator's look for a while)
@@ -1318,6 +1386,7 @@ void LodManager::update(const Camera& cam, const SkyState& sky, bool enabled, fl
   drawn.clear();
   for (int h = 0; h < 2; h++)
     for (int k = 0; k <= LOD_MAX_LEVELS; k++) lvGpu_[h][k] = lvCpu_[h][k] = 0, lvN_[h][k] = 0;
+  for (int k = 0; k <= LOD_MAX_LEVELS; k++) lvCardGpu_[k] = lvCardCpu_[k] = 0, lvCardN_[k] = 0;
   top_ = kmax_;
   for (auto& kv : cols_) top_ = std::max(top_, kv.second.level);
   overStamp_++;
@@ -1364,9 +1433,15 @@ void LodManager::update(const Camera& cam, const SkyState& sky, bool enabled, fl
     gpu += cg;
     cpu += cc;
     const int lv = std::clamp(c.level, 0, LOD_MAX_LEVELS);
-    lvGpu_[c.half][lv] += (double)cg;
-    lvCpu_[c.half][lv] += (double)cc;
+    // (without its cards, which are counted apart: the budget gives them up first)
+    lvGpu_[c.half][lv] += (double)cg - (double)std::min(cg, c.cardGpu);
+    lvCpu_[c.half][lv] += (double)cc - (double)std::min(cc, c.cardCpu);
     lvN_[c.half][lv]++;
+    if (c.cards) {
+      lvCardGpu_[lv] += (double)c.cardGpu;
+      lvCardCpu_[lv] += (double)c.cardCpu;
+      lvCardN_[lv]++;
+    }
   }
   // seam faces show only where the terrain across them is drawn at another level (finer ground may be lower,
   // coarser ground too): across an eighth's side lies another eighth of this tile or one of the next tile
@@ -1410,7 +1485,8 @@ void LodManager::update(const Camera& cam, const SkyState& sky, bool enabled, fl
   stats_.pixels = 2.0f * focalPx / rings_.qNow();
   stats_.coarser = rings_.q / rings_.qNow();
   stats_.pressure = rings_.pressure;
-  stats_.wholeTops = rings_.pressure >= LodRings::kHalfSteps;
+  stats_.cardsOff = rings_.cardLevels > 0 && rings_.pressure >= rings_.cardSteps();
+  stats_.wholeTops = rings_.pressure >= rings_.cardSteps() + LodRings::kHalfSteps;
   stats_.coarserSteps = rings_.coarserSteps();
   stats_.gpuBudget = gpuBudget_;
   stats_.cpuBudget = cpuBudget_;

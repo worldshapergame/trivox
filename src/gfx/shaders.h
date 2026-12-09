@@ -7,8 +7,9 @@ std::string lodVS();  // LOD tiles (quads read from a texture)
 // sun and the sky as the world's shader has them do with surface depth on; a2: the highlight width of each step of a
 // quad's gloss, shareStep: what a step of its shares of the sun and the sky takes off (kLodGlossA2 and kLodShareStep in
 // lod/lodmesh.h)
-std::string lodFlatVS(bool reflect, const float a2[4], float shareStep);
-std::string lodFlatFS(bool clip, int debug = 0);
+// (card: crossed cards, cut out and seen from either side: see LOD_CARD in lod/lodmesh.h)
+std::string lodFlatVS(bool reflect, const float a2[4], float shareStep, bool card = false);
+std::string lodFlatFS(bool clip, int debug = 0, bool card = false);
 std::string worldTriVS();
 // opaque: without discard. A shader that can discard makes phone GPUs (Adreno LRZ, Mali forward pixel kill)
 // test depth only after shading, so hidden surfaces would be fully shaded too.
