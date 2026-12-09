@@ -131,15 +131,21 @@ bool Game::start(const std::string& d, const std::string& n, const GenParams& pa
     }
 #endif
     lod.setBudget(gpuMb << 20, cpuMb << 20);
-    // The levels made again from the real voxels once they are there (exact tiles): each level costs four times the
-    // one before. (TRIVOX_LOD_EXACT: another number of levels, 0 for none.)
+    // The levels made again from the real voxels once they are there (exact tiles): each level costs three to four
+    // times the one before, and the third comes no closer to the real voxels than its quick tiles
+    // (docs/distant-terrain.md). On phones, half a core at most goes to them. (TRIVOX_LOD_EXACT: another number of
+    // levels, 0 for none; TRIVOX_LOD_EXACT_SHARE: another share of a core, 0 for no limit.)
 #ifdef __ANDROID__
     int exact = 1;
+    float exactShare = 0.5f;
 #else
-    int exact = 3;
+    int exact = 2;
+    float exactShare = 0;
 #endif
     if (const char* e = getenv("TRIVOX_LOD_EXACT")) exact = atoi(e);
+    if (const char* e = getenv("TRIVOX_LOD_EXACT_SHARE")) exactShare = (float)atof(e);
     lod.setExactLevels(exact);
+    lod.setExactShare(exactShare);
   }
   ren.seaTop = (float)world->gen().seaLevelVox() + 0.875f;  // as chunks draw it: the top of the sea's cells, 1/8 low
   ren.chunkVisible = [this](ivec3 c) { return lod.chunkVisible(c); };

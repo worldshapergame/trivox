@@ -13,6 +13,9 @@
 void logInfo(const char* fmt, ...);
 void logError(const char* fmt, ...);
 double nowSeconds();
+// The processor time the calling thread has had (seconds): what a piece of work took of a core, without the time other
+// threads had it meanwhile. Where the system does not tell, the time passed (nowSeconds).
+double threadCpuSeconds();
 
 std::string strFormat(const char* fmt, ...);
 std::vector<std::string> strSplit(const std::string& s, char sep);

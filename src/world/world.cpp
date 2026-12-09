@@ -619,7 +619,7 @@ bool World::modifiedCells(ivec3 c, uint32_t* out) {
   std::vector<uint8_t> data;
   return store_.load(c, data) && deserializeChunk(data, out);
 }
-void World::realCells(ivec3 c, uint32_t* out) {
+void World::realCells(ivec3 c, uint32_t* out, const ColumnInfo* cols) {
   bool mod;
   {
     std::lock_guard<std::mutex> l(modMu_);
@@ -633,7 +633,7 @@ void World::realCells(ivec3 c, uint32_t* out) {
       return;
     }
   }
-  gen_.generate(c, out);
+  gen_.generate(c, out, nullptr, cols);
 }
 bool World::chunkBlob(ivec3 c, std::vector<uint8_t>& out) {
   {

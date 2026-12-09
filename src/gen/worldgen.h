@@ -83,9 +83,20 @@ class WorldGen {
   int surfaceY(int x, int z, const ColumnInfo& c) const;  // (c: column(x, z), when the caller has it)
   // how far overhangs reach above and below a column's surface height, in voxels (at least 1)
   int overhangReach() const;
+  // ...under it where the mountain value (ColumnInfo::mountain) is at most `mountain` and the overhang noise at
+  // least `least` (overhangLeast): air from overhangs lies no deeper under a column's height than that
+  int overhangDepth(float mountain, float least) const;
+  // the least value of the overhang noise (before its amplitude) in a box of voxels: the least of the points of the
+  // noise's lattice around it, between which overhang() blends
+  float overhangLeast(ivec3 vmin, ivec3 vmax) const;
+  // The columns a chunk takes (those of a column of chunks, cx cz): (CS + 2)^2, its own and one around, as
+  // generate() works them out; x and then z, from (cx * CS - 1, cz * CS - 1)
+  static constexpr int kChunkCols = 34;  // (CS + 2)
+  void chunkColumns(int cx, int cz, ColumnInfo* cols) const;
   // fills CS^3 states; loose (optional): what may hang on nothing, for the world to check once the chunks around
-  // it are there (see settle)
-  void generate(ivec3 cpos, uint32_t* out, std::vector<LooseCheck>* loose = nullptr) const;
+  // it are there (see settle); cols (optional): its columns, from chunkColumns, when the caller has them (the same
+  // voxels come out)
+  void generate(ivec3 cpos, uint32_t* out, std::vector<LooseCheck>* loose = nullptr, const ColumnInfo* cols = nullptr) const;
   // preview / LOD
   uint32_t previewColor(int x, int z, const ColumnInfo& c) const;  // RGBA for top-down map
   uint32_t sliceColor(int x, int y, int z) const;
@@ -212,7 +223,7 @@ class WorldGen {
   // hw: height above the water, hd: above the datum (meters)
   Biome pickBiome(float hw, float hd, float t, float hu, float w, float mountain, float river, float cont) const;
   void placeFeatures(ivec3 cpos, uint32_t* out) const;
-  void generateCells(ivec3 cpos, uint32_t* out) const;
+  void generateCells(ivec3 cpos, uint32_t* out, const ColumnInfo* given) const;
   void settle(ivec3 cpos, uint32_t* out, std::vector<LooseCheck>* loose) const;
   template <class WR> void featuresT(WR& W, const ForcedFeature* F = nullptr) const;
   // surface materials: the top voxel (steep: height change per voxel), the layer under it, and deeper ground

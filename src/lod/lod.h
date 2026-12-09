@@ -16,6 +16,7 @@
 #include <unordered_set>
 #include <atomic>
 #include <vector>
+#include <climits>
 #include <cmath>
 #include "core/math.h"
 #include "gfx/renderer.h"
@@ -24,7 +25,9 @@
 class World;
 class WorldView;
 class Registry;
+class WorldGen;
 struct CoarseGrid;
+struct ColumnInfo;
 
 // Edited and saved chunks laid over generated coarse voxels (cells up to a chunk's size): their cells are made from
 // their voxels (see lod.cpp)
@@ -38,35 +41,43 @@ void lodOverlayChunks(Registry& reg, uint32_t seed, CoarseGrid& G, const std::ve
 // generator made (G, from generateCoarse) as edited chunks are. So it shows what chunks show there, shrunk by the same
 // rules: overhangs, the mouths of caves, sand that slid, every edit.
 //   The chunks, found as they are made (LodExactList):
-//   - first, under each column of chunks of the tile (not its pad), from the lowest top of the ground the grid has
-//     there, less `below` voxels (how far overhangs reach under it), to its highest cell; and the modified chunks of
-//     the whole grid, pad and all (`modified`), as lodOverlayEdits lays them over a tile that is not exact
-//     (lodExactChunks gives these);
+//   - first, under each column of chunks of the tile (not its pad), from as deep as anything there can be open to
+//     its highest cell: the lowest ground there and a cell around (the grid's, where a house is dug in, and the
+//     columns' heights, which show a cliff at the side down to the ground beside it), less as deep as overhangs can
+//     open the ground there (WorldGen::overhangDepth: by the least of their noise there and the most mountainous
+//     column); and the modified chunks of the whole grid, pad and all (`modified`), as lodOverlayEdits lays them
+//     over a tile that is not exact;
 //   - then what the real voxels hold over those, in the tile's columns: a chunk with matter in its top layer brings
 //     in the one over it (the sparse top of a crown, which the outline rule left out of the grid; a roof), and a
 //     chunk so brought in that holds matter at a side, the one beside it.
-void lodExactChunks(const CoarseGrid& G, int below, const std::vector<ivec3>& modified, std::vector<ivec3>& list);
 class LodExactList {
  public:
   std::vector<ivec3> chunks;  // to be made: the first ones, then those brought in, in the order they came
-  void start(const CoarseGrid& G, int below, const std::vector<ivec3>& modified);
+  void start(const CoarseGrid& G, const WorldGen& g, const std::vector<ivec3>& modified);
   // chunks[i] was made (cells: its voxels): the chunks it brings in join the list
   void made(const Registry& reg, size_t i, const uint32_t* cells);
   // the chunks in the order lodOverlayChunks takes them (what the outline rule keeps of one chunk can depend on what
   // it kept of a chunk before)
   std::vector<ivec3> ordered() const;
+  // the columns of a chunk in the tile's columns, as WorldGen::chunkColumns gives them (null: not in them, or
+  // dropped): start() works them out, and every chunk of the column takes them
+  const ColumnInfo* columns(ivec3 c) const;
+  void dropColumns();
 
  private:
   std::unordered_set<ivec3, IVec3Hash> have_;
   std::vector<int> top_;  // per column of chunks of the tile: its highest first chunk (the surface's)
+  std::vector<ColumnInfo> cols_;  // ...its columns (WorldGen::kChunkCols^2 each)
   int cx0_ = 0, cz0_ = 0, n_ = 0, ymax_ = 0;  // the tile's columns of chunks; the highest chunk brought in
   size_t first_ = 0;
   int column(ivec3 c) const;  // (-1: not in the tile's columns)
 };
-//   realCells(chunk, out): its CS^3 voxels as they are (World::realCells), asked for once per chunk. Returns how
-//   many chunks were laid over; made (optional): which, in the order they were laid.
-int lodMakeExact(Registry& reg, uint32_t seed, CoarseGrid& G, int below, const std::vector<ivec3>& modified,
-                 const std::function<void(ivec3, uint32_t*)>& realCells, std::vector<ivec3>* made = nullptr);
+//   realCells(chunk, out, columns): its CS^3 voxels as they are (World::realCells; columns: its columns for the
+//   generator, or null), asked for once per chunk. Returns how many chunks were laid over; made (optional): which,
+//   in the order they were laid.
+int lodMakeExact(Registry& reg, uint32_t seed, CoarseGrid& G, const WorldGen& g, const std::vector<ivec3>& modified,
+                 const std::function<void(ivec3, uint32_t*, const ColumnInfo*)>& realCells,
+                 std::vector<ivec3>* made = nullptr);
 // The modified chunks of the world that reach into a grid (and above it, as far as a building may stand)
 void lodModifiedIn(World& w, const CoarseGrid& G, std::vector<ivec3>& list);
 
@@ -118,9 +129,11 @@ struct LodStats {
   float relightLoad = 0;  // seconds of work a second that lighting the tiles again takes as the sun moves (lately)
   int exact = 0;          // columns made from the real voxels (exact tiles: LodManager::setExactLevels)
   int exactWaiting = 0;   // ...shown columns of those levels still to be made so, or being made
+  int exactWaitingInView = 0;  // ...of those, the ones in view
   double exactMs = 0;     // average work to make one exact column (all its batches)
   int exactMade = 0;      // exact columns made since the world was opened
-  double exactWorkMs = 0; // ...the work of all their batches, those still being made too
+  double exactWorkMs = 0; // ...the work of all their batches, those still being made too (time passed)
+  double exactCpuMs = 0;  // ...the processor time it took (less than the time passed when other threads had the core)
 };
 
 struct LodTiles;      // a column's tiles as a job made them (lod.cpp)
@@ -152,11 +165,14 @@ class LodManager {
   // The memory the tiles may take (bytes in use on the GPU and on the CPU). Over it, every level gets coarser.
   void setBudget(size_t gpuBytes, size_t cpuBytes) { gpuBudget_ = gpuBytes; cpuBudget_ = cpuBytes; }
   // Exact tiles: the columns of levels 1 to n that are drawn are made again from the real voxels (lodMakeExact),
-  // nearest first, in batches of a few chunks at the lowest priority, so that nothing else waits for them; and not
-  // while many quick columns wait to be made. They show what chunks show, shrunk: overhangs, cave mouths, sand that
-  // slid, every edit. 0: none (phones 1, computers 3).
+  // those in view first, then the nearest, in batches of a few chunks at the lowest priority, so that nothing else
+  // waits for them; and not while many quick columns wait to be made. They show what chunks show, shrunk: overhangs,
+  // cave mouths, sand that slid, every edit. 0: none (phones 1, computers 2).
   void setExactLevels(int n) { exactMax_ = std::clamp(n, 0, 5); }
   int exactLevels() const { return exactMax_; }
+  // ...and the share of one core their batches may take, in processor time, on average over a few seconds (0: what
+  // their job slots give). Phones: half.
+  void setExactShare(float share) { exactShare_ = std::max(0.0f, share); }
   // Whether the tiles' colours are those the world shader shows with surface depth on (see meshLodTile). When it
   // changes, every tile column is made again, a few at a time, the earlier ones showing until then.
   void setShaded(bool on);
@@ -259,6 +275,12 @@ class LodManager {
   double exactMsSum_ = 0;
   int exactCount_ = 0;
   std::atomic<int64_t> exactWorkUs_{0};  // the work of all exact batches (microseconds)
+  std::atomic<int64_t> exactCpuUs_{0};   // ...the processor time it took
+  float exactShare_ = 0;
+  // the processor time exact batches may have had by now (exactShare_: it grows by the share each second; no limit,
+  // the most there is). A batch goes on while exactCpuUs_ is less.
+  std::atomic<int64_t> exactAllowUs_{INT64_MAX};
+  double exactAllowAt_ = 0;
   double relightMs_ = 0, relightSince_ = 0;  // the work of the re-lighting jobs that came back since then
   float relightLoad_ = 0;
   double genMsSum_ = 0;

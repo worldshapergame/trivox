@@ -8,6 +8,17 @@
 #if defined(__ANDROID__)
 #include <jni.h>
 #endif
+#if defined(_WIN32)
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#ifndef WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN
+#endif
+#include <windows.h>
+#else
+#include <time.h>
+#endif
 
 namespace fs = std::filesystem;
 
@@ -22,6 +33,18 @@ void logError(const char* fmt, ...) {
   SDL_LogError(SDL_LOG_CATEGORY_APPLICATION, "%s", buf);
 }
 double nowSeconds() { return (double)SDL_GetTicksNS() * 1e-9; }
+double threadCpuSeconds() {
+#if defined(_WIN32)
+  FILETIME made, ended, kernel, user;  // (in steps of 100 ns, counted in the system's ticks)
+  if (GetThreadTimes(GetCurrentThread(), &made, &ended, &kernel, &user))
+    return (double)((((uint64_t)kernel.dwHighDateTime << 32) | kernel.dwLowDateTime) +
+                    (((uint64_t)user.dwHighDateTime << 32) | user.dwLowDateTime)) * 1e-7;
+#elif defined(CLOCK_THREAD_CPUTIME_ID)
+  timespec ts;
+  if (clock_gettime(CLOCK_THREAD_CPUTIME_ID, &ts) == 0) return (double)ts.tv_sec + (double)ts.tv_nsec * 1e-9;
+#endif
+  return nowSeconds();
+}
 
 std::string strFormat(const char* fmt, ...) {
   char buf[4096];

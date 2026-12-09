@@ -635,8 +635,25 @@ bool WorldGen::solidAt(int x, int y, int z) const {
 
 int WorldGen::surfaceY(int x, int z) const { return surfaceY(x, z, column(x, z)); }
 
-// (as generateCells reckons it: the overhang noise moves the surface by up to this much)
+// (as generateCells reckons it: the overhang noise is added only this near a column's height)
 int WorldGen::overhangReach() const { return p_.overhangs > 0 ? (int)std::ceil(p_.overhangs * 11 * VPM * 1.75f + 2) : 1; }
+int WorldGen::overhangDepth(float mountain, float least) const {
+  if (p_.overhangs <= 0) return 1;
+  // (a voxel under the height is air where the noise times its amplitude is less than the depth: overhang() blends
+  // the lattice's points, so it is never less than the least of them; and not deeper than the band it is added in)
+  const double amp = p_.overhangs * 11.0 * VPM * (0.25 + 1.5 * std::clamp((double)mountain, 0.0, 1.0));
+  return std::min(overhangReach(), (int)std::ceil(std::max(0.0, -(double)least) * amp) + 2);
+}
+float WorldGen::overhangLeast(ivec3 a, ivec3 b) const {
+  if (p_.overhangs <= 0) return 0;
+  // (the lattice's points as generateCells and overhang() take them)
+  float least = 1e9f;
+  for (int z = floordiv(a.z, LAT); z <= floordiv(b.z, LAT) + 1; z++)
+    for (int y = floordiv(a.y, LAT); y <= floordiv(b.y, LAT) + 1; y++)
+      for (int x = floordiv(a.x, LAT); x <= floordiv(b.x, LAT) + 1; x++)
+        least = std::min(least, (float)nOver.n3((x * LAT) / (VPM * 26.0), (y * LAT) / (VPM * 16.0), (z * LAT) / (VPM * 26.0)));
+  return least;
+}
 
 // (the same heights as testing overhang() voxel by voxel from the top down, as it was written first: the overhang
 // noise lies on a lattice of LAT voxels, so one layer of the lattice serves LAT heights of the column, and only its
@@ -756,9 +773,16 @@ uint32_t WorldGen::deepMaterial(const ColumnInfo& c, int x, int y, int z, int de
 }
 
 
-void WorldGen::generate(ivec3 cpos, uint32_t* out, std::vector<LooseCheck>* loose) const {
-  generateCells(cpos, out);
+void WorldGen::generate(ivec3 cpos, uint32_t* out, std::vector<LooseCheck>* loose, const ColumnInfo* cols) const {
+  generateCells(cpos, out, cols);
   settle(cpos, out, loose);
+}
+
+void WorldGen::chunkColumns(int cx, int cz, ColumnInfo* cols) const {
+  static_assert(kChunkCols == PADXZ, "a chunk's columns");
+  const int bx = cx * CS, bz = cz * CS;
+  for (int lz = -1; lz <= CS; lz++)
+    for (int lx = -1; lx <= CS; lx++) cols[(size_t)(lz + 1) * PADXZ + (lx + 1)] = column(bx + lx, bz + lz);
 }
 
 // What the generator wrote that hangs on nothing (no bonded path to the chunk's sides, not resting on sand or on
@@ -828,19 +852,21 @@ void WorldGen::settle(ivec3 cpos, uint32_t* out, std::vector<LooseCheck>* loose)
   }
 }
 
-void WorldGen::generateCells(ivec3 cpos, uint32_t* out) const {
+void WorldGen::generateCells(ivec3 cpos, uint32_t* out, const ColumnInfo* given) const {
   const int bx = cpos.x * CS, by = cpos.y * CS, bz = cpos.z * CS;
   Registry& reg = *reg_;
-  // column data (padded by one on each side for slope smoothing)
-  std::vector<ColumnInfo> cols((size_t)PADXZ * PADXZ);
+  // column data (padded by one on each side for slope smoothing), unless the caller has them (chunkColumns)
+  std::vector<ColumnInfo> own;
+  if (!given) {
+    own.resize((size_t)PADXZ * PADXZ);
+    chunkColumns(cpos.x, cpos.z, own.data());
+  }
+  const ColumnInfo* cols = given ? given : own.data();
   float minH = 1e9f, maxH = -1e9f;
-  for (int lz = -1; lz <= CS; lz++)
-    for (int lx = -1; lx <= CS; lx++) {
-      ColumnInfo c = column(bx + lx, bz + lz);
-      cols[(size_t)(lz + 1) * PADXZ + (lx + 1)] = c;
-      minH = std::min(minH, c.height);
-      maxH = std::max(maxH, c.height);
-    }
+  for (int i = 0; i < PADXZ * PADXZ; i++) {
+    minH = std::min(minH, cols[i].height);
+    maxH = std::max(maxH, cols[i].height);
+  }
   float ohMargin = p_.overhangs > 0 ? p_.overhangs * 11 * VPM * 1.75f + 2 : 1;
   bool allAbove = by > maxH + ohMargin + 2;
   if (allAbove) {

@@ -59,7 +59,7 @@ Past the full-detail chunks, the terrain continues as **coarse voxels**: real cu
 
 ### Made from the world generator
 
-Tiles never need chunks. `WorldGen::generateCoarse` works out a tile column directly at coarse resolution.
+Tiles never need chunks. `WorldGen::generateCoarse` works out a tile column directly at coarse resolution. Near the player, they are made a second time from the real chunks: see [Exact tiles](#exact-tiles-the-real-voxels-near-the-player).
 
 **Ground and materials**
 - **Heights** are sampled with a tent filter, so a coarse surface sits where the average of the voxels under it is.
@@ -116,7 +116,7 @@ They are the generator's own: the code that grows a tree in a chunk also writes 
 
 **Known limits**
 - A house is one box from 16-block cells on: an L-shaped house is a box over all of it, a tower's roof does not narrow.
-- Up to 8-block cells, a thin thing the outline rule keeps (a trunk, a wall one block thick, a fence) is drawn as a whole cell, fatter than it is. Boxes thinner than a cell for such things are planned with the tiles made from real voxels near the player.
+- Up to 8-block cells, a thin thing the outline rule keeps (a trunk, a wall one block thick, a fence) is drawn as a whole cell, fatter than it is. Exact tiles do the same: they shrink the real voxels by the same rules. A box thinner than a cell would need places finer than a cell in the quads.
 - From level 5 on, a forest you cut down still shows the canopy's colour: the mix is the biome's, and edited chunks do not change it there.
 - With 8-block cells, a birch's trunk is thinner than a pole there, so some birch crowns float.
 - With 16-block cells, lone thin trees are drawn in the share they hide: of 208 birches in the test area, 80 show.
@@ -153,6 +153,58 @@ They are the generator's own: the code that grows a tree in a chunk also writes 
 - The column is made again later, once that much room is free, waiting longer after each failed try (8 seconds, then 16, up to 2 minutes).
 - The statistics line counts these columns: "… coarser for lack of memory".
 - Before, such a column showed the tiles that fitted, counted as made, and left a hole where the others belonged.
+
+### Exact tiles: the real voxels near the player
+
+The tile columns of the nearest levels are made a second time, from the real chunks: what the generator makes there, with your edits (`lodMakeExact` in `src/lod/lod.cpp`). Their blocks are shrunk as those of edited chunks are (see *Your edits* above), so the tiles show what the chunks would: overhangs, the mouths of caves, sand that slid, every hole dug and everything built. A column shows the generator's tiles first; its exact tiles take their place a few seconds later.
+
+- **Which levels.** Level 1 on phones, levels 1 and 2 on computers (`LodManager::setExactLevels`). Each level costs three to four times the one before (see the table below). Level 3 made exact is no closer to the real voxels than its generator's tiles, so it is left out.
+- **Which chunks.** Every chunk is made whole (`World::realCells`: as the world holds it where it is loaded or edited, else by the generator), so every chunk left out saves work. `LodExactList` finds them as it goes:
+  - First, in each column of chunks of the tile, from as deep as anything there can be open up to the tile's highest cell. *As deep* is the lowest ground in the column of chunks and a cell around it, less as deep as overhangs can open the ground there. The lowest ground comes from the grid (where a house is dug in) and from the generator's heights (where a cliff drops beside it, down to its foot).
+  - Overhangs are noise added to the ground only near its surface, so how deep they open it has a bound: 23 blocks in the default world, 37 in amplified mountains (`WorldGen::overhangReach`). In one column of chunks it is less, by the least value of that noise there and the most mountainous column (`WorldGen::overhangDepth`).
+  - Caves begin 7 blocks under the surface. Their mouths open in cliffs and where overhangs open the ground, both inside the chunks taken; what is seen through a mouth goes as deep as the chunks taken go (see the limits below).
+  - Edited chunks of the tile and of its pad are all taken.
+  - Then the real voxels bring in more. A chunk with matter in its top layer brings in the one over it: the thin top of a crown, which the grid left out, or a roof. A chunk brought in that way, with matter at a side, brings in the one beside it.
+  - The first rule took the whole bound under the grid's lowest ground everywhere. The depth for each column of chunks takes 21–27% fewer chunks at levels 1 and 2 (15–17% at level 3), and a fifth to a third less work.
+- **Heights worked out once for each column of chunks.** The generator works out the heights, biomes and noise of 34 × 34 columns for every chunk: its own and one around. The chunks of an exact tile share them, once for each column of chunks (`WorldGen::chunkColumns`). The chunks come out the same: the unit test makes three columns of chunks both ways, from under the ground to over it.
+- **In batches, never in the way.** A column is made in batches of 50 ms on a worker, at the lowest priority. Between batches it hands its worker on. Exact columns have job slots of their own, one fewer than the generator's columns have (at least one), and none while more than 8 of the generator's columns wait (at the start, after a jump, when the levels move). Columns already begun come first, then those in view, then the rest, the nearest first in each.
+- **Half a core on phones.** On phones the batches may take half a core, in processor time, on average over a few seconds (`LodManager::setExactShare`). Processor time, not the time that passed: with other threads on the same core a batch lasts longer than it works.
+- **Edits.** A column is made exact again 3 seconds after the last edit in it, and shows its earlier exact tiles until then.
+- **Seams.** An exact tile can differ at its sides from what its neighbour expected there: the neighbour's pad came from the generator. So the faces at the sides of an exact column are drawn as they are toward another level, and no gap opens.
+- **No room.** Exact tiles that find no room in the light textures are let go: the column is made again by the generator, and is not made exact again for a minute.
+
+What it changes, against the real voxels, in the nine scenes from six directions (`TRIVOX_LOD_EXACT=1 TRIVOX_TEST_ONLY=lodscenes build/trivox_tests`: levels 1 to 3 made from the real chunks), in how much less or more error than the generator's tiles:
+
+| Level | Outline (cover) | Colour | Rays that pass (leak) |
+|---|---|---|---|
+| 1 | 1–14% less | 9–31% less | 2–35% fewer |
+| 2 | 0–2% less | 4–9% less | 2–12% fewer |
+| 3 | 1–3% more | the same (±1%) | 3–15% fewer |
+
+- Open land gains most: plains and savanna have a third less colour error and leak at level 1, the default world a fifth less colour error. Forests gain least (9–16% in colour): their trees were already the generator's own.
+- At level 3 the ground counted block by block, as edited chunks count it, has a little more outline error than the generator's heights.
+
+What it costs, on one thread (`TRIVOX_TEST_ONLY=lodexact build/trivox_tests`: four tile columns around the origin, the default world, generated and meshed without light):
+
+| Level | Generator's tile column | Exact tile column (chunks + laid over + mesh) | Chunks | With the first rule |
+|---|---|---|---|---|
+| 1 | 61 ms | 191 ms (114 + 41 + 36) | 34 | 237 ms, 44 chunks |
+| 2 | 50 ms | 616 ms (446 + 149 + 22) | 137 | 763 ms, 176 chunks |
+| 3 | 61 ms | 2,314 ms (1,700 + 597 + 18) | 583 | 2,820 ms, 699 chunks |
+
+- A generator's column costs about the same at every level. An exact one costs about 3 times as much at level 1, 12 times at level 2 and 35–50 times at level 3, in each of the four worlds measured (the default world, taiga, mountains and amplified mountains).
+- *Walking*, at a phone's default (a 3D picture 432 pixels high, where level 1 reaches 256 blocks), 13 blocks a second for 150 seconds, looking ahead, on the 4-core machine the other measurements here come from. Its cores are about three times as fast as a phone's, so half a phone's core is a sixth of one here (`TRIVOX_LOD_EXACT_SHARE=0.167`):
+  - With no limit, exact columns took 0.17 of a core here: half of a phone's core, if a phone's core is three times slower. At most 3 columns waited to be made exact.
+  - With half a phone's core (0.167 here) they took 0.16. 4 to 7 columns waited (2 to 5 of them in view). At the 0.6 columns a second the walk needs, that is about 8 seconds behind. The last ones were made 16 seconds after the walk stopped.
+  - So a phone needs about half a core to keep up, the limit set for it; at the limit, the exact tiles come a few seconds late.
+- *Memory*, at a phone's settings in a 3D picture 720 pixels high: 40 MB of GPU memory instead of 38, 31 MB of CPU memory instead of 30, and 7% more quads drawn (171k against 160k). Light and colour need 16.1 MB instead of 15.4, so the phone adds its second page. After a walk of 650 tile columns the budget was one step further than without exact tiles (step 3 against 2): coarse voxels looked 9.3 pixels big instead of 8.5. At the resolution a phone picks itself (432 pixels high), a walk ended at 36 MB and 25 MB, no step coarser.
+- **Why not a faster generator for areas.** A generator that makes a whole area at once, instead of chunk by chunk, was planned. What chunks of one column share, their heights, is shared now. The rest is the work of each block (terrain, caves, materials) or tied to a chunk's own edges (trees, structures, settling sand), and nine places in the generator depend on them. What is left to gain is 5–10%, for a risk to the real world's output.
+
+**Known limits of exact tiles**
+- A cave seen through its mouth ends where the chunks taken end.
+- What the generator leaves hanging on nothing (rock cut free by a cave) falls when its chunk is loaded. In the exact tiles of a chunk not loaded it hangs where the generator put it, as in the generator's tiles.
+- They shrink by the same rules as the generator's tiles: a thin thing is drawn as a whole cell.
+- In multiplayer, the edits shown are those this game has.
 
 ### Drawing it cheaply
 
@@ -246,6 +298,13 @@ The values name block states by their model and texture names, so they depend ne
 - *Every structure is there.* Each house, tower, ruin and well near the origin has cells at levels 1–3, unless it is smaller than half a cell's face, and one box at levels 4–6: over its ground plan to the rounding of an eighth of a cell, from the ground to its roof. Handed over as edited chunks, it stays as drawn, box and all (`lodStructures`).
 
 `lodCrowns` checks the boxes that stand for trees in 16-block cells against grown trees of every kind: their area seen from three sides, and how much the two overlap.
+
+**Exact tiles take every chunk that shows.** `testLodExact` in the unit tests (`TRIVOX_TEST_ONLY=lod` runs the distant terrain tests alone):
+- It makes exact tiles in hills, amplified mountains and caves (overhangs half again and twice as deep), at levels 1 to 3. Each is drawn from four sides beside the same grid with two more chunks under every column of chunks taken and one more over it. They must look the same: a chunk left out that shows would differ. With `TRIVOX_EXACT_TILES=12` (81 tiles), 78 were the same to the pixel, and 3 differed in 1 to 3 rays of 100,000: caves seen through their mouths, which go deeper with more chunks. `TRIVOX_LOD_EXACT_PRINT=1` prints every tile.
+- In a world, with a pillar built and a pit dug, an exact tile must equal, cell for cell, the chunks it was made from laid over the generator's grid: the loaded chunks as the world has them, the others as the generator makes them. The pillar stands in it and the pit is open; in the generator's tile neither shows.
+- The chunks a column of chunks makes with the heights worked out once must equal those made the usual way.
+
+In the game, the statistics line counts the exact columns, those still to make and what one costs. The test log's `lodstats` adds those in view and the work of all of them, in time passed and in processor time; `waitworld` in a test script waits for them too. `TRIVOX_LOD_EXACT=<levels>` sets how many levels are made exact (0: none), and `TRIVOX_LOD_EXACT_SHARE=<share of a core>` the limit (0: none).
 
 **The levels.**
 - `testLod` in the unit tests checks, for every step of *q* and every step of pressure, that each level reaches past the one inside it and level 1 past the chunks. It also checks that a size between two steps does not move the levels, that the least detail still reaches 256 km within 20 levels, that less budget never makes anything finer, and how the levels follow an automatic resolution.

@@ -114,23 +114,34 @@ void lodOverlayEdits(World& w, Registry& reg, CoarseGrid& G) {
   lodOverlayChunks(reg, (uint32_t)w.gen().params().seed, G, list, [&](ivec3 c, uint32_t* out) { return w.modifiedCells(c, out); });
 }
 
-void lodExactChunks(const CoarseGrid& G, int below, const std::vector<ivec3>& modified, std::vector<ivec3>& list) {
-  list = modified;
+namespace {
+constexpr int kChunkCols2 = WorldGen::kChunkCols * WorldGen::kChunkCols;
+}
+
+void LodExactList::start(const CoarseGrid& G, const WorldGen& g, const std::vector<ivec3>& modified) {
+  chunks = modified;
+  have_.clear();
+  have_.insert(chunks.begin(), chunks.end());
   const int s = G.s;
-  if (s > CS) return;
-  std::unordered_set<ivec3, IVec3Hash> have(modified.begin(), modified.end());
-  const int per = CS / s, n = LOD_N / per;  // cells along a chunk, chunks along the tile
-  const int cx0 = floordiv((G.x0 + LOD_PAD) * s, CS), cz0 = floordiv((G.z0 + LOD_PAD) * s, CS);
-  for (int dz = 0; dz < n; dz++)
-    for (int dx = 0; dx < n; dx++) {
-      int lo = G.ny, hi = -1;  // grid rows: the lowest top of the ground (-1: under the grid), the highest cell
-      for (int l = 0; l < per; l++)
-        for (int i = 0; i < per; i++) {
+  n_ = s <= CS ? LOD_N * s / CS : 0;
+  cx0_ = floordiv((G.x0 + LOD_PAD) * s, CS);
+  cz0_ = floordiv((G.z0 + LOD_PAD) * s, CS);
+  top_.assign((size_t)n_ * n_, INT_MIN);
+  cols_.assign((size_t)n_ * n_ * kChunkCols2, ColumnInfo());
+  const int per = n_ ? CS / s : 1, reach = g.overhangReach();  // (cells along a chunk)
+  for (int dz = 0; dz < n_; dz++)
+    for (int dx = 0; dx < n_; dx++) {
+      // the grid's rows: the lowest top of the ground there and a cell around (-1: under the grid), the highest cell
+      // there
+      int lo = G.ny, hi = -1;
+      for (int l = -1; l <= per; l++)
+        for (int i = -1; i <= per; i++) {
           const int gx = LOD_PAD + dx * per + i, gz = LOD_PAD + dz * per + l;
+          const bool in = i >= 0 && l >= 0 && i < per && l < per;
           int ground = -1;
           for (int j = G.ny - 1; j >= 0; j--) {
             const size_t gi = G.idx(gx, j, gz);
-            if (j > hi && G.cells[gi]) hi = j;
+            if (in && j > hi && G.cells[gi]) hi = j;
             const uint8_t k = G.kind[gi];
             if (k == LC_GROUND || k == LC_CANOPY) {
               ground = j;
@@ -139,36 +150,44 @@ void lodExactChunks(const CoarseGrid& G, int below, const std::vector<ivec3>& mo
           }
           lo = std::min(lo, ground);
         }
-      const int v0 = (G.y0 + lo) * s - below, v1 = (G.y0 + std::max(lo, hi) + 1) * s;  // voxels, v1 exclusive
+      // the columns' heights there and one around (the generator's own: its chunks get them too), the lowest, the
+      // highest and the most mountainous
+      ColumnInfo* C = &cols_[(size_t)(dz * n_ + dx) * kChunkCols2];
+      g.chunkColumns(cx0_ + dx, cz0_ + dz, C);
+      float minH = 1e30f, maxH = -1e30f, mountain = 0;
+      for (int k = 0; k < kChunkCols2; k++) {
+        minH = std::min(minH, C[k].height);
+        maxH = std::max(maxH, C[k].height);
+        mountain = std::max(mountain, C[k].mountain);
+      }
+      // From the lowest ground (the grid's: a house dug in; the columns': a cliff at the side), less as deep as
+      // overhangs can open it there (by the least of their noise there and the most mountainous column), to the
+      // highest cell (voxels, v1 exclusive)
+      const int ground = std::min((G.y0 + lo) * s, (int)std::floor(minH)), x0 = (cx0_ + dx) * CS - 1, z0 = (cz0_ + dz) * CS - 1;
+      const float least = g.overhangLeast(ivec3(x0, ground - reach, z0), ivec3(x0 + CS + 1, (int)std::ceil(maxH), z0 + CS + 1));
+      const int v0 = ground - g.overhangDepth(mountain, least), v1 = (G.y0 + std::max(lo, hi) + 1) * s;
+      int& top = top_[(size_t)(dz * n_ + dx)];
       for (int cy = floordiv(v0, CS); cy <= floordiv(v1 - 1, CS); cy++) {
-        const ivec3 c(cx0 + dx, cy, cz0 + dz);
-        if (have.insert(c).second) list.push_back(c);
+        const ivec3 c(cx0_ + dx, cy, cz0_ + dz);
+        top = std::max(top, cy);  // (the surface's chunks only: a modified chunk high over it, a tower, does not count)
+        if (have_.insert(c).second) chunks.push_back(c);
       }
     }
-  // (in a fixed order: what the outline rule keeps of one chunk can depend on what it kept of a chunk before)
-  std::sort(list.begin(), list.end(), [](const ivec3& a, const ivec3& b) {
+  // (in a fixed order, though any will do: see ordered())
+  std::sort(chunks.begin(), chunks.end(), [](const ivec3& a, const ivec3& b) {
     return a.y != b.y ? a.y < b.y : a.z != b.z ? a.z < b.z : a.x < b.x;
   });
-}
-
-void LodExactList::start(const CoarseGrid& G, int below, const std::vector<ivec3>& modified) {
-  lodExactChunks(G, below, modified, chunks);
   first_ = chunks.size();
-  have_.clear();
-  have_.insert(chunks.begin(), chunks.end());
-  const int s = G.s;
-  n_ = s <= CS ? LOD_N * s / CS : 0;
-  cx0_ = floordiv((G.x0 + LOD_PAD) * s, CS);
-  cz0_ = floordiv((G.z0 + LOD_PAD) * s, CS);
-  top_.assign((size_t)n_ * n_, INT_MIN);
-  // (the surface's chunks only: a modified chunk high over it, a tower, does not count)
-  std::vector<ivec3> surface;
-  lodExactChunks(G, below, {}, surface);
-  for (const ivec3& c : surface)
-    if (const int k = column(c); k >= 0) top_[(size_t)k] = std::max(top_[(size_t)k], c.y);
   // (as high as a building may stand over the grid: see lodModifiedIn)
   ymax_ = floordiv((G.y0 + G.ny) * s + 1024, CS);
 }
+
+const ColumnInfo* LodExactList::columns(ivec3 c) const {
+  const int k = column(c);
+  return k < 0 || cols_.empty() ? nullptr : &cols_[(size_t)k * kChunkCols2];
+}
+
+void LodExactList::dropColumns() { std::vector<ColumnInfo>().swap(cols_); }
 
 int LodExactList::column(ivec3 c) const {
   const int i = c.x - cx0_, k = c.z - cz0_;
@@ -222,20 +241,21 @@ std::vector<ivec3> LodExactList::ordered() const {
   return list;
 }
 
-int lodMakeExact(Registry& reg, uint32_t seed, CoarseGrid& G, int below, const std::vector<ivec3>& modified,
-                 const std::function<void(ivec3, uint32_t*)>& realCells, std::vector<ivec3>* made) {
+int lodMakeExact(Registry& reg, uint32_t seed, CoarseGrid& G, const WorldGen& g, const std::vector<ivec3>& modified,
+                 const std::function<void(ivec3, uint32_t*, const ColumnInfo*)>& realCells, std::vector<ivec3>* made) {
   LodExactList L;
-  L.start(G, below, modified);
+  L.start(G, g, modified);
   // (each chunk is kept as the world keeps chunks, a palette and indices, a few kilobytes where its voxels take
   // 128, until all are there: lodOverlayChunks goes over them twice)
   std::unordered_map<ivec3, PalettedStorage, IVec3Hash> kept;
   kept.reserve(L.chunks.size());
   std::vector<uint32_t> cells(CS3);
   for (size_t i = 0; i < L.chunks.size(); i++) {
-    realCells(L.chunks[i], cells.data());
+    realCells(L.chunks[i], cells.data(), L.columns(L.chunks[i]));
     L.made(reg, i, cells.data());
     kept[L.chunks[i]].encode(cells.data());
   }
+  L.dropColumns();
   const std::vector<ivec3> list = L.ordered();
   lodOverlayChunks(reg, seed, G, list, [&](ivec3 c, uint32_t* out) {
     kept.at(c).decode(out);
@@ -724,6 +744,9 @@ void LodManager::init(World* w, Renderer* r, WorldView* v) {
   exactMsSum_ = 0;
   exactCount_ = 0;
   exactWorkUs_ = 0;
+  exactCpuUs_ = 0;
+  exactAllowUs_ = INT64_MAX;
+  exactAllowAt_ = 0;
 }
 
 void LodManager::shutdown() {
@@ -848,14 +871,14 @@ void LodManager::exactBatch(const std::shared_ptr<ExactJob>& job) {
   bool done = false;
   const bool stop = job->alive.expired() || work.cancel.load();
   if (!stop) {
-    const double t0 = nowSeconds();
+    const double t0 = nowSeconds(), c0 = threadCpuSeconds();
     Registry& reg = w->reg();
     if (!work.begun) {
       // the first batch: the generator's grid, and the chunks that hold its surface, edited ones too
       w->gen().generateCoarse(job->level, job->tx, job->tz, work.G, work.half);
       std::vector<ivec3> mods;
       if (work.G.s <= CS) lodModifiedIn(*w, work.G, mods);
-      work.list.start(work.G, w->gen().overhangReach(), mods);
+      work.list.start(work.G, w->gen(), mods);
       work.kept.reserve(work.list.chunks.size());
       work.begun = true;
     } else {
@@ -865,13 +888,14 @@ void LodManager::exactBatch(const std::shared_ptr<ExactJob>& job) {
       do {
         const size_t i = work.next++;
         const ivec3 cc = work.list.chunks[i];
-        w->realCells(cc, cells.data());
+        w->realCells(cc, cells.data(), work.list.columns(cc));
         work.list.made(reg, i, cells.data());
         work.kept[cc].encode(cells.data());
       } while (work.next < work.list.chunks.size() && nowSeconds() - t0 < kExactBatch);
     }
     if (work.next >= work.list.chunks.size()) {
       // all there: laid over the grid, as edited chunks are, and made into tiles
+      work.list.dropColumns();
       lodOverlayChunks(reg, (uint32_t)w->gen().params().seed, work.G, work.list.ordered(), [&](ivec3 cc, uint32_t* out) {
         auto it = work.kept.find(cc);
         if (it == work.kept.end()) return false;
@@ -886,7 +910,10 @@ void LodManager::exactBatch(const std::shared_ptr<ExactJob>& job) {
     const double ms = (nowSeconds() - t0) * 1000.0;
     work.ms += ms;
     exactWorkUs_ += (int64_t)(ms * 1000.0);
-    if (!done && !exactPause_.load() && !work.cancel.load() && !job->alive.expired()) {
+    exactCpuUs_ += (int64_t)((threadCpuSeconds() - c0) * 1e6);
+    // (on to the next batch, unless a quick column waits, the column is gone, or the share of a core exact columns may
+    // take is used up: setExactShare)
+    if (!done && !exactPause_.load() && !work.cancel.load() && !job->alive.expired() && exactCpuUs_.load() < exactAllowUs_.load()) {
       g_jobs.submit([this, job]() { exactBatch(job); }, kExactPriority);
       return;
     }
@@ -1213,9 +1240,30 @@ void LodManager::update(const Camera& cam, const SkyState& sky, bool enabled, fl
   for (auto& st : stale)
     if (st.second && relights_ < 2) startRelight(*st.second, sky);
   // Exact columns: the columns of the exact levels that were drawn at the last update are made again from the real
-  // voxels, a batch at a time: those begun first, then the nearest
+  // voxels, a batch at a time: those begun first, then those in view, then the rest, each the nearest first
   {
-    int exact = 0, waiting = 0;
+    // (the processor time they may have had by now: a share of a core, kept for a second's worth of it when there is
+    // nothing to do, so that one column can be begun at once)
+    if (exactShare_ <= 0) exactAllowUs_ = INT64_MAX;
+    else {
+      const int64_t done = exactCpuUs_.load(), keep = (int64_t)(exactShare_ * 1e6);
+      const double dt = exactAllowAt_ > 0 ? std::clamp(now - exactAllowAt_, 0.0, 1.0) : 1.0;
+      int64_t allow = exactAllowUs_.load();
+      if (allow == INT64_MAX) allow = done;
+      exactAllowUs_ = std::min(allow + (int64_t)(dt * exactShare_ * 1e6), done + keep);
+    }
+    exactAllowAt_ = now;
+    const bool room = exactCpuUs_.load() < exactAllowUs_.load();
+    // (in view: inside the picture's four sides, whatever the distance)
+    auto inView = [&](vec3 mn, vec3 mx) {
+      for (int k = 0; k < 4; k++) {
+        const vec4& pl = cam.frustum.p[k];
+        const vec3 v(pl.x >= 0 ? mx.x : mn.x, pl.y >= 0 ? mx.y : mn.y, pl.z >= 0 ? mx.z : mn.z);
+        if (pl.x * v.x + pl.y * v.y + pl.z * v.z + pl.w < 0) return false;
+      }
+      return true;
+    };
+    int exact = 0, waiting = 0, waitingInView = 0;
     static std::vector<std::pair<float, Column*>> cand;
     cand.clear();
     for (auto& kv : cols_) {
@@ -1224,12 +1272,15 @@ void LodManager::update(const Camera& cam, const SkyState& sky, bool enabled, fl
       if (c.level > exactMax_ || !c.ready || c.letGo || now - c.lastWanted > 0.5 || now < c.exactAfter) continue;
       const bool again = c.dirtySince > 0 && (c.exact || c.work);  // (made exact again after an edit: above)
       if (!c.work && !again && (c.exact || !c.shown)) continue;
-      waiting++;
-      if (c.inflight || c.relighting || c.dirtySince > 0) continue;
       const float T = (float)(LOD_N << c.level);
+      const vec3 mn(c.tx * T, c.hmin, c.tz * T), mx(mn.x + T, c.hmax, mn.z + T);
+      const bool seen = inView(mn - cam.pos, mx - cam.pos);
+      waiting++;
+      waitingInView += seen;
+      if (c.inflight || c.relighting || c.dirtySince > 0) continue;
       const float dx = std::max({0.0f, c.tx * T - p.x, p.x - (c.tx + 1) * T}), dz = std::max({0.0f, c.tz * T - p.z, p.z - (c.tz + 1) * T});
       const float dy = std::max({0.0f, c.hmin - p.y, p.y - c.hmax});
-      cand.push_back({std::sqrt(dx * dx + dy * dy + dz * dz) + (c.work ? 0.0f : 1e9f), &c});
+      cand.push_back({std::sqrt(dx * dx + dy * dy + dz * dz) + (c.work ? 0.0f : 1e9f) + (seen ? 0.0f : 1e6f), &c});
     }
     // (they wait while many quick columns do: at the start, after a jump, when the levels have moved. The few that
     // come and go as the camera moves on have job slots of their own)
@@ -1240,7 +1291,7 @@ void LodManager::update(const Camera& cam, const SkyState& sky, bool enabled, fl
     }
     const bool quickWaits = quickWaiting > kExactPauseQuick;
     exactPause_ = quickWaits;  // (batches running hand their workers back)
-    if (!quickWaits && exactJobs_ < exactSlots && !cand.empty()) {
+    if (!quickWaits && room && exactJobs_ < exactSlots && !cand.empty()) {
       std::sort(cand.begin(), cand.end(), [](const std::pair<float, Column*>& a, const std::pair<float, Column*>& b) { return a.first < b.first; });
       for (auto& e : cand) {
         if (exactJobs_ >= exactSlots) break;
@@ -1249,9 +1300,11 @@ void LodManager::update(const Camera& cam, const SkyState& sky, bool enabled, fl
     }
     stats_.exact = exact;
     stats_.exactWaiting = waiting;
+    stats_.exactWaitingInView = waitingInView;
     stats_.exactMs = exactCount_ ? exactMsSum_ / exactCount_ : 0;
     stats_.exactMade = exactCount_;
     stats_.exactWorkMs = (double)exactWorkUs_.load() / 1000.0;
+    stats_.exactCpuMs = (double)exactCpuUs_.load() / 1000.0;
   }
   for (uint64_t k : drop) dropColumn(k);
 

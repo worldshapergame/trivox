@@ -1892,10 +1892,11 @@ void App::testStep() {
     }
     if (c == "lodstats" && game) {  // lodstats label: what distant terrain has made so far, and the work it took
       const LodStats& L = game->lod.stats();
-      logInfo("[test] lodstats %s: %d columns made, %.0f ms each; %d exact, %d to make, %d made, %.0f ms each, %.1f s of "
-              "work in all; %d jobs, %d waiting",
-              a.size() > 1 ? a[1].c_str() : "", L.made, L.genMs, L.exact, L.exactWaiting, L.exactMade, L.exactMs,
-              L.exactWorkMs / 1000.0, L.jobs, L.queued);
+      logInfo("[test] lodstats %s at %.1f s: %d columns made, %.0f ms each; %d exact, %d to make (%d in view), %d made, %.0f "
+              "ms each, %.1f s of work in all (%.1f s of a core); %d jobs, %d waiting; camera at %.0f %.0f %.0f",
+              a.size() > 1 ? a[1].c_str() : "", SDL_GetTicks() / 1000.0, L.made, L.genMs, L.exact, L.exactWaiting,
+              L.exactWaitingInView, L.exactMade, L.exactMs, L.exactWorkMs / 1000.0, L.exactCpuMs / 1000.0, L.jobs, L.queued,
+              game->player.pos.x, game->player.pos.y, game->player.pos.z);
       continue;
     }
     if (c == "lodcover" && game) {

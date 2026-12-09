@@ -216,8 +216,8 @@ inline void coarseCells(const WorldGen& g, Registry& reg, int level, ivec3 vmin,
       grids.emplace_back();
       g.generateCoarse(level, tx, tz, grids.back(), halfTops);
       if (exact)
-        lodMakeExact(reg, (uint32_t)g.params().seed, grids.back(), g.overhangReach(), {},
-                     [&](ivec3 c, uint32_t* out) { g.generate(c, out); });
+        lodMakeExact(reg, (uint32_t)g.params().seed, grids.back(), g, {},
+                     [&](ivec3 c, uint32_t* out, const ColumnInfo* cols) { g.generate(c, out, nullptr, cols); });
       addCoarseCells(reg, grids.back(), V);
     }
   for (const CoarseGrid& G : grids) addCoarseBoxes(reg, G, V);  // (after every tile's cells: a box may reach into the next)

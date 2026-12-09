@@ -3104,7 +3104,19 @@ static void testLodExact(Content& c, const std::string& tmp) {
     p.applyPreset(preset);
     WorldGen g;
     g.init(p, reg);
-    const int below = g.overhangReach();
+    // (the columns a chunk takes, worked out once for a column of chunks, give the same chunks: three columns of
+    // chunks, from under the ground to over it)
+    for (int k = 0; k < 3; k++) {
+      const int cx = k * 5 - 4, cz = 3 - k * 4, h = g.surfaceY(cx * CS + 16, cz * CS + 16);
+      std::vector<ColumnInfo> cols((size_t)WorldGen::kChunkCols * WorldGen::kChunkCols);
+      g.chunkColumns(cx, cz, cols.data());
+      std::vector<uint32_t> a(CS3), b(CS3);
+      for (int cy = floordiv(h, CS) - 2; cy <= floordiv(h, CS) + 2; cy++) {
+        g.generate(ivec3(cx, cy, cz), a.data());
+        g.generate(ivec3(cx, cy, cz), b.data(), nullptr, cols.data());
+        CHECK(a == b);
+      }
+    }
     // (two tiles at level 1, one at level 2, and one at level 3, where a tile takes 700 chunks or more, in the first
     // world only)
     const int many = std::getenv("TRIVOX_EXACT_TILES") ? std::atoi(std::getenv("TRIVOX_EXACT_TILES")) : 0;
@@ -3116,7 +3128,11 @@ static void testLodExact(Content& c, const std::string& tmp) {
         g.generateCoarse(level, tx, tz, E);
         CoarseGrid R = E;
         std::vector<ivec3> first, list;
-        lodExactChunks(E, below, {}, first);
+        {
+          LodExactList L;
+          L.start(E, g, {});
+          first = L.chunks;
+        }
         CHECK(!first.empty());
         // (each chunk made once, kept as the world keeps chunks; those that will be asked for, made beforehand on four
         // threads: the first ones, and two under and one over each column of them)
@@ -3155,7 +3171,7 @@ static void testLodExact(Content& c, const std::string& tmp) {
           g.generate(cc, out);
           chunks[cc].encode(out);
         };
-        lodMakeExact(reg, (uint32_t)p.seed, E, below, {}, chunkAt, &list);
+        lodMakeExact(reg, (uint32_t)p.seed, E, g, {}, [&](ivec3 cc, uint32_t* out, const ColumnInfo*) { chunkAt(cc, out); }, &list);
         CHECK(list.size() >= first.size());
         // (more: two chunks under each column of chunks it was made from, and one over)
         std::map<std::pair<int, int>, std::pair<int, int>> span;
@@ -3173,7 +3189,7 @@ static void testLodExact(Content& c, const std::string& tmp) {
           return true;
         });
         const lodcmp::Score d = pictures(E, R);
-        // (of 81 tiles, 79 were the same to the pixel and two differed in 1 and 3 rays of 100,000. A cave whose mouth
+        // (of 81 tiles, 78 were the same to the pixel and three differed in 1 to 3 rays of 100,000. A cave whose mouth
         // opens at the surface goes deeper with more chunks: seen into, it would end sooner, early)
         const bool same = d.cover <= 0.0001 && d.leak <= 0.0001 && d.early <= 0.0005 && d.colour <= 0.1;
         CHECK(same);
@@ -3234,7 +3250,8 @@ static void testLodExact(Content& c, const std::string& tmp) {
     std::vector<ivec3> mods, list;
     lodModifiedIn(w, E, mods);
     CHECK(!mods.empty());
-    lodMakeExact(reg, (uint32_t)p.seed, E, g.overhangReach(), mods, [&](ivec3 cc, uint32_t* out) { w.realCells(cc, out); }, &list);
+    lodMakeExact(reg, (uint32_t)p.seed, E, g, mods, [&](ivec3 cc, uint32_t* out, const ColumnInfo* cols) { w.realCells(cc, out, cols); },
+                 &list);
     // the same, voxel by voxel: what the world has where chunks are loaded, else what the generator makes
     int loaded = 0;
     lodOverlayChunks(reg, (uint32_t)p.seed, R, list, [&](ivec3 cc, uint32_t* out) {
@@ -3973,9 +3990,9 @@ static void lodExactTimes(Content& c) {
           double inGen = 0;
           std::vector<ivec3> list;
           t0 = now();
-          chunks += lodMakeExact(c.reg, (uint32_t)p.seed, E, g.overhangReach(), none, [&](ivec3 cc, uint32_t* out) {
+          chunks += lodMakeExact(c.reg, (uint32_t)p.seed, E, g, none, [&](ivec3 cc, uint32_t* out, const ColumnInfo* cols) {
             const double a = now();
-            g.generate(cc, out);
+            g.generate(cc, out, nullptr, cols);
             inGen += now() - a;
           }, &list);
           const double all = now() - t0;
