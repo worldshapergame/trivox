@@ -135,7 +135,7 @@ void lodOverlayChunks(Registry& reg, uint32_t worldSeed, CoarseGrid& G, const st
     return k;
   };
   const int per = CS / s, vol = s * s * s;
-  const bool outlines = level <= LOD_MAX_STRUCTURE_LEVEL;  // (the outlines' counters hold cells up to 16 voxels)
+  const bool outlines = level <= LOD_MAX_OUTLINE_LEVEL;  // (the outlines' counters hold cells up to 16 voxels)
   const bool shares = level > LOD_MAX_FEATURE_LEVEL;       // trees are drawn in shares, not from their voxels
   // The ground of the chunk in `cells`, whose first cell lies at `at` in the grid: its height over the chunk's floor
   // per voxel column (see above). Counted from the top of the highest cell of the column that is ground for the

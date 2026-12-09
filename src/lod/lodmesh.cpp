@@ -9,12 +9,14 @@ const int kU[6] = {2, 2, 0, 0, 0, 0};
 const int kV[6] = {1, 1, 2, 2, 1, 1};
 constexpr int N = LOD_N, H = LOD_N / 2;
 
-// What shows through the holes of a cut out block (leaves): the inside of the crown and the ground under it, about
-// the block's own colour, but in the crown's shadow. As a share of what the leaves themselves show, in the sky's
-// light and in the sun's (next to none of which gets there). A leaf block drawn closed has its leaves' colour mixed
-// with that by the share of the face the leaves leave open: its colour by the first, and what it takes of the sun
-// (lodSunCode) by the second.
-constexpr float kThroughSky = 0.5f, kThroughSun = 0.06f;
+// A cell of leaves is drawn as a closed block, lit as its cell sees the sun and the sky. The crown it stands for is a
+// rough skin of leaf blocks, cut out, with holes and gaps that show leaves deeper in: much of what shows of it lies
+// in the crown's own shade, and sees less of the sky than the block's face. So a face of leaves takes a share of the
+// sun's light and of the sky's (lodShareCode): its leaves' share (kLeaf...) where they cover the face, what shows
+// through their holes (kThrough...) elsewhere. Set by far pictures of a forest and of a village, path traced with
+// real trees and drawn as distant terrain: with these, the crowns' far colour is within 1-5% of the real one in both
+// (and every kind of leaves takes about half of the sun and 55% of the sky).
+constexpr float kLeafSun = 0.567f, kLeafSky = 0.59f, kThroughSun = 0.05f, kThroughSky = 0.3f;
 
 // How distant terrain draws a block state: looked up once per tile and state
 struct FarState {
@@ -29,7 +31,9 @@ struct FarState {
   // is from the next step, in sixteenths (red << 8 | green << 4 | blue); its shade (see LodFace)
   uint16_t lo[3] = {0, 0, 0}, up[3] = {0, 0, 0};
   uint8_t shade[3] = {0, 0, 0};
-  uint8_t gloss[3] = {3, 3, 3};  // how it reflects and what it takes of the sun (see lodGloss)
+  uint16_t gloss[3] = {3, 3, 3};  // how it reflects and what it takes of the sun and the sky (see lodGloss)
+  vec3 lin[3] = {vec3(0, 0, 0), vec3(0, 0, 0), vec3(0, 0, 0)};  // its colour (linear), as stored
+  float leafLight[3] = {1, 1, 1};  // leaves: about what they take of the light (the mean of the two shares)
 };
 void farState(const Registry& reg, uint32_t st, bool shaded, FarState& S) {
   const BlockState& bs = reg.state(st);
@@ -51,12 +55,17 @@ void farState(const Registry& reg, uint32_t st, bool shaded, FarState& S) {
       const float ls = c.x * 0.3f + c.y * 0.59f + c.z * 0.11f, la = M.shaded[k].x * 0.3f + M.shaded[k].y * 0.59f + M.shaded[k].z * 0.11f;
       if (ls > 1e-5f) S.shade[k] = (uint8_t)std::clamp((int)std::lround((1.0f - la / ls) * 50.0f), 0, 15);
     }
-    S.gloss[k] = (uint8_t)lodGloss(M.a2[k], M.metal[k]);
-    if (S.alpha == 1) {
-      const float sky = M.cover[k] + (1.0f - M.cover[k]) * kThroughSky, sun = M.cover[k] + (1.0f - M.cover[k]) * kThroughSun;
-      c = c * sky;
-      S.gloss[k] |= (uint8_t)(lodSunCode(sun / sky) << 4);
+    S.gloss[k] = (uint16_t)lodGloss(M.a2[k], M.metal[k]);
+    // leaves: cut out, or a canopy of them seen from far (an opaque block of their texture: canopyCube)
+    float cv = -1;
+    if (S.alpha == 1) cv = M.cover[k];
+    else if ((int)S.texA < reg.textureCount() && reg.tex(S.texA).alpha == AlphaMode::Cutout) cv = reg.tex(S.texA).faceCover[k];
+    if (cv >= 0) {
+      const float sun = cv * kLeafSun + (1.0f - cv) * kThroughSun, sky = cv * kLeafSky + (1.0f - cv) * kThroughSky;
+      S.gloss[k] |= (uint16_t)((lodShareCode(sun) << 4) | (lodShareCode(sky) << 8));
+      S.leafLight[k] = 0.5f * (sun + sky);
     }
+    S.lin[k] = c;
     const float g[3] = {std::sqrt(std::clamp(c.x, 0.0f, 1.0f)) * 31.0f, std::sqrt(std::clamp(c.y, 0.0f, 1.0f)) * 63.0f,
                         std::sqrt(std::clamp(c.z, 0.0f, 1.0f)) * 31.0f};
     const int top[3] = {31, 63, 31};
@@ -83,8 +92,21 @@ inline uint16_t farColor(const FarState& S, int kind, uint32_t h) {
   return (uint16_t)(S.lo[kind] + ((uint32_t)(((up >> 8) & 15u) > (h & 15u)) << 11) + ((uint32_t)(((up >> 4) & 15u) > ((h >> 4) & 15u)) << 5) +
                     (uint32_t)((up & 15u) > ((h >> 8) & 15u)));
 }
+// ...and of any colour (linear), rounded in the same way
+inline uint16_t ditherColor(vec3 c, uint32_t h) {
+  const float g[3] = {std::sqrt(std::clamp(c.x, 0.0f, 1.0f)) * 31.0f, std::sqrt(std::clamp(c.y, 0.0f, 1.0f)) * 63.0f,
+                      std::sqrt(std::clamp(c.z, 0.0f, 1.0f)) * 31.0f};
+  const int top[3] = {31, 63, 31};
+  uint32_t out = 0;
+  for (int ch = 0; ch < 3; ch++) {
+    const int q = std::min((int)g[ch], top[ch]);
+    const int fr = q >= top[ch] ? 0 : std::min(15, (int)((g[ch] - (float)q) * 16.0f));
+    out = (out << (ch == 1 ? 6 : 5)) | (uint32_t)(q + (fr > (int)((h >> (4 * ch)) & 15u) ? 1 : 0));
+  }
+  return (uint16_t)out;
+}
 // in the mask of faces: a flat face of any state, by how it reflects (kFlat - its gloss); else the face's state
-constexpr uint32_t kFlat = 0xffffffffu, kFlatMin = kFlat - 127u;
+constexpr uint32_t kFlat = 0xffffffffu, kFlatMin = kFlat - 4095u;
 }  // namespace
 
 void LodOcc::build(const Registry& reg, const CoarseGrid& g) {
@@ -186,6 +208,8 @@ void meshLodTile(const Registry& reg, const CoarseGrid& g, int ty, LodMesh& out,
   depth.assign((size_t)N * N * N, 255);
   uint8_t minDepth[N];  // per layer: the least depth of its ground (255: none inside the grid)
   std::fill(minDepth, minDepth + N, (uint8_t)255);
+  static thread_local std::vector<int> topOf;  // per column (z * N + x): grid y of its highest whole block (-1: none)
+  topOf.assign((size_t)N * N, -1);
   lastS = 0xffffffffu;
   for (int z = 0; z < N; z++)
     for (int x = 0; x < N; x++) {
@@ -194,6 +218,7 @@ void meshLodTile(const Registry& reg, const CoarseGrid& g, int ty, LodMesh& out,
         uint32_t s = g.cells[g.idx(x + P, gy, z + P)];
         if (s != lastS) { lastS = s; lastF = s && (reg.state(s).flags & SF_FULL_OPAQUE); }
         const bool solid = lastF;
+        if (solid && topOf[(size_t)z * N + x] < 0) topOf[(size_t)z * N + x] = gy;
         d = solid ? (d < 0 ? 0 : std::min(d + 1, 254)) : -1;
         int y = gy - yoff;
         if (y < N && solid) {
@@ -207,6 +232,27 @@ void meshLodTile(const Registry& reg, const CoarseGrid& g, int ty, LodMesh& out,
   bool live[N];
   for (int y = 0; y < N; y++)
     live[y] = !(layerEmpty[y + 1] || (layerFull[y] && layerFull[y + 1] && layerFull[y + 2] && minDepth[y] > 2));
+  // Forests of trees much smaller than a cell (CoarseGrid::canopy): the top and the sides of a column's highest cell
+  // take the colour of the crowns in the share they cover, darkened as leaves are by the light they miss (farState).
+  // Not where the highest cell is under water or ice.
+  static thread_local std::vector<uint8_t> canA;
+  static thread_local std::vector<vec3> canLin;  // per column: the crowns' colour from above and from the side
+  const bool canopies = !g.canopy.empty();
+  if (canopies) {
+    canA.assign((size_t)N * N, 0);
+    canLin.resize((size_t)N * N * 2);
+    for (int z = 0; z < N; z++)
+      for (int x = 0; x < N; x++) {
+        const size_t col = (size_t)(z + P) * g.nx + (x + P), k = (size_t)z * N + x;
+        const int top = topOf[k] - yoff;
+        if (!g.canopy[col] || topOf[k] < 0 || top >= N || cells[ci(x, top + 1, z)] != 0) continue;
+        const FarState& C = far(g.canopySt[col]);
+        if (C.pass != LOD_FLAT) continue;
+        canA[k] = g.canopy[col];
+        canLin[2 * k] = C.lin[0] * C.leafLight[0];
+        canLin[2 * k + 1] = C.lin[1] * C.leafLight[1];
+      }
+  }
 
   // The faces of a slice, by cell: what merges with what (0: no face), with the part of the cell's side that shows
   // (mfrac) and whether it is a seam's (mseam). A second set holds the upper half of a side whose lower half is a
@@ -307,6 +353,16 @@ void meshLodTile(const Registry& reg, const CoarseGrid& g, int ty, LodMesh& out,
               return 1;
             };
             const uint32_t h3 = flat ? cellDither(cell0.x + c[0], cell0.y + c[1], cell0.z + c[2]) : 0u;
+            auto color = [&](int kind) -> uint16_t {
+              if (canopies && f != 3) {
+                const size_t k = (size_t)c[2] * N + c[0];
+                if (canA[k] && c[1] == topOf[k] - yoff) {
+                  const float a = (float)canA[k] * (1.0f / 255.0f);
+                  return ditherColor(S.lin[kind] * (1.0f - a) + canLin[2 * k + (f == 2 ? 0 : 1)] * a, h3);
+                }
+              }
+              return farColor(S, kind, h3);
+            };
             if (partL == partU) {
               if (partL) {
                 val = st;
@@ -314,7 +370,7 @@ void meshLodTile(const Registry& reg, const CoarseGrid& g, int ty, LodMesh& out,
                 anyFace = true;
                 if (flat) {
                   const int kind = faceKind(seam, false);
-                  mcol[mi] = farColor(S, kind, h3);
+                  mcol[mi] = color(kind);
                   mshade[mi] = S.shade[kind];
                   val = kFlat - S.gloss[kind];
                 }
@@ -325,7 +381,7 @@ void meshLodTile(const Registry& reg, const CoarseGrid& g, int ty, LodMesh& out,
               if (partL) {
                 const uint8_t sm = partL == 2 ? seamV : 0;
                 const int kind = faceKind(sm, false);
-                mcol[mi] = farColor(S, kind, h3);
+                mcol[mi] = color(kind);
                 mshade[mi] = S.shade[kind];
                 val = kFlat - S.gloss[kind];
                 fr = 2;
@@ -336,14 +392,14 @@ void meshLodTile(const Registry& reg, const CoarseGrid& g, int ty, LodMesh& out,
                 const uint8_t sm = partU == 2 ? seamV : 0;
                 const int kind = faceKind(sm, hN);
                 if (!partL) {
-                  mcol[mi] = farColor(S, kind, h3);
+                  mcol[mi] = color(kind);
                   mshade[mi] = S.shade[kind];
                   val = kFlat - S.gloss[kind];
                   fr = 6;
                   seam = sm;
                   anyFace = true;
                 } else {
-                  mcol2[mi] = farColor(S, kind, h3);
+                  mcol2[mi] = color(kind);
                   mshade2[mi] = S.shade[kind];
                   mask2[mi] = kFlat - S.gloss[kind];
                   mfrac2[mi] = 6;
@@ -433,23 +489,87 @@ void meshLodTile(const Registry& reg, const CoarseGrid& g, int ty, LodMesh& out,
       if (anyFace2) emit(mask2, mfrac2, mseam2, mcol2, mshade2);
     }
   }
+  // Boxes smaller than the cells (structures past the levels that build them into cells: CoarseGrid::boxes): their
+  // tops and sides, flat, a quad for each eighth of the tile a face lies in. (Their bottoms stand on the ground.) A
+  // quad has a face cell for each cell of its size from its corner, the last one in a row or column taking what is
+  // left (see kLodFlatFS), lit at the middle of the part of the face it stands for.
+  if (!g.boxes.empty()) {
+    const int t0[3] = {P * 8, yoff * 8, P * 8}, E8 = N * 8, H8 = H * 8;  // (the tile's first eighth in the grid's)
+    for (const CoarseBox& b : g.boxes) {
+      int lo[3], hi[3];
+      for (int a = 0; a < 3; a++) { lo[a] = b.lo[a] - t0[a]; hi[a] = b.hi[a] - t0[a]; }
+      if (hi[0] <= 0 || lo[0] >= E8 || hi[1] <= 0 || lo[1] >= E8 || hi[2] <= 0 || lo[2] >= E8) continue;
+      for (int f = 0; f < 6; f++) {
+        if (f == 3) continue;
+        const int n = f >> 1, U = kU[f], V = kV[f];
+        const bool pos = (f & 1) == 0;
+        const int plane = pos ? hi[n] : lo[n];
+        if (pos ? (plane <= 0 || plane > E8) : (plane < 0 || plane >= E8)) continue;  // another tile's
+        const int cn = pos ? (plane - 1) >> 3 : plane >> 3;  // the cells it lies on
+        const FarState& S = far(f == 2 ? b.top : b.side);
+        if (S.pass != LOD_FLAT) continue;
+        const int kind = f == 2 ? 0 : 1;
+        const int u0 = std::max(lo[U], 0), u1 = std::min(hi[U], E8), v0 = std::max(lo[V], 0), v1 = std::min(hi[V], E8);
+        for (int ua = u0; ua < u1;) {
+          const int ue = std::min(u1, ua < H8 ? H8 : E8);
+          for (int va = v0; va < v1;) {
+            const int ve = std::min(v1, va < H8 ? H8 : E8);
+            const int w = ue - ua, h = ve - va;
+            int o[3], cc[3];
+            o[n] = plane; o[U] = ua; o[V] = va;
+            cc[n] = cn; cc[U] = ua >> 3; cc[V] = va >> 3;
+            const uint32_t oct = (uint32_t)(cc[0] >= H) | ((uint32_t)(cc[1] >= H) << 1) | ((uint32_t)(cc[2] >= H) << 2);
+            QuadInst q;
+            q.a = (uint32_t)o[0] | ((uint32_t)o[1] << 10) | ((uint32_t)o[2] << 20);
+            q.b = (uint32_t)w | ((uint32_t)h << 10) | ((uint32_t)f << 20) | (oct << 23) | (1u << 28);
+            q.c = S.gloss[kind];
+            q.d = lightCount;
+            out.quads[LOD_FLAT].push_back(q);
+            keys[LOD_FLAT].push_back((uint8_t)lodGroup(f, false, (int)oct));
+            layerOf[LOD_FLAT].push_back((uint8_t)cn);
+            const int wc = std::max(1, w >> 3), hc = std::max(1, h >> 3);
+            for (int j = 0; j < hc; j++)
+              for (int i = 0; i < wc; i++) {
+                const int mu = ua + (i * 8 + (i == wc - 1 ? w : i * 8 + 8)) / 2, mv = va + (j * 8 + (j == hc - 1 ? h : j * 8 + 8)) / 2;
+                int p[3];
+                p[n] = cn; p[U] = mu >> 3; p[V] = mv >> 3;
+                // where it is lit: over the top; on a side, at the height of the middle of its part
+                const int fr = f == 2 ? plane - cn * 8 : std::clamp(mv & 7, 1, 7);
+                out.faces.push_back(LodFace::pack(p[0], p[1], p[2], f, fr, false, 0, S.shade[kind]));
+                out.color.push_back(farColor(S, kind, cellDither(cell0.x + p[0], cell0.y + p[1], cell0.z + p[2])));
+                lightCount++;
+              }
+            int bl[3], bh[3];
+            bl[n] = cn; bh[n] = cn + 1;
+            bl[U] = ua >> 3; bh[U] = (ue + 7) >> 3;
+            bl[V] = va >> 3; bh[V] = (ve + 7) >> 3;
+            for (int a = 0; a < 3; a++) { bmin[a] = std::min(bmin[a], bl[a]); bmax[a] = std::max(bmax[a], bh[a]); }
+            va = ve;
+          }
+          ua = ue;
+        }
+      }
+    }
+  }
   out.bmin = bmin;
   out.bmax = bmax;
-  // each pass's quads in group order (stable: the light texels stay where the quads point)
+  // each pass's quads in group order, and in a group by layer along their normal (stable: the light texels stay
+  // where the quads point)
   static thread_local std::vector<QuadInst> sorted;
+  static thread_local std::vector<uint32_t> bucket;
+  constexpr size_t kBuckets = (size_t)LOD_GROUPS * 32;
   for (int p = 0; p < 3; p++) {
+    const size_t nq = out.quads[p].size();
+    bucket.assign(kBuckets + 1, 0u);
+    for (size_t i = 0; i < nq; i++) bucket[(size_t)keys[p][i] * 32 + (layerOf[p][i] & 31u) + 1]++;
+    for (size_t k = 0; k < kBuckets; k++) bucket[k + 1] += bucket[k];
     uint32_t* gs = out.groupStart[p];
-    std::fill(gs, gs + LOD_GROUPS + 1, 0u);
-    for (uint8_t k : keys[p]) gs[k + 1]++;
-    for (int g = 0; g < LOD_GROUPS; g++) gs[g + 1] += gs[g];
-    sorted.resize(out.quads[p].size());
-    uint32_t at[LOD_GROUPS];
-    std::copy(gs, gs + LOD_GROUPS, at);
-    for (size_t i = 0; i < out.quads[p].size(); i++) sorted[at[keys[p][i]]++] = out.quads[p][i];
+    for (int g = 0; g <= LOD_GROUPS; g++) gs[g] = bucket[(size_t)g * 32];
+    sorted.resize(nq);
+    for (size_t i = 0; i < nq; i++) sorted[bucket[(size_t)keys[p][i] * 32 + (layerOf[p][i] & 31u)]++] = out.quads[p][i];
     out.quads[p].assign(sorted.begin(), sorted.end());
   }
-  // where the layers of the faces up and down end in their groups (the slices were meshed from the lowest up, and
-  // the sort above keeps that order)
+  // where the layers of the faces up and down end in their groups (in the order the sort above gave them)
   for (int p = 0; p < 2; p++) {
     LodLayers& L = out.layers[p];
     L = LodLayers();

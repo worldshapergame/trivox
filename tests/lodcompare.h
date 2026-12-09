@@ -181,16 +181,41 @@ inline void addCoarseCells(const Registry& reg, const CoarseGrid& G, Volume& V) 
       }
     }
 }
+// ...and its boxes (structures smaller than its cells: CoarseGrid::boxes), in its own columns: in each cell a box
+// reaches into that holds nothing else, the part of the box in it, in the colour of its top or of its sides
+inline void addCoarseBoxes(const Registry& reg, const CoarseGrid& G, Volume& V) {
+  const int s = G.s;
+  for (const CoarseBox& b : G.boxes)
+    for (int j = b.lo[1] >> 3; j <= (b.hi[1] - 1) >> 3; j++)
+      for (int l = std::max(LOD_PAD, b.lo[2] >> 3); l <= std::min(LOD_PAD + LOD_N - 1, (b.hi[2] - 1) >> 3); l++)
+        for (int i = std::max(LOD_PAD, b.lo[0] >> 3); i <= std::min(LOD_PAD + LOD_N - 1, (b.hi[0] - 1) >> 3); i++) {
+          const int cx = (G.x0 + i) - floordiv(V.org.x, s), cy = (G.y0 + j) - floordiv(V.org.y, s), cz = (G.z0 + l) - floordiv(V.org.z, s);
+          if (cx < 0 || cy < 0 || cz < 0 || cx >= V.nx || cy >= V.ny || cz >= V.nz || V.v[V.idx(cx, cy, cz)]) continue;
+          Look L;
+          L.full = false;
+          const int at[3] = {i, j, l};
+          for (int a = 0; a < 3; a++) {
+            L.lo[a] = std::clamp((float)(b.lo[a] - at[a] * 8) / 8.0f, 0.0f, 1.0f);
+            L.hi[a] = std::clamp((float)(b.hi[a] - at[a] * 8) / 8.0f, 0.0f, 1.0f);
+          }
+          const vec3 c = reg.state(j == (b.hi[1] - 1) >> 3 ? b.top : b.side).albedo;
+          L.col[0] = c.x; L.col[1] = c.y; L.col[2] = c.z;
+          V.looks.push_back(L);
+          V.v[V.idx(cx, cy, cz)] = (uint16_t)(V.looks.size() - 1);
+        }
+}
 // ...for every tile column of a level that touches the box
 inline void coarseCells(const WorldGen& g, const Registry& reg, int level, ivec3 vmin, ivec3 vmax, Volume& V, bool halfTops = true) {
   const int s = 1 << level, T = LOD_N * s;
   V.init(vmin, ivec3((vmax.x - vmin.x) / s, (vmax.y - vmin.y) / s, (vmax.z - vmin.z) / s), s);
+  std::vector<CoarseGrid> grids;
   for (int tz = floordiv(vmin.z, T); tz <= floordiv(vmax.z - 1, T); tz++)
     for (int tx = floordiv(vmin.x, T); tx <= floordiv(vmax.x - 1, T); tx++) {
-      CoarseGrid G;
-      g.generateCoarse(level, tx, tz, G, halfTops);
-      addCoarseCells(reg, G, V);
+      grids.emplace_back();
+      g.generateCoarse(level, tx, tz, grids.back(), halfTops);
+      addCoarseCells(reg, grids.back(), V);
     }
+  for (const CoarseGrid& G : grids) addCoarseBoxes(reg, G, V);  // (after every tile's cells: a box may reach into the next)
   V.finish();
 }
 

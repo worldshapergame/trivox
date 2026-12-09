@@ -138,6 +138,60 @@ void WorldGen::placeStructures(ivec3 cpos, uint32_t* out) const {
     }
 }
 
+void WorldGen::structureTextures(const StructPlan& P, Rng& r, int& wallT, int& postT, int& roofT, int& floorT, int& foundT) const {
+  wallT = S.tPlaster, postT = S.tBarkOak, roofT = S.tRoofTiles, floorT = S.tPlanksOak, foundT = S.tCobble;
+  switch (P.style) {
+    case 1: wallT = S.tPlanksPine; postT = S.tBarkPine; roofT = S.tPlanksDark; floorT = S.tPlanksPine; foundT = S.tStoneBricks; break;
+    case 2: wallT = S.tSandBricks; postT = S.tSandstone; roofT = S.tSandstone; floorT = S.tTiles; foundT = S.tSandstone; break;
+    case 3: wallT = S.tStoneBricks; postT = S.tCobble; roofT = S.tSlate; floorT = S.tPlanksDark; foundT = S.tStoneBricks; break;
+    case 4: wallT = S.tPlanksOak; postT = S.tBarkJungle >= 0 ? S.tBarkJungle : S.tBarkOak; roofT = S.tThatch; floorT = S.tPlanksOak; foundT = S.tCobble; break;
+    default: if (r.nextf() < 0.4f) roofT = S.tThatch; if (r.nextf() < 0.3f) wallT = S.tBricks; break;
+  }
+}
+
+// What a structure is from afar: its body as a box of its walls' material with its roof's on top, as high as its
+// walls and half its roof (a gable roof fills half the box over the walls). A tower: a square of its disc's area,
+// as high as its storeys. A ruin: its walls, broken to about half a storey. A well: its shaft and its roof on posts.
+void WorldGen::structureBoxes(const StructPlan& P, std::vector<StructBox>& out) const {
+  Registry& reg = *reg_;
+  Rng r(P.seed);
+  int wallT, postT, roofT, floorT, foundT;
+  structureTextures(P, r, wallT, postT, roofT, floorT, foundT);
+  auto cube = [&](int tex) { return tex >= 0 ? reg.simple(S.mFull, tex) : 0u; };
+  const int X0 = P.x0, Z0 = P.z0, X1 = P.x0 + P.w, Z1 = P.z0 + P.d, F = P.floorY, H = P.storyH;
+  StructBox b;
+  switch (P.kind) {
+    case 2: {  // tower
+      const int R = P.w / 2, half = std::max(1, (int)std::lround(R * 0.886f + 0.443f));  // (pi r^2 = (2 half)^2)
+      const int cx = (X0 + X1 - 1) / 2, cz = (Z0 + Z1 - 1) / 2;
+      b.lo = ivec3(cx - half + 1, P.groundMin, cz - half + 1);
+      b.hi = ivec3(cx + half, F + P.stories * H + 1, cz + half);
+      b.top = b.side = cube(S.tStoneBricks);
+      break;
+    }
+    case 3:  // ruin
+      b.lo = ivec3(X0, F, Z0);
+      b.hi = ivec3(X1, F + 5, Z1);
+      b.top = b.side = cube(S.tCobble);
+      break;
+    case 4:  // well
+      b.lo = ivec3(X0 - 1, F, Z0 - 1);
+      b.hi = ivec3(X1 + 1, F + 9, Z1 + 1);
+      b.side = cube(S.tStoneBricks);
+      b.top = cube(S.tPlanksOak);
+      break;
+    default: {  // house, stilt hut
+      const int walls = P.stories * H, roof = std::min(P.w, P.d) / 2;
+      b.lo = ivec3(X0, F, Z0);
+      b.hi = ivec3(X1, F + walls + roof / 2, Z1);
+      b.top = cube(roofT);
+      b.side = cube(wallT);
+      break;
+    }
+  }
+  if (b.top && b.side) out.push_back(b);
+}
+
 void WorldGen::buildStructure(const StructPlan& P, int bx, int by, int bz, uint32_t* out) const {
   Registry& reg = *reg_;
   const int full = S.mFull;
@@ -180,14 +234,8 @@ void WorldGen::buildStructure(const StructPlan& P, int bx, int by, int bz, uint3
   const int cxm = (X0 + X1) / 2, czm = (Z0 + Z1) / 2;
 
   // ---------------------------------------------------------------- materials per style
-  int wallT = S.tPlaster, postT = S.tBarkOak, roofT = S.tRoofTiles, floorT = S.tPlanksOak, foundT = S.tCobble;
-  switch (P.style) {
-    case 1: wallT = S.tPlanksPine; postT = S.tBarkPine; roofT = S.tPlanksDark; floorT = S.tPlanksPine; foundT = S.tStoneBricks; break;
-    case 2: wallT = S.tSandBricks; postT = S.tSandstone; roofT = S.tSandstone; floorT = S.tTiles; foundT = S.tSandstone; break;
-    case 3: wallT = S.tStoneBricks; postT = S.tCobble; roofT = S.tSlate; floorT = S.tPlanksDark; foundT = S.tStoneBricks; break;
-    case 4: wallT = S.tPlanksOak; postT = S.tBarkJungle >= 0 ? S.tBarkJungle : S.tBarkOak; roofT = S.tThatch; floorT = S.tPlanksOak; foundT = S.tCobble; break;
-    default: if (r.nextf() < 0.4f) roofT = S.tThatch; if (r.nextf() < 0.3f) wallT = S.tBricks; break;
-  }
+  int wallT, postT, roofT, floorT, foundT;
+  structureTextures(P, r, wallT, postT, roofT, floorT, foundT);
   uint32_t wall = st(full, wallT), post = st(full, postT), floorS = st(full, floorT), found = st(full, foundT);
   uint32_t roofFull = st(full, roofT);
   uint32_t fill = S.dirt;

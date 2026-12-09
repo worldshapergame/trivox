@@ -63,7 +63,6 @@ void WorldGen::generateCoarse(int level, int tx, int tz, CoarseGrid& G, bool hal
   G.z0 = tz * N - P;
   const int nx = G.nx, nz = G.nz;
   const int X0 = G.x0 * s, Z0 = G.z0 * s;  // voxel position of the grid corner
-  const uint32_t seed32 = (uint32_t)p_.seed;
 
   // ---- columns: the surface height averaged over the cell (a tent over its centre and corners), the climate of
   // its centre, and the slope
@@ -98,8 +97,9 @@ void WorldGen::generateCoarse(int level, int tx, int tz, CoarseGrid& G, bool hal
   const bool useOver = ohAmp > 0 && level <= 3;
   const bool trees = level <= LOD_MAX_CROWN_LEVEL && anyFeatures();
   const bool built = level <= LOD_MAX_STRUCTURE_LEVEL && p_.structures > 0;
+  const bool boxed = !built && level <= LOD_MAX_BOX_LEVEL && p_.structures > 0;
   float lo = std::min(minH, (float)seaY_) - ohAmp - 2.0f * s;
-  float hi = std::max(maxH + ohAmp, (float)seaY_ + 1) + (trees || built ? 70.0f : 0.0f) + 2.0f * s;
+  float hi = std::max(maxH + ohAmp, (float)seaY_ + 1) + (trees || built || boxed ? 70.0f : 0.0f) + 2.0f * s;
   G.y0 = floordiv((int)std::floor(lo), s);
   G.ny = floordiv((int)std::ceil(hi), s) - G.y0 + 1;
   const int ny = G.ny;
@@ -109,6 +109,9 @@ void WorldGen::generateCoarse(int level, int tx, int tz, CoarseGrid& G, bool hal
   G.waterFrac.assign((size_t)nx * nz, 0);
   G.half.clear();
   if (halfTops) G.half.assign(G.cells.size(), 0);
+  G.boxes.clear();
+  G.canopy.clear();
+  G.canopySt.clear();
 
   // ---- solid where most of the cell is ground (density at its centre), sea where any of it is below sea level and
   // the ground there is under the sea (land a little above the sea stays land in cells much taller than that).
@@ -194,15 +197,16 @@ void WorldGen::generateCoarse(int level, int tx, int tz, CoarseGrid& G, bool hal
     for (size_t k = 0; k < ground.size(); k++) ground[k] = cols[k].h;
     coarseTrees(G, ground);
   } else if (p_.trees > 0) {
-    // cells larger than a tree: the share of the ground the crowns of its biome cover, as that share of the cells.
-    // Which cells: by the numbers of lodDither, which hand the pattern of a level down to the next
+    // cells larger than a tree: the share of the ground the crowns of its biome cover, laid over the colour of the
+    // ground's top (the mesher mixes the two: no pattern, the same at every level)
+    G.canopy.assign((size_t)nx * nz, 0);
+    G.canopySt.assign((size_t)nx * nz, 0);
     for (int l = 0; l < nz; l++)
       for (int i = 0; i < nx; i++) {
         const Col& C = cols[(size_t)l * nx + i];
         float cov = canopyCover(C.c.biome);
         if (cov <= 0) continue;
         cov = 1.0f - std::pow(1.0f - cov, p_.trees);
-        if (lodDither(level, G.x0 + i, G.z0 + l, seed32 + LOD_DITHER_SALT) >= (uint32_t)std::min(4294967040.0, cov * 4294967296.0)) continue;
         int tex = S.tLeaves;
         switch (C.c.biome) {
           case B_TAIGA: case B_SNOWY: case B_MOUNTAINS: tex = S.tLeavesPine; break;
@@ -213,17 +217,12 @@ void WorldGen::generateCoarse(int level, int tx, int tz, CoarseGrid& G, bool hal
           default: break;
         }
         if (tex < 0) continue;
-        for (int j = ny - 1; j >= 0; j--) {
-          uint32_t& c = G.cells[G.idx(i, j, l)];
-          if (!c) continue;
-          if (c != S.water && c != S.ice) {
-            c = canopyCube(reg, reg.simple(S.mFull, tex), S.tMoss);
-            G.kind[G.idx(i, j, l)] = LC_CANOPY;
-          }
-          break;
-        }
+        const size_t col = (size_t)l * nx + i;
+        G.canopy[col] = (uint8_t)std::clamp((int)std::lround(cov * 255.0f), 0, 255);
+        G.canopySt[col] = canopyCube(reg, reg.simple(S.mFull, tex), S.tMoss);
       }
   }
+
   // ---- half tops. Air marked to gain a lower half becomes ground where it is still air, stands on ground and has
   // air above it; then every half top that something stands on, or that is no longer ground, is given up.
   if (halfTops) {
@@ -244,6 +243,7 @@ void WorldGen::generateCoarse(int level, int tx, int tz, CoarseGrid& G, bool hal
       }
   }
   coarseHalfTops(G);
+  if (boxed) coarseStructureBoxes(G);  // (on the ground as it is drawn, half tops and all)
 }
 
 // A cell of ground filled to half keeps its half top only while it is the ground it was made as and has air above
@@ -383,6 +383,50 @@ void WorldGen::coarseStructures(CoarseGrid& G) const {
           G.cells[G.idx(gi, gj, gl)] = A.material(bestCell);
           G.kind[G.idx(gi, gj, gl)] = LC_THIN;
         }
+      }
+    }
+}
+
+// Structures too small for the cells of a level, as boxes (WorldGen::structureBoxes), where they are an eighth of a
+// cell or more. A box stands on the ground as the level draws it: where the cells bury its floor it is lifted onto
+// them, and it reaches down to them (a stilt hut stays on its stilts, which are too thin to draw, unless buried).
+void WorldGen::coarseStructureBoxes(CoarseGrid& G) const {
+  const int s = G.s, CELL = STRUCT_CELL;
+  const int vx0 = (G.x0 + LOD_PAD) * s, vx1 = vx0 + LOD_N * s, vz0 = (G.z0 + LOD_PAD) * s, vz1 = vz0 + LOD_N * s;
+  StructPlan P;
+  std::vector<StructBox> boxes;
+  auto e8 = [&](int v, int c0) { return (int)std::lround((double)v * 8.0 / s) - c0 * 8; };  // voxels to eighths
+  for (int rz = floordiv(vz0, CELL); rz <= floordiv(vz1 - 1, CELL); rz++)
+    for (int rx = floordiv(vx0, CELL); rx <= floordiv(vx1 - 1, CELL); rx++) {
+      if (!structurePlan(rx, rz, P)) continue;
+      boxes.clear();
+      structureBoxes(P, boxes);
+      for (const StructBox& b : boxes) {
+        if (b.hi.x <= vx0 || b.lo.x >= vx1 || b.hi.z <= vz0 || b.lo.z >= vz1) continue;
+        const ivec3 size = b.hi - b.lo;
+        if (std::max(size.x, std::max(size.y, size.z)) * 8 < s) continue;  // less than an eighth of a cell
+        CoarseBox c;
+        c.lo[0] = e8(b.lo.x, G.x0); c.hi[0] = e8(b.hi.x, G.x0);
+        c.lo[1] = e8(b.lo.y, G.y0); c.hi[1] = e8(b.hi.y, G.y0);
+        c.lo[2] = e8(b.lo.z, G.z0); c.hi[2] = e8(b.hi.z, G.z0);
+        for (int a = 0; a < 3; a++) c.hi[a] = std::max(c.hi[a], c.lo[a] + 1);
+        // the ground the level draws under its middle
+        const int gi = ((c.lo[0] + c.hi[0]) / 2) >> 3, gl = ((c.lo[2] + c.hi[2]) / 2) >> 3;
+        if (gi < 0 || gl < 0 || gi >= G.nx || gl >= G.nz) continue;
+        int ground = -1;
+        for (int j = G.ny - 1; j >= 0 && ground < 0; j--) {
+          const size_t k = G.idx(gi, j, gl);
+          if (G.kind[k] == LC_GROUND || G.kind[k] == LC_CANOPY) ground = (j + 1) * 8 - (G.isHalf(k) ? 4 : 0);
+        }
+        if (ground < 0) ground = 0;
+        const int lift = std::max(0, ground - e8(P.floorY, G.y0));
+        c.hi[1] += lift;
+        if (P.kind != 5 || lift) c.lo[1] = ground;
+        c.hi[1] = std::min(c.hi[1], G.ny * 8);
+        if (c.hi[1] <= c.lo[1]) continue;
+        c.top = b.top;
+        c.side = b.side;
+        G.boxes.push_back(c);
       }
     }
 }

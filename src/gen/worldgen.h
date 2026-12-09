@@ -162,6 +162,14 @@ class WorldGen {
   // ...or into a box (lo, size; out: its cells, x fastest, then z, then y)
   void featureInBox(const ForcedFeature& f, ivec3 lo, ivec3 size, uint32_t* out) const;
   void structureInto(const StructPlan& p, ivec3 cpos, uint32_t* out) const;
+  // A structure as distant terrain draws it where it is smaller than a few cells: as boxes of one material a side,
+  // about its size (walls and half the roof's height; a tower as a square of its disc's area). lo, hi: voxels, hi
+  // exclusive; top: what its top shows, side: what its sides show.
+  struct StructBox {
+    ivec3 lo, hi;
+    uint32_t top = 0, side = 0;
+  };
+  void structureBoxes(const StructPlan& p, std::vector<StructBox>& out) const;
   bool nearStructure(int x, int z, int margin) const;
   static constexpr int STRUCT_CELL = 144;
   // the box of voxels a structure may write (what placeStructures tests chunks against), lo and hi inclusive
@@ -215,6 +223,9 @@ class WorldGen {
   void coarseStructures(CoarseGrid& G) const;
   void coarseTrees(CoarseGrid& G, const std::vector<float>& ground) const;
   void buildStructure(const StructPlan& p, int bx, int by, int bz, uint32_t* out) const;
+  // the textures a structure is built of, drawn from its own numbers r (as buildStructure draws them)
+  void structureTextures(const StructPlan& p, Rng& r, int& wallT, int& postT, int& roofT, int& floorT, int& foundT) const;
+  void coarseStructureBoxes(CoarseGrid& G) const;  // (gen/lodgen.cpp)
   GenParams p_;
   Noise nCont, nEro, nPeak, nHill, nDet, nWarp, nRiver, nTemp, nHum, nWeird, nOver, nCave1, nCave2, nCave3, nOre, nStoneVar, nSurf;
   int seaY_ = 0, lavaY_ = 0, deepY_ = 0, snowY_ = 0;

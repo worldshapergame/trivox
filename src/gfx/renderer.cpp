@@ -610,7 +610,7 @@ bool Renderer::recompileWorld() {
   // distant terrain: nearly all of it flat (its opaque faces: without discard, so early depth tests work, but for
   // the few coarse tiles that reach in among the chunks); what glows, and water, by the world shader
   GLuint lq = glCompileProgram("lod_quads", lodVS().c_str(), fs1.c_str());
-  const std::string lfv = lodFlatVS(relief_ > 0, kLodGlossA2, kLodSunStep);
+  const std::string lfv = lodFlatVS(relief_ > 0, kLodGlossA2, kLodShareStep);
   GLuint lf = glCompileProgram("lod_flat", lfv.c_str(), lodFlatFS(false, texDebug_).c_str());
   GLuint lc = glCompileProgram("lod_flat_clip", lfv.c_str(), lodFlatFS(true, texDebug_).c_str());
   if (!q || !o || !t || !lq || !lf || !lc) {

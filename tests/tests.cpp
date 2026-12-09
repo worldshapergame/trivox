@@ -2524,7 +2524,7 @@ static void testLod(Content& c, const std::string& tmp) {
         const bool isTop = f == 2 && (int)((q.a >> 10) & 1023) == 5 * 8;
         // a flat quad carries its gloss and nothing else: the tops of the rock one, of grass and dirt another
         const bool onRock = isTop && rock((int)(q.a & 1023) / 8, (int)((q.a >> 20) & 1023) / 8);
-        plain &= q.c < 128 && (!isTop || q.c == (onRock ? glossS : glossG));
+        plain &= q.c < 4096 && (!isTop || q.c == (onRock ? glossS : glossG));
         tops += isTop;
         rocks += onRock;
         for (int i = 0; i < w * h; i++) col[m.faces[q.d + i] & 0x1fffffu] = m.color[q.d + i];
@@ -2561,13 +2561,138 @@ static void testLod(Content& c, const std::string& tmp) {
       for (uint32_t fc : m.faces) anyShade |= (fc >> 28) != 0;
       CHECK(shaded || !anyShade);
     }
-    // what a flat quad says of its faces: the steps of its highlight's width and of the sun it takes
+    // what a flat quad says of its faces: the steps of its highlight's width and of the sun and sky it takes
     CHECK(lodGloss(0.1f, 0) == 0 && lodGloss(0.37f, 0) == 1 && lodGloss(0.6f, 0) == 2 && lodGloss(1.0f, 0) == 3 && lodGloss(1.0f, 1.0f) == 11);
-    CHECK(lodSunCode(1.0f) == 0 && lodSunCode(0.84f) == 2 && lodSunCode(0.0f) == 7 && lodSunCode(1.5f) == 0);
+    CHECK(lodShareCode(1.0f) == 0 && lodShareCode(0.9f) == 2 && lodShareCode(0.25f) == 15 && lodShareCode(0.0f) == 15 && lodShareCode(1.5f) == 0);
     // the colours a face is stored in: 5, 6 and 5 bits of the square root
     CHECK(lodPackColor(vec3(1, 1, 1)) == 0xffff && lodPackColor(vec3(0, 0, 0)) == 0);
     const vec3 back = lodUnpackColor(lodPackColor(vec3(0.25f, 0.5f, 0.04f)));
     CHECK(std::fabs(back.x - 0.25f) < 0.02f && std::fabs(back.y - 0.5f) < 0.012f && std::fabs(back.z - 0.04f) < 0.01f);
+  }
+  // 2c) what is smaller than the cells. A structure as a box (CoarseGrid::boxes): its top and four sides, a quad for
+  //     each eighth of the tile a face lies in, with a face cell for each cell of a quad's size, in the colours of
+  //     its top and its sides; the tops in their groups in the order of their layers, with the ground's. A forest of
+  //     trees much smaller than the cells (CoarseGrid::canopy): its share of the colour of the ground's top cell, on
+  //     the top and the sides of that cell only, and not under water.
+  {
+    const uint32_t stone = reg.simple(reg.modelFull, reg.textureId("stone")), planks = reg.simple(reg.modelFull, reg.textureId("planks_oak"));
+    const uint32_t bricks = reg.simple(reg.modelFull, reg.textureId("stone_bricks")), water = reg.simple(reg.modelFull, reg.textureId("water"));
+    const uint32_t canopy = canopyCube(reg, reg.simple(reg.modelFull, reg.textureId("leaves")), reg.textureId("moss"));
+    const int P = LOD_PAD;
+    CoarseGrid G;
+    G.level = 5; G.s = 32;
+    G.x0 = G.z0 = -P;
+    G.nx = G.nz = LOD_N + 2 * P;
+    G.ny = 10;
+    G.cells.assign((size_t)G.nx * G.ny * G.nz, 0);
+    G.kind.assign(G.cells.size(), LC_OPEN);
+    G.waterY.assign((size_t)G.nx * G.nz, -1);
+    G.waterFrac.assign((size_t)G.nx * G.nz, 0);
+    G.below = stone;
+    // ground to y = 2, a hill to y = 6 in the tile's first 4 x 4 columns, a pond over x, z = 50..53
+    for (int z = 0; z < G.nz; z++)
+      for (int x = 0; x < G.nx; x++) {
+        const bool hill = x >= P && x < P + 4 && z >= P && z < P + 4, pond = x >= P + 50 && x < P + 54 && z >= P + 50 && z < P + 54;
+        for (int y = 0; y <= (hill ? 6 : 2); y++) {
+          G.cells[G.idx(x, y, z)] = stone;
+          G.kind[G.idx(x, y, z)] = LC_GROUND;
+        }
+        if (pond) {
+          G.cells[G.idx(x, 3, z)] = water;
+          G.waterY[(size_t)z * G.nx + x] = 3;
+          G.waterFrac[(size_t)z * G.nx + x] = 8;
+        }
+      }
+    LodMesh plain, with;
+    meshLodTile(reg, G, 0, plain);
+    // a house of 12 x 9 x 10 eighths on the ground, in the tile's first eighth; a hall across x = 32 (two eighths)
+    G.boxes.push_back(CoarseBox{{(10 + P) * 8 + 3, 24, (12 + P) * 8 + 5}, {(10 + P) * 8 + 15, 33, (12 + P) * 8 + 15}, planks, bricks});
+    G.boxes.push_back(CoarseBox{{(30 + P) * 8, 24, (20 + P) * 8}, {(34 + P) * 8 + 4, 40, (21 + P) * 8}, planks, bricks});
+    // the forest: all of the ground covered west of x = 8, half of it from there to x = 16, and over the pond
+    G.canopy.assign((size_t)G.nx * G.nz, 0);
+    G.canopySt.assign((size_t)G.nx * G.nz, canopy);
+    for (int z = 0; z < G.nz; z++)
+      for (int x = 0; x < G.nx; x++) {
+        const int tx = x - P, tz = z - P;
+        G.canopy[(size_t)z * G.nx + x] = tx < 8 ? 255 : tx < 16 ? 128 : (tx >= 50 && tx < 54 && tz >= 50 && tz < 54) ? 255 : 0;
+      }
+    meshLodTile(reg, G, 0, with);
+    // 5 quads of the house (one face cell each); of the hall a top, two sides to x and two to z in each of the two
+    // eighths and a side to x in each: 4 + 8 + 8 + 2 + 2 face cells
+    CHECK(with.quads[LOD_FLAT].size() == plain.quads[LOD_FLAT].size() + 13);
+    CHECK(with.faces.size() == plain.faces.size() + 5 + 24 && with.color.size() == with.faces.size());
+    const Material &Mp = reg.material(reg.state(planks).mat[0]), &Mb = reg.material(reg.state(bricks).mat[0]);
+    const uint32_t glossP = (uint32_t)lodGloss(Mp.a2[0], Mp.metal[0]), glossB = (uint32_t)lodGloss(Mb.a2[1], Mb.metal[1]);
+    int houseTops = 0, hallTops = 0, sides = 0;
+    bool colours = true;
+    for (const QuadInst& q : with.quads[LOD_FLAT]) {
+      const int f = (q.b >> 20) & 7, w = q.b & 1023, h = (q.b >> 10) & 1023, y = (q.a >> 10) & 1023;
+      if (f == 2 && (y == 33 || y == 40)) {
+        (y == 33 ? houseTops : hallTops)++;
+        colours &= q.c == glossP && (y == 33 ? w == 12 && h == 10 : h == 8 && (w == 16 || w == 20));
+        for (int i = 0; i < std::max(1, w / 8) * std::max(1, h / 8); i++)
+          colours &= ((with.faces[q.d + i] >> 18) & 7) == 2 && ((with.faces[q.d + i] >> 21) & 15) == (y == 33 ? 1 : 8);
+      } else if (f != 2 && f != 3 && h != 8 && (h == 9 || h == 16)) {
+        sides++;
+        colours &= q.c == glossB;
+      }
+    }
+    CHECK(houseTops == 1 && hallTops == 2 && sides == 4 + 6 && colours);
+    // the tops of each eighth of the tile in the order of their layers: the ground (layer 2), the house (4), the hill
+    // (6); and where the layers end, as LodLayers tells it
+    bool ordered = true, ends = true;
+    for (int oct = 0; oct < 8; oct++) {
+      const int grp = lodGroup(2, false, oct);
+      int t = 0;
+      CHECK(LodLayers::index(grp, t));
+      int last = -1;
+      std::vector<uint32_t> upTo(32, 0);
+      for (uint32_t i = with.groupStart[LOD_FLAT][grp]; i < with.groupStart[LOD_FLAT][grp + 1]; i++) {
+        const int layer = ((((int)(with.quads[LOD_FLAT][i].a >> 10) & 1023) - 1) >> 3) & 31;
+        ordered &= layer >= last;
+        last = layer;
+        for (int l = layer; l < 32; l++) upTo[(size_t)l]++;
+      }
+      const uint32_t all = with.groupStart[LOD_FLAT][grp + 1] - with.groupStart[LOD_FLAT][grp];
+      for (int l = 0; l < 32; l++) ends &= with.layers[LOD_FLAT].upTo(t, l, all) == upTo[(size_t)l];
+    }
+    CHECK(ordered && ends);
+    // the forest's colour: the canopy's, darker (leaves miss some of the light), on the tops and the top cells' sides;
+    // half of it where half the ground is covered; none on the ground under the pond, nor on the hill's lower sides
+    std::unordered_map<uint32_t, uint16_t> col[2];
+    for (int k = 0; k < 2; k++) {
+      const LodMesh& m = k ? with : plain;
+      for (const QuadInst& q : m.quads[LOD_FLAT]) {
+        const int w = std::max(1, (int)(q.b & 1023) / 8), h = std::max(1, (int)((q.b >> 10) & 1023) / 8);
+        for (int i = 0; i < w * h; i++) col[k][m.faces[q.d + i] & 0x1fffffu] = m.color[q.d + i];
+      }
+    }
+    // (the mean colour of a face of the cells x0..x1, y, z0..z1: their colours are rounded up or down cell by cell)
+    auto mean = [&](int k, int x0, int x1, int y, int z0, int z1, int f) {
+      vec3 sum(0, 0, 0);
+      int n = 0;
+      for (int z = z0; z <= z1; z++)
+        for (int x = x0; x <= x1; x++) {
+          auto it = col[k].find(LodFace::pack(x, y, z, f, 0, false, 0));
+          if (it == col[k].end()) return vec3(-1, -1, -1);
+          sum += lodUnpackColor(it->second);
+          n++;
+        }
+      return sum * (1.0f / (float)n);
+    };
+    const Material& Ml = reg.material(reg.state(canopy).mat[0]);
+    const vec3 leaf = Ml.sunlit[0], rock = mean(0, 4, 7, 2, 10, 40, 2), full = mean(1, 4, 7, 2, 10, 40, 2), halfC = mean(1, 9, 15, 2, 10, 40, 2);
+    auto green = [](vec3 v) { return v.y / std::max(1e-4f, v.x + v.y + v.z); };
+    CHECK(rock.x >= 0 && full.x >= 0 && halfC.x >= 0);
+    CHECK(green(leaf) > green(rock) + 0.05f && std::fabs(green(full) - green(leaf)) < 0.02f && full.y < leaf.y * 0.7f && full.y > leaf.y * 0.35f);
+    const vec3 mid = rock * 0.5f + full * 0.5f;  // (half the ground covered)
+    CHECK(std::fabs(halfC.x - mid.x) < 0.01f + 0.05f * mid.x && std::fabs(halfC.y - mid.y) < 0.01f + 0.05f * mid.y && std::fabs(halfC.z - mid.z) < 0.01f + 0.05f * mid.z);
+    // the hill: its top and the side of its top cell take the forest's colour, the cells under that keep their own
+    const vec3 hillTop = mean(1, 0, 3, 6, 0, 3, 2), hillSide = mean(1, 3, 3, 6, 0, 3, 0), hillLow = mean(1, 3, 3, 4, 0, 3, 0);
+    const vec3 rockSide = mean(0, 3, 3, 4, 0, 3, 0), pondBed = mean(1, 50, 53, 2, 50, 53, 2), pondRock = mean(0, 50, 53, 2, 50, 53, 2);
+    CHECK(hillTop.x >= 0 && hillSide.x >= 0 && hillLow.x >= 0 && pondBed.x >= 0);
+    CHECK(std::fabs(green(hillTop) - green(leaf)) < 0.02f && std::fabs(green(hillSide) - green(leaf)) < 0.03f);
+    CHECK(std::fabs(hillLow.y - rockSide.y) < 0.005f && std::fabs(pondBed.y - pondRock.y) < 0.005f);
   }
   // 3) levels nest: each reaches past the one inside it and level 1 past the chunks, for every detail a picture can
   //    ask for and under every pressure of the memory budget
@@ -3278,10 +3403,18 @@ static LodTruth lodTruth(Content& c, const GenParams& p, const char* name, bool 
               T.leafGround[level] += c.reg.state(G.cells[gi]).alpha[0] == AlphaMode::Cutout;
           }
     };
+    std::vector<uint8_t> boxed((size_t)cn.x * cn.z, 0);  // columns whose middle lies under a box (structures)
     for (int tz = floordiv(vmin.z, TS); tz <= floordiv(vmax.z - 1, TS); tz++)
       for (int tx = floordiv(vmin.x, TS); tx <= floordiv(vmax.x - 1, TS); tx++) {
         CoarseGrid G;
         g.generateCoarse(level, tx, tz, G);
+        for (const CoarseBox& b : G.boxes)
+          for (int l = b.lo[2] >> 3; l <= (b.hi[2] - 1) >> 3; l++)
+            for (int i = b.lo[0] >> 3; i <= (b.hi[0] - 1) >> 3; i++) {
+              const int cx = G.x0 + i - vmin.x / s, cz = G.z0 + l - vmin.z / s;
+              if (cx >= 0 && cz >= 0 && cx < cn.x && cz < cn.z && b.lo[0] <= i * 8 + 4 && b.hi[0] > i * 8 + 4 && b.lo[2] <= l * 8 + 4 && b.hi[2] > l * 8 + 4)
+                boxed[(size_t)cz * cn.x + cx] = 1;
+            }
         if (edited) {
           copy(G, kind0);
           // the chunks of the box that reach into this tile's grid
@@ -3340,7 +3473,7 @@ static LodTruth lodTruth(Content& c, const GenParams& p, const char* name, bool 
       T.columns4 = cn.x * cn.z;
       for (int cz = 0; cz < cn.z; cz++)
         for (int cx = 0; cx < cn.x; cx++) {
-          bool any = false;
+          bool any = boxed[(size_t)cz * cn.x + cx] != 0;
           for (int cy = 0; cy < cn.y && !any; cy++) any = stands(cx, cy, cz);
           T.kept4 += any;
         }
@@ -3364,8 +3497,10 @@ static LodTruth lodTruth(Content& c, const GenParams& p, const char* name, bool 
   return T;
 }
 
-// Every structure near the origin, in the cells of levels 1 to 4: cells of it (built for the most part, or kept by
-// the outline rule) inside the box of its walls and roof.
+// Every structure near the origin: in the cells of levels 1 to 3, cells of it (built for the most part, or kept by
+// the outline rule) inside the box of its walls and roof; at levels 4 to 6 one box (CoarseGrid::boxes) over its
+// ground plan, on the ground as the level draws it. With the chunks it stands in laid over the tiles as edited
+// chunks are, it stays as drawn (the box too).
 static void lodStructures(Content& c, bool print) {
   GenParams p;
   p.seed = 4242;
@@ -3392,8 +3527,9 @@ static void lodStructures(Content& c, bool print) {
             chunks.push_back(ch0 + ivec3(x, y, z));
             g.generate(chunks.back(), vox.data() + (((size_t)y * chn.z + z) * chn.x + x) * CS3);
           }
-      int cells[5] = {}, edited[5] = {}, same[5] = {};
-      for (int level = 1; level <= 4; level++) {
+      int cells[7] = {}, edited[7] = {}, same[7] = {}, boxes[7] = {}, eboxes[7] = {};
+      bool placed = true;
+      for (int level = 1; level <= 6; level++) {
         const int s = 1 << level, TS = LOD_N * s;
         for (int tz = floordiv(lo.z, TS); tz <= floordiv(hi.z - 1, TS); tz++)
           for (int tx = floordiv(lo.x, TS); tx <= floordiv(hi.x - 1, TS); tx++) {
@@ -3405,6 +3541,30 @@ static void lodStructures(Content& c, bool print) {
               std::memcpy(out, vox.data() + (((size_t)r.y * chn.z + r.z) * chn.x + r.x) * CS3, (size_t)CS3 * sizeof(uint32_t));
               return true;
             });
+            // its box: in voxels, over its ground plan (a round tower's: the square inside it; a well's: with its
+            // rim) to the rounding of an eighth of a cell, from the ground to its roof (lifted by up to a cell where
+            // the cells bury it), in the tile whose columns hold its middle
+            auto ours = [&](const CoarseBox& b, bool check) {
+              const double v[2][3] = {{(G.x0 * 8.0 + b.lo[0]) * s / 8, (G.y0 * 8.0 + b.lo[1]) * s / 8, (G.z0 * 8.0 + b.lo[2]) * s / 8},
+                                      {(G.x0 * 8.0 + b.hi[0]) * s / 8, (G.y0 * 8.0 + b.hi[1]) * s / 8, (G.z0 * 8.0 + b.hi[2]) * s / 8}};
+              const double mx = (v[0][0] + v[1][0]) / 2, mz = (v[0][2] + v[1][2]) / 2, r = s / 8.0 + 1.5;
+              if (mx < lo.x - r || mx >= hi.x + r || mz < lo.z - r || mz >= hi.z + r) return false;
+              const double tx0 = (double)tx * TS, tz0 = (double)tz * TS;
+              if (mx < tx0 || mx >= tx0 + TS || mz < tz0 || mz >= tz0 + TS) return false;
+              if (check) {
+                const bool was = placed;
+                placed &= v[0][0] >= lo.x - r && v[1][0] <= hi.x + r && v[0][2] >= lo.z - r && v[1][2] <= hi.z + r;
+                placed &= (v[1][0] - v[0][0] + 2 * r) * (v[1][2] - v[0][2] + 2 * r) >= 0.6 * P.w * P.d;  // (to the rounding)
+                placed &= v[1][1] > v[0][1] && v[1][1] <= hi.y + s + r && std::fabs(v[0][1] - P.floorY) <= s + r;
+                placed &= b.top != 0 && b.side != 0;
+                if (was && !placed && print)
+                  std::printf("  level %d: box %.0f %.0f %.0f to %.0f %.0f %.0f, plan %d %d %d to %d %d %d (ground under it from %d)\n", level, v[0][0], v[0][1],
+                              v[0][2], v[1][0], v[1][1], v[1][2], lo.x, lo.y, lo.z, hi.x, hi.y, hi.z, P.groundMin);
+              }
+              return true;
+            };
+            for (const CoarseBox& b : G.boxes) boxes[level] += ours(b, true);
+            for (const CoarseBox& b : E.boxes) eboxes[level] += ours(b, false);
             for (int j = std::max(0, floordiv(lo.y, s) - G.y0); j <= std::min(G.ny - 1, floordiv(hi.y - 1, s) - G.y0); j++)
               for (int l = std::max(LOD_PAD, floordiv(lo.z, s) - G.z0); l <= std::min(LOD_PAD + LOD_N - 1, floordiv(hi.z - 1, s) - G.z0); l++)
                 for (int i = std::max(LOD_PAD, floordiv(lo.x, s) - G.x0); i <= std::min(LOD_PAD + LOD_N - 1, floordiv(hi.x - 1, s) - G.x0); i++) {
@@ -3417,14 +3577,16 @@ static void lodStructures(Content& c, bool print) {
           }
       }
       if (print)
-        std::printf("lod structure %-9s at %5d %4d %5d, %2d x %2d x %2d: cells %4d %3d %3d %2d; as edited chunks %4d %3d %3d %2d, of the generator's %4d %3d %3d %2d\n",
-                    kKinds[P.kind], P.x0, P.floorY, P.z0, P.w, high, P.d, cells[1], cells[2], cells[3], cells[4], edited[1], edited[2], edited[3], edited[4],
-                    same[1], same[2], same[3], same[4]);
-      for (int level = 1; level <= 4; level++) {
-        // (what is smaller than half a cell's face is not drawn: a well in 16-voxel cells)
+        std::printf("lod structure %-9s at %5d %4d %5d, %2d x %2d x %2d: cells %4d %3d %3d; as edited chunks %4d %3d %3d, of the generator's %4d %3d %3d;"
+                    " boxes %d %d %d (edited %d %d %d)%s\n",
+                    kKinds[P.kind], P.x0, P.floorY, P.z0, P.w, high, P.d, cells[1], cells[2], cells[3], edited[1], edited[2], edited[3], same[1], same[2],
+                    same[3], boxes[4], boxes[5], boxes[6], eboxes[4], eboxes[5], eboxes[6], placed ? "" : ", misplaced");
+      for (int level = 1; level <= 3; level++) {
         CHECK(cells[level] > 0 || outline * 2 < (1 << level) * (1 << level));
         CHECK(same[level] * 100 >= cells[level] * 95 && edited[level] * 4 <= cells[level] * 5 + 8);
       }
+      for (int level = 4; level <= 6; level++) CHECK(boxes[level] == 1 && eboxes[level] == 1);
+      CHECK(placed);
     }
   CHECK(found >= 4);
 }
@@ -3464,7 +3626,8 @@ static void lodTruths(Content& c, bool print) {
         else if (level == 3) CHECK(T.shown[level][k] * 2 >= T.of[k]);
       }
     }
-    // 16-voxel cells: as many columns hold a block as the ground is covered, seen from above
+    // 16-voxel cells: as many columns hold a block (or lie under a structure's box) as the ground is covered, seen
+    // from above
     const double share = (double)T.kept4 / std::max(1, T.columns4);
     CHECK(share > T.cover * 0.6 && share < T.cover * 1.5);
     }

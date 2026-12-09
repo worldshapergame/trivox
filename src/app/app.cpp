@@ -2234,12 +2234,14 @@ void App::testStep() {
     }
     if (c == "save" && game) { game->save(); continue; }
     if (c == "texdump") {  // texdump FILE: every texture's measured colour, opacity and light, as CSV (in --shots)
-      std::string out = "name,pattern,albedo_r,albedo_g,albedo_b,luminance,opacity,glow,emit_r,emit_g,emit_b\n";
+      // (cover: the share of a face of each kind that is drawn, top, side and underside: cut out holes are not)
+      std::string out = "name,pattern,albedo_r,albedo_g,albedo_b,luminance,opacity,glow,emit_r,emit_g,emit_b,cover_top,cover_side,cover_under\n";
       for (int i = 0; i < reg.textureCount(); i++) {
         const TextureDef& t = reg.tex(i);
         float lum = 0.2126f * t.albedo.x + 0.7152f * t.albedo.y + 0.0722f * t.albedo.z;
-        out += strFormat("%s,%d,%.4f,%.4f,%.4f,%.4f,%.3f,%.2f,%.4f,%.4f,%.4f\n", t.name.c_str(), (int)t.pattern, t.albedo.x,
-                         t.albedo.y, t.albedo.z, lum, t.opacity, t.glow, t.emission.x, t.emission.y, t.emission.z);
+        out += strFormat("%s,%d,%.4f,%.4f,%.4f,%.4f,%.3f,%.2f,%.4f,%.4f,%.4f,%.3f,%.3f,%.3f\n", t.name.c_str(), (int)t.pattern, t.albedo.x,
+                         t.albedo.y, t.albedo.z, lum, t.opacity, t.glow, t.emission.x, t.emission.y, t.emission.z, t.faceCover[0],
+                         t.faceCover[1], t.faceCover[2]);
       }
       if (!writeTextFile(pathJoin(shotDir_, a.size() > 1 ? a[1] : "textures.csv"), out)) logError("[test] texdump: can't write");
       continue;

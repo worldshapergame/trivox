@@ -14,7 +14,9 @@ constexpr int LOD_PAD = 8;   // extra coarse columns around a tile column: faces
                              // and shadows reach this far into the next tiles
 constexpr int LOD_MAX_FEATURE_LEVEL = 3;  // trees are written voxel by voxel up to this level (8-voxel cells),
 constexpr int LOD_MAX_CROWN_LEVEL = 4;    // then, to this one, each as boxes the size of its trunk and crown
-constexpr int LOD_MAX_STRUCTURE_LEVEL = 4;  // houses, towers, ruins and wells are built up to this level
+constexpr int LOD_MAX_STRUCTURE_LEVEL = 3;  // houses, towers, ruins and wells are built into cells up to this level,
+constexpr int LOD_MAX_BOX_LEVEL = 6;        // then, to this one, each as a box (CoarseGrid::boxes)
+constexpr int LOD_MAX_OUTLINE_LEVEL = 4;    // edited chunks are shrunk by the outline rule up to this level
 constexpr uint32_t LOD_DITHER_SALT = 4711;  // added to the world's seed for the numbers that round shares (lodDither)
 
 // What a cell of a CoarseGrid was made as (CoarseGrid::kind). From LC_GROUND on it is matter for the most part and
@@ -25,7 +27,16 @@ enum : uint8_t {
   LC_GROUND = 2,  // ground
   LC_BUILT = 3,   // a structure's cell
   LC_GROWN = 4,   // a tree's or a rock's
-  LC_CANOPY = 5,  // ground painted as the canopy over it (cells larger than trees)
+  LC_CANOPY = 5,  // ground painted as the canopy over it (grids made before forests were a blend: see canopy)
+};
+
+// A box that is not a whole cell: a structure too small for cells of its level (WorldGen::structureBoxes). Bounds in
+// eighths of a cell, in the grid's cells (x and z from the grid's corner, y from its row 0), hi exclusive; what its
+// top shows and what its sides show. Edited chunks leave it standing: what is built in them is laid over the cells
+// (lodOverlayEdits), and a house one lives in, whose chunk is edited, stays in the distance.
+struct CoarseBox {
+  int32_t lo[3], hi[3];
+  uint32_t top, side;
 };
 
 // A column of LOD tiles (64 x 64 coarse columns, plus LOD_PAD around), all heights that have terrain.
@@ -41,6 +52,11 @@ struct CoarseGrid {
   // in a grid made with whole cells only). Only where the cell is still ground and nothing stands on it: see isHalf
   // and coarseHalfTops.
   std::vector<uint8_t> half;
+  std::vector<CoarseBox> boxes;    // smaller than its cells (structures)
+  // Forests where trees are much smaller than a cell (past LOD_MAX_CROWN_LEVEL): per column (z * nx + x) the share
+  // of the ground their crowns cover (0..255) and the block they are, laid over the colour of the ground's top cell
+  std::vector<uint8_t> canopy;
+  std::vector<uint32_t> canopySt;
   std::vector<int32_t> waterY;     // per column (z * nx + x): grid y of the top water / ice cell, -1 none
   std::vector<uint8_t> waterFrac;  // its surface height inside that cell, 1/8 cell units (1..8)
   uint32_t below = 0;              // what lies under the grid (solid ground)

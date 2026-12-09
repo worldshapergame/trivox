@@ -76,15 +76,16 @@ enum { LOD_FLAT = 0, LOD_MATERIAL = 1, LOD_CLEAR = 2 };
 // bits 0-1 how wide its highlight is (the world shader's a2 from far away; kLodGlossA2 has each step's value), bits
 // 2-3 how much of it is metal (in halves). Faces merge within a step only, so the steps are few and wide: soil,
 // grass, sand and gravel share one, rock and snow the next, leaves and planks the third.
-// Bits 4-6: how much of the sun's light the face takes, 1 - kLodSunStep for each step (lodSunCode). A face of leaves
-// is part holes, and what shows through them lies in the crown's own shadow: the sun lights the leaves alone, the
-// sky's light reaches what is behind them too.
+// Bits 4-7: how much of the sun's light the face takes, bits 8-11 how much of the sky's: 1 - kLodShareStep for each
+// step (lodShareCode). The sun's is what it scatters and its highlight, the sky's what it scatters and reflects. A
+// face of leaves stands for a crown's rough skin of leaves and the holes between them, much of which lies in the
+// crown's own shade, out of the sun and with little of the sky to see (see farState in lodmesh.cpp).
 constexpr float kLodGlossA2[4] = {0.2f, 0.37f, 0.57f, 0.87f};
-constexpr float kLodSunStep = 0.08f;
+constexpr float kLodShareStep = 0.05f;
 inline int lodGloss(float a2, float metal) {
   return (a2 < 0.28f ? 0 : a2 < 0.45f ? 1 : a2 < 0.7f ? 2 : 3) | ((metal < 0.25f ? 0 : metal < 0.75f ? 1 : 2) << 2);
 }
-inline int lodSunCode(float share) { return std::clamp((int)std::lround((1.0f - share) / kLodSunStep), 0, 7); }
+inline int lodShareCode(float share) { return std::clamp((int)std::lround((1.0f - share) / kLodShareStep), 0, 15); }
 
 struct LodMesh {
   int level = 0;
