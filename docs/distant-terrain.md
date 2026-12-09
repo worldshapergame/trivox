@@ -110,6 +110,7 @@ They are the generator's own: the code that grows a tree in a chunk also writes 
 - On slopes, the ground of an edited chunk can sit one cell higher than the generator's ground beside it (about 4% of the ground cells at level 1). The generator averages heights; an edited chunk counts its real blocks.
 - Levels 5 and up show the biome's usual tree cover, not the trees that are really there.
 - Leaves that grew around a twig are one block of both. Distant terrain shows such a block as leaves.
+- Seen from kilometres up, the land near the horizon looks grainy. A cell there is a few pixels wide and has the colour of one material (snow, leaves, sand), not the mix of what it holds.
 
 **Light**
 - Each coarse face gets two light values, like the *Shadows* mode:
@@ -161,14 +162,15 @@ Frame times from the ground at the spawn of seed 42, 1280×720 at full resolutio
 
 | Setup | Terrain reaches | Frame (avg) | Chunk quads | Distant quads |
 |---|---|---|---|---|
-| Render distance 8, distant terrain off | 85 m | 77 ms | 54k | — |
-| Render distance 24, distant terrain off | 256 m | 306 ms | 614k | — |
-| Render distance 8, distant terrain Medium, 8 km | 8 km | 90 ms | 51k | 82k |
-| Render distance 8, distant terrain High, 16 km | 16 km | 103 ms | 51k | 162k |
+| Render distance 8, distant terrain off | 85 m | 98 ms | 54k | — |
+| Render distance 24, distant terrain off | 256 m | 380 ms | 614k | — |
+| Render distance 8, distant terrain Medium, 8 km | 8 km | 146 ms | 51k | 154k |
+| Render distance 8, distant terrain High, 16 km | 16 km | 177 ms | 51k | 253k |
 
-- Reaching 16 km costs a third of what reaching 256 m costs with chunks alone: a third of the quads and a third of the frame time.
-- In the run with render distance 24, the light of the farthest chunks was still being worked out while the frames were timed. That takes some processor time from a renderer that draws on the processor, so its frame time is a little too high.
-- The distant terrain to 16 km takes 606 tiles: 35 MB of GPU memory and 31 MB of CPU memory.
+- Reaching 16 km costs half of what reaching 256 m costs with chunks alone: half the quads and a little under half the frame time.
+- The machine these numbers come from is shared, and the same view differs by a tenth from one measurement to the next, at times by a fifth. So each time is the middle one (the median) of 10 or more measurements of 12 seconds, spread over several runs of the game, with the sun standing still. Render distance 24 was measured in one run beside the first row: 3.9 times its frame time.
+- The distant terrain to 16 km takes 916 tiles: 54 MB of GPU memory and 49 MB of CPU memory.
+- Before detail went by pixels, *q* was 128 at Medium and 192 at High for every picture. In a picture 720 high it is 197 and 256 now. The same two rows took 123 and 142 ms then, measured the same way, with 82k and 162k distant quads: the finer terrain costs a fifth to a quarter of the frame time here.
 
 Grouping the quads and drawing only the groups that can show halved the distant quads drawn, measured when that was added (Mesa llvmpipe, 1280×720, at the spawn of seed 42):
 - from the ground: 441k to 223k;
@@ -180,6 +182,8 @@ Each tile column is made on a worker thread (`LodStats` in the statistics line).
 - generating it takes 11–63 ms (most with 8-block cells in jungle, where every block of every tree is written);
 - meshing it takes 3–10 ms;
 - lighting it takes 3–14 ms.
+
+Lighting the tile columns again as the sun moves (a day lasts 20 minutes) takes about 0.11 seconds of that thread's work each second for the 356 tile columns of a view to 4 km at High in a picture 720 high. The test log gives it: "re-lighting … ms a second".
 
 ## How it is checked
 
@@ -293,6 +297,8 @@ Before that (a cell was a tree when more than half of it was; no structures):
   |---|---|---|---|---|---|
   | Village | 560 | 154 | 207k | 26 MB | 28 MB |
   | Taiga | 570 | 152 | 272k | 35 MB | 32 MB |
+
+  Beside the same views in real voxels, the near pictures differ by 11.4 (village) and 10.7 (taiga) on average, on a scale of 0 to 255; before distant terrain had the real trees and houses, by 16.5 and 19.6. Against the pictures from before detail went by pixels, they differ by 0.5 and 3.6: the same look at the same detail.
 - *Memory by detail*, to 4 km in the default world (the spawn of seed 42), 3D picture 720 pixels high:
 
   | Distant detail | Levels | Tile columns | Tiles | GPU memory | CPU memory | Of that, light |
@@ -338,6 +344,6 @@ Before that (a cell was a tree when more than half of it was; no structures):
 
 **In the game.** `tests/lodcompare.sh` draws four views with chunks ending 3 chunks from the camera, so everything beyond is distant terrain: a village (houses, a well, a tower, and a small house built by hand with walls one block thick) and a taiga forest, each from near and from far. The two near views are drawn again with chunks out to 12, and each pair is written side by side with how much it differs. `BEFORE=<folder of an earlier run>` also puts each view beside that run's.
 
-**A full light texture.** `TRIVOX_LOD_ROWS=300 build/trivox --test tests/lod.txt` runs with a single page of light far too small (300 rows of 1,024 texels). The pictures must show coarser terrain and no holes.
+**A full light texture.** `TRIVOX_LOD_ROWS=1500 build/trivox --test tests/lod.txt` runs with a single page of light far too small: 1,500 rows of 1,024 texels, 3 MB where the tiles ask for 10. Two thirds of the tile columns find no room (236 of 356; the test log counts them as coarser for lack of memory). The pictures must show coarser terrain, and `lodcover` in the script must find no place undrawn and none drawn twice. A page too small for the coarsest level alone (300 rows) leaves the far rim open; a page in the game is never that small.
 
 **Phone-sized pages.** `TRIVOX_LOD_ROWS=4096 TRIVOX_LOD_PAGES=3` gives a computer the pages a phone has. In a world of jungle alone (`create 42 0 biome=12` in a test script) the test log must then report 0 columns coarser for lack of memory, with the light in two pages.
