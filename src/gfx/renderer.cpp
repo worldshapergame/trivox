@@ -545,8 +545,9 @@ bool Renderer::init() {
     // (TRIVOX_DETAIL_ROWS: another size, e.g. a phone's 4096, for tests)
     detail.init(std::max(2048, std::min(getenv("TRIVOX_DETAIL_ROWS") ? atoi(getenv("TRIVOX_DETAIL_ROWS")) : 8192, (int)maxTex)));
 #endif
-    // LOD tiles: sun and sky visibility per coarse face, two bytes a texel, in pages of 8 MB on phones (up to 3)
-    // and 16 MB on computers (up to 4). A forest of real trees takes more than one page on a phone.
+    // LOD tiles: sun and sky visibility per coarse face (two bytes a texel) and its colour beside it (two more), in
+    // pages of 16 MB on phones (up to 3) and 32 MB on computers (up to 4). Distant terrain at a phone's default detail
+    // takes more than one page when the 3D picture is 720 pixels high or more.
 #ifdef __ANDROID__
     lodLightRows_ = std::max(1024, std::min(4096, (int)maxTex));
     lodLightMaxPages_ = 3;

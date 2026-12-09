@@ -69,6 +69,11 @@ Tiles never need chunks. `WorldGen::generateCoarse` works out a tile column dire
   - the few blocks under it;
   - deep stone.
 - **Sea.** Water is wherever any part of a cell lies at or below sea level, with ice on cold seas. The sea's surface is drawn at exactly sea level at every level (as chunks draw it), so no step opens where two levels meet.
+- **Tops in half-cell steps.** The top of the ground is drawn at the bottom, the middle or the top of its cell, whichever is nearest to the real surface. A cell whose ground ends within a quarter of a cell of its middle is ground in its lower half only. So the outline of bare ground is kept to half a cell, not a whole one.
+  - The heights are taken where the surface of the blocks really is: half a block up from the generator's height, and half a block along the slope.
+  - A cell that something stands on (a tree, a house, the next cell of ground) is whole.
+  - A half cell is open to light: its top is lit from inside its cell.
+  - Edited chunks follow the same rule from their real blocks: ground whose lower half is at least half full and whose upper half is less than half full is a half cell.
 
 **Trees, rocks and logs**
 
@@ -85,15 +90,20 @@ They are the generator's own: the code that grows a tree in a chunk also writes 
   - From 4-block cells on, the cell that holds most of them then stands for them.
   - With 8-block cells, thin trees (birch, acacia, palm) that hide less than half of any cell are kept in a share: of the trees that hide the share *c* of their cell, 2*c*² are drawn.
 - **16-block cells** (level 4). A tree is smaller than a cell there, so each tree is written as a few boxes of its real size at its real place (trunk and crown, by kind and size). As many columns of cells get a canopy voxel as the crowns hide of the ground seen from above, so a forest stays as open as it is. The voxel is solid and has the colour of the leaves.
-- **Coarser levels** (5 and up). The share of the ground that the biome's trees cover is the share of cells that show canopy.
-- **The same pattern on every level.** Which cells of a share are drawn is not random per level. Every column of cells has a fixed number, and the four columns that make up one column of the next level divide that column's number between them (`lodDither`). A patch of forest drawn at one level therefore stays where the next level draws it. Before, every level had a random pattern of its own.
+- **Coarser levels** (5 and up). A tree is much smaller than a cell there. The forest is a colour: the top cell of each column of ground mixes the colour of the canopy into its own, in the share of the ground that the biome's trees cover (`CoarseGrid::canopy`). Its top and the sides of that cell take the mix; the cells under it, and ground under water, do not. It is the same at every level, with no pattern: before, a random share of the cells was painted as canopy, in a pattern that changed from level to level and made far hills look speckled.
+- **The same pattern on every level.** Where a share of the cells is drawn (thin trees with 8-block cells, crowns with 16-block cells), which cells are drawn is not random per level. Every column of cells has a fixed number, and the four columns that make up one column of the next level divide that column's number between them (`lodDither`). A patch of forest drawn at one level therefore stays where the next level draws it.
 
 **Houses, towers, ruins and wells**
 
-- **Up to 16-block cells** (levels 1–4, about 1 km at High detail). Each structure that reaches a tile is built by the code that builds it in chunks, and its blocks are shrunk by the outline rule. Walls one block thick and roofs are kept, as seen from the side.
+- **Up to 8-block cells** (levels 1–3). Each structure that reaches a tile is built by the code that builds it in chunks, and its blocks are shrunk by the outline rule. Walls one block thick and roofs are kept, as seen from the side.
 - Where a structure dug into a hillside, the cell is open.
-- A structure too small for any of its cells to pass the rule still shows as one cell, as long as it is at least half a cell wide. A house seen from a kilometre away is a block, not nothing.
-- **Farther away** structures are not drawn yet: there a house is smaller than half a cell.
+- A structure too small for any of its cells to pass the rule still shows as one cell, as long as it is at least half a cell wide.
+- **16- to 64-block cells** (levels 4–6: from 500 m to 4 km at Medium detail in a picture 720 high). A structure is smaller than a cell there, so each one is drawn as one box of its size, in eighths of a cell (`WorldGen::structureBoxes`, `CoarseGrid::boxes`):
+  - a house from its floor to the middle of its roof, a round tower as the square of the same area, a ruin to the height of its walls, a well with its rim;
+  - the roof's material on top, the walls' on the sides, as the structure's style picks them;
+  - standing on the ground the level draws: where the cells bury its floor it is lifted onto them, and it reaches down to them. A stilt hut stays on its stilts (they are too thin to draw), unless buried.
+  - A box is left out when it is less than an eighth of a cell: under a pixel at the level's distance. So a house shows out to about 4 km, 1 to 6 pixels big, where before there was nothing past the fourth level.
+- **Farther away** a house is less than a pixel, and structures are not drawn.
 
 **Your edits**
 - Edited and saved chunks are laid over the tiles. Their real blocks are shrunk in two rounds:
@@ -101,27 +111,34 @@ They are the generator's own: the code that grows a tree in a chunk also writes 
   2. *Thin things.* The outline rule, on everything that stands above the ground: walls one block thick, fences, trees you planted.
 - What the generator drew in a cell (a tree, a house) stays as drawn while any block of its material is still in the cell. An edited chunk therefore shows its untouched trees exactly as the tiles around it do.
 - The thin things are kept up to 16-block cells. Farther away an edited chunk shows its ground and whatever fills most of a cell.
+- A structure drawn as a box (levels 4–6) stays standing when its chunk is edited, and what is built there is laid over it. Taking the box away would make a house one lives in, whose chunk is edited, vanish beyond 1 km. So a house you pulled down still shows as a box from far away.
 - A tile is made again a few seconds after you stop editing near it.
 
 **Known limits**
-- A well shows up to 8-block cells; in 16-block cells it is smaller than half a cell.
+- A house is one box from 16-block cells on: an L-shaped house is a box over all of it, a tower's roof does not narrow.
+- Up to 8-block cells, a thin thing the outline rule keeps (a trunk, a wall one block thick, a fence) is drawn as a whole cell, fatter than it is. Boxes thinner than a cell for such things are planned with the tiles made from real voxels near the player.
+- From level 5 on, a forest you cut down still shows the canopy's colour: the mix is the biome's, and edited chunks do not change it there.
 - With 8-block cells, a birch's trunk is thinner than a pole there, so some birch crowns float.
 - With 16-block cells, lone thin trees are drawn in the share they hide: of 208 birches in the test area, 80 show.
 - On slopes, the ground of an edited chunk can sit one cell higher than the generator's ground beside it (about 4% of the ground cells at level 1). The generator averages heights; an edited chunk counts its real blocks.
 - Levels 5 and up show the biome's usual tree cover, not the trees that are really there.
 - Leaves that grew around a twig are one block of both. Distant terrain shows such a block as leaves.
-- Seen from kilometres up, the land near the horizon looks grainy. A cell there is a few pixels wide and has the colour of one material (snow, leaves, sand), not the mix of what it holds.
+- Seen from kilometres up, the land near the horizon looks grainy. A cell there is a few pixels wide and has the colour of one material (snow, sand, grass), not the mix of what it holds. Forests are the exception from level 5 on: there the canopy is mixed into the ground's colour.
+- Grass, flowers and other plants on the ground are not drawn in distant terrain, so a far meadow is a little brighter than the real one (by 5–9% in the comparison pictures): the ground between the plants is lighter than they are.
 
 **Light**
 - Each coarse face gets two light values, like the *Shadows* mode:
   - *sun visibility* from shadow rays through the coarse voxels;
   - *sky visibility* from 13 sky directions.
 - They are lit again as the sun moves: every 1.5° for near levels, up to every 6° for far ones. Two tile columns are lit at a time, those whose light is furthest behind first, so that none is left out when there are more to do than get done.
+- **Leaves.** A coarse voxel of leaves is a closed block, but the crown it stands for is a rough skin of leaves with gaps that show leaves deeper in, much of it in the crown's own shade. So a face of leaves takes only a share of the light: about half of the sun's and 55% of the sky's (`lodShareCode`). The shares were set with far pictures of a forest and a village, path traced with the real trees and drawn as distant terrain: the far crowns are then within 1–5% of the real ones' brightness. Lit like any other face, they were 30–40% too bright.
 
 **A memory budget**
 - Distant terrain may take 64 MB on the GPU and 48 MB on the CPU on phones, and 256 MB and 192 MB on computers.
 - What a tile column of each level takes is known from the columns already made. From that, what all the tiles will take is worked out before they are made (`LodManager::fitPressure`).
-- If that is more than 85% of either budget, every level gets coarser, in steps (*pressure*). Each step makes coarse voxels look 9% bigger and takes a sixth of the tiles away. *q* never goes under 64.
+- If that is more than 85% of either budget, distant terrain gets coarser, in steps (*pressure*):
+  - The first step gives up the half-cell tops of the ground on levels 3 and up (they take about a third more quads there). Tile columns are made again with whole cells, nearest first.
+  - Each step after it makes every level coarser: coarse voxels look 9% bigger and a sixth of the tiles go. *q* never goes under 64.
 - All levels give the same, because each level takes about as many tiles as any other. Making only the far levels coarser was tried first: to save a third of the memory it made the horizon three times coarser.
 - Pressure rises at once. It is let off one step every 3 seconds, and only when the tiles would then take three quarters of the budget at most, so it does not go up and down.
 - Behind a moving camera some tile columns are kept for a while. If the tiles take more than the whole budget because of them, pressure rises a step too.
@@ -130,8 +147,8 @@ They are the generator's own: the code that grows a tree in a chunk also writes 
 - At the least detail there is, a view to 4 km takes about 12 MB of each. A smaller budget than that cannot be kept: level 1 has to reach past the chunks.
 
 **When the light textures are full**
-- The light of the tiles lives in textures of a fixed size, called pages: 8 MB each on phones, 16 MB on computers. One is always there. Another is added when the tiles need it, up to 3 on phones and 4 on computers, and given back when it is empty.
-  - At a phone's default settings, with a 3D picture 720 pixels high, the default world needs about 7 MB. Forests of real trees need more: 9 MB in a world that is all taiga or all jungle. A phone adds its second page there, and for the default world at its full resolution (1,080 high: 9 MB).
+- The light and colour of the tiles live in textures of a fixed size, called pages: 16 MB each on phones, 32 MB on computers, half of it light and half colour. One is always there. Another is added when the tiles need it, up to 3 on phones and 4 on computers, and given back when it is empty.
+  - At a phone's default detail, with a 3D picture 720 pixels high, the default world needs about 15 MB, forests of real trees 15–18 MB, and a phone adds its second page. So it does at its full resolution (1,080 high: 17 MB). At the resolution it picks itself, about 430 high on the phone benchmark, 8 MB fit in one.
 - A tile column whose tiles find no room in any page is not shown at all. The coarser level goes on covering its place, so the terrain there is coarser, not missing.
 - The column is made again later, once that much room is free, waiting longer after each failed try (8 seconds, then 16, up to 2 minutes).
 - The statistics line counts these columns: "… coarser for lack of memory".
@@ -147,8 +164,12 @@ A tile column holds about 4,000–9,000 quads, up to 11,500 in jungle (greedy me
   - the face directions that can face the camera. A +x face at *x* = X shows only when the camera's *x* > X, so about half the side faces and almost all bottoms drop out;
   - **seam faces** only where needed. Faces inside solid ground at the edge of an eighth are kept so no gap opens against a finer or coarser neighbour, but they are drawn only where the neighbour is at another level.
 - **Layers.** Most of the land in view lies in eighths the camera is level with, where neither tops nor undersides can be left out as a group. So the tops and undersides of each group are kept in the order of their layers, with a small table of where each layer ends (`LodLayers` in `src/lod/lodmesh.h`). A draw takes the tops up to the camera's layer and the undersides above it.
-- **Vertex pulling.** The quads are read from an integer texture (`kLodVS` in `src/gfx/shaders.cpp`). A list of up to 16 runs in a uniform array picks them, so the selection needs no extra draw calls and no copying.
-- **Four vertices a quad.** A quad is drawn as a strip of two triangles (4 vertices), not as two separate triangles (6). That is a third fewer vertices to work out, for chunks and distant terrain alike.
+- **A shader of its own.** Nearly all of distant terrain is drawn *flat*: each face of a coarse voxel has one colour, the average of what its block shows on that side (the top of grass green, its sides earth), stored with its light (`LodMesh::color`, 16 bits a face). A pixel of it reads two texels, its colour and its light, and is lit by the sun and the sky as the world shader lights a block: its highlight, how much it reflects of the sky by its angle, its fog and tone map. What depends on the angle is worked out per corner of a quad, where the camera's distance makes it the same over a few pixels.
+  - Faces of different materials that reflect alike (soil, grass, sand and gravel; rock and snow; leaves and planks) merge into one quad, so a field of mixed ground is a few quads.
+  - Blocks that glow keep the world shader, with their material, as chunks draw them. Water, ice and glass do too, after everything else.
+  - A pixel of the flat shader costs 7–9% of what the world shader cost there on an Adreno 630, 6–8% on a Mali-G52 and 11–14% on a Mali-G57. Its corners cost what the world shader's did on Mali and a third more on the Adreno (see [Measurements](#measurements)).
+- **Vertex pulling.** The quads are read from an integer texture (`kLodVS` in `src/gfx/shaders.cpp`). A list of up to 16 runs in a uniform array picks them, so the selection needs no extra draw calls and no copying. A vertex finds its run in halves, in 4 reads of the list (`kLodRunsVS`): a loop over the runs took up to 15, and was most of what a vertex of distant terrain cost on Mali, where each read of such a list is a read from memory.
+- **Four vertices a quad.** A quad is drawn as a strip of two triangles (4 vertices), not as two separate triangles (6). That is a third fewer vertices to work out, for chunks and distant terrain alike. Which corner a vertex is comes from its number by arithmetic (`kStripVS`), not from a table, for the same reason.
 - **Two depth ranges.**
   - Near things (up to the chunk distance) are drawn first, into the front half of the depth buffer, then distant terrain into the back half. Both keep their precision: 0.1 block up close, kilometres far away.
   - Far terrain hidden behind near hills is rejected by the depth test before it is shaded.
@@ -205,15 +226,24 @@ The values name block states by their model and texture names, so they depend ne
 | early | rays the coarse cells stop more than 2.5 cells before the real voxels |
 | colour | colour difference where either shows something (0 to 255) |
 
-- The unit tests run this on a taiga forest from two directions (`testLodFidelity`) and fail when distant terrain gets worse than the recorded numbers.
+- The unit tests run this on a taiga forest from two directions (`testLodFidelity`) and fail when distant terrain gets worse than the recorded numbers. Structures drawn as boxes are drawn as boxes here too.
+- They also run it on bare ground, with half-cell tops and with whole cells. The half tops take about four tenths off the outline's error up to 8-block cells, and a quarter with 16-block cells:
+
+  | Bare ground, cover | 2-block cells | 4-block cells | 8-block cells | 16-block cells |
+  |---|---|---|---|---|
+  | Half-cell tops | 0.0012 | 0.0019 | 0.0033 | 0.0058 |
+  | Whole cells | 0.0018 | 0.0031 | 0.0054 | 0.0078 |
+  | Whole cells, before the heights were taken half a block up and along the slope | — | 0.0033 | — | — |
+
+  What is left is the width of a cell: a slope that rises a block at a time is drawn as one step per cell. Half tops do not halve the error, as hoped: at 4-block cells it is 58% of what it was. Rays that should hit the ground and pass it fall by half with 4-block cells (0.0017 against 0.0034 of them), by four tenths with 8- and 16-block cells and by a seventh with 2-block cells.
 - `TRIVOX_TEST_ONLY=lodscenes build/trivox_tests` runs seven scenes from six directions. With `TRIVOX_LOD_OUT=<folder>` it also writes the pictures.
 
 **Trees and houses at their places.** `lodTruths` in the unit tests makes the land of six biomes twice, as real chunks and as tiles, and checks levels 1–4 (`TRIVOX_TEST_ONLY=lodtruth build/trivox_tests` prints the counts):
 - *Every tree is there.* Up to 4-block cells, every tree has a coarse voxel in its place. With 8-block cells, every tree whose crown is a cell wide has one, and at least half of the thin ones (birch, acacia, palm).
 - *Nothing stands where nothing is.* All but a few in a thousand of the cells drawn as tree or house hold some of the real thing (a few in a hundred with 16-block cells).
-- *Forests are as open as they are.* With 16-block cells, as many columns hold a canopy voxel as the ground is covered seen from above (between 0.6 and 1.5 times).
+- *Forests are as open as they are.* With 16-block cells, as many columns hold a canopy voxel (or lie under a structure's box) as the ground is covered seen from above (between 0.6 and 1.5 times).
 - *Edited chunks show the same.* The same land handed over as edited chunks gives 99% of the generator's cells (97% with 16-block cells), little more, and no ground in the colour of leaves.
-- *Every structure is there.* Each house, tower, ruin and well near the origin has cells at levels 1–4, unless it is smaller than half a cell's face (`lodStructures`).
+- *Every structure is there.* Each house, tower, ruin and well near the origin has cells at levels 1–3, unless it is smaller than half a cell's face, and one box at levels 4–6: over its ground plan to the rounding of an eighth of a cell, from the ground to its roof. Handed over as edited chunks, it stays as drawn, box and all (`lodStructures`).
 
 `lodCrowns` checks the boxes that stand for trees in 16-block cells against grown trees of every kind: their area seen from three sides, and how much the two overlap.
 
@@ -232,22 +262,25 @@ The values name block states by their model and texture names, so they depend ne
 **The drawing leaves out nothing that shows.**
 - `lodsame` in a test script (`tests/lod.txt`) draws the same frame twice: once with every quad of the tiles in view, once with only the quads picked. It fails if a single pixel differs. The animation clock and the exposure stand still meanwhile.
 - `testLod` checks the layer tables against every height the camera can have, under and over the tile too: no top or underside a draw leaves out can face the camera.
+- It also meshes a tile with a house and a hall as boxes, a hill, a pond and a forest of trees much smaller than the cells. Each box gets a top and four sides, one quad in each eighth of the tile it reaches into, with a face cell per cell of a quad's size in the colours of its roof and walls; the tops of each eighth stay in the order of their layers, the boxes' among the ground's; the forest's colour is on the top cells and their sides, half of it where half the ground is covered, and none on the ground under the pond.
 
-From six directions, as cover / leak, with the trees and structures of the generator (`TRIVOX_TEST_ONLY=lodscenes`):
+From six directions, as cover / leak, with the trees and structures of the generator and the ground's tops in half-cell steps (`TRIVOX_TEST_ONLY=lodscenes`):
 
 | Scene | 2-block cells | 4-block cells | 8-block cells | 16-block cells |
 |---|---|---|---|---|
-| Taiga | 0.008 / 1% | 0.009 / 2% | 0.014 / 3% | 0.021 / 3% |
-| Forest | 0.008 / 1% | 0.010 / 2% | 0.015 / 1% | 0.023 / 1% |
-| Jungle | 0.012 / 2% | 0.018 / 2% | 0.025 / 2% | 0.035 / 3% |
-| Birch forest | 0.013 / 2% | 0.014 / 5% | 0.020 / 10% | 0.027 / 5% |
-| Swamp | 0.009 / 2% | 0.011 / 2% | 0.017 / 2% | 0.026 / 3% |
-| Plains | 0.006 / 2% | 0.007 / 1% | 0.013 / 1% | 0.019 / 2% |
-| Savanna | 0.005 / 2% | 0.006 / 1% | 0.011 / 2% | 0.017 / 3% |
-| Mountains | 0.008 / 1% | 0.008 / 2% | 0.013 / 3% | 0.024 / 5% |
-| Mixed (default world) | 0.007 / 2% | 0.009 / 2% | 0.015 / 1% | 0.022 / 2% |
+| Taiga | 0.007 / 1% | 0.009 / 2% | 0.013 / 3% | 0.020 / 3% |
+| Forest | 0.008 / 1% | 0.010 / 2% | 0.015 / 1% | 0.022 / 1% |
+| Jungle | 0.012 / 1% | 0.018 / 2% | 0.025 / 2% | 0.035 / 3% |
+| Birch forest | 0.012 / 1% | 0.014 / 5% | 0.019 / 9% | 0.025 / 4% |
+| Swamp | 0.009 / 1% | 0.011 / 2% | 0.016 / 1% | 0.025 / 2% |
+| Plains | 0.004 / 1% | 0.006 / 1% | 0.011 / 1% | 0.017 / 1% |
+| Savanna | 0.004 / 1% | 0.005 / 1% | 0.010 / 2% | 0.015 / 2% |
+| Mountains | 0.007 / 1% | 0.007 / 1% | 0.012 / 3% | 0.022 / 5% |
+| Mixed (default world) | 0.006 / 1% | 0.008 / 1% | 0.014 / 1% | 0.020 / 1% |
 
-Before that (a cell was a tree when more than half of it was; no structures):
+Before the tops of the ground were in half-cell steps (whole cells, the heights not yet taken where the blocks' surface is) the open land was a quarter to a third worse: plains 0.006, 0.007, 0.013 and 0.019, savanna 0.005, 0.006, 0.011 and 0.017, the default world 0.007, 0.009, 0.015 and 0.022.
+
+Before trees and structures were the generator's own (a cell was a tree when more than half of it was; no structures):
 
 | Scene | 2-block cells | 4-block cells | 8-block cells | 16-block cells |
 |---|---|---|---|---|
@@ -265,18 +298,20 @@ Before that (a cell was a tree when more than half of it was; no structures):
 
 **What it costs.**
 
-- *Making a tile column*, on one thread (`TRIVOX_TEST_ONLY=lodtime build/trivox_tests`), in the default world and in a taiga forest:
+- *Making a tile column*, on one thread (`TRIVOX_TEST_ONLY=lodtime build/trivox_tests`), in the default world and in a taiga forest, with the tops of the ground in half-cell steps and houses as boxes from level 4:
 
   | Level | Default world: ms (generate + mesh + light) | Quads | Taiga: ms (generate + mesh + light) | Quads |
   |---|---|---|---|---|
-  | 1 | 46 (22 + 10 + 14) | 8,465 | 35 (16 + 7 + 12) | 8,646 |
-  | 2 | 34 (20 + 5 + 8) | 6,270 | 32 (19 + 5 + 8) | 7,224 |
-  | 3 | 35 (26 + 4 + 5) | 4,352 | 47 (37 + 4 + 6) | 6,116 |
-  | 4 | 30 (23 + 4 + 4) | 4,843 | 30 (22 + 4 + 4) | 7,432 |
-  | 5 | 16 (11 + 3 + 3) | 4,161 | 17 (11 + 3 + 3) | 5,335 |
-  | 6 | 19 (14 + 3 + 3) | 4,705 | 19 (14 + 3 + 3) | 5,405 |
+  | 1 | 57 (25 + 13 + 19) | 8,983 | 52 (24 + 12 + 17) | 9,015 |
+  | 2 | 46 (27 + 8 + 11) | 6,572 | 46 (27 + 8 + 11) | 7,443 |
+  | 3 | 51 (38 + 6 + 8) | 4,423 | 68 (54 + 6 + 8) | 6,189 |
+  | 4 | 36 (25 + 6 + 6) | 5,095 | 40 (28 + 6 + 6) | 7,279 |
+  | 5 | 26 (17 + 5 + 4) | 3,492 | 27 (17 + 5 + 5) | 3,494 |
+  | 6 | 31 (21 + 5 + 5) | 4,503 | 32 (22 + 5 + 4) | 4,479 |
 
-  Jungle, which was not measured before, costs the most: 43, 48, 75 and 30 ms at levels 1–4, with 9,100–11,500 quads a column.
+  The same tests with whole cells and houses as cells to level 4, measured right before on the same machine (the step's flat shader already in): 50, 44, 48, 45, 24 and 27 ms with 8,148, 5,763, 3,798, 4,113, 2,624 and 2,916 quads in the default world. So all six levels take 4% longer (248 ms against 238): the half tops cost a tenth more at most levels, and level 4 got a fifth faster, because houses are no longer built there block by block. The half tops take 10–15% more quads at levels 1–3 and a third to a half more at levels 5 and 6, where the flat shader had merged the most. (The numbers in this section were measured at different times on a shared machine: compare within a table, not between tables.)
+
+  Jungle costs the most: 59, 61, 103 and 40 ms at levels 1–4, with 10,000–12,200 quads a column.
 
   Before trees and structures were the generator's own:
 
@@ -291,35 +326,36 @@ Before that (a cell was a tree when more than half of it was; no structures):
 
   Generating takes longer where real trees are grown, at level 4 most: every tree's place and kind is worked out there. Meshing got two to six times faster. Together a column takes less time than before at every level but the fourth (30 ms against 27).
 
-- *In the game*, Medium detail to 4 km, 1280×720 at full resolution (`tests/lodcompare.sh`, chunks to 3). Medium there is what High was before detail went by pixels (*q* 197 against 192):
+- *In the game*, Medium detail to 4 km, 1280×720 at full resolution (`tests/lodcompare.sh`, chunks to 3). Medium there is what High was before detail went by pixels (*q* 197 against 192). Before the flat shader and half tops in brackets:
 
   | View | Tiles | Drawn | Quads drawn | GPU memory | CPU memory |
   |---|---|---|---|---|---|
-  | Village | 560 | 154 | 207k | 26 MB | 28 MB |
-  | Taiga | 570 | 152 | 272k | 35 MB | 32 MB |
+  | Village | 556 (560) | 150 (154) | 229k (207k) | 34 MB (26 MB) | 30 MB (28 MB) |
+  | Taiga | 569 (570) | 151 (152) | 268k (272k) | 42 MB (35 MB) | 33 MB (32 MB) |
 
-  Beside the same views in real voxels, the near pictures differ by 11.4 (village) and 10.7 (taiga) on average, on a scale of 0 to 255; before distant terrain had the real trees and houses, by 16.5 and 19.6. Against the pictures from before detail went by pixels, they differ by 0.5 and 3.6: the same look at the same detail.
+  Beside the same views in real voxels, the near pictures differ by 8.8 (village) and 6.9 (taiga) on average, on a scale of 0 to 255. With the world shader and whole cells they differed by 11.4 and 10.7, and before distant terrain had the real trees and houses by 16.5 and 19.6. In the taiga the half tops cost no quads: what they add, the flat shader saves by merging faces that only differed in texture.
 - *Memory by detail*, to 4 km in the default world (the spawn of seed 42), 3D picture 720 pixels high:
 
-  | Distant detail | Levels | Tile columns | Tiles | GPU memory | CPU memory | Of that, light |
+  | Distant detail | Levels | Tile columns | Tiles | GPU memory | CPU memory | Of that, light and colour |
   |---|---|---|---|---|---|---|
-  | Low | 7 | 148 | 278 | 16 MB | 16 MB | 4 MB |
-  | Medium | 6 | 256 | 478 | 29 MB | 28 MB | 7 MB |
-  | High | 6 | 356 | 660 | 41 MB | 40 MB | 10 MB |
-  | Ultra | 5 | 724 | 1,340 | 86 MB | 86 MB | 21 MB |
+  | Low | 7 | 148 | 277 | 21 MB | 17 MB | 9 MB |
+  | Medium | 6 | 256 | 477 | 38 MB | 30 MB | 15 MB |
+  | High | 6 | 356 | 658 | 55 MB | 42 MB | 22 MB |
+  | Ultra | 5 | 724 | 1,337 | 115 MB | 90 MB | 46 MB |
 
-  - A picture 1,080 high at High is the last row too (*q* 395): 3 times what it took before, when *q* was 192 on every screen (255 tile columns, 28 MB and 26 MB).
-  - Farther costs little: from 3,000 m up at High in a picture 1,080 high, a view to 64 km takes 692 tile columns (66 MB and 47 MB), one to 256 km 988 (98 MB and 64 MB).
-- *Memory in forests*, to 4 km, 3D picture 720 pixels high, GPU and CPU:
+  - With the world shader and whole cells, when light alone took 2 bytes a face cell: 16 and 16 MB at Low, 29 and 28 at Medium, 41 and 40 at High, 86 and 86 at Ultra. The colour doubles what the light took. The rest grew by 2–8%: the half tops' quads, less what the flat shader saves by merging faces that only differed in texture.
+  - A picture 1,080 high at High is the last row too (*q* 395): four times the GPU memory and three and a half times the CPU memory it took before detail went by pixels, when *q* was 192 on every screen (255 tile columns, 28 MB and 26 MB).
+  - Farther costs little: from 3,000 m up at High in a picture 1,080 high, a view to 64 km takes 692 tile columns (77 MB and 55 MB), one to 256 km 988 (101 MB and 72 MB). With the world shader and whole cells that was 66 and 47 MB, and 98 and 64 MB. The colour adds as much as the light took, but the flat shader merges far land into fewer quads: a third fewer are drawn (269k against 370k to 64 km, 398k against 615k to 256 km).
+- *Memory in forests*, to 4 km, 3D picture 720 pixels high, GPU and CPU. In brackets: with the world shader and whole cells.
 
-  | World | Phone (Medium, 64 MB and 48 MB allowed) | Computer (High) | Before (one detail for both) |
+  | World | Phone (Medium, 64 MB and 48 MB allowed) | Computer (High) | Before detail went by pixels (one detail for both) |
   |---|---|---|---|
-  | Default | 29 MB and 28 MB | 41 MB and 40 MB | 27 MB and 26 MB |
-  | All taiga | 42 MB and 33 MB | 59 MB and 47 MB | 39 MB and 31 MB |
-  | All jungle | 43 MB and 32 MB, two steps coarser | 79 MB and 60 MB | 52 MB and 39 MB |
+  | Default | 38 MB and 30 MB (29 and 28) | 55 MB and 42 MB (41 and 40) | 27 MB and 26 MB |
+  | All taiga | 40 MB and 29 MB at pressure step 2 (42 and 33) | 72 MB and 50 MB (59 and 47) | 39 MB and 31 MB |
+  | All jungle | 49 MB and 32 MB at pressure step 4 (43 and 32, two steps coarser) | 99 MB and 62 MB (79 and 60) | 52 MB and 39 MB |
 
-  - In jungle the phone's budget is at work: the tiles as set would take more than 85% of the 48 MB, so coarse voxels look 9.3 pixels big instead of 7.8.
-  - A phone at full resolution (2,400×1,080) is two steps coarser in the default world as well: 9.9 pixels, 38 MB and 37 MB.
+  - In forest the phone's budget is at work: the tiles as set would take more than 85% of the memory allowed, by the governor's reckoning. The levels past the second lose their half tops (the first step), and every level gets coarser by the steps after it: in taiga coarse voxels look 8.5 pixels big instead of 7.8, in jungle 10.1 (9.3 with whole cells). No tile column is left coarser for lack of room in the light pages.
+  - A phone at full resolution (2,400×1,080) is at pressure step 4 in the default world as well: 10.8 pixels, 40 MB and 33 MB (with whole cells two steps coarser: 9.9 pixels, 38 MB and 37 MB).
 - *On a phone-sized screen* (`tests/bench/phone.sh`: 2,400×1,080, OpenGL ES, Mesa llvmpipe, a phone's settings and memory budget), in ms a frame, before detail went by pixels and now. Four runs each; a view with no distant terrain in it (looking down) differs by up to 5% from run to run:
 
   | View | 3D resolution 100% | 70% | 50% | Automatic (40% here) |
@@ -340,10 +376,31 @@ Before that (a cell was a tree when more than half of it was; no structures):
   - Before, a coarse voxel looked 12 pixels big at 100%, 8 at 70%, 6 at 50% and 5 at 40%: the same tiles whatever the picture. Now it looks 8 pixels big at each (10 at 100%, where the memory budget is at work).
   - So a phone at full resolution shows finer distant terrain than before, for up to 7% of the frame time in the widest view. At 70% both are the same. Below that it shows coarser terrain and is up to a tenth faster; *Distant detail* on High gives what it showed before at 50%.
   - With *Distant detail* on Low at 100% (12 pixels, as before) the times are those of before: 170, 76, 193 and 241 ms.
-- *Shading a pixel of it*: distant terrain is drawn by the world's own shader (13,950 instructions on an Adreno 630). One texture's path through it takes 1,680–2,060 instructions there, 43–52 cycles on a Mali-G52 and 12–15 on a Mali-G57 (`tests/shaderstats`, see [phone-performance.md](phone-performance.md)).
+- *On a phone-sized screen, with the flat shader and half tops*: the same benchmark with a phone's pages of light as well (`TRIVOX_LOD_ROWS=4096 TRIVOX_LOD_PAGES=3 LODDETAIL=1 TRIVOX_LOD_BUDGET_MB=64,48 tests/bench/phone.sh`), against the build before (the world shader, whole cells), six runs each, taking turns. In ms a frame, the middle run of the six. The machine was slower than for the table above, and the same view differs by up to a fifth from run to run:
+
+  | View | 3D resolution 100% | 70% | 50% | Automatic (40% here) |
+  |---|---|---|---|---|
+  | Looking wide | 274 → 251 | 209 → 208 | 148 → 141 | 122 → 113 |
+  | Looking down | 118 → 115 | 80 → 81 | 52 → 53 | 45 → 44 |
+  | Along the ground | 302 → 279 | 240 → 235 | 169 → 194 | 146 → 149 |
+  | Over the lake | 369 → 388 | 271 → 286 | 187 → 198 | 161 → 159 |
+
+  - At a phone's default (Automatic) and at full resolution it is as fast or faster. At 50% two views take 6–15% longer. Mesa's llvmpipe shades vertices on one thread and pixels on all four, so it weighs corners far more than a phone does, and the half tops add quads (165k against 153k along the ground at 50%). By the phones' compilers a corner costs on Mali what it did (see below), so a phone should not be slower there; a phone is the last word.
+  - Memory: light and colour take 4 bytes a face cell, where light alone took 2. At 70% that is 38 MB and 30 MB (29 MB and 28 MB before), at the same detail. At 100% the budget takes away the half tops of the levels past the second and makes every level three steps coarser: a coarse voxel looks 10.8 pixels big, against 9.9 before (40 MB and 33 MB).
+- *Shading it* (`tests/shaderstats`, see [phone-performance.md](phone-performance.md); `STAGE=vertex` gives the vertex shaders):
+
+  | | Adreno 630 | Mali-G52 | Mali-G57 |
+  |---|---|---|---|
+  | A pixel, flat shader | 150 instructions | 3.3 cycles | 1.6 cycles |
+  | A pixel before: one texture's path through the world shader | 1,680–2,060 instructions | 43–52 cycles | 12–15 cycles |
+  | A corner, flat shader | 339 instructions | 12 + 12 cycles | 9 + 9 cycles |
+  | A corner before | 252 instructions | 10 + 14 cycles | 5 + 12 cycles |
+
+  - A pixel costs 7–9%, 6–8% and 11–14% of what it did. The corners cost as much as before on Mali (its two numbers: the vertex shader's two parts) and a third more on the Adreno, where the reflection is worked out.
+  - The flat shader's corners first cost 396 instructions, 17 + 21 and 13 + 18 cycles: the search for a quad's run (see *Vertex pulling* above) and two tables. Where a quad is one or two pixels big, as far away and at a phone's low resolutions, the corners are most of what distant terrain costs (a corner is shaded for every quad drawn, a pixel only where one shows), and on a Mali-G57 the flat shader then cost more than the world shader had. The chunks' vertex shader lost its table too: 119 to 114 instructions, 9 to 8 and 7 to 6 cycles.
 
 **In the game.** `tests/lodcompare.sh` draws four views with chunks ending 3 chunks from the camera, so everything beyond is distant terrain: a village (houses, a well, a tower, and a small house built by hand with walls one block thick) and a taiga forest, each from near and from far. The two near views are drawn again with chunks out to 12, and each pair is written side by side with how much it differs. `BEFORE=<folder of an earlier run>` also puts each view beside that run's.
 
-**A full light texture.** `TRIVOX_LOD_ROWS=1500 build/trivox --test tests/lod.txt` runs with a single page of light far too small: 1,500 rows of 1,024 texels, 3 MB where the tiles ask for 10. Two thirds of the tile columns find no room (236 of 356; the test log counts them as coarser for lack of memory). The pictures must show coarser terrain, and `lodcover` in the script must find no place undrawn and none drawn twice. A page too small for the coarsest level alone (300 rows) leaves the far rim open; a page in the game is never that small.
+**A full light texture.** `TRIVOX_LOD_ROWS=1500 build/trivox --test tests/lod.txt` runs with a single page of light far too small: 1,500 rows of 1,024 face cells, 6 MB (light and colour) where the tiles ask for 22. Seven tenths of the tile columns find no room (250 of 356; the test log counts them as coarser for lack of memory). The pictures must show coarser terrain, and `lodcover` in the script must find no place undrawn and none drawn twice. A page too small for the coarsest level alone (300 rows) leaves the far rim open; a page in the game is never that small.
 
-**Phone-sized pages.** `TRIVOX_LOD_ROWS=4096 TRIVOX_LOD_PAGES=3` gives a computer the pages a phone has. In a world of jungle alone (`create 42 0 biome=12` in a test script) the test log must then report 0 columns coarser for lack of memory, with the light in two pages.
+**Phone-sized pages.** `TRIVOX_LOD_ROWS=4096 TRIVOX_LOD_PAGES=3` gives a computer the pages a phone has. In a world of jungle alone (`create 42 0 biome=12` in a test script) the test log must then report 0 columns coarser for lack of memory, with the light and colour in two pages.
