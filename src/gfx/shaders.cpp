@@ -928,6 +928,16 @@ uint packFace(uint w, uint h, uint face, uint greedy, uint rot){
 }
 )";
 
+// A quad is drawn as a strip of two triangles, 4 vertices. The corner a vertex is at, 0 or 1 along the quad's width
+// and its height, in an order that turns the first triangle the same way round on every face (flipW). Worked out
+// from the vertex's number: a table indexed by it is a read from memory per vertex on Mali.
+static const char* kStripVS = R"(
+vec2 stripCorner(bool flipW){
+  float b0 = float(uint(gl_VertexID) & 1u), b1 = float(uint(gl_VertexID) >> 1u);
+  return flipW ? vec2(b1, b0) : vec2(b0, b1);
+}
+)";
+
 static const char* kQuadVS = R"(
 layout(location=0) in highp uvec4 aQuad;
 uniform mat4 uViewProj;
@@ -936,16 +946,14 @@ uniform vec4 uBodyQ;         // a turned body: its turn (a quaternion; all zero:
 uniform vec3 uPivot;
 out vec3 vLocal; out vec2 vCells;
 flat out uint vMat; flat out uint vLight; flat out uint vPack;
-const int CORN[8] = int[8](0,1,3,2, 0,3,1,2);  // a strip of two triangles: 4 vertices a quad
 void main(){
   uint a = aQuad.x, b = aQuad.y;
   vec3 p = vec3(float(a & 1023u), float((a >> 10u) & 1023u), float((a >> 20u) & 1023u)) / 16.0;
   float w = float(b & 1023u) / 16.0, h = float((b >> 10u) & 1023u) / 16.0;
   uint face = (b >> 20u) & 7u;
   bool flipW = face == 0u || face == 2u || face == 5u;
-  int corner = CORN[gl_VertexID + (flipW ? 4 : 0)];
-  float cu = (corner == 1 || corner == 2) ? 1.0 : 0.0;
-  float cv = (corner >= 2) ? 1.0 : 0.0;
+  vec2 cc = stripCorner(flipW);
+  float cu = cc.x, cv = cc.y;
   vec3 U = face < 2u ? vec3(0,0,1) : vec3(1,0,0);
   vec3 V = face < 2u ? vec3(0,1,0) : (face < 4u ? vec3(0,0,1) : vec3(0,1,0));
   vec3 pos = p + U * (w * cu) + V * (h * cv);
@@ -968,30 +976,37 @@ void main(){
 // that can show: those of the eighths of the tile no finer terrain covers, facing the camera, and the seam faces
 // only where a different level is drawn across them. uRuns lists them: x = first quad (texel index),
 // y = instances before the run, z = instances up to its end (unused entries: z = 0xffffffff).
+// The run an instance is in is found in halves: the ends rise from run to run, so it takes 4 reads. A loop over the
+// runs took up to 15, and was most of what a vertex cost on Mali (each read of the array is one from memory there).
+static const char* kLodRunsVS = R"(
+uniform uvec4 uRuns[16];
+uint lodQuad(uint inst){
+  int r = inst >= uRuns[7].z ? 8 : 0;
+  if (inst >= uRuns[r + 3].z) r += 4;
+  if (inst >= uRuns[r + 1].z) r += 2;
+  if (inst >= uRuns[r].z) r += 1;
+  return uRuns[r].x + (inst - uRuns[r].y);
+}
+)";
+
 static const char* kLodVS = R"(
 uniform usampler2D uQuads;
-uniform uvec4 uRuns[16];
 uniform mat4 uViewProj;
 uniform vec3 uChunkOffset;   // tile origin relative to the anchor (voxels, exact)
 uniform vec2 uScale;         // x: quad units to cells (2: positions in 1/8 cell); y: cells to voxels
 uniform float uSeaRel;       // the height of the sea's surface relative to the anchor (voxels)
 out vec3 vLocal; out vec2 vCells;
 flat out uint vMat; flat out uint vLight; flat out uint vPack;
-const int CORN[8] = int[8](0,1,3,2, 0,3,1,2);  // a strip of two triangles: 4 vertices a quad
 void main(){
-  uint inst = uint(gl_InstanceID);
-  int r = 0;
-  while (r < 15 && inst >= uRuns[r].z) r++;
-  uint qi = uRuns[r].x + (inst - uRuns[r].y);
+  uint qi = lodQuad(uint(gl_InstanceID));
   uvec4 q = texelFetch(uQuads, ivec2(int(qi & 1023u), int(qi >> 10u)), 0);
   uint a = q.x, b = q.y;
   vec3 p = vec3(float(a & 1023u), float((a >> 10u) & 1023u), float((a >> 20u) & 1023u)) / 16.0;
   float w = float(b & 1023u) / 16.0, h = float((b >> 10u) & 1023u) / 16.0;
   uint face = (b >> 20u) & 7u;
   bool flipW = face == 0u || face == 2u || face == 5u;
-  int corner = CORN[gl_VertexID + (flipW ? 4 : 0)];
-  float cu = (corner == 1 || corner == 2) ? 1.0 : 0.0;
-  float cv = (corner >= 2) ? 1.0 : 0.0;
+  vec2 cc = stripCorner(flipW);
+  float cu = cc.x, cv = cc.y;
   vec3 U = face < 2u ? vec3(0,0,1) : vec3(1,0,0);
   vec3 V = face < 2u ? vec3(0,1,0) : (face < 4u ? vec3(0,0,1) : vec3(0,1,0));
   vec3 pos = (p + U * (w * cu) + V * (h * cv)) * uScale.x;
@@ -1027,7 +1042,6 @@ void main(){
 // grass, which scatter little, come out a tenth too green and too dark toward the sun.
 static const char* kLodFlatVS = R"(
 uniform usampler2D uQuads;
-uniform uvec4 uRuns[16];
 uniform mat4 uViewProj;
 uniform vec3 uChunkOffset;   // tile origin relative to the anchor (voxels, exact)
 uniform vec3 uCamRel;        // the camera relative to the anchor
@@ -1042,21 +1056,16 @@ flat out uint vLight; flat out uint vSize;
 // the light of the sun (x) and of the sky (y) that the cell scatters in its own colour, per unit of each; the sun's
 // that it reflects as it is (z); and the sky it reflects, where it sees the sky
 out vec3 vK; out vec3 vSky;
-const int CORN[8] = int[8](0,1,3,2, 0,3,1,2);  // a strip of two triangles: 4 vertices a quad
 void main(){
-  uint inst = uint(gl_InstanceID);
-  int r = 0;
-  while (r < 15 && inst >= uRuns[r].z) r++;
-  uint qi = uRuns[r].x + (inst - uRuns[r].y);
+  uint qi = lodQuad(uint(gl_InstanceID));
   uvec4 q = texelFetch(uQuads, ivec2(int(qi & 1023u), int(qi >> 10u)), 0);
   uint a = q.x, b = q.y;
   vec3 p = vec3(float(a & 1023u), float((a >> 10u) & 1023u), float((a >> 20u) & 1023u)) / 16.0;
   float w = float(b & 1023u) / 16.0, h = float((b >> 10u) & 1023u) / 16.0;
   uint face = (b >> 20u) & 7u;
   bool flipW = face == 0u || face == 2u || face == 5u;
-  int corner = CORN[gl_VertexID + (flipW ? 4 : 0)];
-  float cu = (corner == 1 || corner == 2) ? 1.0 : 0.0;
-  float cv = (corner >= 2) ? 1.0 : 0.0;
+  vec2 cc = stripCorner(flipW);
+  float cu = cc.x, cv = cc.y;
   vec3 U = face < 2u ? vec3(0,0,1) : vec3(1,0,0);
   vec3 V = face < 2u ? vec3(0,1,0) : (face < 4u ? vec3(0,0,1) : vec3(0,1,0));
   // (exactly as kLodVS places its quads: the two meet edge to edge)
@@ -1556,13 +1565,15 @@ void main(){
 }
 )";
 
-std::string worldQuadVS() { return rotTable() + kPackVS + kQuadVS; }
-std::string lodVS() { return rotTable() + kPackVS + kLodVS; }
+std::string worldQuadVS() { return rotTable() + kPackVS + kStripVS + kQuadVS; }
+std::string lodVS() { return rotTable() + kPackVS + kStripVS + kLodRunsVS + kLodVS; }
 std::string lodFlatVS(bool reflect, const float a2[4], float shareStep) {
+  // (the roughness of each gloss class in a vec4, not an array: an array indexed by a variable is a read from memory
+  // on Mali)
   char b[200];
-  snprintf(b, sizeof b, "#define LOD_SPEC %d\n#define LOD_SHARE_STEP %.4f\nconst float LOD_A2[4] = float[4](%.4f, %.4f, %.4f, %.4f);\n", reflect ? 1 : 0,
+  snprintf(b, sizeof b, "#define LOD_SPEC %d\n#define LOD_SHARE_STEP %.4f\nconst vec4 LOD_A2 = vec4(%.4f, %.4f, %.4f, %.4f);\n", reflect ? 1 : 0,
            shareStep, a2[0], a2[1], a2[2], a2[3]);
-  return std::string(b) + kLodFlatVS;
+  return std::string(b) + kStripVS + kLodRunsVS + kLodFlatVS;
 }
 std::string lodFlatFS(bool clip, int debug) {
   std::string d = clip ? "#define LOD_CLIP 1\n" : "";

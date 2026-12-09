@@ -69,6 +69,7 @@ Details of the method:
   - An earlier version computed both textures in a loop of one or two rounds. It was just as small, but Mali's compiler spilled even more registers (341 on the G57), so it was dropped.
 - **A separate program for solid blocks**, without `discard`. Cut-out blocks (leaves, plants) keep theirs.
 - **Fewer vertex outputs.** The face's size, axis and orientation travel as one packed integer: 8 values per vertex instead of 17. Mali writes every vertex output to memory.
+- **No tables in vertex shaders.** A constant array read at an index that varies is a read from memory per vertex on Mali. The corner of a quad comes from the vertex's number by arithmetic: the chunks' vertex shader went from 9 to 8 cycles on a Mali-G52 and 7 to 6 on a G57. Distant terrain's vertex shaders also find their quad's run in halves; see [distant-terrain.md](distant-terrain.md#measurements).
 - **3D resolution** (Settings > Graphics), with **Auto**, the default. See below.
 - **Tile-friendly frames.**
   - Every target is cleared when drawing starts, so nothing is loaded back from memory.
