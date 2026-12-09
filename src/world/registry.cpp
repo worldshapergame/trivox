@@ -232,12 +232,14 @@ void Registry::setAlbedo(int id, vec3 albedo, float opacity, vec3 glowAlbedo) {
   finishTexture(textures_[(size_t)id]);
 }
 
-void Registry::setFaces(int id, const vec3 albedo[3], const float cover[3], const vec3 shaded[3]) {
+void Registry::setFaces(int id, const vec3 albedo[3], const float cover[3], const vec3 shaded[3], const float a2[3], const float metal[3]) {
   if (id < 0 || id >= (int)textures_.size()) return;
   for (int k = 0; k < 3; k++) {
     textures_[(size_t)id].faceAlbedo[k] = albedo[k];
     textures_[(size_t)id].faceCover[k] = std::clamp(cover[k], 0.0f, 1.0f);
     textures_[(size_t)id].faceShaded[k] = shaded[k];
+    textures_[(size_t)id].faceA2[k] = std::clamp(a2[k], 0.0f, 1.0f);
+    textures_[(size_t)id].faceMetal[k] = std::clamp(metal[k], 0.0f, 1.0f);
   }
 }
 
@@ -272,6 +274,11 @@ int Registry::addTexture(TextureDef t) {
   t.metal = std::clamp(t.metal, 0.0f, 1.0f);
   t.relief = std::clamp(t.relief, 0.0f, 4.0f);
   t.parallax = std::clamp(t.parallax, 0, PAR_COUNT - 1);
+  {  // (until the renderer measures them: as the world shader has it for a texel of the plain surface)
+    const float r = std::max(t.roughness, 0.03f);
+    const float a2 = std::min(1.0f, r * r * r * r + std::min(0.5f, 0.06f * t.relief * t.relief));
+    for (int k = 0; k < 3; k++) { t.faceA2[k] = a2; t.faceMetal[k] = t.metal; }
+  }
   finishTexture(t);
   auto it = texByName_.find(t.name);
   if (it != texByName_.end()) { textures_[(size_t)it->second] = t; return it->second; }  // mods may override
@@ -1280,7 +1287,7 @@ uint32_t Registry::internMaterial(const Material& m) {
 // show) goes to the simpler, more static one. Colour and light are the share-weighted averages.
 void Registry::deriveMaterial(Material& m) const {
   int n = (int)textures_.size();
-  for (int k = 0; k < 3; k++) { m.face[k] = m.shaded[k] = m.sunlit[k] = vec3(0, 0, 0); m.cover[k] = 1; }
+  for (int k = 0; k < 3; k++) { m.face[k] = m.shaded[k] = m.sunlit[k] = vec3(0, 0, 0); m.cover[k] = 1; m.a2[k] = 1; m.metal[k] = 0; }
   if (n == 0 || m.texA >= n) { m.prop = 0; m.shareB = 0; m.albedo = m.emission = vec3(0, 0, 0); m.opacity = 1; return; }
   int a = m.texA, b = m.texB < n ? m.texB : m.texA;
   const TextureDef &A = textures_[(size_t)a], &B = textures_[(size_t)b];
@@ -1296,10 +1303,9 @@ void Registry::deriveMaterial(Material& m) const {
   // per side of a block, as the world shader draws the material (materialColor in gfx/shaders.cpp)
   auto gamma = [](uint32_t c) { return vec3((float)(c & 255u), (float)((c >> 8) & 255u), (float)((c >> 16) & 255u)) * (1.0f / 255.0f); };
   const float amount = m.p[1] / 255.0f;
-  // (a metal's own colour shows little: as the shaded colours were measured)
-  const float metalA = 1.0f - 0.7f * std::clamp(A.metal, 0.0f, 1.0f), metalB = 1.0f - 0.7f * std::clamp(B.metal, 0.0f, 1.0f);
   for (int k = 0; k < 3; k++) {
-    float metal = metalA;
+    m.a2[k] = A.faceA2[k];
+    m.metal[k] = A.faceMetal[k];
     if (mixing) {
       // each texture's share of the face, and of what is drawn of it
       float wa = A.faceCover[k] * (1 - faceShare[k]), wb = B.faceCover[k] * faceShare[k];
@@ -1308,7 +1314,8 @@ void Registry::deriveMaterial(Material& m) const {
       const float inv = 1.0f / std::max(wa + wb, 1e-6f);
       m.face[k] = (A.faceAlbedo[k] * wa + B.faceAlbedo[k] * wb) * inv;
       m.shaded[k] = (A.faceShaded[k] * wa + B.faceShaded[k] * wb) * inv;
-      metal = (metalA * wa + metalB * wb) * inv;
+      m.a2[k] = (A.faceA2[k] * wa + B.faceA2[k] * wb) * inv;
+      m.metal[k] = (A.faceMetal[k] * wa + B.faceMetal[k] * wb) * inv;
     } else if (m.mix == MIX_LUMA) {
       // the light and dark of B's pattern in A's colour: on the texel's own (gamma) values
       vec3 gb(std::sqrt(B.faceAlbedo[k].x), std::sqrt(B.faceAlbedo[k].y), std::sqrt(B.faceAlbedo[k].z));
@@ -1316,6 +1323,8 @@ void Registry::deriveMaterial(Material& m) const {
       vec3 g = gb * (1 - amount) + (gamma(A.colors[1]) + gamma(A.colors[2])) * (0.5f * l * 2.0f * amount);
       m.face[k] = vec3(g.x * g.x, g.y * g.y, g.z * g.z);
       m.cover[k] = B.faceCover[k];
+      m.a2[k] = B.faceA2[k];  // (the surface is the pattern's)
+      m.metal[k] = B.faceMetal[k];
       // (B's crevices)
       const vec3 fb = B.faceAlbedo[k], sb = B.faceShaded[k];
       m.shaded[k] = vec3(m.face[k].x * (fb.x > 1e-5f ? sb.x / fb.x : 1.0f), m.face[k].y * (fb.y > 1e-5f ? sb.y / fb.y : 1.0f),
@@ -1333,7 +1342,7 @@ void Registry::deriveMaterial(Material& m) const {
       m.cover[k] = A.faceCover[k];
     }
     // in the sun a crevice is darker by half of what it is out of it (see the world shader's aoS)
-    m.sunlit[k] = (m.face[k] * metal + m.shaded[k]) * 0.5f;
+    m.sunlit[k] = (m.face[k] + m.shaded[k]) * 0.5f;
   }
 }
 

@@ -68,8 +68,10 @@ struct TextureDef {
   vec3 faceAlbedo[3] = {{0.5f, 0.5f, 0.5f}, {0.5f, 0.5f, 0.5f}, {0.5f, 0.5f, 0.5f}};
   float faceCover[3] = {1, 1, 1};
   // ...and as the world shader shows them where no sun reaches, with surface depth on: darker by their crevices
-  // (a metal by most of its colour)
   vec3 faceShaded[3] = {{0.5f, 0.5f, 0.5f}, {0.5f, 0.5f, 0.5f}, {0.5f, 0.5f, 0.5f}};
+  // ...and how they reflect where a pixel covers many texels: how wide a highlight is (the world shader's a2 at its
+  // far end: by the roughness and by the slopes of the relief, which average out there), and how much is metal
+  float faceA2[3] = {1, 1, 1}, faceMetal[3] = {0, 0, 0};
   // Surface, for shading now and for lighting later (see gfx/shaders.cpp): roughness and metalness (0..1), relief (how
   // deep its crevices are, in texels, 0..4) and parallax (the height shape its texels shift with when seen at an
   // angle, PAR_*). Below 0: the pattern's own (patternSurface), which addTexture fills in.
@@ -271,6 +273,8 @@ struct Material {
   float cover[3] = {1, 1, 1};
   // with surface depth on: the same out of the sun (darker by its crevices) and in it (by half of that)
   vec3 shaded[3] = {{0, 0, 0}, {0, 0, 0}, {0, 0, 0}}, sunlit[3] = {{0, 0, 0}, {0, 0, 0}, {0, 0, 0}};
+  // how each reflects from far away (see TextureDef::faceA2)
+  float a2[3] = {1, 1, 1}, metal[3] = {0, 0, 0};
   bool operator==(const Material& o) const { return texA == o.texA && texB == o.texB && mix == o.mix && !memcmp(p, o.p, 4); }
 };
 
@@ -351,8 +355,8 @@ class Registry {
   // the renderer measured a texture's average colour as drawn: its light and every mix using it follow
   void setAlbedo(int tex, vec3 albedo, float opacity, vec3 glowAlbedo = vec3(-1.0f, -1.0f, -1.0f));
   // ...and its colour on the top, the sides and the underside of a block, with the share of each that is drawn
-  // (shaded: out of the sun with surface depth on, see TextureDef::faceShaded)
-  void setFaces(int tex, const vec3 albedo[3], const float cover[3], const vec3 shaded[3]);
+  // (shaded: out of the sun with surface depth on, see TextureDef::faceShaded), and how each reflects from far away
+  void setFaces(int tex, const vec3 albedo[3], const float cover[3], const vec3 shaded[3], const float a2[3], const float metal[3]);
   // recompute what materials and states derive from textures (after setAlbedo; no world may be running)
   void refreshDerived();
   // The light a block gives: the average colour of its glowing faces. For a mix this depends on the block's

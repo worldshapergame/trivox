@@ -4,6 +4,7 @@
 #include "gfx/shaders.h"
 #include "world/registry.h"
 #include "core/util.h"
+#include <cstdio>
 #include <string>
 
 static std::string rotTable() {
@@ -1019,6 +1020,11 @@ void main(){
 // light value, each a texel of its tile's block in two textures side by side: two reads a pixel, no material and no
 // pattern, a small part of what the world's shader costs. A cell is a few pixels wide: what a texture would add there
 // is below what a screen shows, and the colour is the average of what the texture would show.
+// With surface depth on (LOD_SPEC) a face also reflects the sun and the sky as the world's shader has surfaces do
+// where a pixel covers many texels: there the texels' slopes have averaged out, so the normal is the face's own, and
+// all of it but the light's two visibilities depends on the direction of view alone. It is worked out at a quad's
+// corners (the highlight of a rough surface is wide) and costs a pixel two multiply-adds. Without it leaves and
+// grass, which scatter little, come out a tenth too green and too dark toward the sun.
 static const char* kLodFlatVS = R"(
 uniform usampler2D uQuads;
 uniform uvec4 uRuns[16];
@@ -1028,8 +1034,14 @@ uniform vec3 uCamRel;        // the camera relative to the anchor
 uniform vec2 uScale;         // x: quad units to cells (2: positions in 1/8 cell); y: cells to voxels
 uniform uint uLightBase;     // where the tile's block of face cells starts
 uniform vec3 uSunDir;
+#if LOD_SPEC
+uniform vec3 uZenith; uniform vec3 uHorizon; uniform vec3 uAmb;
+#endif
 out vec3 vView; out vec2 vCells;
-flat out uint vLight; flat out uint vSize; flat out float vSun;
+flat out uint vLight; flat out uint vSize;
+// the light of the sun (x) and of the sky (y) that the cell scatters in its own colour, per unit of each; the sun's
+// that it reflects as it is (z); and the sky it reflects, where it sees the sky
+out vec3 vK; out vec3 vSky;
 const int CORN[8] = int[8](0,1,3,2, 0,3,1,2);  // a strip of two triangles: 4 vertices a quad
 void main(){
   uint inst = uint(gl_InstanceID);
@@ -1054,14 +1066,51 @@ void main(){
   vView = vp - uCamRel;
   vLight = q.w + uLightBase;
   vSize = uint(max(1.0, w * uScale.x)) | (uint(max(1.0, h * uScale.x)) << 6u);
-  vSun = max(0.0, ((face & 1u) == 0u ? 1.0 : -1.0) * uSunDir[int(face >> 1u)]);
+  vec3 N = vec3(0.0);
+  N[int(face >> 1u)] = (face & 1u) == 0u ? 1.0 : -1.0;
+  float cF = max(0.0, dot(N, uSunDir));
+#if LOD_SPEC
+  // The world shader's light on a texel (see "Physically based light" there) with the face's normal, for the quad's
+  // gloss (lodGloss: q.z): a2 and how much of it is metal. A non-metal reflects by an index of refraction of 1.5
+  // and scatters the rest in its colour; a metal reflects in its colour and scatters nothing.
+  float a2 = LOD_A2[int(q.z & 3u)], m = float((q.z >> 2u) & 3u) * 0.5, dm = 1.0 - m;
+  vec3 E = -normalize(vView);
+  float NoV = max(dot(N, E), 1e-4);
+  // the sun's highlight (GGX, as specular() there), per unit of the sun's light that reaches the cell
+  vec3 Hh = normalize(E + uSunDir);
+  float NoH = max(dot(N, Hh), 0.0), VoH = max(dot(E, Hh), 0.0);
+  float as = a2 + 7.5e-4, d = NoH * NoH * (as - 1.0) + 1.0;
+  float hl = as / (d * d) * (0.5 / (mix(2.0 * cF * NoV, cF + NoV, sqrt(as)) + 1e-5)) * cF;
+  float p1 = 1.0 - VoH, p5 = p1 * p1;
+  p5 = p5 * p5 * p1;
+  // what it reflects of all around (the split sum's scale and bias), toward where a rough lobe looks
+  float ro = sqrt(sqrt(a2));
+  vec4 rr = ro * vec4(-1.0, -0.0275, -0.572, 0.022) + vec4(1.0, 0.0425, 1.04, -0.04);
+  vec2 AB = vec2(-1.04, 1.04) * (min(rr.x * rr.x, exp2(-9.28 * NoV)) * rr.x + rr.y) + rr.zw;
+  float Fd = 0.04 * AB.x + AB.y;
+  vec3 Rd = normalize(mix(N, reflect(-E, N), (1.0 - ro) * (sqrt(1.0 - ro) + ro)));
+  float up = clamp(1.0 + 4.0 * Rd.y, 0.0, 1.0);
+  vec3 sky = mix(uHorizon, uZenith, sqrt(max(Rd.y, 0.0)));
+  float lum = dot(sky, vec3(0.3, 0.59, 0.11)) / max(dot(uAmb, vec3(0.3, 0.59, 0.11)), 1e-5);
+  // (where a cell sees no sky it reflects what is around it, lit about as it is, a fifth of it: taken here for a
+  // cell that sees most of the sky, as most of what shows does)
+  float Fe = dm * Fd + m * AB.y, near = 0.2 * Fe * (1.0 - 0.7 * up);
+  vK = vec3(dm * (1.0 - Fd) * cF + m * (1.0 - p5) * hl,
+            dm * (1.0 - Fd) + m * AB.x * up * lum,
+            (dm * (0.04 + 0.96 * p5) + m * p5) * hl + near * cF);
+  vSky = sky * (Fe * up) + uAmb * near;
+#else
+  vK = vec3(cF, 1.0, 0.0);
+  vSky = vec3(0.0);
+#endif
   gl_Position = uViewProj * vec4(vp, 1.0);
 }
 )";
 
 static const char* kLodFlatFS = R"(
 in vec3 vView; in vec2 vCells;
-flat in uint vLight; flat in uint vSize; flat in float vSun;
+flat in uint vLight; flat in uint vSize;
+in vec3 vK; in vec3 vSky;
 uniform sampler2D uLight;          // per face cell: how much of the sun and of the sky it sees
 uniform highp usampler2D uLodCol;  // per face cell: its colour (lodPackColor)
 uniform vec3 uSunCol; uniform vec3 uAmb;
@@ -1081,9 +1130,12 @@ void main(){
 #if TEX_DEBUG > 0
   oColor = vec4(TEX_DEBUG == 1 ? c : vec3(0.5), 1.0);
 #else
-  // lit as the world's shader lights distant terrain: the sun where the cell sees it, the sky by how much it sees
+  // lit as the world's shader lights distant terrain: the sun where the cell sees it, the sky by how much it sees;
+  // scattered in the cell's colour, and reflected (see the vertex shader)
   vec2 sv = texelFetch(uLight, at, 0).rg;
-  vec3 col = toneMap(c * c * (uSunCol * (vSun * sv.x) + uAmb * (0.08 + 0.92 * sv.y)) * uExposure);
+  c *= c;
+  vec3 col = uSunCol * (sv.x * (c * vK.x + vK.z)) + c * uAmb * (vK.y * (0.08 + 0.92 * sv.y)) + vSky * sv.y;
+  col = toneMap(col * uExposure);
   float fog = clamp((length(vView) - uFogStart) / max(1.0, uFogEnd - uFogStart), 0.0, 1.0);
   oColor = vec4(mix(col, uFogColor, fog * fog), 1.0);
 #endif
@@ -1504,7 +1556,11 @@ void main(){
 
 std::string worldQuadVS() { return rotTable() + kPackVS + kQuadVS; }
 std::string lodVS() { return rotTable() + kPackVS + kLodVS; }
-std::string lodFlatVS() { return kLodFlatVS; }
+std::string lodFlatVS(bool reflect, const float a2[4]) {
+  char b[160];
+  snprintf(b, sizeof b, "#define LOD_SPEC %d\nconst float LOD_A2[4] = float[4](%.4f, %.4f, %.4f, %.4f);\n", reflect ? 1 : 0, a2[0], a2[1], a2[2], a2[3]);
+  return std::string(b) + kLodFlatVS;
+}
 std::string lodFlatFS(bool clip, int debug) {
   std::string d = clip ? "#define LOD_CLIP 1\n" : "";
   d += "#define TEX_DEBUG " + std::to_string(debug) + "\n";
@@ -1541,7 +1597,8 @@ std::string worldCommon() { return common(); }
 // blocks, so every position inside a block is seen equally often and noise patterns are seen at many places.
 static const char* kMeasureFS = R"(
 uniform int uTex0;
-uniform int uGlowPass;  // 1: the colour times the pattern's glow at each texel (gGlow), / 4; 2: the colour as shaded
+uniform int uGlowPass;  // 1: the colour times the pattern's glow at each texel (gGlow), / 4; 2: the colour as shaded;
+                        // 3: no colour, but how the texel reflects from far away
 out vec4 oColor;
 void main(){
   ivec2 px = ivec2(gl_FragCoord.xy);
@@ -1554,8 +1611,15 @@ void main(){
   oColor = texColor(t, p, n, lp);
   if (uGlowPass == 1) oColor.rgb = sqrt(min(oColor.rgb * oColor.rgb * (gGlow * 0.25), vec3(1.0)));
   // as the world shader shades the texel where no sun reaches (with surface depth: see ao there): darker down in its
-  // crevices; and a metal shows little of its own colour (about what is left of it under an open sky)
-  if (uGlowPass == 2) oColor.rgb *= sqrt((1.0 - (1.0 - gHeight) * min(0.5, gDepth * 0.14)) * (1.0 - 0.7 * gMetal));
+  // crevices
+  if (uGlowPass == 2) oColor.rgb *= sqrt(1.0 - (1.0 - gHeight) * min(0.5, gDepth * 0.14));
+  // how the world shader has the texel reflect where a pixel covers many texels (its far end): the width of its
+  // highlight (a2: by the roughness, and by the slopes of the relief that average out there), and whether it is metal
+  // (as roots: what reads this squares it, as it does colours)
+  if (uGlowPass == 3) {
+    float r = max(gRough, 0.03);
+    oColor.rgb = sqrt(vec3(min(1.0, r * r * r * r + min(0.5, 0.06 * gDepth * gDepth)), clamp(gMetal, 0.0, 1.0), 0.0));
+  }
 }
 )";
 std::string measureFS() { return common() + kMeasureFS; }

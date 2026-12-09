@@ -27,6 +27,7 @@ struct FarState {
   // is from the next step, in sixteenths (red << 8 | green << 4 | blue); its shade (see LodFace)
   uint16_t lo[3] = {0, 0, 0}, up[3] = {0, 0, 0};
   uint8_t shade[3] = {0, 0, 0};
+  uint8_t gloss[3] = {3, 3, 3};  // how it reflects (see lodGloss)
 };
 void farState(const Registry& reg, uint32_t st, bool shaded, FarState& S) {
   const BlockState& bs = reg.state(st);
@@ -48,6 +49,7 @@ void farState(const Registry& reg, uint32_t st, bool shaded, FarState& S) {
       const float ls = c.x * 0.3f + c.y * 0.59f + c.z * 0.11f, la = M.shaded[k].x * 0.3f + M.shaded[k].y * 0.59f + M.shaded[k].z * 0.11f;
       if (ls > 1e-5f) S.shade[k] = (uint8_t)std::clamp((int)std::lround((1.0f - la / ls) * 50.0f), 0, 15);
     }
+    S.gloss[k] = (uint8_t)lodGloss(M.a2[k], M.metal[k]);
     if (S.alpha == 1) c = c * (M.cover[k] + (1.0f - M.cover[k]) * kThroughLeaves);
     const float g[3] = {std::sqrt(std::clamp(c.x, 0.0f, 1.0f)) * 31.0f, std::sqrt(std::clamp(c.y, 0.0f, 1.0f)) * 63.0f,
                         std::sqrt(std::clamp(c.z, 0.0f, 1.0f)) * 31.0f};
@@ -75,7 +77,8 @@ inline uint16_t farColor(const FarState& S, int kind, uint32_t h) {
   return (uint16_t)(S.lo[kind] + ((uint32_t)(((up >> 8) & 15u) > (h & 15u)) << 11) + ((uint32_t)(((up >> 4) & 15u) > ((h >> 4) & 15u)) << 5) +
                     (uint32_t)((up & 15u) > ((h >> 8) & 15u)));
 }
-constexpr uint32_t kFlat = 0xffffffffu;  // in the mask of faces: a flat face (any state), else the face's state
+// in the mask of faces: a flat face of any state, by how it reflects (kFlat - its gloss); else the face's state
+constexpr uint32_t kFlat = 0xffffffffu, kFlatMin = kFlat - 15u;
 }  // namespace
 
 void LodOcc::build(const Registry& reg, const CoarseGrid& g) {
@@ -256,7 +259,7 @@ void meshLodTile(const Registry& reg, const CoarseGrid& g, int ty, LodMesh& out,
             // the sea's surface when drawn, else they stand as walls up to the top of a cell much taller than that)
             if (!hidden && clear && frac[i] && f != 2 && f != 3) fr = frac[i];
             if (!hidden) {
-              val = flat ? kFlat : st;
+              val = st;
               anyFace = true;
               if (flat) {
                 // The colour of the block's top, side or underside. The side of a step in a slope has the colour
@@ -277,6 +280,7 @@ void meshLodTile(const Registry& reg, const CoarseGrid& g, int ty, LodMesh& out,
                 }
                 mcol[(size_t)v * N + u] = farColor(S, kind, cellDither(cell0.x + c[0], cell0.y + c[1], cell0.z + c[2]));
                 mshade[(size_t)v * N + u] = S.shade[kind];
+                val = kFlat - S.gloss[kind];
               }
             }
           }
@@ -304,7 +308,7 @@ void meshLodTile(const Registry& reg, const CoarseGrid& g, int ty, LodMesh& out,
               if (mask[row + k] != val || mfrac[row + k] != fr || (mseam[row + k] != 0) != (sm != 0)) { ok = false; break; }
             if (ok) h++;
           }
-          const bool flat = val == kFlat;
+          const bool flat = val >= kFlatMin;
           int alpha = 0, pass = LOD_FLAT;
           uint32_t mat = 0;
           if (!flat) {
@@ -326,7 +330,7 @@ void meshLodTile(const Registry& reg, const CoarseGrid& g, int ty, LodMesh& out,
           q.b = (uint32_t)(w * 8) | ((uint32_t)(h * 8) << 10) | ((uint32_t)f << 20) | (oct << 23) | (1u << 28) |
                 ((fr && f == 2) ? 1u << 29 : 0u) |  // the sea's surface: drawn at its exact height (see kLodVS)
                 ((fr && f != 2 && f != 3) ? 1u << 31 : 0u);  // a side of the sea's top cell: cut at the surface
-          q.c = flat ? 0u : (mat & 0xffffffu) | ((uint32_t)alpha << 24);
+          q.c = flat ? kFlat - val : (mat & 0xffffffu) | ((uint32_t)alpha << 24);
           q.d = lightCount;
           out.quads[pass].push_back(q);
           keys[pass].push_back((uint8_t)lodGroup(f, sm != 0, (int)oct));

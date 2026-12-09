@@ -610,8 +610,9 @@ bool Renderer::recompileWorld() {
   // distant terrain: nearly all of it flat (its opaque faces: without discard, so early depth tests work, but for
   // the few coarse tiles that reach in among the chunks); what glows, and water, by the world shader
   GLuint lq = glCompileProgram("lod_quads", lodVS().c_str(), fs1.c_str());
-  GLuint lf = glCompileProgram("lod_flat", lodFlatVS().c_str(), lodFlatFS(false, texDebug_).c_str());
-  GLuint lc = glCompileProgram("lod_flat_clip", lodFlatVS().c_str(), lodFlatFS(true, texDebug_).c_str());
+  const std::string lfv = lodFlatVS(relief_ > 0, kLodGlossA2);
+  GLuint lf = glCompileProgram("lod_flat", lfv.c_str(), lodFlatFS(false, texDebug_).c_str());
+  GLuint lc = glCompileProgram("lod_flat_clip", lfv.c_str(), lodFlatFS(true, texDebug_).c_str());
   if (!q || !o || !t || !lq || !lf || !lc) {
     for (GLuint id : {q, o, t, lq, lf, lc})
       if (id) glDeleteProgram(id);
@@ -658,7 +659,7 @@ void Renderer::measureTextures(Registry& r, const std::string& cachePath) {
   int n = r.textureCount();
   if (n == 0) return;
   std::string fs = measureFS();
-  uint64_t key = hash64(fs.data(), fs.size(), 0x7472766fu + 4);
+  uint64_t key = hash64(fs.data(), fs.size(), 0x7472766fu + 5);
   for (int i = 0; i < n; i++) {
     // everything in the texture's row but its glow (which a pattern's colours do not read)
     uint8_t h[TEXDEF_BYTES];
@@ -669,8 +670,9 @@ void Renderer::measureTextures(Registry& r, const std::string& cachePath) {
   for (auto& im : r.images) key = hash64(im.data(), im.size() * 4, key);
   // per texture: its average colour (rgb) and opacity, then the colour weighed by glow (rgb, and 0), then the
   // colour of its top, its sides and its underside, each with the share of it that is drawn, then the same three
-  // as the world shader shades them out of the sun
-  const size_t K = 32;
+  // as the world shader shades them out of the sun, then for the same three how wide a highlight is from far away
+  // and how much is metal (and 0, and the share drawn again)
+  const size_t K = 44;
   std::vector<float> means((size_t)n * K);
   auto apply = [&]() {
     for (int i = 0; i < n; i++) {
@@ -679,7 +681,8 @@ void Renderer::measureTextures(Registry& r, const std::string& cachePath) {
       const vec3 fc[3] = {vec3(m[8], m[9], m[10]), vec3(m[12], m[13], m[14]), vec3(m[16], m[17], m[18])};
       const float cv[3] = {m[11], m[15], m[19]};
       const vec3 sh[3] = {vec3(m[20], m[21], m[22]), vec3(m[24], m[25], m[26]), vec3(m[28], m[29], m[30])};
-      r.setFaces(i, fc, cv, sh);
+      const float a2[3] = {m[32], m[36], m[40]}, mt[3] = {m[33], m[37], m[41]};
+      r.setFaces(i, fc, cv, sh, a2, mt);
     }
   };
   std::vector<uint8_t> file;
@@ -725,7 +728,7 @@ void Renderer::measureTextures(Registry& r, const std::string& cachePath) {
     glBindVertexArray(skyVao_);
     std::vector<uint8_t> px((size_t)W * H * 4);
     GLint uGlow = glGetUniformLocation(prog, "uGlowPass");
-    for (int pass = 0; pass < 3; pass++) {
+    for (int pass = 0; pass < 4; pass++) {
       glUniform1i(uGlow, pass);
       for (int t0 = 0; t0 < n; t0 += PER) {
         int cnt = std::min(PER, n - t0);
@@ -769,7 +772,7 @@ void Renderer::measureTextures(Registry& r, const std::string& cachePath) {
           }
           if (pass != 1)
             for (int kind = 0; kind < 3; kind++) {
-              float* o = &means[(size_t)(t0 + k) * K + (pass == 0 ? 8 : 20) + (size_t)kind * 4];
+              float* o = &means[(size_t)(t0 + k) * K + (pass == 0 ? 8 : pass == 2 ? 20 : 32) + (size_t)kind * 4];
               // (a side has two faces here: each counted with at least a little, so one never drawn has a colour)
               const float wsum = std::max(drawn[kind], kind == 1 ? 2e-4f : 1e-4f);
               o[0] = side[kind].x / wsum;

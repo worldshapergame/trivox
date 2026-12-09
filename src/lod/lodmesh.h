@@ -68,9 +68,18 @@ struct LodLayers {
 
 // The passes of a tile. Nearly all of it is drawn flat: every face cell in one colour, the average of what the
 // block shows on that side (leaves as a closed surface, darker by what shows through them), whatever it is made of,
-// so its faces merge across materials. Blocks that glow are drawn by the world's shader with their material, as
-// chunks are; water, ice and glass too, after everything else.
+// so its faces merge across materials that reflect alike. Blocks that glow are drawn by the world's shader with their
+// material, as chunks are; water, ice and glass too, after everything else.
 enum { LOD_FLAT = 0, LOD_MATERIAL = 1, LOD_CLEAR = 2 };
+
+// How a flat face reflects the sun and the sky, in the few steps its quad can tell the flat program (QuadInst::c):
+// bits 0-1 how wide its highlight is (the world shader's a2 from far away; kLodGlossA2 has each step's value), bits
+// 2-3 how much of it is metal (in halves). Faces merge within a step only, so the steps are few and wide: soil,
+// grass, sand and gravel share one, rock and snow the next, leaves and planks the third.
+constexpr float kLodGlossA2[4] = {0.2f, 0.37f, 0.57f, 0.87f};
+inline int lodGloss(float a2, float metal) {
+  return (a2 < 0.28f ? 0 : a2 < 0.45f ? 1 : a2 < 0.7f ? 2 : 3) | ((metal < 0.25f ? 0 : metal < 0.75f ? 1 : 2) << 2);
+}
 
 struct LodMesh {
   int level = 0;
