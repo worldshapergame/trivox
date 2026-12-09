@@ -34,6 +34,20 @@ void lodOverlayEdits(World& w, Registry& reg, CoarseGrid& G);
 void lodOverlayChunks(Registry& reg, uint32_t seed, CoarseGrid& G, const std::vector<ivec3>& list,
                       const std::function<bool(ivec3, uint32_t*)>& voxelsOf);
 
+// Exact tiles: a tile column made from the real voxels of the chunks that hold its surface, laid over the column the
+// generator made (G, from generateCoarse) as edited chunks are. So it shows what chunks show there, shrunk by the same
+// rules: overhangs, the mouths of caves, sand that slid, every edit.
+//   The chunks: under each column of chunks of the tile (not its pad), from the lowest top of the ground the grid has
+//   there, less `below` voxels (how far overhangs reach under it), to its highest cell; and the modified chunks of
+//   the whole grid, pad and all (`modified`), as lodOverlayEdits lays them over a tile that is not exact.
+void lodExactChunks(const CoarseGrid& G, int below, const std::vector<ivec3>& modified, std::vector<ivec3>& list);
+//   realCells(chunk, out): its CS^3 voxels as they are (World::realCells), asked for once per chunk. Returns how
+//   many chunks were laid over.
+int lodMakeExact(Registry& reg, uint32_t seed, CoarseGrid& G, int below, const std::vector<ivec3>& modified,
+                 const std::function<void(ivec3, uint32_t*)>& realCells);
+// The modified chunks of the world that reach into a grid (and above it, as far as a building may stand)
+void lodModifiedIn(World& w, const CoarseGrid& G, std::vector<ivec3>& list);
+
 constexpr int LOD_MAX_LEVELS = 20;  // (cells of a million voxels: a level reaches twice as far as the one before)
 
 // How far each level reaches.

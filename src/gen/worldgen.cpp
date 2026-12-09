@@ -635,6 +635,9 @@ bool WorldGen::solidAt(int x, int y, int z) const {
 
 int WorldGen::surfaceY(int x, int z) const { return surfaceY(x, z, column(x, z)); }
 
+// (as generateCells reckons it: the overhang noise moves the surface by up to this much)
+int WorldGen::overhangReach() const { return p_.overhangs > 0 ? (int)std::ceil(p_.overhangs * 11 * VPM * 1.75f + 2) : 1; }
+
 // (the same heights as testing overhang() voxel by voxel from the top down, as it was written first: the overhang
 // noise lies on a lattice of LAT voxels, so one layer of the lattice serves LAT heights of the column, and only its
 // four corners are taken anew on the way down. Tree places ask this many thousand times per distant tile.)

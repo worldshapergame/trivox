@@ -134,6 +134,9 @@ class World {
   // edited or saved chunks (distant terrain shows them, see lod/lod.h)
   void modifiedChunksIn(ivec3 cmin, ivec3 cmax, std::vector<ivec3>& out) const;  // inclusive chunk box
   bool modifiedCells(ivec3 c, uint32_t* out);  // CS3 cells of a modified chunk, loaded or saved
+  // CS3 cells of any chunk as it is: modified (loaded or saved), else loaded, else as the generator makes it. Any
+  // thread. (Distant terrain made from the real voxels.)
+  void realCells(ivec3 c, uint32_t* out);
   std::vector<ivec3> takeModifiedQueue();       // chunks edited since the last call
   ChunkStore& store() { return store_; }
   std::vector<std::string> texNameTable, modelNameTable;  // saved id -> name tables (file ids)

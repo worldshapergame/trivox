@@ -21,6 +21,7 @@
 #include "core/math.h"
 #include "gen/coarse.h"
 #include "gen/worldgen.h"
+#include "lod/lod.h"
 #include "world/chunk.h"
 #include "world/registry.h"
 #include "stb_image_write.h"
@@ -204,8 +205,9 @@ inline void addCoarseBoxes(const Registry& reg, const CoarseGrid& G, Volume& V) 
           V.v[V.idx(cx, cy, cz)] = (uint16_t)(V.looks.size() - 1);
         }
 }
-// ...for every tile column of a level that touches the box
-inline void coarseCells(const WorldGen& g, const Registry& reg, int level, ivec3 vmin, ivec3 vmax, Volume& V, bool halfTops = true) {
+// ...for every tile column of a level that touches the box. exact: made from the real voxels (lodMakeExact)
+inline void coarseCells(const WorldGen& g, Registry& reg, int level, ivec3 vmin, ivec3 vmax, Volume& V, bool halfTops = true,
+                        bool exact = false) {
   const int s = 1 << level, T = LOD_N * s;
   V.init(vmin, ivec3((vmax.x - vmin.x) / s, (vmax.y - vmin.y) / s, (vmax.z - vmin.z) / s), s);
   std::vector<CoarseGrid> grids;
@@ -213,6 +215,9 @@ inline void coarseCells(const WorldGen& g, const Registry& reg, int level, ivec3
     for (int tx = floordiv(vmin.x, T); tx <= floordiv(vmax.x - 1, T); tx++) {
       grids.emplace_back();
       g.generateCoarse(level, tx, tz, grids.back(), halfTops);
+      if (exact)
+        lodMakeExact(reg, (uint32_t)g.params().seed, grids.back(), g.overhangReach(), {},
+                     [&](ivec3 c, uint32_t* out) { g.generate(c, out); });
       addCoarseCells(reg, grids.back(), V);
     }
   for (const CoarseGrid& G : grids) addCoarseBoxes(reg, G, V);  // (after every tile's cells: a box may reach into the next)

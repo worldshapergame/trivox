@@ -619,6 +619,22 @@ bool World::modifiedCells(ivec3 c, uint32_t* out) {
   std::vector<uint8_t> data;
   return store_.load(c, data) && deserializeChunk(data, out);
 }
+void World::realCells(ivec3 c, uint32_t* out) {
+  bool mod;
+  {
+    std::lock_guard<std::mutex> l(modMu_);
+    mod = modified_.count(c) != 0;
+  }
+  if (mod && modifiedCells(c, out)) return;
+  if (auto ch = chunk(c)) {
+    if (ch->stage.load(std::memory_order_acquire) == ChunkStage::Ready) {
+      std::lock_guard<std::mutex> l(ch->mu);
+      ch->blocks.decode(out);
+      return;
+    }
+  }
+  gen_.generate(c, out);
+}
 bool World::chunkBlob(ivec3 c, std::vector<uint8_t>& out) {
   {
     std::lock_guard<std::mutex> l(modMu_);

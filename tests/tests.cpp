@@ -3030,7 +3030,7 @@ struct LodSceneResult {
 // The cells of levels 1..4 against the generator's chunks of a box of land, from `views` directions. Level 1 is
 // compared on the middle quarter of the box (its picture is four times as big per voxel).
 static LodSceneResult lodScene(Content& c, const GenParams& p, const char* name, int maxRelief, int views, const std::string& outDir = "",
-                               bool halfTops = true) {
+                               bool halfTops = true, bool exact = false) {
   LodSceneResult R;
   const double t0 = now();
   // (colours: what states derive from their textures, some made before the textures were there; no renderer has
@@ -3047,8 +3047,8 @@ static LodSceneResult lodScene(Content& c, const GenParams& p, const char* name,
   const double tReal = now();
   for (int level = 1; level <= 4; level++) {
     lodcmp::Volume far;
-    if (level == 1) lodcmp::coarseCells(g, c.reg, level, mmin, mmax, far, halfTops);
-    else lodcmp::coarseCells(g, c.reg, level, vmin, vmax, far, halfTops);
+    if (level == 1) lodcmp::coarseCells(g, c.reg, level, mmin, mmax, far, halfTops, exact);
+    else lodcmp::coarseCells(g, c.reg, level, vmin, vmax, far, halfTops, exact && level <= 3);
     R.score[level] = lodcmp::scoreLevel(level == 1 ? realMid : real, far, views, outDir, name);
   }
   R.ok = real.filled() > 0;
@@ -3108,11 +3108,13 @@ static void lodScenes(Content& c) {
   const Scene scenes[] = {{"taiga", B_TAIGA, 90}, {"forest", B_FOREST, 90}, {"jungle", B_JUNGLE, 90}, {"birch", B_BIRCH, 90},
                           {"swamp", B_SWAMP, 90}, {"plains", B_PLAINS, 90}, {"savanna", B_SAVANNA, 90}, {"mountains", B_MOUNTAINS, 220},
                           {"mixed", -1, 120}};
+  // (TRIVOX_LOD_EXACT=1: levels 1 to 3 made from the real voxels, as exact tiles are)
+  const bool exact = std::getenv("TRIVOX_LOD_EXACT") && std::atoi(std::getenv("TRIVOX_LOD_EXACT")) > 0;
   for (const Scene& sc : scenes) {
     GenParams p;
     p.seed = 4242;
     p.biome = sc.biome;
-    LodSceneResult R = lodScene(c, p, sc.name, sc.relief, 6, outDir);
+    LodSceneResult R = lodScene(c, p, sc.name, sc.relief, 6, outDir, true, exact);
     if (!R.ok) std::printf("lod %s: no land found\n", sc.name);
   }
   // where the structures nearest the origin stand in that world (for scripts that look at them: tests/lodcompare.sh)
@@ -3718,6 +3720,118 @@ static void lodTimes(Content& c) {
         }
       std::printf("  level %2d: %6.1f = %6.1f + %5.1f (generate + mesh)   %7zu quads   cells %d to %d high (%lld to %lld voxels)\n", level,
                   (tg + tm) * 1000 / n, tg * 1000 / n, tm * 1000 / n, quads / n, lo, hi, (long long)lo << level, (long long)hi << level);
+    }
+  }
+}
+
+// What an exact tile costs (TRIVOX_TEST_ONLY=lodexact): per level 1 to 3, a tile column made from the generator's
+// coarse cells and then from the real voxels of the chunks that hold its surface (lodMakeExact), on one thread. Four
+// columns around the origin each: ms to generate the chunks and to lay them over, chunks per column, quads before
+// and after, and how many of the tile's cells changed.
+static void lodExactTimes(Content& c) {
+  struct Scene { const char* name; int biome, preset; };
+  const Scene scenes[] = {{"mixed", -1, 0}, {"taiga", B_TAIGA, 0}, {"mountains", B_MOUNTAINS, 0}, {"amplified", -1, 1}};
+  const vec3 sun = normalize(vec3(0.4f, 0.8f, 0.3f));
+  for (const Scene& sc : scenes) {
+    GenParams p;
+    p.seed = 4242;
+    p.biome = sc.biome;
+    if (sc.preset) p.applyPreset(sc.preset);
+    WorldGen g;
+    g.init(p, c.reg);
+    { CoarseGrid warm; g.generateCoarse(1, 5, 5, warm); }
+    { std::vector<uint32_t> warm(CS3); g.generate(ivec3(0, 0, 0), warm.data()); }
+    GenParams pb = p;
+    pb.trees = pb.vegetation = pb.structures = 0;
+    WorldGen bare;
+    bare.init(pb, c.reg);
+    std::printf("lodexact %s (overhangs reach %d voxels): ms per tile column\n", sc.name, g.overhangReach());
+    {
+      // (what a chunk's columns cost: generateCells works them out for every chunk, 34 x 34 of them)
+      const double a = now();
+      float sum = 0;
+      for (int k = 0; k < 16; k++)
+        for (int z = -1; z <= CS; z++)
+          for (int x = -1; x <= CS; x++) sum += g.column(k * CS + x, z).height;
+      std::printf("  a chunk's columns: %.2f ms (%g)\n", (now() - a) * 1000 / 16, sum > 0 ? 1.0 : 0.0);
+    }
+    for (int level = 1; level <= 3; level++) {
+      double tq = 0, tc = 0, to = 0, tmq = 0, tme = 0, tb = 0;
+      size_t quadsQ = 0, quadsE = 0, cellsAll = 0, cellsChanged = 0, cellsRecoloured = 0;
+      int chunks = 0, n = 0;
+      const std::vector<ivec3> none;
+      for (int tz = -1; tz <= 0; tz++)
+        for (int tx = -1; tx <= 0; tx++) {
+          double t0 = now();
+          CoarseGrid Q;
+          g.generateCoarse(level, tx, tz, Q);
+          tq += now() - t0;
+          CoarseGrid E = Q;
+          double inGen = 0;
+          t0 = now();
+          chunks += lodMakeExact(c.reg, (uint32_t)p.seed, E, g.overhangReach(), none, [&](ivec3 cc, uint32_t* out) {
+            const double a = now();
+            g.generate(cc, out);
+            inGen += now() - a;
+          });
+          const double all = now() - t0;
+          tc += inGen;
+          to += all - inGen;
+          // (what the same chunks cost a world without trees, plants and houses: how much of it is theirs)
+          {
+            std::vector<ivec3> list;
+            lodExactChunks(Q, g.overhangReach(), none, list);
+            std::vector<uint32_t> out(CS3);
+            const double a = now();
+            for (const ivec3& cc : list) bare.generate(cc, out.data());
+            tb += now() - a;
+          }
+          // the tile's own cells (not its pad) that show: matter with air beside it in either grid. Changed: matter
+          // in one and not the other, or another block
+          auto at = [&](const CoarseGrid& G, int x, int y, int z) -> uint32_t {
+            const int j = y - G.y0;
+            if (j < 0) return G.below;
+            if (j >= G.ny || x < 0 || z < 0 || x >= G.nx || z >= G.nz) return 0u;
+            return G.cells[G.idx(x, j, z)];
+          };
+          auto opaque = [&](uint32_t st) { return st && !(c.reg.state(st).flags & SF_LIQUID); };
+          auto shows = [&](const CoarseGrid& G, int x, int y, int z) {
+            if (!opaque(at(G, x, y, z))) return false;
+            for (const ivec3& d : DIRS)
+              if (!opaque(at(G, x + d.x, y + d.y, z + d.z))) return true;
+            return false;
+          };
+          for (int y = std::min(Q.y0, E.y0) - 1; y < std::max(Q.y0 + Q.ny, E.y0 + E.ny); y++)
+            for (int z = LOD_PAD; z < LOD_PAD + LOD_N; z++)
+              for (int x = LOD_PAD; x < LOD_PAD + LOD_N; x++) {
+                const bool sq = shows(Q, x, y, z), se = shows(E, x, y, z);
+                if (!sq && !se) continue;
+                cellsAll++;
+                const uint32_t a = at(Q, x, y, z), b = at(E, x, y, z);
+                cellsChanged += opaque(a) != opaque(b);
+                cellsRecoloured += opaque(a) && opaque(b) && a != b;
+              }
+          for (int pass = 0; pass < 2; pass++) {
+            const CoarseGrid& G = pass ? E : Q;
+            t0 = now();
+            LodOcc occ;
+            occ.build(c.reg, G);
+            for (int ty = floordiv(G.y0, LOD_N); ty <= floordiv(G.y0 + G.ny - 1, LOD_N); ty++) {
+              LodMesh m;
+              meshLodTile(c.reg, G, ty, m);
+              if (m.empty()) continue;
+              lightLodTile(occ, level, m.tile.y, sun, true, m);
+              for (int q = 0; q < 3; q++) (pass ? quadsE : quadsQ) += m.quads[q].size();
+            }
+            (pass ? tme : tmq) += now() - t0;
+          }
+          n++;
+        }
+      std::printf("  level %d: quick %5.1f + mesh %5.1f | exact: chunks %6.1f + laid over %5.1f + mesh %5.1f   %5.1f chunks"
+                  " (%6.1f bare)   quads %6zu -> %6zu   of the cells that show: %4.1f%% matter or not, %4.1f%% another block\n",
+                  level, tq * 1000 / n, tmq * 1000 / n, tc * 1000 / n, to * 1000 / n, tme * 1000 / n, (double)chunks / n, tb * 1000 / n,
+                  quadsQ / n, quadsE / n, 100.0 * (double)cellsChanged / (double)std::max<size_t>(1, cellsAll),
+                  100.0 * (double)cellsRecoloured / (double)std::max<size_t>(1, cellsAll));
     }
   }
 }
@@ -5855,6 +5969,8 @@ int main(int argc, char** argv) {
     lodScenes(c);
   } else if (c.ok && only && std::string(only) == "lodtime") {  // (what making it costs, per level)
     lodTimes(c);
+  } else if (c.ok && only && std::string(only) == "lodexact") {  // (what tiles made from the real voxels cost)
+    lodExactTimes(c);
   } else if (c.ok && only && std::string(only) == "crowns") {  // (far trees as boxes against grown trees)
     lodCrowns(c, true);
   } else if (c.ok && only && std::string(only) == "lodtruth") {  // (trees and houses at their places, per scene)

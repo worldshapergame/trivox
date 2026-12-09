@@ -6,6 +6,7 @@
 #include "core/jobs.h"
 #include "core/util.h"
 #include "world/world.h"
+#include "world/chunk.h"
 #include "game/worldview.h"
 #include "gen/coarse.h"
 #include "lod/lodreduce.h"
@@ -33,18 +34,81 @@ const int kMaxStep = 40;                       // q up to 64 * 2^5 = 2048
 // cannot repeat: there, what the generator kept stays as long as leaves, or as much of anything else as a quarter
 // of a layer, are left in the cell, and only cells without leaves go by the outline rule. With 32-voxel cells (a
 // chunk each) the first round decides alone, and ground painted as canopy stays painted.
-void lodOverlayEdits(World& w, Registry& reg, CoarseGrid& G) {
+void lodModifiedIn(World& w, const CoarseGrid& G, std::vector<ivec3>& list) {
   const int s = G.s;
-  if (s > CS) return;  // a chunk is less than one coarse voxel
   // The grid ends a little above what the generator puts there; what is built may stand higher (kOverGrid voxels
   // at most: a tower of 340 m). The grid grows to hold it (see lodOverlayChunks).
   constexpr int kOverGrid = 1024;
   ivec3 vmin = G.voxelMin();
   ivec3 vmax = vmin + ivec3(G.nx * s, G.ny * s + kOverGrid, G.nz * s) - ivec3(1, 1, 1);
-  std::vector<ivec3> list;
   w.modifiedChunksIn(ivec3(vmin.x >> CS_BITS, vmin.y >> CS_BITS, vmin.z >> CS_BITS), ivec3(vmax.x >> CS_BITS, vmax.y >> CS_BITS, vmax.z >> CS_BITS), list);
+}
+
+void lodOverlayEdits(World& w, Registry& reg, CoarseGrid& G) {
+  if (G.s > CS) return;  // a chunk is less than one coarse voxel
+  std::vector<ivec3> list;
+  lodModifiedIn(w, G, list);
   if (list.empty()) return;
   lodOverlayChunks(reg, (uint32_t)w.gen().params().seed, G, list, [&](ivec3 c, uint32_t* out) { return w.modifiedCells(c, out); });
+}
+
+void lodExactChunks(const CoarseGrid& G, int below, const std::vector<ivec3>& modified, std::vector<ivec3>& list) {
+  list = modified;
+  const int s = G.s;
+  if (s > CS) return;
+  std::unordered_set<ivec3, IVec3Hash> have(modified.begin(), modified.end());
+  const int per = CS / s, n = LOD_N / per;  // cells along a chunk, chunks along the tile
+  const int cx0 = floordiv((G.x0 + LOD_PAD) * s, CS), cz0 = floordiv((G.z0 + LOD_PAD) * s, CS);
+  for (int dz = 0; dz < n; dz++)
+    for (int dx = 0; dx < n; dx++) {
+      int lo = G.ny, hi = -1;  // grid rows: the lowest top of the ground (-1: under the grid), the highest cell
+      for (int l = 0; l < per; l++)
+        for (int i = 0; i < per; i++) {
+          const int gx = LOD_PAD + dx * per + i, gz = LOD_PAD + dz * per + l;
+          int ground = -1;
+          for (int j = G.ny - 1; j >= 0; j--) {
+            const size_t gi = G.idx(gx, j, gz);
+            if (j > hi && G.cells[gi]) hi = j;
+            const uint8_t k = G.kind[gi];
+            if (k == LC_GROUND || k == LC_CANOPY) {
+              ground = j;
+              break;
+            }
+          }
+          lo = std::min(lo, ground);
+        }
+      const int v0 = (G.y0 + lo) * s - below, v1 = (G.y0 + std::max(lo, hi) + 1) * s;  // voxels, v1 exclusive
+      for (int cy = floordiv(v0, CS); cy <= floordiv(v1 - 1, CS); cy++) {
+        const ivec3 c(cx0 + dx, cy, cz0 + dz);
+        if (have.insert(c).second) list.push_back(c);
+      }
+    }
+  // (in a fixed order: what the outline rule keeps of one chunk can depend on what it kept of a chunk before)
+  std::sort(list.begin(), list.end(), [](const ivec3& a, const ivec3& b) {
+    return a.y != b.y ? a.y < b.y : a.z != b.z ? a.z < b.z : a.x < b.x;
+  });
+}
+
+int lodMakeExact(Registry& reg, uint32_t seed, CoarseGrid& G, int below, const std::vector<ivec3>& modified,
+                 const std::function<void(ivec3, uint32_t*)>& realCells) {
+  std::vector<ivec3> list;
+  lodExactChunks(G, below, modified, list);
+  if (list.empty()) return 0;
+  // (lodOverlayChunks goes over the chunks twice: in between, each is kept as the world keeps chunks, a palette and
+  // indices, a few kilobytes where its voxels take 128)
+  std::unordered_map<ivec3, PalettedStorage, IVec3Hash> kept;
+  kept.reserve(list.size());
+  lodOverlayChunks(reg, seed, G, list, [&](ivec3 c, uint32_t* out) {
+    auto it = kept.find(c);
+    if (it != kept.end()) {
+      it->second.decode(out);
+      return true;
+    }
+    realCells(c, out);
+    kept[c].encode(out);
+    return true;
+  });
+  return (int)list.size();
 }
 
 void lodOverlayChunks(Registry& reg, uint32_t worldSeed, CoarseGrid& G, const std::vector<ivec3>& list,
@@ -205,6 +269,7 @@ void lodOverlayChunks(Registry& reg, uint32_t worldSeed, CoarseGrid& G, const st
   std::vector<Cell> later;    // 16-voxel cells the generator drew that hold no leaves: stay if something stands
   std::vector<Cell> raises;   // air to become ground in its lower half at the end (half tops)
   std::vector<OutlineKeep> raised;  // ...of all chunks: the cell and what it shows
+  std::vector<OutlineKeep> tops;    // cells of ground and what their top is made of, of all chunks (see topOf)
   // (16-voxel cells: bit per cell of each chunk that holds leaves, for the second round)
   std::vector<uint8_t> leafy(shares && outlines ? list.size() : 0, 0);
   // a vote for what most of some voxels are (Boyer-Moore)
@@ -359,7 +424,7 @@ void lodOverlayChunks(Registry& reg, uint32_t worldSeed, CoarseGrid& G, const st
       return topCnt[best] > 0 ? tops[best] : 0;
     };
     for (const Cell& k : grounds)
-      if (const uint32_t top = topOf(k)) G.cells[G.idx(at.x + k.a, at.y + k.b, at.z + k.d)] = top;
+      if (const uint32_t top = topOf(k)) tops.push_back({G.idx(at.x + k.a, at.y + k.b, at.z + k.d), top});
     for (const Cell& k : raises) {
       const uint32_t top = topOf(k);
       if (top || k.out) raised.push_back({G.idx(at.x + k.a, at.y + k.b, at.z + k.d), top ? top : k.out});
@@ -374,8 +439,10 @@ void lodOverlayChunks(Registry& reg, uint32_t worldSeed, CoarseGrid& G, const st
       if (other * 4 < s * s) put(k);
     }
   }
-  // (when all is put: the air that is ground in its lower half)
-  auto raiseHalves = [&]() {
+  // (when all is put: the air that is ground in its lower half; then a cell of ground shows its top where it is the
+  // top of the ground, under no other cell of ground. Under that it shows what it is made of for the most part, as
+  // the generator's cells under the top do)
+  auto finish = [&]() {
     const size_t layer = (size_t)G.nx * G.nz;
     for (const OutlineKeep& r : raised) {
       if (G.cells[r.gi] || r.gi < layer || G.kind[r.gi - layer] != LC_GROUND) continue;
@@ -384,9 +451,11 @@ void lodOverlayChunks(Registry& reg, uint32_t worldSeed, CoarseGrid& G, const st
       G.kind[r.gi] = LC_GROUND;
       G.half[r.gi] = 1;
     }
+    for (const OutlineKeep& t : tops)
+      if (t.gi + layer >= G.cells.size() || G.kind[t.gi + layer] != LC_GROUND) G.cells[t.gi] = t.st;
   };
   if (!outlines) {
-    raiseHalves();
+    finish();
     return;
   }
 
@@ -442,7 +511,7 @@ void lodOverlayChunks(Registry& reg, uint32_t worldSeed, CoarseGrid& G, const st
       G.kind[k.gi] = LC_THIN;
     }
   }
-  raiseHalves();
+  finish();
 }
 
 float LodManager::detailPixels(int detail) { return kDetailPixels[std::clamp(detail, 0, 3)]; }

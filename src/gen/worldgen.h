@@ -81,6 +81,8 @@ class WorldGen {
   bool solidAt(int x, int y, int z) const;                  // terrain density only (no caves)
   int surfaceY(int x, int z) const;                         // y of top terrain voxel (no caves)
   int surfaceY(int x, int z, const ColumnInfo& c) const;  // (c: column(x, z), when the caller has it)
+  // how far overhangs reach above and below a column's surface height, in voxels (at least 1)
+  int overhangReach() const;
   // fills CS^3 states; loose (optional): what may hang on nothing, for the world to check once the chunks around
   // it are there (see settle)
   void generate(ivec3 cpos, uint32_t* out, std::vector<LooseCheck>* loose = nullptr) const;
