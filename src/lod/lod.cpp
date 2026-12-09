@@ -521,6 +521,14 @@ float LodManager::estimateHeight(int level, int tx, int tz) {
   return h;
 }
 
+void LodManager::setShaded(bool on) {
+  if (on == shaded_) return;
+  shaded_ = on;
+  const double now = nowSeconds();
+  // (as after an edit, without the wait for the editing to pause)
+  for (auto& kv : cols_) kv.second.dirtySince = now - 3.0;
+}
+
 void LodManager::startJob(Column& c, const SkyState& sky, int prio) {
   c.inflight = true;
   inflight_++;
@@ -533,8 +541,9 @@ void LodManager::startJob(Column& c, const SkyState& sky, int prio) {
   World* w = w_;
   std::weak_ptr<int> alive = alive_;
   const uint64_t key = colKey(level, tx, tz);
+  const bool shaded = shaded_;
   g_jobs.submit(
-      [this, w, level, tx, tz, sunDir, sunUp, gen, key, alive]() {
+      [this, w, level, tx, tz, sunDir, sunUp, gen, key, alive, shaded]() {
         if (alive.expired()) { g_jobs.postMain([this]() { inflight_--; }); return; }
         double t0 = nowSeconds();
         Registry& reg = w->reg();
@@ -547,7 +556,7 @@ void LodManager::startJob(Column& c, const SkyState& sky, int prio) {
         int ty0 = floordiv(G.y0, LOD_N), ty1 = floordiv(G.y0 + G.ny - 1, LOD_N);
         for (int ty = ty0; ty <= ty1; ty++) {
           auto m = std::make_shared<LodMesh>();
-          meshLodTile(reg, G, ty, *m);
+          meshLodTile(reg, G, ty, *m, shaded);
           if (m->empty()) continue;
           lightLodTile(*occ, level, ty, sunDir, sunUp, *m);
           meshes->push_back(m);
@@ -589,8 +598,10 @@ void LodManager::startJob(Column& c, const SkyState& sky, int prio) {
             for (auto& m : *meshes) c.needTexels += ((int)m->faces.size() + LightAtlas::W - 1) / LightAtlas::W * LightAtlas::W;
             return;
           }
-          for (auto& m : c.light)
+          for (auto& m : c.light) {
             for (auto& q : m->quads) std::vector<QuadInst>().swap(q);  // on the GPU now
+            std::vector<uint16_t>().swap(m->color);                    // (the light stays: the sun moves on)
+          }
           c.fails = 0;
           c.retryAt = 0;
           c.needTexels = 0;
@@ -855,7 +866,7 @@ void LodManager::update(const Camera& cam, const SkyState& sky, bool enabled, fl
       const LodGPU* g = ren_->lod(key);
       if (!g) continue;
       tiles++;
-      cg += (size_t)g->quadCount * sizeof(QuadInst) + (size_t)g->lightCount * 2;
+      cg += (size_t)g->quadCount * sizeof(QuadInst) + (size_t)g->lightCount * Renderer::kLodTexelBytes;
       cc += c.light[i]->faces.size() * 6;
       uint8_t mask = 0;
       for (int o = 0; o < 8; o++) {

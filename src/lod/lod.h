@@ -94,6 +94,9 @@ class LodManager {
   static float followScale(float follow, float scale, float dt);
   // The memory the tiles may take (bytes in use on the GPU and on the CPU). Over it, every level gets coarser.
   void setBudget(size_t gpuBytes, size_t cpuBytes) { gpuBudget_ = gpuBytes; cpuBudget_ = cpuBytes; }
+  // Whether the tiles' colours are those the world shader shows with surface depth on (see meshLodTile). When it
+  // changes, every tile column is made again, a few at a time, the earlier ones showing until then.
+  void setShaded(bool on);
   // The least pressure at which the tiles fit the budgets: gpuPerColumn and cpuPerColumn are what a tile column of
   // each level takes (index: level, up to LOD_MAX_LEVELS). gpu and cpu: what they take then.
   static int fitPressure(float q, float reachVoxels, float nearVoxels, const double* gpuPerColumn, const double* cpuPerColumn,
@@ -155,6 +158,7 @@ class LodManager {
   Renderer* ren_ = nullptr;
   WorldView* view_ = nullptr;
   bool enabled_ = false;
+  bool shaded_ = true;
   int kmax_ = 0;
   float reach_ = 0, near_ = 0;
   LodRings rings_;

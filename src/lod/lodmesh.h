@@ -1,8 +1,10 @@
 #pragma once
 // Meshes and lights one LOD tile: 64^3 coarse voxels as greedy quads (the same 16-byte instances chunks use, in
 // 1/8 cell units), split at the octants so each eighth of a tile can be hidden where finer terrain is drawn.
+// Every face cell has a light texel and a colour.
 #include <vector>
 #include <algorithm>
+#include <cmath>
 #include <cstdint>
 #include "core/math.h"
 #include "gen/coarse.h"
@@ -12,13 +14,28 @@ class Registry;
 
 // one light texel of a tile: which face of which cell (tile-local), packed
 //   bits 0-5 x, 6-11 y, 12-17 z, 18-20 face (DIRS order), 21-24 height of a water surface in its cell (1/8),
-//   25 seam face (it faces ground: lit from the top of the ground it belongs to), 26-27 cells of ground above it
+//   25 seam face (it faces ground: lit from the top of the ground it belongs to), 26-27 cells of ground above it,
+//   28-31 shade: how much less of the sky's light than of the sun's the face shows, in steps of 2% (a flat face of
+//   a material with crevices: they darken it more out of the sun than in it, see Material::shaded)
 struct LodFace {
-  static uint32_t pack(int x, int y, int z, int f, int frac, bool seam, int depth) {
+  static uint32_t pack(int x, int y, int z, int f, int frac, bool seam, int depth, int shade = 0) {
     return (uint32_t)x | ((uint32_t)y << 6) | ((uint32_t)z << 12) | ((uint32_t)f << 18) | ((uint32_t)frac << 21) |
-           ((uint32_t)seam << 25) | ((uint32_t)std::min(depth, 3) << 26);
+           ((uint32_t)seam << 25) | ((uint32_t)std::min(depth, 3) << 26) | ((uint32_t)shade << 28);
   }
+  static float skyShare(uint32_t face) { return 1.0f - 0.02f * (float)(face >> 28); }
 };
+
+// The colour of a face cell: 16 bits, 5 of red, 6 of green and 5 of blue (red highest), each the square root of
+// the linear value, as the world's shaders have their colours before light. Colours between two steps are rounded
+// up or down from cell to cell (a fixed pattern), so that a field of cells has the colour meant on average.
+inline uint16_t lodPackColor(vec3 lin) {
+  auto ch = [](float v, float top) { return (uint32_t)std::lround(std::sqrt(std::min(std::max(v, 0.0f), 1.0f)) * top); };
+  return (uint16_t)((ch(lin.x, 31.0f) << 11) | (ch(lin.y, 63.0f) << 5) | ch(lin.z, 31.0f));
+}
+inline vec3 lodUnpackColor(uint16_t c) {
+  const float r = (float)(c >> 11) / 31.0f, g = (float)((c >> 5) & 63) / 63.0f, b = (float)(c & 31) / 31.0f;
+  return vec3(r * r, g * g, b * b);
+}
 
 // Each pass's quads are kept in groups, so a draw can take just the ones that may show: by face direction (in the
 // order +y +x -x +z -z -y), then seam faces apart from the rest, then by the eighth of the tile they lie in.
@@ -49,15 +66,22 @@ struct LodLayers {
   }
 };
 
+// The passes of a tile. Nearly all of it is drawn flat: every face cell in one colour, the average of what the
+// block shows on that side (leaves as a closed surface, darker by what shows through them), whatever it is made of,
+// so its faces merge across materials. Blocks that glow are drawn by the world's shader with their material, as
+// chunks are; water, ice and glass too, after everything else.
+enum { LOD_FLAT = 0, LOD_MATERIAL = 1, LOD_CLEAR = 2 };
+
 struct LodMesh {
   int level = 0;
   ivec3 tile;
-  std::vector<QuadInst> quads[3];  // opaque, cutout, translucent
+  std::vector<QuadInst> quads[3];  // per pass (LOD_...)
   std::vector<uint32_t> faces;     // per light texel (LodFace), in the order the quads index them
   std::vector<uint16_t> light;     // per light texel: sun visibility (low byte) and sky visibility (high byte)
+  std::vector<uint16_t> color;     // per light texel: the face cell's colour (lodPackColor; flat quads only)
   ivec3 bmin{0, 0, 0}, bmax{0, 0, 0};  // cells with faces (tile-local, bmax exclusive)
   uint32_t groupStart[3][LOD_GROUPS + 1] = {};  // per pass: where each group's quads start (and the end)
-  LodLayers layers[2];                          // opaque and cutout: the layers of the faces up and down
+  LodLayers layers[2];                          // flat and material: the layers of the faces up and down
   bool empty() const { return quads[0].empty() && quads[1].empty() && quads[2].empty(); }
 };
 
@@ -74,7 +98,8 @@ struct LodOcc {
   size_t bytes() const { return bits.size() * 8; }
 };
 
-// tile ty of a grid (coarse y from ty * 64): quads, light texels and bounds
-void meshLodTile(const Registry& reg, const CoarseGrid& g, int ty, LodMesh& out);
+// tile ty of a grid (coarse y from ty * 64): quads, light texels, colours and bounds. shaded: the colours are those
+// the world shader shows with surface depth on (darker by the crevices of each material), else the plain ones
+void meshLodTile(const Registry& reg, const CoarseGrid& g, int ty, LodMesh& out, bool shaded = true);
 // sun and sky visibility of every light texel (coarse rays: the sun reaches 220 voxels like in chunks, the sky 28)
 void lightLodTile(const LodOcc& occ, int level, int ty, vec3 sunDir, bool sunUp, LodMesh& m, bool sunOnly = false);

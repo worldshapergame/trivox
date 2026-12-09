@@ -897,6 +897,10 @@ vec3 decodeDetail(uint idx){
   return l.rgb * l.rgb * 4.0;
 }
 vec3 lightTexel(uint idx, bool det){ return det ? decodeDetail(idx) : decodeLight(idx); }
+)";
+
+// (apart from the rest: the flat shader of distant terrain has the same)
+static const char* kToneMap = R"(
 // Past full brightness every channel scales with the brightest one, so bright coloured light keeps its colour (a lamp
 // behind red glass lights red, not white). Far past it (twice full brightness and more: what glows, the sun's glint)
 // colour washes out toward white, as it does in an eye or a camera, more the brighter it is: that is how a lamp's hot
@@ -1008,6 +1012,81 @@ void main(){
   vMat = q.z & 16777215u; vLight = q.w;
   vPack = packFace(uint(max(1.0, w * uScale.x)), uint(max(1.0, h * uScale.x)), face, (b >> 28u) & 1u, 0u);
   gl_Position = uViewProj * vec4(vp, 1.0);
+}
+)";
+
+// Distant terrain drawn flat: nearly all of it (see LOD_FLAT in lod/lodmesh.h). A face cell has one colour and one
+// light value, each a texel of its tile's block in two textures side by side: two reads a pixel, no material and no
+// pattern, a small part of what the world's shader costs. A cell is a few pixels wide: what a texture would add there
+// is below what a screen shows, and the colour is the average of what the texture would show.
+static const char* kLodFlatVS = R"(
+uniform usampler2D uQuads;
+uniform uvec4 uRuns[16];
+uniform mat4 uViewProj;
+uniform vec3 uChunkOffset;   // tile origin relative to the anchor (voxels, exact)
+uniform vec3 uCamRel;        // the camera relative to the anchor
+uniform vec2 uScale;         // x: quad units to cells (2: positions in 1/8 cell); y: cells to voxels
+uniform uint uLightBase;     // where the tile's block of face cells starts
+uniform vec3 uSunDir;
+out vec3 vView; out vec2 vCells;
+flat out uint vLight; flat out uint vSize; flat out float vSun;
+const int CORN[8] = int[8](0,1,3,2, 0,3,1,2);  // a strip of two triangles: 4 vertices a quad
+void main(){
+  uint inst = uint(gl_InstanceID);
+  int r = 0;
+  while (r < 15 && inst >= uRuns[r].z) r++;
+  uint qi = uRuns[r].x + (inst - uRuns[r].y);
+  uvec4 q = texelFetch(uQuads, ivec2(int(qi & 1023u), int(qi >> 10u)), 0);
+  uint a = q.x, b = q.y;
+  vec3 p = vec3(float(a & 1023u), float((a >> 10u) & 1023u), float((a >> 20u) & 1023u)) / 16.0;
+  float w = float(b & 1023u) / 16.0, h = float((b >> 10u) & 1023u) / 16.0;
+  uint face = (b >> 20u) & 7u;
+  bool flipW = face == 0u || face == 2u || face == 5u;
+  int corner = CORN[gl_VertexID + (flipW ? 4 : 0)];
+  float cu = (corner == 1 || corner == 2) ? 1.0 : 0.0;
+  float cv = (corner >= 2) ? 1.0 : 0.0;
+  vec3 U = face < 2u ? vec3(0,0,1) : vec3(1,0,0);
+  vec3 V = face < 2u ? vec3(0,1,0) : (face < 4u ? vec3(0,0,1) : vec3(0,1,0));
+  // (exactly as kLodVS places its quads: the two meet edge to edge)
+  vec3 pos = (p + U * (w * cu) + V * (h * cv)) * uScale.x;
+  vec3 vp = pos * uScale.y + uChunkOffset;
+  vCells = vec2(w * cu, h * cv) * uScale.x;
+  vView = vp - uCamRel;
+  vLight = q.w + uLightBase;
+  vSize = uint(max(1.0, w * uScale.x)) | (uint(max(1.0, h * uScale.x)) << 6u);
+  vSun = max(0.0, ((face & 1u) == 0u ? 1.0 : -1.0) * uSunDir[int(face >> 1u)]);
+  gl_Position = uViewProj * vec4(vp, 1.0);
+}
+)";
+
+static const char* kLodFlatFS = R"(
+in vec3 vView; in vec2 vCells;
+flat in uint vLight; flat in uint vSize; flat in float vSun;
+uniform sampler2D uLight;          // per face cell: how much of the sun and of the sky it sees
+uniform highp usampler2D uLodCol;  // per face cell: its colour (lodPackColor)
+uniform vec3 uSunCol; uniform vec3 uAmb;
+uniform float uExposure;
+uniform vec3 uFogColor; uniform float uFogStart; uniform float uFogEnd;
+uniform vec4 uClip;          // coarse tiles: nothing inside x = radius^2 (xz) and y..z (height) around the camera
+out vec4 oColor;
+void main(){
+#ifdef LOD_CLIP
+  if (dot(vView.xz, vView.xz) < uClip.x && vView.y > uClip.y && vView.y < uClip.z) discard;  // the chunks are there
+#endif
+  uint w = vSize & 63u, h = vSize >> 6u;
+  uint i = vLight + min(uint(max(vCells.y, 0.0)), h - 1u) * w + min(uint(max(vCells.x, 0.0)), w - 1u);
+  ivec2 at = ivec2(int(i & 1023u), int(i >> 10u));
+  uint ci = texelFetch(uLodCol, at, 0).r;
+  vec3 c = vec3(float(ci >> 11u), float((ci >> 5u) & 63u), float(ci & 31u)) * vec3(1.0 / 31.0, 1.0 / 63.0, 1.0 / 31.0);
+#if TEX_DEBUG > 0
+  oColor = vec4(TEX_DEBUG == 1 ? c : vec3(0.5), 1.0);
+#else
+  // lit as the world's shader lights distant terrain: the sun where the cell sees it, the sky by how much it sees
+  vec2 sv = texelFetch(uLight, at, 0).rg;
+  vec3 col = toneMap(c * c * (uSunCol * (vSun * sv.x) + uAmb * (0.08 + 0.92 * sv.y)) * uExposure);
+  float fog = clamp((length(vView) - uFogStart) / max(1.0, uFogEnd - uFogStart), 0.0, 1.0);
+  oColor = vec4(mix(col, uFogColor, fog * fog), 1.0);
+#endif
 }
 )";
 
@@ -1425,6 +1504,12 @@ void main(){
 
 std::string worldQuadVS() { return rotTable() + kPackVS + kQuadVS; }
 std::string lodVS() { return rotTable() + kPackVS + kLodVS; }
+std::string lodFlatVS() { return kLodFlatVS; }
+std::string lodFlatFS(bool clip, int debug) {
+  std::string d = clip ? "#define LOD_CLIP 1\n" : "";
+  d += "#define TEX_DEBUG " + std::to_string(debug) + "\n";
+  return d + kToneMap + kLodFlatFS;
+}
 std::string worldTriVS() { return rotTable() + kPackVS + kTriVS; }
 static std::string g_modGlsl;
 void setModPatterns(const Registry& reg) {
@@ -1440,7 +1525,7 @@ static std::string common() {
   size_t at = c.find("@MODPATTERNS@");
   std::string mp = g_modGlsl.empty() ? std::string("vec4 modPattern(int pat, int t, uvec3 p, ivec3 n, vec3 lp, float r, vec4 prm, uint s, uint fu, uint fv, uint fd){ return vec4(1.0,0.0,1.0,1.0); }\n") : g_modGlsl;
   c.replace(at, 13, mp);
-  return c;
+  return c + kToneMap;
 }
 std::string worldFS(bool opaque, int relief, int debug, bool reflect) {
   std::string d = opaque ? "#define WORLD_OPAQUE 1\n" : "";
@@ -1456,7 +1541,7 @@ std::string worldCommon() { return common(); }
 // blocks, so every position inside a block is seen equally often and noise patterns are seen at many places.
 static const char* kMeasureFS = R"(
 uniform int uTex0;
-uniform int uGlowPass;  // 1: the colour times the pattern's glow at each texel (gGlow), / 4
+uniform int uGlowPass;  // 1: the colour times the pattern's glow at each texel (gGlow), / 4; 2: the colour as shaded
 out vec4 oColor;
 void main(){
   ivec2 px = ivec2(gl_FragCoord.xy);
@@ -1467,7 +1552,10 @@ void main(){
   uvec3 p = face == 0 ? b + uvec3(u, 15u, v) : face == 1 ? b + uvec3(15u, v, u) : face == 2 ? b + uvec3(u, v, 15u) : b + uvec3(u, 0u, v);
   vec3 lp = (vec3(p - uvec3(OFS)) + 0.5 + vec3(n) * 0.5) / 16.0;
   oColor = texColor(t, p, n, lp);
-  if (uGlowPass != 0) oColor.rgb = sqrt(min(oColor.rgb * oColor.rgb * (gGlow * 0.25), vec3(1.0)));
+  if (uGlowPass == 1) oColor.rgb = sqrt(min(oColor.rgb * oColor.rgb * (gGlow * 0.25), vec3(1.0)));
+  // as the world shader shades the texel where no sun reaches (with surface depth: see ao there): darker down in its
+  // crevices; and a metal shows little of its own colour (about what is left of it under an open sky)
+  if (uGlowPass == 2) oColor.rgb *= sqrt((1.0 - (1.0 - gHeight) * min(0.5, gDepth * 0.14)) * (1.0 - 0.7 * gMetal));
 }
 )";
 std::string measureFS() { return common() + kMeasureFS; }

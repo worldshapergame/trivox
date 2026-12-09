@@ -62,6 +62,14 @@ struct TextureDef {
   // middle the most), so the light it gives is what it shows; -1 until measured (then albedo stands for it)
   vec3 glowAlbedo{-1.0f, -1.0f, -1.0f};
   float opacity = 1;             // average opacity as drawn (translucent textures; measured by the renderer)
+  // The colour again, apart for the top, the sides and the underside of a block (bark and rings, grass and its
+  // soil), and how much of each is drawn at all (cut out textures: the leaves of a leaf block). What distant
+  // terrain colours a face with (lod/lodmesh.h). Until measured: the average colour, all of it drawn.
+  vec3 faceAlbedo[3] = {{0.5f, 0.5f, 0.5f}, {0.5f, 0.5f, 0.5f}, {0.5f, 0.5f, 0.5f}};
+  float faceCover[3] = {1, 1, 1};
+  // ...and as the world shader shows them where no sun reaches, with surface depth on: darker by their crevices
+  // (a metal by most of its colour)
+  vec3 faceShaded[3] = {{0.5f, 0.5f, 0.5f}, {0.5f, 0.5f, 0.5f}, {0.5f, 0.5f, 0.5f}};
   // Surface, for shading now and for lighting later (see gfx/shaders.cpp): roughness and metalness (0..1), relief (how
   // deep its crevices are, in texels, 0..4) and parallax (the height shape its texels shift with when seen at an
   // angle, PAR_*). Below 0: the pattern's own (patternSurface), which addTexture fills in.
@@ -257,6 +265,12 @@ struct Material {
   float shareB = 0;
   vec3 albedo{0, 0, 0}, emission{0, 0, 0};
   float opacity = 1;
+  // its colour as drawn on the top, the sides and the underside of a block (a top cover shows on top, its body on
+  // the sides; a tint or luma mix as the shader draws it), and how much of each is drawn (see TextureDef)
+  vec3 face[3] = {{0, 0, 0}, {0, 0, 0}, {0, 0, 0}};
+  float cover[3] = {1, 1, 1};
+  // with surface depth on: the same out of the sun (darker by its crevices) and in it (by half of that)
+  vec3 shaded[3] = {{0, 0, 0}, {0, 0, 0}, {0, 0, 0}}, sunlit[3] = {{0, 0, 0}, {0, 0, 0}, {0, 0, 0}};
   bool operator==(const Material& o) const { return texA == o.texA && texB == o.texB && mix == o.mix && !memcmp(p, o.p, 4); }
 };
 
@@ -336,6 +350,9 @@ class Registry {
   void blockCells(const Layer& l, ivec3& lo, ivec3& hi);
   // the renderer measured a texture's average colour as drawn: its light and every mix using it follow
   void setAlbedo(int tex, vec3 albedo, float opacity, vec3 glowAlbedo = vec3(-1.0f, -1.0f, -1.0f));
+  // ...and its colour on the top, the sides and the underside of a block, with the share of each that is drawn
+  // (shaded: out of the sun with surface depth on, see TextureDef::faceShaded)
+  void setFaces(int tex, const vec3 albedo[3], const float cover[3], const vec3 shaded[3]);
   // recompute what materials and states derive from textures (after setAlbedo; no world may be running)
   void refreshDerived();
   // The light a block gives: the average colour of its glowing faces. For a mix this depends on the block's

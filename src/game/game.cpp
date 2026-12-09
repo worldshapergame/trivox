@@ -1867,6 +1867,7 @@ void Game::frame(float dt, UI& ui) {
     // picked automatically moves with the view, and the levels follow it slowly)
     lodScale_ = g_settings.resAuto ? LodManager::followScale(lodScale_, resAuto_.scale, (float)std::min(interval, 0.5)) : resAuto_.scale;
     const float focalPx = (float)ui.fh * lodScale_ * 0.5f / std::tan(cam.fovDeg * PI / 360.0f);
+    lod.setShaded(ren.surfaceRelief() > 0);
     lod.update(cam, sky, g_settings.lod, LodManager::detailPixels(g_settings.lodDetail), focalPx,
                (float)g_settings.lodKm * 1000.0f * VOXELS_PER_METER, (float)(R + 1) * CS);
   }

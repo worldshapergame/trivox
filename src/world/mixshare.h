@@ -8,6 +8,9 @@
 // Fraction of the surface that shows texture B, measured on the same pattern the world shader draws
 // (a CPU port of its mix weights, sampled over the faces of many blocks). LUMA and TINT only recolour A: 0.
 float mixShareB(const Material& m);
+// The same, and with it what each side of a block shows of B: face[0] its top, [1] its four sides, [2] its
+// underside (a top cover: nearly all of the top, a fringe of the sides, none of the underside). Returns mixShareB.
+float mixShares(const Material& m, float face[3]);
 // What the six faces of one block at `cell` show of B: patterns are laid out in world space, so one block
 // of a 30% mix may show none of B and its neighbour most of it (texels every `step` along each face).
 float blockShare(const Material& m, ivec3 cell, int step = 2);

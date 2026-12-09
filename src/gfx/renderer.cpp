@@ -177,22 +177,22 @@ static const ivec3 kIconAt(7, 301, 11);
 
 namespace {
 template <class T>
-void uploadRows(GLuint tex, int W, int base, const T* data, int count, GLenum fmt) {
+void uploadRows(GLuint tex, int W, int base, const T* data, int count, GLenum fmt, GLenum type = GL_UNSIGNED_BYTE) {
   if (base < 0 || count <= 0) return;
   glBindTexture(GL_TEXTURE_2D, tex);
   if (sizeof(T) == 2) glPixelStorei(GL_UNPACK_ALIGNMENT, 2);
   int row = base / W, col = base % W;
   if (col) {  // ranges of a block start anywhere in a row
     int c = std::min(count, W - col);
-    glTexSubImage2D(GL_TEXTURE_2D, 0, col, row, c, 1, fmt, GL_UNSIGNED_BYTE, data);
+    glTexSubImage2D(GL_TEXTURE_2D, 0, col, row, c, 1, fmt, type, data);
     data += c;
     count -= c;
     row++;
   }
   if (count > 0) {
     int full = count / W, rem = count % W;
-    if (full > 0) glTexSubImage2D(GL_TEXTURE_2D, 0, 0, row, W, full, fmt, GL_UNSIGNED_BYTE, data);
-    if (rem > 0) glTexSubImage2D(GL_TEXTURE_2D, 0, 0, row + full, rem, 1, fmt, GL_UNSIGNED_BYTE, data + (size_t)full * W);
+    if (full > 0) glTexSubImage2D(GL_TEXTURE_2D, 0, 0, row, W, full, fmt, type, data);
+    if (rem > 0) glTexSubImage2D(GL_TEXTURE_2D, 0, 0, row + full, rem, 1, fmt, type, data + (size_t)full * W);
   }
   if (sizeof(T) == 2) glPixelStorei(GL_UNPACK_ALIGNMENT, 4);
 }
@@ -432,6 +432,7 @@ void Renderer::loadProg(Prog& p, GLuint id) {
   glUniform1i(glGetUniformLocation(id, "uDetail"), 6);
   glUniform1i(glGetUniformLocation(id, "uVox"), 7);
   glUniform1i(glGetUniformLocation(id, "uVoxC"), 8);
+  glUniform1i(glGetUniformLocation(id, "uLodCol"), 9);
   glUniform1i(p.uVoxSteps, 0);  // (until a pass says where the blocks are)
 }
 
@@ -556,10 +557,25 @@ bool Renderer::init() {
     lodLightMaxPages_ = getenv("TRIVOX_LOD_PAGES") ? std::clamp(atoi(getenv("TRIVOX_LOD_PAGES")), 1, 16) : getenv("TRIVOX_LOD_ROWS") ? 1 : 4;
 #endif
     lodLight_.clear();
-    lodLight_.push_back(std::make_unique<LightAtlas>());
-    lodLight_.back()->init(lodLightRows_, true);
+    lodColor_.clear();
+    addLodLightPage();
   }
   return true;
+}
+
+// a page of light for LOD tiles, and the texture of their colours beside it (16 bits a face cell, see lodPackColor)
+void Renderer::addLodLightPage() {
+  lodLight_.push_back(std::make_unique<LightAtlas>());
+  lodLight_.back()->init(lodLightRows_, true);
+  GLuint t = 0;
+  glGenTextures(1, &t);
+  glBindTexture(GL_TEXTURE_2D, t);
+  glTexImage2D(GL_TEXTURE_2D, 0, GL_R16UI, LightAtlas::W, lodLightRows_, 0, GL_RED_INTEGER, GL_UNSIGNED_SHORT, nullptr);
+  glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
+  glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
+  glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
+  glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+  lodColor_.push_back(t);
 }
 
 void Renderer::setSurface(int relief, int debug, int reflect) {
@@ -586,25 +602,29 @@ bool Renderer::recompileWorld() {
   // (reflections: chunks and their model triangles, not distant terrain, which lies beyond the blocks they trace)
   bool rf = reflect_ > 0;
   std::string fs = worldFS(false, relief_, texDebug_, rf), fso = worldFS(true, relief_, texDebug_, rf);
-  std::string fs1 = worldFS(false, r1, texDebug_), fso1 = worldFS(true, r1, texDebug_);
+  std::string fs1 = worldFS(false, r1, texDebug_);
   std::string fst = rf ? worldFS(false, r1, texDebug_, true) : fs1;
   GLuint q = glCompileProgram("world_quads", worldQuadVS().c_str(), fs.c_str());
   GLuint o = glCompileProgram("world_opaque", worldQuadVS().c_str(), fso.c_str());
   GLuint t = glCompileProgram("world_tris", worldTriVS().c_str(), fst.c_str());
+  // distant terrain: nearly all of it flat (its opaque faces: without discard, so early depth tests work, but for
+  // the few coarse tiles that reach in among the chunks); what glows, and water, by the world shader
   GLuint lq = glCompileProgram("lod_quads", lodVS().c_str(), fs1.c_str());
-  GLuint lo = glCompileProgram("lod_opaque", lodVS().c_str(), fso1.c_str());
-  if (!q || !o || !t || !lq || !lo) {
-    for (GLuint id : {q, o, t, lq, lo})
+  GLuint lf = glCompileProgram("lod_flat", lodFlatVS().c_str(), lodFlatFS(false, texDebug_).c_str());
+  GLuint lc = glCompileProgram("lod_flat_clip", lodFlatVS().c_str(), lodFlatFS(true, texDebug_).c_str());
+  if (!q || !o || !t || !lq || !lf || !lc) {
+    for (GLuint id : {q, o, t, lq, lf, lc})
       if (id) glDeleteProgram(id);
     return false;
   }
-  for (Prog* p : {&quadProg_, &opaqueProg_, &triProg_, &lodProg_, &lodOpaqueProg_})
+  for (Prog* p : {&quadProg_, &opaqueProg_, &triProg_, &lodProg_, &lodFlatProg_, &lodFlatClipProg_})
     if (p->id) glDeleteProgram(p->id);
   loadProg(quadProg_, q);
   loadProg(opaqueProg_, o);
   loadProg(triProg_, t);
   loadProg(lodProg_, lq);
-  loadProg(lodOpaqueProg_, lo);
+  loadProg(lodFlatProg_, lf);
+  loadProg(lodFlatClipProg_, lc);
   clearIconCache();
   return true;
 }
@@ -638,7 +658,7 @@ void Renderer::measureTextures(Registry& r, const std::string& cachePath) {
   int n = r.textureCount();
   if (n == 0) return;
   std::string fs = measureFS();
-  uint64_t key = hash64(fs.data(), fs.size(), 0x7472766fu + 2);
+  uint64_t key = hash64(fs.data(), fs.size(), 0x7472766fu + 4);
   for (int i = 0; i < n; i++) {
     // everything in the texture's row but its glow (which a pattern's colours do not read)
     uint8_t h[TEXDEF_BYTES];
@@ -647,13 +667,19 @@ void Renderer::measureTextures(Registry& r, const std::string& cachePath) {
     key = hash64(h, sizeof h, key);
   }
   for (auto& im : r.images) key = hash64(im.data(), im.size() * 4, key);
-  // per texture: its average colour (rgb) and opacity, then the colour weighed by glow (rgb, and 0)
-  const size_t K = 8;
+  // per texture: its average colour (rgb) and opacity, then the colour weighed by glow (rgb, and 0), then the
+  // colour of its top, its sides and its underside, each with the share of it that is drawn, then the same three
+  // as the world shader shades them out of the sun
+  const size_t K = 32;
   std::vector<float> means((size_t)n * K);
   auto apply = [&]() {
     for (int i = 0; i < n; i++) {
       const float* m = &means[(size_t)i * K];
       r.setAlbedo(i, vec3(m[0], m[1], m[2]), m[3], vec3(m[4], m[5], m[6]));
+      const vec3 fc[3] = {vec3(m[8], m[9], m[10]), vec3(m[12], m[13], m[14]), vec3(m[16], m[17], m[18])};
+      const float cv[3] = {m[11], m[15], m[19]};
+      const vec3 sh[3] = {vec3(m[20], m[21], m[22]), vec3(m[24], m[25], m[26]), vec3(m[28], m[29], m[30])};
+      r.setFaces(i, fc, cv, sh);
     }
   };
   std::vector<uint8_t> file;
@@ -699,7 +725,7 @@ void Renderer::measureTextures(Registry& r, const std::string& cachePath) {
     glBindVertexArray(skyVao_);
     std::vector<uint8_t> px((size_t)W * H * 4);
     GLint uGlow = glGetUniformLocation(prog, "uGlowPass");
-    for (int pass = 0; pass < 2; pass++) {
+    for (int pass = 0; pass < 3; pass++) {
       glUniform1i(uGlow, pass);
       for (int t0 = 0; t0 < n; t0 += PER) {
         int cnt = std::min(PER, n - t0);
@@ -712,6 +738,8 @@ void Renderer::measureTextures(Registry& r, const std::string& cachePath) {
           const float wFace[4] = {1, 2, 2, 1};
           vec3 total(0, 0, 0);
           float opacity = 0;
+          vec3 side[3] = {vec3(0, 0, 0), vec3(0, 0, 0), vec3(0, 0, 0)};  // top, sides, underside: colour x drawn
+          float drawn[3] = {0, 0, 0};
           for (int f = 0; f < 4; f++) {
             double sr = 0, sg = 0, sb = 0, sa = 0, pr = 0, pg = 0, pb = 0;
             for (int y = 0; y < 64; y++)
@@ -726,13 +754,29 @@ void Renderer::measureTextures(Registry& r, const std::string& cachePath) {
             vec3 m = sa > 1.0 ? vec3((float)(sr / sa), (float)(sg / sa), (float)(sb / sa)) : vec3((float)(pr / 4096), (float)(pg / 4096), (float)(pb / 4096));
             total += m * (wFace[f] / 6.0f);
             opacity += (float)(sa / 4096) * (wFace[f] / 6.0f);
+            const int kind = f == 0 ? 0 : f == 3 ? 2 : 1;
+            const float cov = (float)(sa / 4096) * (kind == 1 ? 0.5f : 1.0f);
+            side[kind] += m * std::max(cov, 1e-4f);
+            drawn[kind] += cov;
           }
-          float* out = &means[(size_t)(t0 + k) * K + (size_t)pass * 4];
-          float sc = pass == 1 ? 4.0f : 1.0f;  // (the glow pass drew a quarter)
-          out[0] = total.x * sc;
-          out[1] = total.y * sc;
-          out[2] = total.z * sc;
-          out[3] = pass == 1 ? 0.0f : opacity;
+          if (pass < 2) {
+            float* out = &means[(size_t)(t0 + k) * K + (size_t)pass * 4];
+            float sc = pass == 1 ? 4.0f : 1.0f;  // (the glow pass drew a quarter)
+            out[0] = total.x * sc;
+            out[1] = total.y * sc;
+            out[2] = total.z * sc;
+            out[3] = pass == 1 ? 0.0f : opacity;
+          }
+          if (pass != 1)
+            for (int kind = 0; kind < 3; kind++) {
+              float* o = &means[(size_t)(t0 + k) * K + (pass == 0 ? 8 : 20) + (size_t)kind * 4];
+              // (a side has two faces here: each counted with at least a little, so one never drawn has a colour)
+              const float wsum = std::max(drawn[kind], kind == 1 ? 2e-4f : 1e-4f);
+              o[0] = side[kind].x / wsum;
+              o[1] = side[kind].y / wsum;
+              o[2] = side[kind].z / wsum;
+              o[3] = drawn[kind];
+            }
         }
       }
     }
@@ -1262,8 +1306,7 @@ bool Renderer::uploadLod(uint64_t key, const LodMesh& m, vec3 origin, float scal
     if (g.lightBase >= 0) g.lightPage = (int)i;
   }
   if (g.lightBase < 0 && (int)lodLight_.size() < lodLightMaxPages_) {
-    lodLight_.push_back(std::make_unique<LightAtlas>());
-    lodLight_.back()->init(lodLightRows_, true);
+    addLodLightPage();
     g.lightPage = (int)lodLight_.size() - 1;
     g.lightBase = lodLight_.back()->alloc(g.lightCount);
   }
@@ -1273,6 +1316,8 @@ bool Renderer::uploadLod(uint64_t key, const LodMesh& m, vec3 origin, float scal
     return false;
   }
   lodLight_[(size_t)g.lightPage]->uploadRG(g.lightBase, m.light.data(), g.lightCount);
+  if ((int)m.color.size() == g.lightCount)
+    uploadRows(lodColor_[(size_t)g.lightPage], LightAtlas::W, g.lightBase, m.color.data(), g.lightCount, GL_RED_INTEGER, GL_UNSIGNED_SHORT);
   std::vector<QuadInst> all;
   all.reserve((size_t)g.quadCount);
   uint32_t off = 0;
@@ -1309,7 +1354,9 @@ void Renderer::dropEmptyLodLight() {
   // (a page's first row is never given out: one row in use is an empty page)
   while (lodLight_.size() > 1 && lodLight_.back()->usedRows() <= 1) {
     glDeleteTextures(1, &lodLight_.back()->tex);
+    glDeleteTextures(1, &lodColor_.back());
     lodLight_.pop_back();
+    lodColor_.pop_back();
   }
 }
 size_t Renderer::lodLightFree() const {
@@ -1320,7 +1367,7 @@ size_t Renderer::lodLightFree() const {
 size_t Renderer::lodLightBytes(bool used) const {
   size_t rows = 0;
   for (const auto& p : lodLight_) rows += (size_t)(used ? p->usedRows() : p->H);
-  return rows * LightAtlas::W * 2;
+  return rows * LightAtlas::W * kLodTexelBytes;
 }
 
 void Renderer::lodPass(Prog& p, const Camera& cam, const SkyState& sky, float fogStart, float fogEnd, int pass) {
@@ -1438,18 +1485,18 @@ void Renderer::renderLod(const Camera& cam, const SkyState& sky, float fogStart,
   glEnable(GL_CULL_FACE);
   glBindVertexArray(skyVao_);  // no attributes: the quads come from the quad texture
   const vec3 anchor = anchored(cam).anchor;
-  // opaque quads without discard (early depth tests), except the few coarse tiles that reach in among the chunks;
-  // then the cutout quads
+  // the flat quads without discard (early depth tests), except the few coarse tiles that reach in among the chunks;
+  // then the quads the world shader draws (what glows: as a cutout pass, which draws opaque materials whole)
   for (int run = 0; run < 3; run++) {
-    const int list = run == 2 ? 1 : 0;
-    Prog& p = run == 0 ? lodOpaqueProg_ : lodProg_;
+    const int list = run == 2 ? LOD_MATERIAL : LOD_FLAT;
+    Prog& p = run == 0 ? lodFlatProg_ : run == 1 ? lodFlatClipProg_ : lodProg_;
     bool begun = false;
     int page = -1, lightPage = -1;
     for (const LodDraw& d : draws) {
       if (!d.g->count[list]) continue;
       bool clip = lodClipped(cam, d);
       if (run < 2 && clip != (run == 1)) continue;
-      if (!begun) { lodPass(p, cam, sky, fogStart, fogEnd, list); begun = true; }
+      if (!begun) { lodPass(p, cam, sky, fogStart, fogEnd, 1); begun = true; }
       if (run > 0) setLodClip(p, cam, clip);
       if (d.g->page != page) {
         page = d.g->page;
@@ -1458,6 +1505,7 @@ void Renderer::renderLod(const Camera& cam, const SkyState& sky, float fogStart,
       if (d.g->lightPage != lightPage) {
         lightPage = d.g->lightPage;
         glActiveTexture(GL_TEXTURE2); glBindTexture(GL_TEXTURE_2D, lodLight_[(size_t)lightPage]->tex);
+        if (run < 2) { glActiveTexture(GL_TEXTURE9); glBindTexture(GL_TEXTURE_2D, lodColor_[(size_t)lightPage]); }
       }
       drawLodTile(p, p.uRuns, d, list, anchor, cam.pos.y);
     }

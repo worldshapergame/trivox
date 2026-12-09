@@ -158,37 +158,58 @@ float weight(int mode, const float pr[3], uint32_t seed, U3 p, int nx, int ny) {
 }
 }  // namespace
 
-float mixShareB(const Material& m) {
-  if (m.texA == m.texB) return 0.0f;
+namespace {
+float blockShareSum(const Material& m, ivec3 cell, int step, double* faces);
+}
+
+float mixShareB(const Material& m) { return mixShares(m, nullptr); }
+
+float mixShares(const Material& m, float face[3]) {
+  // (patterns that show the same share on every side of a block)
+  auto all = [&](float v) {
+    if (face) face[0] = face[1] = face[2] = v;
+    return v;
+  };
+  if (m.texA == m.texB) return all(0.0f);
   const float pr[3] = {m.p[0] / 255.0f, m.p[1] / 255.0f, m.p[2] / 255.0f};
   switch (m.mix) {
-    case MIX_NONE: case MIX_LUMA: case MIX_TINT: return 0.0f;
+    case MIX_NONE: case MIX_LUMA: case MIX_TINT: return all(0.0f);
     // a threshold on a uniform hash or on the phase of stripes: the share is the amount
-    case MIX_STRIPES: case MIX_RANDOM: return pr[1];
-    case MIX_CHECKER: case MIX_GRADIENT_V: case MIX_GRADIENT_H: return 0.5f;  // half and half by construction
+    case MIX_STRIPES: case MIX_RANDOM: return all(pr[1]);
+    case MIX_CHECKER: case MIX_GRADIENT_V: case MIX_GRADIENT_H: return all(0.5f);  // half and half by construction
     case MIX_DITHER: {
       int n = 0;
       for (int k = 0; k < 16; k++) n += ((float)k + 0.5f) / 16.0f < pr[1];
-      return (float)n / 16.0f;
+      return all((float)n / 16.0f);
     }
     default: break;
   }
   // shaped patterns: measured over the six faces of many blocks spread through the world
   const bool perFace = m.mix == MIX_EDGE || m.mix == MIX_TOP || m.mix == MIX_GRID;
   const int blocks = perFace ? 12 : m.mix == MIX_CRACKS ? 24 : 48, step = perFace ? 1 : 2;
-  double sum = 0;
+  double sum = 0, fs[3] = {0, 0, 0};
   long n = 0;
   for (int b = 0; b < blocks; b++) {
     uint32_t h = hsh((uint32_t)b * 0x9e3779b9u + 0x51ed27u);
     ivec3 cell((int)(h & 4095u) - 2048, (int)((h >> 12) & 255u) - 128, (int)(hsh(h) & 4095u) - 2048);
-    sum += blockShare(m, cell, step);
+    sum += blockShareSum(m, cell, step, face ? fs : nullptr);
     n++;
+  }
+  if (face) {
+    const double per = (double)n * (double)((16 / step) * (16 / step));  // texels of one face, over all the blocks
+    face[0] = (float)(fs[0] / per);
+    face[1] = (float)(fs[1] / (per * 4));
+    face[2] = (float)(fs[2] / per);
   }
   return n ? (float)(sum / (double)n) : 0.0f;
 }
 
 // what the six faces of the block at `cell` show of B (texels every `step` along each face)
-float blockShare(const Material& m, ivec3 cell, int step) {
+float blockShare(const Material& m, ivec3 cell, int step) { return blockShareSum(m, cell, step, nullptr); }
+
+namespace {
+// ...and, added to faces[0..2], the sums over the texels of its top, its four sides and its underside
+float blockShareSum(const Material& m, ivec3 cell, int step, double* faces) {
   const float pr[3] = {m.p[0] / 255.0f, m.p[1] / 255.0f, m.p[2] / 255.0f};
   const uint32_t seed = (uint32_t)m.p[3] * 977u + 101u;
   const int NX[6] = {1, -1, 0, 0, 0, 0}, NY[6] = {0, 0, 1, -1, 0, 0}, NZ[6] = {0, 0, 0, 0, 1, -1};
@@ -203,11 +224,14 @@ float blockShare(const Material& m, ivec3 cell, int step) {
         if (NX[f]) { p.x += NX[f] > 0 ? 15u : 0u; p.z += a; p.y += c; }
         else if (NY[f]) { p.y += NY[f] > 0 ? 15u : 0u; p.x += a; p.z += c; }
         else { p.z += NZ[f] > 0 ? 15u : 0u; p.x += a; p.y += c; }
-        sum += weight(m.mix, pr, seed, p, NX[f], NY[f]);
+        const float w = weight(m.mix, pr, seed, p, NX[f], NY[f]);
+        sum += w;
+        if (faces) faces[f == 2 ? 0 : f == 3 ? 2 : 1] += w;
         n++;
       }
   return (float)(sum / (double)n);
 }
+}  // namespace
 
 int mixSharePercent(const Material& m, float share) {
   // Noise: B shows where noise that is symmetric about one half (value noise of uniform lattice values) passes

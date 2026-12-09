@@ -2,6 +2,10 @@
 #include <string>
 std::string worldQuadVS();
 std::string lodVS();  // LOD tiles (quads read from a texture)
+// LOD tiles drawn flat: a colour and a light value per face cell, nothing else. clip: with the discard that keeps
+// coarse tiles out of the chunks' place (see worldFS on why the other program has none)
+std::string lodFlatVS();
+std::string lodFlatFS(bool clip, int debug = 0);
 std::string worldTriVS();
 // opaque: without discard. A shader that can discard makes phone GPUs (Adreno LRZ, Mali forward pixel kill)
 // test depth only after shading, so hidden surfaces would be fully shaded too.

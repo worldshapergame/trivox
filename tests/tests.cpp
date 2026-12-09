@@ -2366,7 +2366,7 @@ static void testLod(Content& c, const std::string& tmp) {
           }
         }
       }
-      texels &= cells == m.faces.size() && m.light.empty();
+      texels &= cells == m.faces.size() && m.light.empty() && m.color.size() == m.faces.size();
     }
     CHECK(meshed > 0);
     CHECK(order);
@@ -2376,6 +2376,87 @@ static void testLod(Content& c, const std::string& tmp) {
     CHECK(sea);
     CHECK(layers);
     CHECK(facesUpDown > 1000 && leftOut * 3 > facesUpDown);  // (over all heights of the camera, half are left out)
+  }
+  // 2b) flat faces: a colour for every face cell, and faces of different materials in one quad; the side of a
+  //     one-cell step in grass has the colour of the grass on top, the wall of a higher step its own; leaves are
+  //     closed and hide the ground under them; what glows keeps its material, water its pass
+  {
+    const uint8_t pr[4] = {110, 150, 160, 0};
+    const uint32_t grass = reg.mixed(reg.modelFull, reg.textureId("dirt"), reg.textureId("grass"), MIX_TOP, pr);
+    const uint32_t stone = reg.simple(reg.modelFull, reg.textureId("stone")), leaves = reg.simple(reg.modelFull, reg.textureId("leaves"));
+    const uint32_t lava = reg.simple(reg.modelFull, reg.textureId("lava")), water = reg.simple(reg.modelFull, reg.textureId("water"));
+    CHECK(reg.state(grass).slope && (reg.state(lava).flags & SF_EMISSIVE) && reg.state(leaves).alpha[0] == AlphaMode::Cutout);
+    CoarseGrid G;
+    G.level = 2; G.s = 4;
+    G.x0 = G.z0 = -LOD_PAD;
+    G.nx = G.nz = LOD_N + 2 * LOD_PAD;
+    G.ny = 16;
+    G.cells.assign((size_t)G.nx * G.ny * G.nz, 0);
+    G.kind.assign(G.cells.size(), LC_OPEN);
+    G.waterY.assign((size_t)G.nx * G.nz, -1);
+    G.waterFrac.assign((size_t)G.nx * G.nz, 0);
+    G.below = stone;
+    const int P = LOD_PAD;
+    // ground to y = 4: grass and stone in a chequerboard west of x = 32, grass east of it; from x = 48 one cell
+    // higher (a step), from z = 48 two cells higher (a wall)
+    auto top = [&](int x, int z) { return 4 + (z >= 48 ? 2 : x >= 48 ? 1 : 0); };
+    for (int z = -P; z < LOD_N + P; z++)
+      for (int x = -P; x < LOD_N + P; x++)
+        for (int y = 0; y <= top(x, z); y++)
+          G.cells[G.idx(x + P, y, z + P)] = y < top(x, z) ? stone : (x < 32 && ((x + z) & 1)) ? stone : grass;
+    G.cells[G.idx(40 + P, 5, 10 + P)] = leaves;
+    G.cells[G.idx(40 + P, 5, 20 + P)] = lava;
+    G.cells[G.idx(40 + P, 5, 30 + P)] = water;
+    for (bool shaded : {false, true}) {
+      LodMesh m;
+      meshLodTile(reg, G, 0, m, shaded);
+      CHECK(m.color.size() == m.faces.size() && !m.faces.empty());
+      // every face cell of the flat quads: its colour, by cell and face
+      std::unordered_map<uint32_t, uint16_t> col;
+      size_t tops = 0;
+      bool plain = true;
+      for (const QuadInst& q : m.quads[LOD_FLAT]) {
+        const int f = (q.b >> 20) & 7, w = (q.b & 1023) / 8, h = ((q.b >> 10) & 1023) / 8;
+        plain &= q.c == 0;
+        tops += f == 2 && (int)((q.a >> 10) & 1023) == 5 * 8;
+        for (int i = 0; i < w * h; i++) col[m.faces[q.d + i] & 0x1fffffu] = m.color[q.d + i];
+      }
+      CHECK(plain);
+      auto at = [&](int x, int y, int z, int f) {
+        auto it = col.find(LodFace::pack(x, y, z, f, 0, false, 0));
+        return it == col.end() ? -1 : (int)it->second;
+      };
+      auto near = [&](int c, vec3 want) {  // (to the steps colours are stored in, and the next one for the rounding)
+        if (c < 0) return false;
+        const vec3 got = lodUnpackColor((uint16_t)c);
+        return std::fabs(std::sqrt(got.x) - std::sqrt(want.x)) < 0.07f && std::fabs(std::sqrt(got.y) - std::sqrt(want.y)) < 0.035f &&
+               std::fabs(std::sqrt(got.z) - std::sqrt(want.z)) < 0.07f;
+      };
+      const Material& M = reg.material(reg.state(grass).mat[0]);
+      const vec3 topC = shaded ? M.sunlit[0] : M.face[0], sideC = shaded ? M.sunlit[1] : M.face[1];
+      CHECK(!near(lodPackColor(topC), sideC));  // (the two are far enough apart to tell)
+      CHECK(near(at(40, 4, 40, 2), topC));      // the top of grass
+      CHECK(near(at(48, 5, 40, 1), topC));      // the side of a step one cell high: grass goes on down it
+      CHECK(near(at(40, 6, 48, 5), sideC));     // the top cell of a wall two cells high: its side
+      CHECK(at(40, 5, 48, 5) >= 0 && !near(at(40, 5, 48, 5), topC));  // ...and stone under it
+      // the chequerboard's tops (32 x 48 cells of two materials) are a few quads, not one a cell
+      CHECK(tops > 0 && tops < 40);
+      // leaves: closed, in the flat pass, the ground under them hidden; lava and water not flat
+      CHECK(at(40, 5, 10, 2) >= 0 && at(40, 5, 10, 0) >= 0 && at(40, 4, 10, 2) < 0);
+      CHECK(at(40, 5, 20, 2) < 0 && at(40, 5, 30, 2) < 0);
+      CHECK(m.quads[LOD_MATERIAL].size() == 5 && m.quads[LOD_CLEAR].size() == 5);
+      for (const QuadInst& q : m.quads[LOD_MATERIAL]) CHECK((q.c & 0xffffffu) == reg.state(lava).mat[0]);
+      // (the ground under lava is hidden as under any whole block; under water it shows)
+      CHECK(at(40, 4, 20, 2) < 0 && at(40, 4, 30, 2) >= 0);
+      // out of the sun a face with crevices shows less than in it: its shade, only with surface depth
+      bool anyShade = false;
+      for (uint32_t fc : m.faces) anyShade |= (fc >> 28) != 0;
+      CHECK(shaded || !anyShade);
+    }
+    // the colours a face is stored in: 5, 6 and 5 bits of the square root
+    CHECK(lodPackColor(vec3(1, 1, 1)) == 0xffff && lodPackColor(vec3(0, 0, 0)) == 0);
+    const vec3 back = lodUnpackColor(lodPackColor(vec3(0.25f, 0.5f, 0.04f)));
+    CHECK(std::fabs(back.x - 0.25f) < 0.02f && std::fabs(back.y - 0.5f) < 0.012f && std::fabs(back.z - 0.04f) < 0.01f);
   }
   // 3) levels nest: each reaches past the one inside it and level 1 past the chunks, for every detail a picture can
   //    ask for and under every pressure of the memory budget

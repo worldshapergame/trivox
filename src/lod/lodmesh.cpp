@@ -8,6 +8,74 @@ namespace {
 const int kU[6] = {2, 2, 0, 0, 0, 0};
 const int kV[6] = {1, 1, 2, 2, 1, 1};
 constexpr int N = LOD_N, H = LOD_N / 2;
+
+// What shows through the holes of a cut out block (leaves), as a share of the block's own colour: more leaves,
+// further in and in their shade. A leaf block drawn closed has its leaves' colour mixed with that by the share of
+// the face the leaves leave open.
+constexpr float kThroughLeaves = 0.55f;
+
+// How distant terrain draws a block state: looked up once per tile and state
+struct FarState {
+  uint32_t st = 0xffffffffu;
+  uint8_t pass = LOD_FLAT;
+  uint8_t alpha = 0;       // (AlphaMode of its layer 0)
+  bool full = false;       // a whole opaque block
+  bool slope = false;      // a top cover that goes on down the side of a step (grass on a slope)
+  uint16_t texA = 0, coverTex = 0;
+  uint32_t mat = 0;
+  // per kind of face (top, side, underside): its colour rounded down (see lodPackColor), and how far each channel
+  // is from the next step, in sixteenths (red << 8 | green << 4 | blue); its shade (see LodFace)
+  uint16_t lo[3] = {0, 0, 0}, up[3] = {0, 0, 0};
+  uint8_t shade[3] = {0, 0, 0};
+};
+void farState(const Registry& reg, uint32_t st, bool shaded, FarState& S) {
+  const BlockState& bs = reg.state(st);
+  S = FarState();
+  S.st = st;
+  S.alpha = (uint8_t)bs.alpha[0];
+  S.pass = S.alpha == 2 ? LOD_CLEAR : (bs.flags & SF_EMISSIVE) ? LOD_MATERIAL : LOD_FLAT;
+  S.full = (bs.flags & SF_FULL_OPAQUE) != 0;
+  S.slope = bs.slope;
+  S.texA = bs.l[0].texA;
+  S.coverTex = bs.l[0].texB;
+  S.mat = bs.mat[0];
+  if (S.pass != LOD_FLAT || bs.n == 0) return;
+  const Material& M = reg.material(bs.mat[0]);
+  for (int k = 0; k < 3; k++) {
+    // the colour in the sun; out of it the face is darker by its shade (with surface depth on)
+    vec3 c = shaded ? M.sunlit[k] : M.face[k];
+    if (shaded) {
+      const float ls = c.x * 0.3f + c.y * 0.59f + c.z * 0.11f, la = M.shaded[k].x * 0.3f + M.shaded[k].y * 0.59f + M.shaded[k].z * 0.11f;
+      if (ls > 1e-5f) S.shade[k] = (uint8_t)std::clamp((int)std::lround((1.0f - la / ls) * 50.0f), 0, 15);
+    }
+    if (S.alpha == 1) c = c * (M.cover[k] + (1.0f - M.cover[k]) * kThroughLeaves);
+    const float g[3] = {std::sqrt(std::clamp(c.x, 0.0f, 1.0f)) * 31.0f, std::sqrt(std::clamp(c.y, 0.0f, 1.0f)) * 63.0f,
+                        std::sqrt(std::clamp(c.z, 0.0f, 1.0f)) * 31.0f};
+    const int top[3] = {31, 63, 31};
+    uint32_t lo = 0, up = 0;
+    for (int ch = 0; ch < 3; ch++) {
+      const int q = std::min((int)g[ch], top[ch]);
+      const int fr = q >= top[ch] ? 0 : std::min(15, (int)((g[ch] - (float)q) * 16.0f));
+      lo = (lo << (ch == 1 ? 6 : 5)) | (uint32_t)q;
+      up = (up << 4) | (uint32_t)fr;
+    }
+    S.lo[k] = (uint16_t)lo;
+    S.up[k] = (uint16_t)up;
+  }
+}
+// the numbers a cell's colour is rounded by: 12 bits, 4 for each channel (the same for a cell wherever it is meshed)
+inline uint32_t cellDither(int x, int y, int z) {
+  uint32_t h = (uint32_t)x * 0x9e3779b1u ^ (uint32_t)y * 0x85ebca77u ^ (uint32_t)z * 0xc2b2ae3du;
+  h ^= h >> 15;
+  h *= 0x2c1b3c6du;
+  return h >> 16;
+}
+inline uint16_t farColor(const FarState& S, int kind, uint32_t h) {
+  const uint32_t up = S.up[kind];
+  return (uint16_t)(S.lo[kind] + ((uint32_t)(((up >> 8) & 15u) > (h & 15u)) << 11) + ((uint32_t)(((up >> 4) & 15u) > ((h >> 4) & 15u)) << 5) +
+                    (uint32_t)((up & 15u) > ((h >> 8) & 15u)));
+}
+constexpr uint32_t kFlat = 0xffffffffu;  // in the mask of faces: a flat face (any state), else the face's state
 }  // namespace
 
 void LodOcc::build(const Registry& reg, const CoarseGrid& g) {
@@ -28,16 +96,27 @@ void LodOcc::build(const Registry& reg, const CoarseGrid& g) {
   }
 }
 
-void meshLodTile(const Registry& reg, const CoarseGrid& g, int ty, LodMesh& out) {
+void meshLodTile(const Registry& reg, const CoarseGrid& g, int ty, LodMesh& out, bool shaded) {
   for (auto& q : out.quads) q.clear();
   out.faces.clear();
   out.light.clear();
+  out.color.clear();
   out.level = g.level;
   out.tile = ivec3(g.tx, ty, g.tz);
   const int P = LOD_PAD, yoff = ty * N - g.y0;  // grid y of tile cell 0
   // tile cells with one around them
   static thread_local std::vector<uint32_t> cells;
-  static thread_local std::vector<uint8_t> frac, depth, full;
+  static thread_local std::vector<uint8_t> frac, depth, full, solid;
+  // (the states of a tile are few: a table by their low bits finds nearly all of them at once)
+  static thread_local std::vector<FarState> farTab;
+  farTab.assign(1024, FarState());
+  FarState* farLast = &farTab[0];
+  auto far = [&](uint32_t st) -> const FarState& {
+    if (farLast->st == st) return *farLast;
+    farLast = &farTab[st & 1023u];
+    if (farLast->st != st) farState(reg, st, shaded, *farLast);
+    return *farLast;
+  };
   const int E = N + 2;
   auto ci = [&](int x, int y, int z) { return ((size_t)(y + 1) * E + (z + 1)) * E + (x + 1); };
   cells.assign((size_t)E * E * E, 0);
@@ -65,18 +144,26 @@ void meshLodTile(const Registry& reg, const CoarseGrid& g, int ty, LodMesh& out)
       int wy = g.waterY[(size_t)(z + P) * g.nx + (x + P)];
       if (wy >= 0 && wy - yoff >= -1 && wy - yoff <= N) frac[ci(x, wy - yoff, z)] = g.waterFrac[(size_t)(z + P) * g.nx + (x + P)];
     }
-  // full opaque cells, and for ground cells how many cells of ground lie above them (0 = the surface)
+  // full opaque cells and those drawn flat (closed blocks of one colour a side: they hide what is behind them),
+  // and for ground cells how many cells of ground lie above them (0 = the surface)
   full.assign(cells.size(), 0);
+  solid.assign(cells.size(), 0);
   uint32_t lastS = 0xffffffffu;
-  bool lastF = false;
+  bool lastF = false, lastFlat = false;
   for (int y = 0; y < E; y++) {
     bool allFull = !layerEmpty[y];
     const size_t i0 = (size_t)y * E * E;
     for (size_t i = i0; i < i0 + (size_t)E * E; i++) {
       uint32_t s = cells[i];
       if (!s) { allFull = false; continue; }
-      if (s != lastS) { lastS = s; lastF = (reg.state(s).flags & SF_FULL_OPAQUE) != 0; }
+      if (s != lastS) {
+        lastS = s;
+        const FarState& S = far(s);
+        lastF = S.full;
+        lastFlat = S.pass == LOD_FLAT;
+      }
       full[i] = lastF;
+      solid[i] = lastFlat;
       allFull = allFull && lastF;
     }
     layerFull[y] = allFull;
@@ -108,9 +195,14 @@ void meshLodTile(const Registry& reg, const CoarseGrid& g, int ty, LodMesh& out)
 
   static thread_local std::vector<uint32_t> mask;
   static thread_local std::vector<uint8_t> mfrac, mseam;
+  static thread_local std::vector<uint16_t> mcol;  // flat faces: their colour
+  static thread_local std::vector<uint8_t> mshade;  // ...and their shade
   mask.assign((size_t)N * N, 0);
   mfrac.assign((size_t)N * N, 0);
   mseam.assign((size_t)N * N, 0);
+  mcol.assign((size_t)N * N, 0);
+  mshade.assign((size_t)N * N, 0);
+  const ivec3 cell0(g.tx * N, ty * N, g.tz * N);  // the tile's first cell, in cells of its level
   ivec3 bmin(N, N, N), bmax(0, 0, 0);
   uint32_t lightCount = 0;
   static thread_local std::vector<uint8_t> keys[3];    // the group of each quad (see lodGroup)
@@ -142,11 +234,15 @@ void meshLodTile(const Registry& reg, const CoarseGrid& g, int ty, LodMesh& out)
           if (st) {
             size_t ni = ci(c[0] + d.x, c[1] + d.y, c[2] + d.z);
             if (full[i] && full[ni] && !seamPlane) { mask[(size_t)v * N + u] = 0; mfrac[(size_t)v * N + u] = 0; mseam[(size_t)v * N + u] = 0; continue; }  // inside ground
-            const BlockState& bs = reg.state(st);
+            const FarState& S = far(st);
             uint32_t nb = cells[ni];
-            int alpha = (int)bs.alpha[0];
-            bool hidden = (nb == st && alpha != 0) || hiddenBy(reg, nb, f, bs.l[0].texA, alpha);
-            if (f == 2 && frac[i]) { hidden = nb != 0 && full[ni]; fr = frac[i]; }  // a water / ice surface
+            const int alpha = (int)S.alpha;
+            const bool flat = S.pass == LOD_FLAT, clear = S.pass == LOD_CLEAR;
+            // A flat face is hidden by any block drawn flat: leaves too, which are closed there. (Not across a seam:
+            // what is drawn on its other side may be another level's, with other leaves.)
+            bool hidden = flat && !seamPlane ? solid[ni] || hiddenBy(reg, nb, f, S.texA, alpha)
+                                             : (nb == st && alpha != 0) || hiddenBy(reg, nb, f, S.texA, alpha);
+            if (clear && f == 2 && frac[i]) { hidden = nb != 0 && full[ni]; fr = frac[i]; }  // a water / ice surface
             // water against ice and the like: in cells this big such a wall would stand for no more than a
             // voxel or two of real ice, and through the water it would show as a dark line
             else if (!hidden && alpha == 2 && nb && (int)reg.state(nb).alpha[0] == 2) hidden = true;
@@ -158,8 +254,31 @@ void meshLodTile(const Registry& reg, const CoarseGrid& g, int ty, LodMesh& out)
             }
             // the sides of the sea's top cells: the water fills only the bottom of such a cell (its sides are cut at
             // the sea's surface when drawn, else they stand as walls up to the top of a cell much taller than that)
-            if (!hidden && frac[i] && f != 2 && f != 3) fr = frac[i];
-            if (!hidden) { val = st; anyFace = true; }
+            if (!hidden && clear && frac[i] && f != 2 && f != 3) fr = frac[i];
+            if (!hidden) {
+              val = flat ? kFlat : st;
+              anyFace = true;
+              if (flat) {
+                // The colour of the block's top, side or underside. The side of a step in a slope has the colour
+                // of the top where the block is a top cover (grass) and the same cover lies one lower in front of
+                // it: in the world the cover goes on down such a step, and a slope is green all over.
+                int kind = f == 2 ? 0 : f == 3 ? 2 : 1;
+                if (kind == 1 && S.slope) {
+                  const size_t above = ci(c[0], c[1] + 1, c[2]);
+                  if (seam == 1) kind = 0;  // (the step to finer ground across a seam: less than a cell)
+                  else if (!seam && !solid[above] && !full[above]) {
+                    const uint32_t low = cells[ci(c[0] + d.x, c[1] - 1, c[2] + d.z)];
+                    if (low == st) kind = 0;
+                    else if (low) {
+                      const BlockState& lb = reg.state(low);
+                      if (lb.slope && lb.l[0].texB == S.coverTex) kind = 0;
+                    }
+                  }
+                }
+                mcol[(size_t)v * N + u] = farColor(S, kind, cellDither(cell0.x + c[0], cell0.y + c[1], cell0.z + c[2]));
+                mshade[(size_t)v * N + u] = S.shade[kind];
+              }
+            }
           }
           mask[(size_t)v * N + u] = val;
           mfrac[(size_t)v * N + u] = fr;
@@ -185,8 +304,15 @@ void meshLodTile(const Registry& reg, const CoarseGrid& g, int ty, LodMesh& out)
               if (mask[row + k] != val || mfrac[row + k] != fr || (mseam[row + k] != 0) != (sm != 0)) { ok = false; break; }
             if (ok) h++;
           }
-          const BlockState& bs = reg.state(val);
-          int alpha = (int)bs.alpha[0];
+          const bool flat = val == kFlat;
+          int alpha = 0, pass = LOD_FLAT;
+          uint32_t mat = 0;
+          if (!flat) {
+            const FarState& S = far(val);
+            alpha = (int)S.alpha;
+            pass = S.pass;
+            mat = S.mat;
+          }
           int o[3];
           o[n] = (sl + (pos ? 1 : 0)) * 8;
           if (fr && f == 2) o[n] = sl * 8 + fr;
@@ -200,9 +326,8 @@ void meshLodTile(const Registry& reg, const CoarseGrid& g, int ty, LodMesh& out)
           q.b = (uint32_t)(w * 8) | ((uint32_t)(h * 8) << 10) | ((uint32_t)f << 20) | (oct << 23) | (1u << 28) |
                 ((fr && f == 2) ? 1u << 29 : 0u) |  // the sea's surface: drawn at its exact height (see kLodVS)
                 ((fr && f != 2 && f != 3) ? 1u << 31 : 0u);  // a side of the sea's top cell: cut at the surface
-          q.c = (bs.mat[0] & 0xffffffu) | ((uint32_t)alpha << 24);
+          q.c = flat ? 0u : (mat & 0xffffffu) | ((uint32_t)alpha << 24);
           q.d = lightCount;
-          const int pass = alpha == 0 ? 0 : alpha == 1 ? 1 : 2;
           out.quads[pass].push_back(q);
           keys[pass].push_back((uint8_t)lodGroup(f, sm != 0, (int)oct));
           layerOf[pass].push_back((uint8_t)sl);
@@ -211,7 +336,9 @@ void meshLodTile(const Registry& reg, const CoarseGrid& g, int ty, LodMesh& out)
               int c[3];
               c[n] = sl; c[U] = u + k; c[V] = v + hh;
               uint8_t s2 = mseam[(size_t)(v + hh) * N + u + k];
-              out.faces.push_back(LodFace::pack(c[0], c[1], c[2], f, fr, s2 != 0, s2 ? s2 - 1 : 0));
+              const size_t at = (size_t)(v + hh) * N + u + k;
+              out.faces.push_back(LodFace::pack(c[0], c[1], c[2], f, fr, s2 != 0, s2 ? s2 - 1 : 0, flat ? mshade[at] : 0));
+              out.color.push_back(flat ? mcol[at] : (uint16_t)0);
               lightCount++;
             }
           for (int hh = 0; hh < h; hh++)
@@ -355,6 +482,7 @@ void lightLodTile(const LodOcc& occ, int level, int ty, vec3 sunDir, bool sunUp,
       }
       vis = wsum > 0 ? vis / wsum : 0;
       if (nrm.y < -0.5f) vis *= 0.5f;  // undersides only see light bounced off the ground
+      vis *= LodFace::skyShare(fc);    // (a flat face's crevices: darker out of the sun)
       out = (uint16_t)((out & 0xff) | ((uint32_t)std::lround(vis * 255) << 8));
     }
     m.light[i] = out;

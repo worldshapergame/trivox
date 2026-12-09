@@ -87,6 +87,7 @@ typedef ptrdiff_t GLintptr;
 #define GL_RG 0x8227
 #define GL_RG8 0x822B
 #define GL_R32UI 0x8236
+#define GL_R16UI 0x8234
 #define GL_TEXTURE0 0x84C0
 #define GL_TEXTURE1 0x84C1
 #define GL_TEXTURE2 0x84C2
@@ -96,6 +97,7 @@ typedef ptrdiff_t GLintptr;
 #define GL_TEXTURE6 0x84C6
 #define GL_TEXTURE7 0x84C7
 #define GL_TEXTURE8 0x84C8
+#define GL_TEXTURE9 0x84C9
 #define GL_RGBA16F 0x881A
 #define GL_MAX_ARRAY_TEXTURE_LAYERS 0x88FF
 #define GL_ARRAY_BUFFER 0x8892
