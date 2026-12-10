@@ -1872,13 +1872,15 @@ void Game::frame(float dt, UI& ui) {
   lighting.update(cam, sky, dt);
   meterExposure(dt);
   ren.exposure = exposure;
-  // where the chunks are (loaded around the player's chunk: R across, max(3, R / 2) up and down), coarse distant
-  // terrain is not drawn (see Renderer::lodClipR); a chunk and a half less, so the edge never opens a gap
+  // where the chunks are (loaded and meshed around the player's chunk: R across by groups of 2 x 2 columns, max(3,
+  // R / 2) up and down, see World::update), coarse distant terrain is not drawn (see Renderer::lodClipR); two
+  // chunks and a quarter less across, so the edge never opens a gap: the groups leave the edge that much nearer at
+  // the worst place (2.1 chunks at distance 12, from anywhere in the player's chunk)
   {
     int vR = std::max(3, R / 2), pcy = ifloor(player.pos.y) >> CS_BITS;
-    ren.lodClipR = std::max(0.0f, ((float)R - 1.5f) * CS);
-    ren.lodClipY0 = (float)((pcy - vR + 1) * CS);
-    ren.lodClipY1 = (float)((pcy + vR) * CS);
+    ren.lodClipR = std::max(0.0f, ((float)R - 2.25f) * CS);
+    ren.lodClipY0 = (float)((pcy - vR) * CS);
+    ren.lodClipY1 = (float)((pcy + vR + 1) * CS);
   }
   {
     // (the 3D picture may be smaller than the window: its height counts, not the window's; a resolution that is

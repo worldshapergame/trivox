@@ -186,6 +186,30 @@ bool World::neighborsReady(ivec3 c) const {
     if (!chunkReady(c + DIRS[f])) return false;
   return true;
 }
+bool World::settledLocked(ivec3 c) const {
+  for (int f = 0; f < 6; f++) {
+    const ivec3 n = c + DIRS[f];
+    auto it = chunks_.find(n);
+    if (it != chunks_.end()) {
+      if (it->second->stage.load(std::memory_order_acquire) != ChunkStage::Ready) return false;
+      continue;
+    }
+    if (wantSet_.count(n)) return false;  // on its way
+    if (DIRS[f].y == 0 && wantCols_.count(colKey(n.x, n.z))) return false;  // its column ends lower or higher
+  }
+  return true;
+}
+bool World::neighborsSettled(ivec3 c) const {
+  std::shared_lock<std::shared_mutex> l(mapMu_);
+  return settledLocked(c);
+}
+bool World::meshSoon(ivec3 c) const {
+  std::shared_lock<std::shared_mutex> l(mapMu_);
+  if (meshR_ < 0 || (!wantSet_.count(c) && !chunks_.count(c))) return false;
+  const ivec3 d = c - meshCenter_;
+  if ((int64_t)d.x * d.x + (int64_t)d.z * d.z > (int64_t)(meshR_ + 1) * (meshR_ + 1)) return false;
+  return settledLocked(c);
+}
 
 void World::updateColumnTop(ivec3 cpos, int localTop) {
   if (localTop < 0) return;
@@ -477,29 +501,38 @@ void World::update(vec3 center, int radius, int vRadius, const std::vector<vec3>
     wantCursor_ = 0;
     if (surfaceChunk_.size() > 200000) surfaceChunk_.clear();
     std::unordered_set<ivec3, IVec3Hash> added;
+    std::unordered_set<uint64_t> cols;
+    auto column = [&](ivec3 c0, int cx, int cz, int vRad) {
+      const int dx = cx - c0.x, dz = cz - c0.z, d2 = dx * dx + dz * dz;
+      int ylo = c0.y - vRad, yhi = c0.y + vRad;
+      // always include the terrain surface of this column (mountains / valleys)
+      const uint64_t key = colKey(cx, cz);
+      cols.insert(key);
+      auto it = surfaceChunk_.find(key);
+      if (it == surfaceChunk_.end())
+        it = surfaceChunk_.emplace(key, ifloor(gen_.column(cx * CS + CS / 2, cz * CS + CS / 2).height) >> CS_BITS).first;
+      int sc = it->second;
+      ylo = std::min(ylo, sc - 1);
+      yhi = std::max(yhi, sc + 1);
+      ylo = std::max(ylo, c0.y - vRad - 4);
+      yhi = std::min(yhi, c0.y + vRad + 8);
+      for (int cy = ylo; cy <= yhi; cy++) {
+        int dy = cy - c0.y;
+        ivec3 c(cx, cy, cz);
+        if (added.insert(c).second) want_.push_back({c, d2 + dy * dy / 4});
+      }
+    };
+    // Whole groups of 2 x 2 columns, those whose middle lies within rad of the middle of chunk c0 (about as many
+    // columns as a circle of that radius holds), and always those that hold the columns right around c0 (what the
+    // player touches: a radius under 3 can leave one out). Twice the distance in chunks, across: 4 gx + 1 - 2 c0.x;
+    // a group holds a column next to c0's across if that is 3 or less either way.
     auto around = [&](ivec3 c0, int rad, int vRad) {
-      int r2 = rad * rad;
-      for (int dz = -rad; dz <= rad; dz++)
-        for (int dx = -rad; dx <= rad; dx++) {
-          int d2 = dx * dx + dz * dz;
-          if (d2 > r2) continue;
-          int cx = c0.x + dx, cz = c0.z + dz;
-          int ylo = c0.y - vRad, yhi = c0.y + vRad;
-          // always include the terrain surface of this column (mountains / valleys)
-          uint64_t key = ((uint64_t)(uint32_t)cx << 32) | (uint32_t)cz;
-          auto it = surfaceChunk_.find(key);
-          if (it == surfaceChunk_.end())
-            it = surfaceChunk_.emplace(key, ifloor(gen_.column(cx * CS + CS / 2, cz * CS + CS / 2).height) >> CS_BITS).first;
-          int sc = it->second;
-          ylo = std::min(ylo, sc - 1);
-          yhi = std::max(yhi, sc + 1);
-          ylo = std::max(ylo, c0.y - vRad - 4);
-          yhi = std::min(yhi, c0.y + vRad + 8);
-          for (int cy = ylo; cy <= yhi; cy++) {
-            int dy = cy - c0.y;
-            ivec3 c(cx, cy, cz);
-            if (added.insert(c).second) want_.push_back({c, d2 + dy * dy / 4});
-          }
+      const int r2 = 4 * rad * rad;
+      for (int gz = (c0.z - rad - 2) >> 1; gz <= (c0.z + rad + 1) >> 1; gz++)
+        for (int gx = (c0.x - rad - 2) >> 1; gx <= (c0.x + rad + 1) >> 1; gx++) {
+          const int ex = 4 * gx + 1 - 2 * c0.x, ez = 4 * gz + 1 - 2 * c0.z;
+          if (ex * ex + ez * ez > r2 && (std::abs(ex) > 3 || std::abs(ez) > 3)) continue;
+          for (int k = 0; k < 4; k++) column(c0, 2 * gx + (k & 1), 2 * gz + (k >> 1), vRad);
         }
     };
     for (ivec3 c : pinned_)
@@ -508,9 +541,15 @@ void World::update(vec3 center, int radius, int vRadius, const std::vector<vec3>
     for (ivec3 c : ec) around(c, extraR, 2);
     std::sort(want_.begin(), want_.end(), [](const Want& a, const Want& b) { return a.d < b.d; });
     // unload far chunks
-    std::vector<ivec3> drop;
+    std::vector<ivec3> drop, waiting;
     std::unique_lock<std::shared_mutex> l(mapMu_);
-    int ur = radius + 2, er = extraR + 2;
+    wantSet_.swap(added);
+    wantCols_.swap(cols);
+    meshCenter_ = pc;
+    meshR_ = radius;
+    // (no column loaded lies farther than radius + 0.71 from the centre chunk, whole groups by their middle, or 2.83,
+    // those right around it)
+    int ur = std::max(radius, 1) + 2, er = std::max(extraR, 1) + 2;
     for (auto& kv : chunks_) {
       ivec3 d = kv.first - pc;
       bool far = d.x * d.x + d.z * d.z > ur * ur || d.y < -vRadius - 8 || d.y > vRadius + 12;
@@ -522,7 +561,14 @@ void World::update(vec3 center, int radius, int vRadius, const std::vector<vec3>
       if (far) {
         if (kv.second->stage.load() != ChunkStage::Ready) continue;
         drop.push_back(kv.first);
+      } else if (kv.second->needsMesh.load() && kv.second->stage.load() == ChunkStage::Ready) {
+        // a chunk that waited for a neighbour no longer wanted can be meshed now (WorldView dropped it until then)
+        waiting.push_back(kv.first);
       }
+    }
+    if (!waiting.empty()) {
+      std::lock_guard<std::mutex> q(queueMu_);
+      meshDirty_.insert(waiting.begin(), waiting.end());
     }
     for (auto& c : drop) {
       auto ch = chunks_[c];
@@ -681,17 +727,26 @@ void World::snapshot(ivec3 c, uint32_t* out) const {
     for (int y = 0; y < CS; y++)
       for (int z = 0; z < CS; z++) memcpy(&out[pidx(0, y, z)], &tmp[(size_t)cidx(0, y, z)], CS * 4);
   }
-  // borders from 26 neighbours (faces are what matter; edges/corners for completeness of face culling)
+  // borders from 26 neighbours (faces are what matter; edges/corners for completeness of face culling). One that is
+  // not there (past the loaded chunks: neighborsSettled) gets the chunk's own edge, as if the ground went on: no
+  // faces against it (they would face away from the player, who is inside), and textures that join their
+  // neighbours join as across any other chunk's edge.
   for (int dy = -1; dy <= 1; dy++)
     for (int dz = -1; dz <= 1; dz++)
       for (int dx = -1; dx <= 1; dx++) {
         if (!dx && !dy && !dz) continue;
-        auto n = chunk(c + ivec3(dx, dy, dz));
-        if (!n || n->stage.load() != ChunkStage::Ready) continue;
-        std::lock_guard<std::mutex> l(n->mu);
         int x0 = dx < 0 ? -1 : dx > 0 ? CS : 0, x1 = dx < 0 ? -1 : dx > 0 ? CS : CS - 1;
         int y0 = dy < 0 ? -1 : dy > 0 ? CS : 0, y1 = dy < 0 ? -1 : dy > 0 ? CS : CS - 1;
         int z0 = dz < 0 ? -1 : dz > 0 ? CS : 0, z1 = dz < 0 ? -1 : dz > 0 ? CS : CS - 1;
+        auto n = chunk(c + ivec3(dx, dy, dz));
+        if (!n || n->stage.load() != ChunkStage::Ready) {
+          for (int y = y0; y <= y1; y++)
+            for (int z = z0; z <= z1; z++)
+              for (int x = x0; x <= x1; x++)
+                out[pidx(x, y, z)] = out[pidx(std::clamp(x, 0, CS - 1), std::clamp(y, 0, CS - 1), std::clamp(z, 0, CS - 1))];
+          continue;
+        }
+        std::lock_guard<std::mutex> l(n->mu);
         for (int y = y0; y <= y1; y++)
           for (int z = z0; z <= z1; z++)
             for (int x = x0; x <= x1; x++)

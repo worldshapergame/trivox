@@ -4,10 +4,17 @@
 #include <vector>
 
 struct Settings {
-  // Defaults are the same on phones and PCs (Auto picks resolution and light detail for each device), but for
-  // reflections and distant detail.
+  // Defaults are the same on phones and PCs (Auto picks resolution and light detail for each device), but for the
+  // render distance, reflections, distant detail and distant trees.
   // Graphics
-  int renderDistance = 5;     // chunks (1 chunk = 32 voxels = 10.7 m)
+  // render distance in chunks (1 chunk = 32 voxels = 10.7 m). Phones start one lower: since the chunks reach it all
+  // around (World::update, 10 December 2026), 4 draws as many chunks as 5 did before, when the outermost ring was left
+  // out, or more, at the same time per frame on the phone benchmark (docs/distant-terrain.md).
+#ifdef __ANDROID__
+  int renderDistance = 4;
+#else
+  int renderDistance = 5;
+#endif
   int lightMode = 1;          // 0 shadows, 1 path traced
   int lightQuality = 2;       // 0 low, 1 medium, 2 high, 3 unlimited
   int lightDetail = 1;        // light texels per voxel face edge (N x N per face), 1..8

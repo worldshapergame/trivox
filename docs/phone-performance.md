@@ -129,7 +129,7 @@ The game compiles one program for all materials, so its size and register use ap
 
 `tests/bench/phone.sh` on a 4-core cloud VM with Mesa llvmpipe, OpenGL ES path, the test scene in world seed 42. Each figure is the average frame time over 6 seconds in three views: wide, looking down, and looking along the ground. These are CPU times of a software renderer and say nothing about phone fps.
 
-Render distance 3 (little geometry, mostly pixel work):
+Render distance 3 (little geometry, mostly pixel work; these runs drew more than that: the script set the distance after the world was made at the default distance, and chunks loaded by then stay until the player moves away. It sets it first now.):
 
 | | wide | down | along the ground |
 |---|---|---|---|

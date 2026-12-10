@@ -182,8 +182,9 @@ void WorldView::update(vec3 cam, int radius) {
       if (ch->meshQueued.load() || ch->stage.load(std::memory_order_acquire) != ChunkStage::Ready) { ++it; continue; }
       ivec3 d = ch->pos - pc;
       if (d.x * d.x + d.z * d.z > (radius + 1) * (radius + 1)) { ++it; continue; }  // until the player comes closer
-      // a neighbour still missing: dropped here, flagged again when that neighbour is generated
-      if (!w_->neighborsReady(ch->pos)) { it = pending_.erase(it); continue; }
+      // a neighbour still on its way: dropped here, flagged again when that neighbour is generated (or no longer
+      // wanted: World::update). One that will not be loaded is no reason to wait: at the edge of the loaded chunks.
+      if (!w_->neighborsSettled(ch->pos)) { it = pending_.erase(it); continue; }
       cands.push_back({ch, d.x * d.x + d.y * d.y * 2 + d.z * d.z});
       ++it;
     }

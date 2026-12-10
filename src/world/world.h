@@ -89,6 +89,10 @@ class World {
   uint32_t readState(ByteReader& r) const;
 
   // streaming
+  // The chunks within radiusChunks across and vRadiusChunks up and down (and the terrain's surface) of the centre's
+  // chunk, by whole groups of 2 x 2 columns: those whose middle lies within the radius of the middle of that chunk.
+  // (Chunks are drawn by groups of 2 x 2 x 2, see LodManager::chunkVisible: one the edge cut through would be
+  // loaded, meshed and lit for nothing.)
   // extra: more places to keep loaded (the host of a multiplayer game loads the chunks around every player, so
   // their edits, falling sand and bodies work there), within extraRadius chunks of each
   void update(vec3 center, int radiusChunks, int vRadiusChunks, const std::vector<vec3>& extra = {}, int extraRadius = 0);
@@ -96,7 +100,19 @@ class World {
   void setPinned(const std::vector<ivec3>& chunks);
   bool chunkReady(ivec3 c) const;
   bool neighborsReady(ivec3 c) const;
-  void snapshot(ivec3 c, uint32_t* padded) const;  // PAD^3
+  // Whether chunk c can be meshed as far as its six neighbours go: each is generated, or will not be loaded as long as
+  // update() wants what it wants now. That is one in a column it loads none of (past the render distance), or one
+  // above or below the chunks it loads in c's own column. A neighbour beside c in a column loaded to another height
+  // (a valley beside a mountain) is waited for, as before: distant terrain draws that part. (snapshot() continues
+  // c's own edge into a neighbour that is not there.)
+  bool neighborsSettled(ivec3 c) const;
+  // whether chunk c will be meshed (WorldView) once it and the neighbours on their way are generated: it is loaded
+  // or wanted, within a chunk of the render distance, and its neighbours are settled as above. Any thread.
+  bool meshSoon(ivec3 c) const;
+  // PAD^3 cells: chunk c and a layer of its 26 neighbours. Where a neighbour is not there, c's own edge goes on into
+  // it, as if the ground went on: no faces against it, and textures that join their neighbours join as across any
+  // other chunk's edge.
+  void snapshot(ivec3 c, uint32_t* padded) const;
   std::vector<ChunkPtr> loadedChunks() const;
   // chunks dropped by update() since the last call (their meshes and light go too)
   std::vector<ivec3> takeUnloaded();
@@ -201,6 +217,14 @@ class World {
   std::unordered_set<ivec3, IVec3Hash> pinnedSet_;
   uint32_t pinVersion_ = 0, wantPinVersion_ = ~0u;
   std::unordered_map<uint64_t, int> surfaceChunk_;  // column -> chunk y of its terrain surface
+  // what update() wants now, for neighborsSettled() and meshSoon() on any thread (under mapMu_): the chunks, their
+  // columns, and the centre chunk and radius chunks are meshed within (WorldView::update)
+  std::unordered_set<ivec3, IVec3Hash> wantSet_;
+  std::unordered_set<uint64_t> wantCols_;
+  ivec3 meshCenter_{INT32_MIN, 0, 0};
+  int meshR_ = -1;
+  bool settledLocked(ivec3 c) const;
+  static uint64_t colKey(int cx, int cz) { return ((uint64_t)(uint32_t)cx << 32) | (uint32_t)cz; }
   std::mutex looseMu_;
   std::vector<LooseCheck> loose_;
 };

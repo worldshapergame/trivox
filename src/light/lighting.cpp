@@ -1497,10 +1497,10 @@ bool Lighting::bounceLight(const LightChunk& lc, ivec3 hc, int hf, uint32_t hs, 
   }
   if (!other) {
     // a neighbour whose light isn't there yet (about to be meshed): wait for it, so nothing leaks into a sealed
-    // room. Past the loaded edge, guess: that includes a loaded chunk that cannot be meshed because the chunks
-    // around it are not all there (the bottom of the loaded world under a cave), which would never get light
+    // room. Past the loaded edge, guess: that includes a loaded chunk that will not be meshed (World::meshSoon: one
+    // high on a mountain beside a column loaded less high), which would never get light
     ivec3 dc = hcp - lc.cpos;
-    if (!lc.body && std::abs(dc.x) <= 1 && std::abs(dc.y) <= 1 && std::abs(dc.z) <= 1 && world_->neighborsReady(hcp)) return false;
+    if (!lc.body && std::abs(dc.x) <= 1 && std::abs(dc.y) <= 1 && std::abs(dc.z) <= 1 && world_->meshSoon(hcp)) return false;
     L += alb * sky.ambient * (0.15f * sky.daylight);
     return true;
   }

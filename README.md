@@ -144,7 +144,7 @@ Every push to `main` is built for all three platforms. The files are on the [Lat
     - *Distant detail*: how big a distant voxel may look, in pixels of the 3D picture: 12 (Low), 8 (Medium), 6 (High) or 4 (Ultra). A bigger or sharper picture gets more distant voxels, so it looks as fine as a small one.
     - *Distant trees*: near trees as blocks of their real shape (Blocks, the default on phones), or as crossed cards cut out as their leaves on the nearest level of distant terrain (Cards, near) or the nearest three (Cards, the default on computers). On a phone the cards cost about a tenth more time per frame.
     - Distant terrain keeps to a memory budget (64 MB on phones, 256 MB on computers, of GPU memory). If a setting asks for more, near trees are drawn as whole voxels again (the crossed cards go first), then distant voxels get bigger (all of them by the same share), and the statistics line says so.
-    - *Render distance*: still sets how far the full-detail chunks go.
+    - *Render distance*: how far the full-detail chunks go, in chunks of 32 blocks: 4 on phones and 5 on computers to start with. They reach it all around; until 10 December 2026 the outermost ring was left out, so 5 reached about as far as 4 does now, at the same cost on a phone. A phone still on the old default, 5, moves to 4; a distance chosen otherwise is kept.
   - How it works, and the measurements: [docs/distant-terrain.md](docs/distant-terrain.md).
 - **Runs on phones.** Every texture is computed per pixel, so phones are limited by how many pixels they shade.
   - **3D resolution** (Settings > Graphics) draws the world with fewer pixels than the screen and stretches it to fit; the interface stays sharp. **Auto** (the default) measures the GPU time of each frame (or, where the phone can't, the frame times) and picks the sharpest resolution that keeps 60 fps.
@@ -443,11 +443,12 @@ In a shared world, the host and the visitors can all set the time, and everyone 
 
 ## Settings
 
-Phones and PCs start with the same settings, but for two: render distance 5 chunks, 3D resolution Auto, path-traced
-lighting at High quality, GPU light tracing on (PCs that support it), light detail Auto, unlimited view distance on to
-4 km, field of view 50, sound volume 80%, statistics off. The two that differ: reflections are Near on phones and Far
-on PCs, and distant detail is Medium on phones and High on PCs. Auto adjusts the 3D resolution and light detail to
-each device. Each settings tab has a Reset button (tap it twice) that puts that tab back to these defaults.
+Phones and PCs start with the same settings, but for four: 3D resolution Auto, path-traced lighting at High quality,
+GPU light tracing on (PCs that support it), light detail Auto, unlimited view distance on to 4 km, field of view 50,
+sound volume 80%, statistics off. The four that differ: render distance is 4 chunks on phones and 5 on PCs, reflections
+are Near on phones and Far on PCs, distant detail is Medium on phones and High on PCs, and distant trees are Blocks on
+phones and Cards on PCs. Auto adjusts the 3D resolution and light detail to each device. Each settings tab has a Reset
+button (tap it twice) that puts that tab back to these defaults.
 
 Settings > Other > **About and licences** shows the game's version, what it does with data (nothing leaves the
 device except what playing together needs; see [the privacy policy](docs/privacy-policy.md)), the Play together

@@ -27,6 +27,7 @@
 #include "cmd/docs.h"
 #include "cmd/vocab.h"
 #include "app/tutorials.h"
+#include "app/settings.h"
 #include <set>
 #include "game/scenes.h"
 #include "ui/markdown.h"
@@ -125,6 +126,28 @@ static void testJson() {
   CHECK(j["a"].a[1].num(0) == 2.5);
   CHECK(j["a"].a[2].str() == "x");
   CHECK(j["s"].str() == "q\"uote");
+}
+
+// A render distance saved before the chunks reached it all around (the key renderDistance) is kept, but for the old
+// default, which becomes the new one (4 on phones); one saved since (renderDistance2) is kept as it is.
+static void testSettings(const std::string& tmp) {
+  const std::string path = pathJoin(tmp, "settings_test.json");
+  const int def = Settings().renderDistance;
+  auto distanceAfter = [&](const char* text) {  // (null: the file as it is)
+    if (text) CHECK(writeTextFile(path, text));
+    Settings s;
+    s.load(path);
+    return s.renderDistance;
+  };
+  CHECK(distanceAfter("{\"defaults\": 2, \"renderDistance\": 5}") == def);
+  CHECK(distanceAfter("{\"defaults\": 2, \"renderDistance\": 8}") == 8);
+  CHECK(distanceAfter("{\"defaults\": 2, \"renderDistance\": 3}") == 3);
+  CHECK(distanceAfter("{\"defaults\": 2, \"renderDistance\": 8, \"renderDistance2\": 5}") == 5);
+  CHECK(distanceAfter("{\"defaults\": 1, \"renderDistance\": 8}") == def);  // (graphics saved before version 2: defaults)
+  Settings s;
+  s.renderDistance = 6;
+  s.save(path);
+  CHECK(distanceAfter(nullptr) == 6);
 }
 
 struct Content {
@@ -1269,6 +1292,85 @@ static bool loadAround(World& w, vec3 c) {
     std::this_thread::sleep_for(std::chrono::milliseconds(5));
   }
   return false;
+}
+
+// The chunks the world loads around the player come in whole groups of 2 x 2 columns, as chunks are drawn by groups
+// of 2 x 2 x 2 (LodManager::chunkVisible), and every one of them can be meshed: one at the edge waits for no neighbour
+// that will not come (before, the outermost ring was loaded but never meshed, and a group cut by the edge was
+// loaded for nothing). At distance 3 and 5 (the default), from places in chunks of either parity.
+static void testStreaming(Content& c, const std::string& tmp) {
+  GenParams p;
+  p.seed = 4242;
+  int n = 0;
+  for (int R : {3, 5})
+    for (vec3 at : {vec3(16, 40, 16), vec3(48, 40, -16)}) {
+      const int vR = std::max(3, R / 2);
+      World w(c.reg);
+      w.init(p, pathJoin(tmp, "streamworld" + std::to_string(n++)));
+      double t0 = now();
+      size_t last = 0;
+      int still = 0;
+      while (now() - t0 < 60) {
+        w.update(at, R, vR);
+        g_jobs.runMainQueue(0.02);
+        const size_t k = w.loadedCount();
+        still = w.pendingGeneration() == 0 && k == last ? still + 1 : 0;
+        last = k;
+        if (still > 5) break;
+        std::this_thread::sleep_for(std::chrono::milliseconds(5));
+      }
+      CHECK(still > 5);
+      const ivec3 pc(ifloor(at.x) >> CS_BITS, ifloor(at.y) >> CS_BITS, ifloor(at.z) >> CS_BITS);
+      std::unordered_set<ivec3, IVec3Hash> loaded;
+      std::set<std::pair<int, int>> cols;
+      for (auto& ch : w.loadedChunks()) {
+        loaded.insert(ch->pos);
+        cols.insert({ch->pos.x, ch->pos.z});
+      }
+      bool whole = true, near = true, settled = true, soon = true;
+      for (auto& col : cols) {
+        const int gx = col.first >> 1, gz = col.second >> 1;
+        for (int k = 0; k < 4; k++) whole &= cols.count({2 * gx + (k & 1), 2 * gz + (k >> 1)}) > 0;
+      }
+      for (int dz = -1; dz <= 1; dz++)
+        for (int dx = -1; dx <= 1; dx++) near &= cols.count({pc.x + dx, pc.z + dz}) > 0;
+      // (in every column at least the chunks from vR under the player's to vR over it)
+      int edge = 0;
+      ivec3 edgeChunk(INT32_MIN, 0, 0);
+      for (auto& col : cols)
+        for (int cy = pc.y - vR; cy <= pc.y + vR; cy++) {
+          const ivec3 cc(col.first, cy, col.second);
+          settled &= loaded.count(cc) && w.neighborsSettled(cc);
+          soon &= w.meshSoon(cc);
+          if (!cols.count({col.first + 1, col.second})) {
+            edge++;
+            if (cy == pc.y) edgeChunk = cc;
+          }
+        }
+      // not the chunks past the edge
+      const ivec3 out(pc.x + R + 3, pc.y, pc.z);
+      CHECK(!w.meshSoon(out));
+      int disc = 0;
+      for (int dz = -R; dz <= R; dz++)
+        for (int dx = -R; dx <= R; dx++) disc += dx * dx + dz * dz <= R * R;
+      std::printf("streaming: distance %d from (%g %g): %zu columns (a circle of chunks: %d), %zu chunks, %d at the edge\n", R,
+                  at.x, at.z, cols.size(), disc, loaded.size(), edge);
+      CHECK(whole);
+      CHECK(near);
+      CHECK(settled);
+      CHECK(soon);
+      CHECK(std::abs((int)cols.size() - disc) <= disc * 15 / 100);
+      // the mesher sees a chunk at the edge go on as its own edge where its neighbour is not loaded
+      CHECK(edgeChunk.x != INT32_MIN);
+      if (edgeChunk.x != INT32_MIN) {
+        std::vector<uint32_t> cells((size_t)PAD * PAD * PAD);
+        w.snapshot(edgeChunk, cells.data());
+        bool same = true;
+        for (int y = 0; y < CS; y++)
+          for (int z = 0; z < CS; z++) same &= cells[pidx(CS, y, z)] == cells[pidx(CS - 1, y, z)];
+        CHECK(same);
+      }
+    }
 }
 
 static int groundY(World& w, int x, int z) {
@@ -6321,6 +6423,7 @@ int main(int argc, char** argv) {
   testPalette();
   testRotations();
   testJson();
+  testSettings(tmp);
   testNostr();
   testLinkCipher();
   testDirect();
@@ -6385,6 +6488,8 @@ int main(int argc, char** argv) {
   } else if (c.ok && only && std::string(only) == "worldgen") {
     testWorldgen(c);
     testWorldgenGolden(c);
+  } else if (c.ok && only && std::string(only) == "streaming") {
+    testStreaming(c, tmp);
   } else if (c.ok && only && std::string(only) == "lod") {
     testLod(c, tmp);
     testLodExact(c, tmp);
@@ -6408,6 +6513,7 @@ int main(int argc, char** argv) {
   testDecoVariants(c);
     testNoFloating(c);
     testTreeCost(c);
+    testStreaming(c, tmp);
     testRetiredModels(c);
     testMaterials(c);
     testSim(c, tmp);

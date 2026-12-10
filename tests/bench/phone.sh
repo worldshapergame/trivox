@@ -6,7 +6,9 @@
 # cost of shading each pixel, which is what limits the game on phones.
 # usage: tests/bench/phone.sh [path/to/trivox] [workdir] [WxH]
 #        needs a display at least that large, e.g. Xvfb :98 -screen 0 2560x1440x24 and DISPLAY=:98
-#        SCALES="1 0.7 0.5 auto" picks the runs; DIST=3 a short render distance (fewer vertices, mostly pixels);
+#        SCALES="1 0.7 0.5 auto" picks the runs; DIST=3 a short render distance (fewer vertices, mostly pixels;
+#        set before the world is made: chunks loaded at a longer distance stay until the player moves away, and
+#        until 10 December 2026 a DIST under 5 measured the chunks out to 5 that the start had loaded);
 #        SURFACE=0|1|2 the surface depth (Flat, Shaded, Parallax; unset: the default, which is Parallax on computers)
 #        LODDETAIL=0..3 distant detail (Low to Ultra; unset: the default, which is Medium on phones and High here)
 #        REFLECT=0|1|2 reflections (Sky only, Near, Far; unset: the default). The fourth view looks over a pool behind
@@ -49,12 +51,12 @@ S
 }
 {
 cat <<S
+setting distance ${DIST:-8}
 create 42
 waitready 120
 setting stats 1
 setting light 0
 setting detail 1
-setting distance ${DIST:-8}
 ${SURFACE:+setting surface $SURFACE}
 ${REFLECT:+setting reflect $REFLECT}
 ${LODDETAIL:+setting loddetail $LODDETAIL}

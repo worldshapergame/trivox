@@ -47,7 +47,10 @@ void Settings::load(const std::string& path) {
   // settings saved before the current defaults keep only what is not graphics (the graphics defaults changed)
   bool graphics = j["defaults"].i(0) >= kDefaultsVersion;
   if (graphics) {
-    renderDistance = std::max(2, std::min(32, j["renderDistance"].i(renderDistance)));
+    // (renderDistance2 since the chunks reach the render distance all around, 10 December 2026: a distance saved before
+    // is kept, but for the old default, 5, which becomes the new one; on phones that is 4, which draws as much as 5 did)
+    const int before = j["renderDistance"].i(0);
+    renderDistance = std::max(2, std::min(32, j["renderDistance2"].i(before > 0 && before != 5 ? before : renderDistance)));
     lightMode = j["lightMode"].i(lightMode);
     lightQuality = std::clamp(j["lightQuality"].i(lightQuality), 0, 3);
     lightDetail = std::clamp(j["lightDetail"].i(lightDetail), 1, 32);
@@ -90,7 +93,7 @@ bool Settings::isBlocked(const std::string& name) const {
 void Settings::save(const std::string& path) const {
   Json j = Json::object();
   j["defaults"] = kDefaultsVersion;
-  j["renderDistance"] = renderDistance;
+  j["renderDistance2"] = renderDistance;
   j["lightMode"] = lightMode;
   j["lightQuality"] = lightQuality;
   j["lightDetail"] = lightDetail;
