@@ -389,6 +389,7 @@ void Renderer::loadProg(Prog& p, GLuint id) {
   p.uLightBase = glGetUniformLocation(id, "uLightBase");
   p.uLightSub = glGetUniformLocation(id, "uLightSub");
   p.uDetailBase = glGetUniformLocation(id, "uDetailBase");
+  p.uDirBase = glGetUniformLocation(id, "uDirBase");
   p.uFogColor = glGetUniformLocation(id, "uFogColor");
   p.uFogStart = glGetUniformLocation(id, "uFogStart");
   p.uFogEnd = glGetUniformLocation(id, "uFogEnd");
@@ -422,6 +423,7 @@ void Renderer::loadProg(Prog& p, GLuint id) {
   // chunk drawing unless a LOD pass sets otherwise (and puts these back)
   glUniform2f(p.uScale, 1, 1);
   glUniform1i(p.uLodLight, 0);
+  glUniform1ui(p.uDirBase, 0u);
   glUniform1f(p.uZMin, -1e30f);
   glUniform1i(glGetUniformLocation(id, "uTexDef"), 0);
   glUniform1i(glGetUniformLocation(id, "uMat"), 1);
@@ -598,15 +600,18 @@ void Renderer::setSurface(int relief, int debug, int reflect) {
 }
 
 bool Renderer::recompileWorld() {
-  // (chunks get parallax; model triangles and distant terrain only relief shading)
+  // (parallax: the opaque faces of chunks, where a texture with a height shape is near enough to stand out; cut-out
+  // and see-through faces, model triangles and distant terrain only relief shading. Base textures with a height shape
+  // are all opaque.)
   int r1 = std::min(relief_, 1);
   // (reflections: chunks and their model triangles, not distant terrain, which lies beyond the blocks they trace)
   bool rf = reflect_ > 0;
-  std::string fs = worldFS(false, relief_, texDebug_, rf), fso = worldFS(true, relief_, texDebug_, rf);
+  std::string fs = worldFS(false, r1, texDebug_, rf), fso = worldFS(true, relief_, texDebug_, rf);
   std::string fs1 = worldFS(false, r1, texDebug_);
   std::string fst = rf ? worldFS(false, r1, texDebug_, true) : fs1;
   GLuint q = glCompileProgram("world_quads", worldQuadVS().c_str(), fs.c_str());
   GLuint o = glCompileProgram("world_opaque", worldQuadVS().c_str(), fso.c_str());
+  GLuint os = relief_ >= 2 ? glCompileProgram("world_opaque_shaded", worldQuadVS().c_str(), worldFS(true, r1, texDebug_, rf).c_str()) : 0;
   GLuint t = glCompileProgram("world_tris", worldTriVS().c_str(), fst.c_str());
   // distant terrain: nearly all of it flat (its opaque faces: without discard, so early depth tests work, but for
   // the few coarse tiles that reach in among the chunks); what glows, and water, by the world shader
@@ -616,15 +621,17 @@ bool Renderer::recompileWorld() {
   GLuint lc = glCompileProgram("lod_flat_clip", lfv.c_str(), lodFlatFS(true, texDebug_).c_str());
   // (crossed cards: cut out, with the discard of coarse tiles too)
   GLuint lk = glCompileProgram("lod_cards", lodFlatVS(relief_ > 0, kLodGlossA2, kLodShareStep, true).c_str(), lodFlatFS(true, texDebug_, true).c_str());
-  if (!q || !o || !t || !lq || !lf || !lc || !lk) {
-    for (GLuint id : {q, o, t, lq, lf, lc, lk})
+  if (!q || !o || (relief_ >= 2 && !os) || !t || !lq || !lf || !lc || !lk) {
+    for (GLuint id : {q, o, os, t, lq, lf, lc, lk})
       if (id) glDeleteProgram(id);
     return false;
   }
-  for (Prog* p : {&quadProg_, &opaqueProg_, &triProg_, &lodProg_, &lodFlatProg_, &lodFlatClipProg_, &lodCardProg_})
+  for (Prog* p : {&quadProg_, &opaqueProg_, &opaqueShadedProg_, &triProg_, &lodProg_, &lodFlatProg_, &lodFlatClipProg_, &lodCardProg_})
     if (p->id) glDeleteProgram(p->id);
   loadProg(quadProg_, q);
   loadProg(opaqueProg_, o);
+  if (os) loadProg(opaqueShadedProg_, os);
+  else opaqueShadedProg_ = Prog();
   loadProg(triProg_, t);
   loadProg(lodProg_, lq);
   loadProg(lodFlatProg_, lf);
@@ -887,6 +894,13 @@ bool Renderer::buildGPU(ChunkGPU& g, const MeshData& md) {
   };
   for (size_t i = 1; i < md.translucent.size() && onePlane; i++) onePlane = planeOf(md.translucent[i]) == planeOf(md.translucent[0]);
   if (!onePlane) g.trans = md.translucent;
+  // whether an opaque face's texture stands out at Parallax, as the world shader decides it (its material not a mix, or
+  // only tinted, and the texture with a height shape)
+  g.relief = false;
+  for (size_t i = 0; reg && i < md.opaque.size() && !g.relief; i++) {
+    const Material& m = reg->material(md.opaque[i].c & 0xffffffu);
+    g.relief = (m.mix == 0 || m.mix == 13) && reg->tex(m.texA).parallax != 0;
+  }
   if (!md.tris.empty()) {
     glGenBuffers(1, &g.triVbo);
     glBindBuffer(GL_ARRAY_BUFFER, g.triVbo);
@@ -895,11 +909,13 @@ bool Renderer::buildGPU(ChunkGPU& g, const MeshData& md) {
     setupTriVAO(g.triVao, g.triVbo);
     g.nTris = (int)md.tris.size();
   }
-  // the light block: (N+1)^2 = 4 corners for each block face (they come first), one texel for each model face
+  // the light block: (N+1)^2 = 4 corners for each face (block faces first, then model faces; see lightBlockSize), then
+  // a texel for each face saying where its light comes from (lightDirOffset)
   g.greedy = 0;
   while ((size_t)g.greedy < md.faces.size() && md.faces[(size_t)g.greedy].kind == 0) g.greedy++;
-  g.lightCount = (int)md.faces.size() * 4;  // (2 x 2 light corners a face: see lightBlockSize)
+  g.lightCount = (int)md.faces.size() * 5;
   g.lightBase = light.alloc(g.lightCount, true);
+  g.dirBase = g.lightBase < 0 ? -1 : g.lightBase + (int)md.faces.size() * 4;
   if (g.lightBase < 0 && light.failed < 4) logInfo("light atlas full (%d rows): a chunk is drawn without its light", light.usedRows());
   return true;
 }
@@ -1067,7 +1083,8 @@ void Renderer::renderSky(const Camera& cam, const SkyState& sky) {
 }
 
 namespace {
-struct Vis { ChunkGPU* g; float d; };
+// (rel: its opaque faces need the program with parallax, see opaqueShadedProg_)
+struct Vis { ChunkGPU* g; float d; bool rel = false; };
 }
 
 double Renderer::clock() const { return testClock >= 0 ? testClock : nowSeconds(); }
@@ -1098,7 +1115,11 @@ void Renderer::render(const Camera& cam, const SkyState& sky, float fogStart, fl
       return;
     }
     if (world && chunkVisible && !chunkVisible(g.pos)) return;  // a LOD tile draws this part
-    vis.push_back({&g, d});
+    // (the parallax program where a face with a height shape may lie nearer than 40 voxels, where it stops standing
+    // out; never on turned bodies)
+    vec3 near(clampf(0.0f, mn.x, mx.x), clampf(0.0f, mn.y, mx.y), clampf(0.0f, mn.z, mx.z));
+    bool rel = g.relief && !g.turned && length(near) < 41.0f;
+    vis.push_back({&g, d, rel});
   };
   for (auto& kv : chunks_) consider(kv.second, true);
   for (auto& kv : parts_) consider(kv.second, false);
@@ -1127,18 +1148,31 @@ void Renderer::render(const Camera& cam, const SkyState& sky, float fogStart, fl
     glUniform3i(p.uChunkTexel, ct.x + OFS, ct.y + OFS, ct.z + OFS);
     glUniform1ui(p.uLightBase, g->lightBase < 0 ? 0u : (unsigned)g->lightBase);
     noLight(p, g->lightBase < 0);
+    glUniform1ui(p.uDirBase, g->dirBase < 0 || g->turned ? 0u : (unsigned)g->dirBase);
     bool det = g->lightSub > 1 && g->detailBase >= 0;
     glUniform1ui(p.uLightSub, det ? (unsigned)g->lightSub : 1u);
     glUniform1ui(p.uDetailBase, det ? (unsigned)g->detailBase : 0u);
     glUniform1ui(p.uGreedy, (unsigned)g->greedy);
   };
 
-  // opaque quads, nearest first, with a program that never discards: hidden pixels are rejected before shading
+  // opaque quads, nearest first, with a program that never discards: hidden pixels are rejected before shading. At
+  // Parallax, chunks without a face that stands out near enough use the program without it (opaqueShadedProg_)
+  Prog* shaded = opaqueShadedProg_.id ? &opaqueShadedProg_ : &opaqueProg_;
+  if (shaded != &opaqueProg_) {
+    setCommon(*shaded);
+    glUniform1i(shaded->uPass, 0);
+  }
   setCommon(opaqueProg_);
   glUniform1i(opaqueProg_.uPass, 0);
+  Prog* cur = &opaqueProg_;
   for (auto& v : vis) {
     if (!v.g->count[0]) continue;
-    setChunk2(opaqueProg_, v.g);
+    Prog* p = v.rel ? &opaqueProg_ : shaded;
+    if (p != cur) {
+      glUseProgram(p->id);
+      cur = p;
+    }
+    setChunk2(*p, v.g);
     glBindVertexArray(v.g->vao[0]);
     glDrawArraysInstanced(GL_TRIANGLE_STRIP, 0, 4, v.g->count[0]);
     stats.quads += v.g->count[0];
@@ -1170,7 +1204,8 @@ void Renderer::render(const Camera& cam, const SkyState& sky, float fogStart, fl
   glEnable(GL_CULL_FACE);
   glBindVertexArray(0);
   const ChunkGPU none;
-  for (Prog* p : {&opaqueProg_, &quadProg_, &triProg_}) {
+  for (Prog* p : {&opaqueProg_, &opaqueShadedProg_, &quadProg_, &triProg_}) {
+    if (!p->id) continue;
     glUseProgram(p->id);
     setTurn(*p, none);
   }
@@ -1268,6 +1303,7 @@ void Renderer::renderTranslucent(const Camera& cam, const SkyState& sky, float f
     glUniform3i(p.uChunkTexel, ct.x + OFS, ct.y + OFS, ct.z + OFS);
     glUniform1ui(p.uLightBase, v.g->lightBase < 0 ? 0u : (unsigned)v.g->lightBase);
     noLight(p, v.g->lightBase < 0);
+    glUniform1ui(p.uDirBase, v.g->dirBase < 0 || v.g->turned ? 0u : (unsigned)v.g->dirBase);
     bool det = v.g->lightSub > 1 && v.g->detailBase >= 0;
     glUniform1ui(p.uLightSub, det ? (unsigned)v.g->lightSub : 1u);
     glUniform1ui(p.uDetailBase, det ? (unsigned)v.g->detailBase : 0u);
@@ -1394,6 +1430,7 @@ void Renderer::lodPass(Prog& p, const Camera& cam, const SkyState& sky, float fo
   glUniform1i(p.uPass, pass);
   glUniform1ui(p.uLightSub, 1u);
   glUniform1ui(p.uDetailBase, 0u);
+  glUniform1ui(p.uDirBase, 0u);
   glUniform1i(p.uLodLight, 1);
   setSky(p, sky);
   vec3 f = cam.forward();
@@ -1749,6 +1786,7 @@ void Renderer::drawCellsIcon(Draw2D& d2, Rect r, const CellList& list, const Ico
     glUniform3f(p.uCamRel, 0, 0, 0);
     glUniform3i(p.uChunkTexel, OFS + 16 * kIconAt.x, OFS + 16 * kIconAt.y, OFS + 16 * kIconAt.z);
     glUniform1ui(p.uLightBase, 0);
+    glUniform1ui(p.uDirBase, 0u);
     glUniform1ui(p.uLightSub, 1u);
     glUniform1f(p.uFlatLight, 1.05f);
     glUniform1f(p.uExposure, 1.0f);
@@ -1797,6 +1835,7 @@ void Renderer::drawGhost(const Camera& cam, const CellList& list, ivec3 at, floa
     glUniform3f(p.uChunkOffset, off.x, off.y, off.z);
     glUniform3i(p.uChunkTexel, (at.x - 16) * 16 + OFS, (at.y - 16) * 16 + OFS, (at.z - 16) * 16 + OFS);
     glUniform1ui(p.uLightBase, 0);
+    glUniform1ui(p.uDirBase, 0u);
     glUniform1ui(p.uLightSub, 1u);
     glUniform1f(p.uFlatLight, 1.1f);
     glUniform1f(p.uExposure, 1.0f);
@@ -1867,6 +1906,7 @@ void Renderer::drawStateIcon(Draw2D& d2, Rect r, uint32_t state, float angle, fl
     glUniform3f(p.uCamRel, 0, 0, 0);
     glUniform3i(p.uChunkTexel, OFS + 16 * kIconAt.x, OFS + 16 * kIconAt.y, OFS + 16 * kIconAt.z);
     glUniform1ui(p.uLightBase, 0);
+    glUniform1ui(p.uDirBase, 0u);
     glUniform1ui(p.uLightSub, 1u);
     glUniform1f(p.uFlatLight, 1.15f);
     glUniform1f(p.uExposure, 1.0f);

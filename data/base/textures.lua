@@ -6,10 +6,10 @@
 -- (mortar, grout, cracks, veins, specks). The comment on each pattern in src/gfx/shaders.cpp says what its colours
 -- and params do.
 -- Surfaces: roughness (0 mirror .. 1 matte), metal (0..1), relief (how deep its height runs, 0..4 texels) and parallax
--- ("none", "bond", "grid", "boards" or "panel": an exact height shape whose joints shift with the view) on
--- game.texture; roughness, metal and relief on game.pattern are the defaults of its textures. Settings > Graphics >
--- Surface depth: Flat draws plain colours; Shaded lights each texel by its own normal and reflects physically, Parallax
--- also shifts the joints of the shapes.
+-- ("none", "bond", "grid", "boards" or "panel": an exact height shape, boxes between joints a texel wide, that
+-- stands out as deep as relief says) on game.texture; roughness, metal and relief on game.pattern are the defaults of
+-- its textures. Settings > Graphics > Surface depth: Flat draws plain colours; Shaded lights each texel by its own
+-- normal and reflects physically, Parallax also makes the shapes stand out of their joints for real.
 -- Optics (Shaded and Parallax): ior, the index of refraction (default by pattern: 1.5; glass 1.52, water 1.33, ice
 -- 1.31, quartz 1.54, calcite 1.6, leaves 1.45), gives a non-metal its reflectance (4% at 1.5); a metal's colours ARE
 -- its reflectance, so give real ones (iron 0.56, gold 1.0 0.78 0.34: see the metals below). film (nm, 0..1020) and

@@ -391,9 +391,9 @@ void main() {
     ivec3 hc;
     int hf;
     bool onBody;
+    w3 = octPack(d);  // (where the bounce went: the world shader lights relief by it)
     if (!trace(p, d, 56.0, true, hc, hf, onBody)) {
       code = 1u;
-      w3 = octPack(d);
       T = gT;
     } else if (onBody) {
       code = 2u;
@@ -403,8 +403,9 @@ void main() {
       T = gT;
     }
   }
-  // --- lamps (direct, shadowed)
-  vec3 lamps = vec3(0.0);
+  // --- lamps (direct, shadowed), and where their light comes from: their middles, weighted by their light
+  vec3 lamps = vec3(0.0), lampAt = vec3(0.0);
+  float lampW = 0.0;
   const float R = 28.0;
   for (uint e = 0u; e < B.y; e++) {
     uint eb = B.x + e * 4u;
@@ -438,9 +439,13 @@ void main() {
       if (enters && E0.w != 0u && rayShape(E0.w, ecell, p, l, max(0.0, tEnter), th, hf) && th < dist) continue;
     }
     lamps += contrib;
+    float lw = dot(contrib, vec3(0.3, 0.59, 0.11));  // (lum in lighting.cpp)
+    lampAt += (uintBitsToFloat(E0.xyz) - p) * lw;
+    lampW += lw;
   }
+  if (lampW > 0.0) lampAt /= lampW;
   outp[id * 2u] = uvec4(packHalf2x16(lamps.xy), packHalf2x16(vec2(lamps.z, sunT.r)), packHalf2x16(sunT.gb), code);
-  outp[id * 2u + 1u] = uvec4(w3, packHalf2x16(T.rg), packHalf2x16(vec2(T.b, 0.0)), 0u);
+  outp[id * 2u + 1u] = uvec4(w3, packHalf2x16(T.rg), packHalf2x16(vec2(T.b, lampAt.x)), packHalf2x16(lampAt.yz));
 }
 )GLSL";
 
@@ -1147,6 +1152,7 @@ void GpuTracer::finish(Flight& f, bool ok) {
         auto lo = [](uint32_t v) { return halfToFloat((uint16_t)(v & 0xffff)); };
         auto hi = [](uint32_t v) { return halfToFloat((uint16_t)(v >> 16)); };
         R.lamps = vec3(lo(r[0]), hi(r[0]), lo(r[1]));
+        R.lampAt = vec3(hi(r[6]), lo(r[7]), hi(r[7]));
         R.sun = vec3(hi(r[1]), lo(r[2]), hi(r[2]));
         uint32_t code = r[3];
         R.kind = (int)(code & 3);
@@ -1157,11 +1163,12 @@ void GpuTracer::finish(Flight& f, bool ok) {
           R.sky = T;
           R.tint = vec3(1, 1, 1);
           R.kind = 0;
-        } else if (R.kind == 1) {
+        } else {
           R.dir = octUnpack(r[4]);
-        } else if (R.kind == 3) {
-          R.face = (int)((code >> 2) & 7);
-          R.cell = ivec3((int8_t)(code >> 8), (int8_t)(code >> 16), (int8_t)(code >> 24));
+          if (R.kind == 3) {
+            R.face = (int)((code >> 2) & 7);
+            R.cell = ivec3((int8_t)(code >> 8), (int8_t)(code >> 16), (int8_t)(code >> 24));
+          }
         }
       }
       b->ok = true;

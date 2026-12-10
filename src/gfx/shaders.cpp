@@ -144,24 +144,9 @@ float connShore(){
   return r;
 }
 
-// Height of a texel in one of the parallax shapes (PAR_* in world/registry.h): cells with a sunken joint (0) and a
-// bevelled rim around a flat top (1). l: the texel's place in its cell along one axis (0 is the joint), S the size.
-float jointH(uint l, uint S){ uint e = min(l, S - l); return e == 0u ? 0.0 : (e == 1u ? 0.65 : 1.0); }
-// 1 brick bond (rows of 4 texels, bricks of 8, every other row half a brick along), 2 tile grid (square cells of
-// gridSize(params.x) texels), 3 boards (4 texels wide along model X; on the x faces their 4 x 4 ends), 4 panels (16
-// texels, joints at the voxel's edges). Patterns of these shapes take their height from here, so what parallax shifts
-// is what is drawn. (Sizes are powers of two: a remainder is then a mask, where dividing costs phones dearly.)
-uint gridSize(float x){ return 4u << uint(x * 2.99); }  // 4, 8 or 16 texels
-float proxyHeight(int rk, uvec3 p, ivec3 n, vec4 prm){
-  uint fu, fv, fd; faceUV(p, n, fu, fv, fd);
-  uint m = rk == 2 ? gridSize(prm.x) - 1u : (rk == 4 ? 15u : 3u);
-  uvec2 l = uvec2(fu, fv) & m;
-  if (rk == 4 && connKind() == 2u) l = connL();  // panels side by side (connected): no joint between them
-  float hv = jointH(l.y, m + 1u);  // across the rows
-  if (rk == 1) return min(hv, jointH((fu + (fv & 4u)) & 7u, 8u));
-  if (rk == 3 && n.x == 0) return hv;
-  return min(hv, jointH(l.x, m + 1u));
-}
+// Cell size of the tile grid parallax shape (PAR_GRID): 4, 8 or 16 texels by params.x (sizes are powers of two: a
+// remainder is then a mask, where dividing costs phones dearly)
+uint gridSize(float x){ return 4u << uint(x * 2.99); }
 
 // ---- for patterns (mods' too)
 // a texel's place as floats: the low 16 bits (texel coordinates carry OFS, too big for a float), so a pattern
@@ -1211,6 +1196,7 @@ uniform vec3 uCamRel;        // the camera relative to the anchor (uViewProj mov
 uniform uint uLightBase;
 uniform uint uLightSub;      // >1: N x N light texels per voxel face, read from uDetailBase
 uniform uint uDetailBase;
+uniform uint uDirBase;       // where each face's light comes from (a texel a face, see dirTexel in lighting.cpp), 0 none
 uniform uint uGreedy;        // faces below this index are block faces, then model faces: (N+1)^2 light corners each
 uniform float uExposure;     // auto exposure
 uniform vec3 uFogColor; uniform float uFogStart; uniform float uFogEnd;
@@ -1324,6 +1310,114 @@ vec4 traceWorld(vec3 p, vec3 d, vec3 Lh){
   return vec4(0.0);
 }
 #endif
+// What the rest of the world gives a reflection (split sum: see Fv in main): the reflected direction (a rough lobe's
+// main one leans toward the normal) sees the sky as it is drawn, as far as the texel sees the sky (sky: Lagarde's
+// specular occlusion; none below the horizon), else what is around: lit about as this place is (L), reflecting a
+// fifth of it (as soil, stone and leaves do). hz: none behind the face.
+vec3 envLight(vec3 N, vec3 V, vec3 nW, float NoV, float r, float sky, vec3 L, out float hz){
+  vec3 R = reflect(-V, N), Rd = normalize(mix(N, R, (1.0 - r) * (sqrt(1.0 - r) + r)));
+  float so = clamp(pow(NoV + sky, exp2(-16.0 * r - 1.0)) - 1.0 + sky, 0.0, 1.0) * clamp(1.0 + 4.0 * Rd.y, 0.0, 1.0);
+  hz = min(1.0 + dot(R, nW), 1.0);
+  return mix(L * 0.2, mix(uHorizon, uZenith, sqrt(max(Rd.y, 0.0))), so);
+}
+// the world directions in which a face's model axes u and v (faceUV) grow: model axis k is world axis (rc >> 3k) & 3,
+// negated when bit 3k + 2 is set
+void faceAxes(ivec3 mn, uint rc, out vec3 tu, out vec3 tv){
+  uint ku = mn.x != 0 ? 6u : 0u, kv = mn.y != 0 ? 6u : 3u;
+  tu = vec3(equal(uvec3(0u, 1u, 2u), uvec3((rc >> ku) & 3u)));
+  tv = vec3(equal(uvec3(0u, 1u, 2u), uvec3((rc >> kv) & 3u)));
+  if (((rc >> ku) & 4u) != 0u) tu = -tu;
+  if (((rc >> kv) & 4u) != 0u) tv = -tv;
+}
+#endif
+#if RELIEF >= 2
+// Parallax: a texture with an exact height shape (PAR_* in world/registry.h) stands out of its joints as boxes, by its
+// depth: a brick, a tile, a board or a panel is a box (its bevelled rim only shading, see jointHS), a joint a groove
+// a texel wide. Rays are followed through it texel by texel in the face's model axes (faceUV), from the corner of the
+// voxel the face's pixel is in (g: texels from it along u and v, which the shapes repeat every 16 of), where these
+// hold: rk the shape, m its cell size - 1 (powers of two), rows: joints between rows only (boards seen along), join:
+// sides of a connected panel that join the panel beside it (bits -u, +u, -v, +v: no joint there). (On phones a ray
+// takes fewer steps, and the relief is shallower where it would need more.)
+#ifdef GL_ES
+#define PAR_STEPS 6
+#else
+#define PAR_STEPS 10
+#endif
+int gParRk; uint gParM, gParJoin; bool gParRows;
+bool parJoint(ivec2 g){
+  uvec2 l = uvec2(g) & uvec2(gParM);
+  if (gParRk == 1) return l.y == 0u || ((g.x + (g.y & 4)) & 7) == 0;
+  bool ju = !gParRows && l.x == 0u, jv = l.y == 0u;
+  // a joint is a voxel's first texel: of the pixel's voxel (its low side), or of the next one up (its high side)
+  if (gParJoin != 0u) {
+    ju = ju && (gParJoin & (g.x > 15 ? 2u : 1u)) == 0u;
+    jv = jv && (gParJoin & (g.y > 15 ? 8u : 4u)) == 0u;
+  }
+  return ju || jv;
+}
+// The view's ray into the relief from where it meets the face (texel g, at fr in it; dd its way along the face's
+// axes, vn into it, a unit vector): over the joints it passes until it meets a box's side, or a joint's floor D below
+// the face. mv: the texels it moved along u and v to the texel drawn there (the box's, or the joint's). Returns 0 on a
+// box's top, else what the light below needs (pk, see main) but the face's axes. (What is kept through the loop is
+// kept small: Mali spills registers past its limit.)
+uint parMarch(ivec2 g, vec2 fr, vec2 dd, float vn, float D, out ivec2 mv){
+  mv = ivec2(0);
+  if (!parJoint(g)) return 0u;  // a box's top
+  vec2 td = 1.0 / max(abs(dd), vec2(1e-5));
+  vec2 tm = mix(fr, 1.0 - fr, step(0.0, dd)) * td;  // where it leaves the texel it is in, along u and v
+  ivec2 sg = ivec2(dd.x >= 0.0 ? 1 : -1, dd.y >= 0.0 ? 1 : -1), gm = g;  // (gm: the joint's texel it is in)
+  float tf = max(D, 1e-3) / vn, t = tf;  // (where it reaches a floor)
+  int side = 0;
+  for (int i = 0; i < PAR_STEPS; i++) {
+    float tn = min(tm.x, tm.y);
+    if (!(tn < tf)) break;  // this joint's floor
+    bool u = tm.x <= tm.y;
+    ivec2 nx = gm + (u ? ivec2(sg.x, 0) : ivec2(0, sg.y));
+    if (!parJoint(nx)) {  // a box: its side
+      side = u ? (3 - sg.x) >> 1 : (7 - sg.y) >> 1;
+      t = tn;
+      break;
+    }
+    gm = nx;
+    if (u) tm.x += td.x; else tm.y += td.y;
+  }
+  mv = gm - g + (side == 0 ? ivec2(0) : (side < 3 ? ivec2(sg.x, 0) : ivec2(0, sg.y)));
+  // where in the joint's texel (from its far sides along u and v), how deep, and which of its sides are boxes'
+  vec2 r = (tm - t) / td;
+  uvec2 pq = uvec2(clamp(mix(r, 1.0 - r, greaterThan(sg, ivec2(0))), 0.0, 1.0) * 15.0 + 0.5);
+  uint walls = (parJoint(gm - ivec2(1, 0)) ? 0u : 8u) | (parJoint(gm + ivec2(1, 0)) ? 0u : 16u) |
+               (parJoint(gm - ivec2(0, 1)) ? 0u : 32u) | (parJoint(gm + ivec2(0, 1)) ? 0u : 64u);
+  return 0x80000000u | uint(side) | walls | (pq.x << 7u) | (pq.y << 11u) | (min(uint(t * vn * 16.0 + 0.5), 63u) << 15u) |
+         (uint((1.0 - t / tf) * 15.0 + 0.5) << 21u);
+}
+// gConn's bits (see connNear) for the sides of the face that a model axis (c: its world axis in bits 0-1, negated:
+// bit 2) leaves by going down and going up, on a face whose world u axis is wu
+uvec2 connSides(uint c, uint wu){
+  uvec2 b = (c & 3u) == wu ? uvec2(1u, 2u) : uvec2(4u, 8u);
+  return (c & 4u) != 0u ? b.yx : b;
+}
+// a move of m texels along the face's axes u and v as a move in the world (c: their world axes and signs, bit 2, as
+// faceAxes has them)
+ivec3 faceMove(ivec2 m, uvec2 c){
+  if ((c.x & 4u) != 0u) m.x = -m.x;
+  if ((c.y & 4u) != 0u) m.y = -m.y;
+  return ivec3(equal(uvec3(0u, 1u, 2u), uvec3(c.x & 3u))) * m.x + ivec3(equal(uvec3(0u, 1u, 2u), uvec3(c.y & 3u))) * m.y;
+}
+// How much of a light that way (l, a unit vector; n the face's normal) reaches the place below the face where the
+// view's ray stopped (pk, see main): none where a box beside its joint stands in the way, that is where the light's
+// ray, going out of the joint's texel on a side that is a box's, has not yet risen out of the joint. (Exact in a
+// straight joint; where joints cross, a box a texel farther is not seen.) Soft over a quarter of a texel.
+float parShade(uint pk, vec3 l, vec3 n){
+  if (pk < 0x80000000u) return 1.0;
+  // along the face's axes u and v (their world axes and signs, as faceAxes has them)
+  uvec2 c = (uvec2(pk) >> uvec2(25u, 28u)) & 7u;
+  vec2 ld = vec2(l[c.x & 3u], l[c.y & 3u]) * mix(vec2(1.0), vec2(-1.0), greaterThan(c, uvec2(3u)));
+  vec2 p = vec2((uvec2(pk) >> uvec2(7u, 11u)) & 15u) * (1.0 / 15.0);
+  bvec2 hi = greaterThanEqual(ld, vec2(0.0));
+  bvec2 wall = notEqual((uvec2(pk) >> uvec2(hi.x ? 4u : 3u, hi.y ? 6u : 5u)) & 1u, uvec2(0u));
+  vec2 s = mix(vec2(1e4), mix(p, 1.0 - p, vec2(hi)) / max(abs(ld), vec2(1e-4)), vec2(wall));
+  return clamp((min(s.x, s.y) * dot(l, n) - float((pk >> 15u) & 63u) * (1.0 / 16.0)) * 4.0 + 1.0, 0.0, 1.0);
+}
 #endif
 void main(){
 #if RELIEF >= 1
@@ -1353,6 +1447,63 @@ void main(){
   gConn = (vMat >> 24u) | (((vPack >> 25u) & 15u) << 8u);
   ivec2 tuv = ax == 0 ? lt.zy : (ax == 1 ? lt.xz : lt.xy);
   gConnUV = uvec2(tuv & 15);
+#if RELIEF >= 2
+  // Parallax: the face as it stands out (see parJoint). The view's ray is followed down into it from where it meets
+  // the face, and the texel it stops on is drawn: a box's top, a box's side (lit as a side) or a joint's floor. Only
+  // textures with an exact height shape (bricks, tiles, boards, panels) stand out, so texels never swim; icons and
+  // turned bodies do not, and the relief fades out from 26 to 40 voxels away. Where the ray stops below the face,
+  // pk keeps what the light below needs to tell whether the boxes beside shade it, for each light (see parShade): bit
+  // 31 set; bits 0-2 what it stopped on (0 a joint's floor, 1..4 a box's side facing -u, +u, -v, +v of faceAxes);
+  // 3-6 which sides of the joint's texel there are boxes' (-u, +u, -v, +v); 7-10 and 11-14 where in that texel (along
+  // u and v, in 15ths); 15-20 how deep below the face (16ths of a texel); 21-24 the height there (1 the face, 0 the
+  // floor: 15ths); 25-27 and 28-30 the world axes of u and v (bits 0-1) and their signs (bit 2). (One value kept
+  // through the texture and the light: Mali spills registers to memory past its limit.)
+  uint pk = 0u;
+  // (the texture whose shape a material's texels stand out with: its own when it is not a mix, or only tinted)
+  uint pmode = mrow.g & 255u;
+  float d2 = dot(vView, vView);
+  if (uFlatLight <= 0.0 && dot(uBodyQ, uBodyQ) == 0.0 && d2 < 1600.0 && (pmode == 0u || pmode == 13u)) {
+    int pt = int(mrow.r & 65535u);
+    vec4 sf = tdef(pt, 7);
+    gParRk = int(sf.a * 255.0 + 0.5);
+    if (gParRk != 0) {
+      vec3 tu, tv;
+      faceAxes(mn, rc, tu, tv);
+      vec3 v = vView * inversesqrt(max(d2, 1e-6));
+      float vn = max(-dot(v, nf), 1e-3);
+      vec2 dd = vec2(dot(v, tu), dot(v, tv));
+      // its depth (texels): none past 40 voxels; shallower where the ray would cross more texels than it may
+      float D = min(sf.b * 4.0 * min(1.0, (1600.0 - d2) * (1.0 / 896.0)), float(PAR_STEPS - 2) * vn / max(abs(dd.x) + abs(dd.y), 1e-3));
+      // the face's axes u and v: their world axes (bits 0-1) and signs (bit 2), as faceAxes has them
+      uint ku = mn.x != 0 ? 6u : 0u, kv = mn.y != 0 ? 6u : 3u;
+      uvec2 c = (uvec2(rc) >> uvec2(ku, kv)) & 7u;
+      // the texel along them in its voxel, as modelTexel and faceUV have it (along a negated axis it counts down)
+      ivec3 w = lt + uChunkTexel;
+      uvec2 gw = uvec2(w[int(c.x & 3u)], w[int(c.y & 3u)]), neg = c >> 2u;
+      ivec2 g = ivec2(((gw ^ (0u - neg)) + neg) & 15u);
+      gParM = gParRk == 2 ? gridSize(tdef(pt, 1).x) - 1u : (gParRk == 4 ? 15u : 3u);
+      gParRows = gParRk == 3 && mn.x == 0;
+      gParJoin = 0u;
+      if (gParRk == 4 && connKind() == 2u) {
+        // connected panels: the sides that join, from gConn's (along the world's u and v of the face, as connNear: z
+        // and y on x faces, x and z on y faces, x and y on z faces)
+        uint wu = ax == 0 ? 2u : 0u;
+        uvec4 s = uvec4(connSides(c.x, wu), connSides(c.y, wu));
+        gParJoin = ((gConn & s.x) != 0u ? 1u : 0u) | ((gConn & s.y) != 0u ? 2u : 0u) | ((gConn & s.z) != 0u ? 4u : 0u) |
+                   ((gConn & s.w) != 0u ? 8u : 0u);
+      }
+      // (the axes kept through the march as one value, as pk has them: kept as they were, as faceAxes worked them
+      // out, they held several registers all through it)
+      uint pc = (c.x << 25u) | (c.y << 28u);
+      ivec2 mv;
+      pk = parMarch(g, fract(vec2(dot(q, tu), dot(q, tv))), dd, vn, D, mv);
+      if (pk != 0u) {
+        pk |= pc;
+        lt += faceMove(mv, (uvec2(pk) >> uvec2(25u, 28u)) & 7u);
+      }
+    }
+  }
+#endif
   if (connKind() == 1u) {
     // in a square of logs: the quad's place in it and the texel's in the quad
     ivec2 ct = clamp(ivec2(floor(vCells * 16.0)), ivec2(0), ivec2(int(vW), int(vH)) * 16 - 1) + ivec2(uvec2(gConn, gConn >> 3u) & 7u) * 16;
@@ -1360,35 +1511,12 @@ void main(){
     ivec2 o = ct >> 4;
     gConnCell = uvec3(((lt + uChunkTexel) >> 4) - (ax == 0 ? ivec3(0, o.y, o.x) : (ax == 1 ? ivec3(o.x, 0, o.y) : ivec3(o.x, o.y, 0))));
   }
-#if RELIEF >= 2
-  // Parallax, one step: a texel down in a joint shows what lies further along the view, as far as its depth below
-  // the face (at most 1.5 texels; less with distance, none past 40 voxels). Only textures with an exact height
-  // shape (bricks, tiles, boards, panels) shift, so texels never swim; icons and turned bodies do not.
-  float ph = 1.0;
-  // (the texture whose shape a material's texels shift with: its own when it is not a mix, or only tinted)
-  uint pmode = mrow.g & 255u;
-  float d2 = dot(vView, vView);
-  if (uFlatLight <= 0.0 && dot(uBodyQ, uBodyQ) == 0.0 && d2 < 1600.0 && (pmode == 0u || pmode == 13u)) {
-    int pt = int(mrow.r & 65535u);
-    vec4 sf = tdef(pt, 7);
-    int rk = int(sf.a * 255.0 + 0.5);
-    if (rk != 0) {
-      float fade = min(1.0, (1600.0 - d2) * (1.0 / 896.0));  // full to 22 voxels away, none past 40
-      ph = proxyHeight(rk, modelTexel(lt + uChunkTexel - ivec3(int(OFS)), rc), mn, tdef(pt, 1));
-      vec3 v = vView * inversesqrt(max(d2, 1e-6));
-      float vn = -dot(v, nf);
-      vec3 off = (v + nf * vn) * ((1.0 - ph) * sf.b * 4.0 * fade / max(vn, 0.3));
-      off *= min(1.0, 1.5 * inversesqrt(max(dot(off, off), 1e-6)));
-      lt = ivec3(floor(q + off));
-    }
-  }
-#endif
   uvec3 wt = uvec3(lt + uChunkTexel);
   vec3 wp = vec3(wt - uvec3(OFS)) / 16.0;
   vec3 emis;
   vec4 c = materialColor(mrow, modelTexel(lt + uChunkTexel - ivec3(int(OFS)), rc), mn, wt, vN, vLocal, wp, emis);
 #if RELIEF >= 2
-  gHeight = min(gHeight, ph);  // a joint's far side, seen through the shift: down in the joint
+  if (pk != 0u) gHeight = min(gHeight, float((pk >> 21u) & 15u) * (1.0 / 15.0));  // down in a joint, on a box's side or on its floor
 #endif
 #ifndef WORLD_OPAQUE
   if (uPass == 1 && c.a < 0.5) discard;
@@ -1396,6 +1524,9 @@ void main(){
   if (uPass == 0) c.a = 1.0;
   vec3 L;
   vec2 vis = vec2(1.0);  // where the texel sees the sun and the sky (0..1)
+#if RELIEF >= 1
+  uint dirIdx = 0u;  // the face's texel of where its light comes from besides the sun (see dirTexel in lighting.cpp)
+#endif
   if (uFlatLight > 0.0) {
     L = vec3(0.55 + 0.45 * max(0.0, dot(normalize(nf), normalize(uFlatDir)))) * uFlatLight;
   } else {
@@ -1431,6 +1562,7 @@ void main(){
       vec3 l0 = lightCorner(c, det, v0), l1 = lightCorner(c + 1u, det, v1), l2 = lightCorner(c + M, det, v2), l3 = lightCorner(c + M + 1u, det, v3);
       L = mix(mix(l0, l1, w.x), mix(l2, l3, w.x), w.y);
       vis = mix(mix(v0, v1, w.x), mix(v2, v3, w.x), w.y);
+      if (uDirBase != 0u) dirIdx = uDirBase + idx;
 #else
       L = mix(mix(lightTexel(c, det), lightTexel(c + 1u, det), w.x), mix(lightTexel(c + M, det), lightTexel(c + M + 1u, det), w.x), w.y);
 #endif
@@ -1467,48 +1599,29 @@ void main(){
   // (or a thin film's interference) with energy conserved. Nothing is made up: a highlight shows only where the sun
   // or a light reaches, the sky only where it is in view, and shadowed or covered places reflect their surroundings.
   {
-    // the texel's normal: its slope tilts the face's (along faceUV's model axes; model axis k is world axis
-    // (rc >> 3k) & 3, negated when bit 3k + 2 is set)
-    uint ku = mn.x != 0 ? 6u : 0u, kv = mn.y != 0 ? 6u : 3u;
-    vec3 tu = vec3(equal(uvec3(0u, 1u, 2u), uvec3((rc >> ku) & 3u))), tv = vec3(equal(uvec3(0u, 1u, 2u), uvec3((rc >> kv) & 3u)));
-    if (((rc >> ku) & 4u) != 0u) tu = -tu;
-    if (((rc >> kv) & 4u) != 0u) tv = -tv;
+    // the texel's normal: its slope tilts the face's (along faceUV's model axes, see faceAxes)
+    vec3 tu, tv;
+    faceAxes(mn, rc, tu, tv);
     // where a pixel covers several texels their slopes average out: the surface looks flatter, and rougher by
     // what was lost (the texture's own slope spread)
     float far = smoothstep(0.4, 1.6, tpp);
     vec2 tl = gSlope * (gDepth * (1.0 - far));
     vec3 N0 = normalize(nf - tl.x * tu - tl.y * tv);
+#if RELIEF >= 2
+    // a box's side that the view's ray met (see parMarch): square to the face
+    uint pside = pk & 7u;
+    if (pside != 0u) N0 = normalize(mix(pside == 1u ? -tu : (pside == 2u ? tu : (pside == 3u ? -tv : tv)), nf, far));
+#endif
     // the bottom of a crevice sees less of what lights it
     float ao = 1.0 - (1.0 - gHeight) * min(0.5, gDepth * 0.14);
     if (uFlatLight > 0.0) {
       col = lin * (uFlatLight * ao * (0.55 + 0.45 * max(0.0, dot(N0, normalize(uFlatDir)))) + emis);  // icons: lit from one side
     } else {
+      // (where the pixel is, from the eye, is -V x dist below: so that vView, vLocal are not kept through the light
+      // as well; Mali spills registers to memory past its limit)
       vec3 nW = bodyTurn(nf), N = bodyTurn(N0), V = -normalize(vView);
-      // moving lights: their light on the texel's normal; the brightest also gives a highlight below (exact for one
-      // light, the usual case). (The index is masked so that compilers do not unroll the loop eight times over.)
-      vec3 Ldyn = vec3(0.0);
-      float bw = 0.0; int bi = 0;
-      for (int i = 0; i < uDynN; i++) {
-        int k = i & 7;
-        vec3 v = uDynPos[k].xyz - vView;
-        float d2 = dot(v, v), r2 = uDynPos[k].w * uDynPos[k].w;
-        float cs = dot(N, v) * inversesqrt(max(d2, 1e-4));
-        if (d2 >= r2 || cs <= 0.0) continue;
-        float fall = 1.0 - d2 / r2;
-        vec3 E = uDynCol[k] * (cs * 9.0 / (1.0 + d2) * fall * fall);
-        Ldyn += E;
-        float w = dot(E, vec3(0.3, 0.59, 0.11));
-        if (w > bw) { bw = w; bi = k; }
-      }
       float front = dot(nW, V) > 0.0 ? 1.0 : 0.0;  // (a liquid's surface seen from below: its light only)
-      float NoV = max(dot(N, V), 1e-4), cF = max(0.0, dot(nW, uSunDir)), cN = max(0.0, dot(N, uSunDir));
-      // the sun's light as the atlas has it here (shadowed, tinted by glass on the way) on a surface square to it;
-      // the rest is the sky's, light bounced off things and lamps'
-      vec3 sun = min(uSunCol * (vis.x * cF), L) / max(cF, 1e-3);
-      vec3 rest = L - sun * cF;
-      // sky light comes from above more than from the sides: a texel tilted up gets more of it
-      float hemi = mix(1.0, (0.65 + 0.35 * N.y) / (0.65 + 0.35 * nW.y), vis.y), aoS = 0.5 + 0.5 * ao;
-      vec3 Ld = rest * (hemi * ao) + sun * (cN * aoS) + Ldyn;
+      float NoV = max(dot(N, V), 1e-4);
       // reflectance at normal incidence: a dielectric's from its index of refraction; a metal's is its colour
       float f0 = (gIor - 1.0) / (gIor + 1.0);
       vec3 F0 = mix(vec3(f0 * f0), lin, gMetal);
@@ -1518,41 +1631,105 @@ void main(){
       vec3 Fn = F0;
       if (film) Fn = filmF(NoV, F0);
       float sch = film ? 0.0 : 1.0;
-      // the sun's highlight (its disc, as the sky draws it, widens the lobe)
-      vec3 hs = vec3(0.0);
-      if (cN * vis.x > 0.0) hs = sun * (specular(N, V, uSunDir, NoV, a2 + 7.5e-4, Fn, sch) * aoS);
-      // the brightest moving light's highlight (its size widens it)
-      if (bw > 0.0) {
-        vec3 v = uDynPos[bi].xyz - vView;
-        float d2 = dot(v, v), r2 = uDynPos[bi].w * uDynPos[bi].w, fall = 1.0 - d2 / r2;
-        hs += uDynCol[bi] * (9.0 / (1.0 + d2) * fall * fall) * specular(N, V, v * inversesqrt(d2), NoV, min(1.0, a2 + 0.01 / (0.01 + d2)), Fn, sch);
-      }
-      vec3 spec = hs * front;
       // what the rest of the world gives the reflection (split sum: Karis's fit of its scale and bias by roughness
       // and angle; a film's reflectance at the view's angle)
       vec4 rr = r * vec4(-1.0, -0.0275, -0.572, 0.022) + vec4(1.0, 0.0425, 1.04, -0.04);
       vec2 AB = vec2(-1.04, 1.04) * (min(rr.x * rr.x, exp2(-9.28 * NoV)) * rr.x + rr.y) + rr.zw;
       vec3 Fv = (Fn * AB.x + (film ? Fn : vec3(1.0)) * AB.y) * front;
-      // the reflected direction (a rough lobe's main one leans toward the normal) sees the sky as it is drawn, as
-      // far as the texel sees the sky (Lagarde's specular occlusion; none below the horizon or behind the face),
-      // else what is around: lit about as this place is, reflecting a fifth of it (as soil, stone and leaves do)
-      vec3 R = reflect(-V, N), Rd = normalize(mix(N, R, (1.0 - r) * (sqrt(1.0 - r) + r)));
-      float so = clamp(pow(NoV + vis.y, exp2(-16.0 * r - 1.0)) - 1.0 + vis.y, 0.0, 1.0) * clamp(1.0 + 4.0 * Rd.y, 0.0, 1.0);
-      float hz = min(1.0 + dot(R, nW), 1.0);
-      vec3 sky = mix(uHorizon, uZenith, sqrt(max(Rd.y, 0.0)));
-      vec3 env = mix(L * 0.2, sky, so);
-      spec += Fv * env * (hz * hz);
-      // what the surface does not reflect goes in: a dielectric scatters it back in its colour, a metal absorbs it
-      vec3 diff = lin * ((1.0 - gMetal) * (1.0 - Fv) * Ld);
-      // see-through surfaces (glass, water, ice) let through only what they neither scatter nor reflect
-      float a1 = 1.0;
+      // see-through surfaces (glass, water, ice) let through only what they neither scatter nor reflect: they cover a1
+      // of what is behind, and what they scatter (alpha of it) and reflect shows by 1 / a1
+      float a1 = 1.0, kt = 1.0;
       if (uPass == 2 && alpha < 1.0) {
         a1 = max(1.0 - (1.0 - alpha) * (1.0 - dot(Fv, vec3(0.3, 0.59, 0.11))), 1e-3);
-        col = (diff * alpha + spec) / a1;
+        kt = alpha;
         alpha = a1;
-      } else col = diff + spec;
-      col += lin * emis;  // (glow: here, so that nothing but the light so far is kept through the march below)
+      }
+      // Each light in turn adds what falls on the texel times kd (what the surface does not reflect goes in: a
+      // dielectric scatters it back in its colour, a metal absorbs it), and its highlight times ks. (Added to the
+      // colour as they come, so that little is held at once: Mali spills registers to memory past its limit.)
+      vec3 kd = lin * ((1.0 - gMetal) * kt / a1) * (1.0 - Fv);
+      float ks = front / a1;
 #if REFLECT > 0
+      col = lin * emis;  // (the glow; what the rest of the world gives the reflection is added with the march below)
+#else
+      float hz;
+      vec3 env = envLight(N, V, nW, NoV, r, vis.y, L, hz);
+      col = Fv * (hz * hz / a1) * env + lin * emis;  // (and the glow)
+#endif
+      float aoS = 0.5 + 0.5 * ao;
+      // The sun's light as the atlas has it here (shadowed, tinted by glass on the way) on a surface square to it.
+      // The rest is the sky's, light bounced off things and lamps'.
+      float cF = max(0.0, dot(nW, uSunDir)), cN = max(0.0, dot(N, uSunDir));
+      vec3 sun = min(uSunCol * (vis.x * cF), L) / max(cF, 1e-3);
+      vec3 rest = L - sun * cF;
+      sun *= aoS;
+      // Where the rest comes from, as the path tracer found (see dirTexel in lighting.cpp); fr: what it gives per unit.
+      // Not known (yet), and with lamps: the sky's light, which comes from above more than from the sides. The sky's
+      // and bounced light: by its mean direction, a texel tilted toward where most of it comes from gets more. Lamps:
+      // their share of it falls on the texel's own normal from their middle, as the sun's does (lf per unit).
+      float fr = mix(1.0, (0.65 + 0.35 * N.y) / (0.65 + 0.35 * nW.y), vis.y) * ao, share = 0.0, lf = 0.0;
+      // The brighter of the sun and the lamps as they light the face gives the highlight (the other's is rarely seen
+      // beside it) and, down in the relief, is shaded by the boxes around: the sun's, or hk of the rest, from hd; hw
+      // how much the light's size widens the lobe (the sun's disc, as the sky draws it; a lamp is about a voxel
+      // across, so the nearer it is the more).
+      float hk = 0.0, hw = 7.5e-4;
+      vec3 hd = uSunDir;
+      if (dirIdx != 0u) {
+        vec4 ldir = texelFetch(uLight, ivec2(int(dirIdx & 1023u), int(dirIdx >> 10u)), 0);
+        float da = floor(ldir.a * 255.0 + 0.5);
+        if (da >= 128.0) {
+          share = (da - 128.0) * (1.0 / 127.0);
+          // (to the lamps' middle, given in the chunk's frame: a chunk that has it is not turned; see V for why not
+          // from vLocal or vView)
+          vec3 lampV = (floor(ldir.rgb * 255.0 + 0.5) - 96.0) * 0.5 + (uChunkOffset - uCamRel) + V * dist;
+          float lampD2 = max(dot(lampV, lampV), 1e-3);
+          vec3 lampDir = lampV * inversesqrt(lampD2);
+          float lampC = max(dot(nW, lampDir), 0.0);
+          lf = min((max(dot(N, lampDir), 0.0) + 0.1) / (lampC + 0.1), 3.0) * aoS;
+          if (share * dot(rest, vec3(0.3, 0.59, 0.11)) * aoS > dot(sun, vec3(0.3, 0.59, 0.11)) * cF) {
+            hk = share * aoS / max(lampC, 0.2);
+            hd = lampDir;
+            hw = 0.25 / (0.25 + lampD2);
+          }
+        } else if (da > 0.0) {
+          vec3 gm = ldir.rgb * 2.0 - 1.0;
+          fr = (1.0 + dot(N, gm)) / max(1.0 + dot(nW, gm), 0.1) * ao;
+        }
+      }
+#if RELIEF >= 2
+      float sh = parShade(pk, hd, nW);  // (down in the relief: the boxes around may shade it)
+#else
+      float sh = 1.0;
+#endif
+      vec3 hl;
+      if (hk > 0.0) { lf *= sh; hl = rest * (hk * sh); } else { cN *= sh; hl = sun * sh; }
+      col += kd * (sun * cN + rest * mix(fr, lf, share));
+      if (dot(hl, hl) > 0.0) col += hl * (specular(N, V, hd, NoV, min(1.0, a2 + hw), Fn, sch) * ks);
+      // moving lights: their light on the texel's normal; the brightest also gives a highlight (exact for one light,
+      // the usual case; its size widens it). (The index is masked so that compilers do not unroll the loop eight
+      // times over.)
+      float bw = 0.0; int bi = 0;
+      for (int i = 0; i < uDynN; i++) {
+        int k = i & 7;
+        vec3 v = uDynPos[k].xyz + V * dist;
+        float d2 = dot(v, v), r2 = uDynPos[k].w * uDynPos[k].w;
+        float cs = dot(N, v) * inversesqrt(max(d2, 1e-4));
+        if (d2 >= r2 || cs <= 0.0) continue;
+        float fall = 1.0 - d2 / r2;
+        vec3 E = uDynCol[k] * (cs * 9.0 / (1.0 + d2) * fall * fall);
+        col += kd * E;
+        float w = dot(E, vec3(0.3, 0.59, 0.11));
+        if (w > bw) { bw = w; bi = k; }
+      }
+      if (bw > 0.0) {
+        vec3 v = uDynPos[bi].xyz + V * dist;
+        float d2 = dot(v, v), r2 = uDynPos[bi].w * uDynPos[bi].w, fall = 1.0 - d2 / r2;
+        col += uDynCol[bi] * (9.0 / (1.0 + d2) * fall * fall * ks) * specular(N, V, v * inversesqrt(d2), NoV, min(1.0, a2 + 0.01 / (0.01 + d2)), Fn, sch);
+      }
+#if REFLECT > 0
+      float hz;
+      vec3 env = envLight(N, V, nW, NoV, r, vis.y, L, hz), ke = Fv * (hz * hz / a1);
+      col += ke * env;
       // A smooth surface sees the world itself: its reflected ray followed through the blocks around the camera,
       // to the block it meets (as that block is lit) or out to the open sky, in place of the average above. A
       // rougher material blurs it back toward that average (its lobe is wider than a block), and past a roughness
@@ -1568,11 +1745,10 @@ void main(){
         vec3 Nt = normalize(nW * 3.0 + N), Rt = reflect(-V, Nt);
         Rt = normalize(mix(Nt, Rt, (1.0 - rg) * (sqrt(1.0 - rg) + rg)));
         Rt += nW * max(0.0, 0.03 - dot(Rt, nW));  // (the march needs no unit length)
-        vec3 k = Fv * (wr * hz * hz / a1), ke = k * env;
-        vec4 h = traceWorld(uVoxFrac + vView + nW * 0.01, Rt, L);
+        vec4 h = traceWorld(uVoxFrac - V * dist + nW * 0.01, Rt, L);
         // out of the copy, going up: the open sky
         if (h.a < 0.0 && Rt.y > 0.0) h = vec4(mix(uHorizon, uZenith, sqrt(Rt.y / length(Rt))), 1.0);
-        if (h.a > 0.0) col += k * h.rgb - ke;
+        if (h.a > 0.0) col += ke * (wr * (h.rgb - env));
       }
 #endif
     }

@@ -27,4 +27,5 @@ for name, (pat, mode, path, rk) in cases.items():
     # parallax: the material is plain (or not), with this height shape
     s = may(s, "uint pmode = mrow.g & 255u;", "uint pmode = %du;" % mode)
     s = may(s, "int rk = int(sf.a * 255.0 + 0.5);", "int rk = %d;" % rk)
+    s = may(s, "gParRk = int(sf.a * 255.0 + 0.5);", "gParRk = %d;" % rk)
     open(os.path.join(out, name + ".frag"), "w").write(s)

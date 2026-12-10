@@ -2275,6 +2275,30 @@ void App::testStep() {
       logInfo("[test] probe %d %d %d face %d: %s", p.x, p.y, p.z, (int)f(4), game->lighting.debugFace(p, (int)f(4)).c_str());
       continue;
     }
+    if (c == "waitlamp" && game) {
+      // waitlamp SECS DX DY DZ FACE [LDX LDY LDZ] (relative to the player's feet): until the light face FACE (0..5:
+      // +x -x +y -y +z -z) of that cell knows that the lamp at LDX LDY LDZ lights it (the highlights and relief of
+      // placed lamps depend on it), or without a lamp, that no lamp does; fails after SECS
+      ivec3 o(ifloor(game->player.pos.x), ifloor(game->player.pos.y), ifloor(game->player.pos.z));
+      ivec3 p = o + ivec3((int)f(2), (int)f(3), (int)f(4)), lp = o + ivec3((int)f(6), (int)f(7), (int)f(8));
+      float share = 0;
+      vec3 mid, rest;
+      bool known = game->lighting.lightDirAt(p, (int)f(5), share, mid, rest);
+      vec3 d = mid - (lp.f() + vec3(0.5f, 0.5f, 0.5f));
+      bool ok = a.size() > 8 ? known && share > 0 && dot(d, d) < 1.0f : known && share == 0;
+      if (!ok) {
+        if (realWaitUntil_ == 0) realWaitUntil_ = SDL_GetTicks() / 1000.0 + f(1, 60);
+        if (SDL_GetTicks() / 1000.0 < realWaitUntil_) { scriptPos_--; return; }
+      }
+      realWaitUntil_ = 0;
+      logInfo("[test] light of %d %d %d face %d: %s, lamps %.2f of it, their middle %.2f %.2f %.2f", p.x, p.y, p.z, (int)f(5),
+              known ? "known" : "not known", share, mid.x, mid.y, mid.z);
+      if (!ok) {
+        logError("[test] FAILED: %s", line.c_str());
+        testFailed_ = true;
+      }
+      continue;
+    }
     if (c == "quit") {
       if (g_shaderErrors) {
         logError("[test] FAILED: %d shader(s) did not compile on %s", g_shaderErrors, g_glES ? "OpenGL ES" : "OpenGL");

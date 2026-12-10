@@ -32,12 +32,13 @@ struct GpuSample { float p[3]; uint32_t n; };
 constexpr uint32_t kGpuFresh = 1u << 24;  // the first sample of a texel: fixed sky rays instead of a bounce
 // a glowing cell near the samples (see Emitter in lighting.cpp); shape: the cell without its glowing layers
 struct GpuEmitter { vec3 pos; uint32_t shape; vec3 half; vec3 em; vec3 cell; };
-// What arrived: lamps (rgb), the sun (0..1 per colour: cos x what got through glass and water) and, for a fresh
-// sample, how much of the sky it sees (0..1 per colour); otherwise where its bounce ray went: kind 1 escaped (dir),
-// 2 hit a rigid body, 3 hit face `face` of the cell `cell` offset from the sample's own cell, and what of each colour
-// came back through glass and water on the way (tint).
+// What arrived: lamps (rgb) and where their light came from (the middles of the lamps it saw, weighted by their
+// light, relative to the sample's point), the sun (0..1 per colour: cos x what got through glass and water) and, for
+// a fresh sample, how much of the sky it sees (0..1 per colour); otherwise where its bounce ray went (dir): kind 1
+// escaped, 2 hit a rigid body, 3 hit face `face` of the cell `cell` offset from the sample's own cell, and what of
+// each colour came back through glass and water on the way (tint).
 struct GpuResult {
-  vec3 lamps{0, 0, 0};
+  vec3 lamps{0, 0, 0}, lampAt{0, 0, 0};
   vec3 sun{0, 0, 0}, sky{0, 0, 0}, tint{1, 1, 1};
   int kind = 0, face = 0;
   ivec3 cell{0, 0, 0};

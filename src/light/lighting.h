@@ -65,6 +65,17 @@ struct LightEvent {
 // the light block layout: every face (block faces first, then model faces) has (N+1)^2 corners
 inline size_t lightBlockSize(size_t faces, size_t /*greedy*/, int n) { return faces * (size_t)((n + 1) * (n + 1)); }
 inline size_t lightBlockOffset(size_t i, size_t /*greedy*/, int n) { return i * (size_t)((n + 1) * (n + 1)); }
+// The plain block (N = 1, Renderer::buildGPU) has one more texel a face after its corners: where the face's light
+// comes from (LightChunk::dirEnc), drawn whatever the detail.
+inline size_t lightDirOffset(size_t faces) { return faces * 4; }
+
+// where the light of a face's samples came from (see LightChunk::FaceDir), summed over the samples of a slice, each
+// sample by its weight (a fresh one counts two)
+struct LightDirSum {
+  float w = 0, lampE = 0, restE = 0;    // samples, the lamps' light, the sky's and bounces' light (luminance)
+  vec3 lampP{0, 0, 0}, restM{0, 0, 0};  // the lamps' middles (relative to the chunk's origin) and the rest's directions,
+                                        // each weighted by its light
+};
 
 struct LightChunk {
   ivec3 cpos;
@@ -109,6 +120,20 @@ struct LightChunk {
   // the sky it sees (y, from its sky rays). Materials need them to reflect: a sun highlight only where the sun
   // shines, the sky only where it is seen. The display corners carry them in their alpha byte (see packVis).
   std::vector<vec2> vis;
+  // Where a face's light comes from besides the sun, for the world shader's highlights and relief (the sun's way is
+  // known): running means over the face's samples, weighted by how much light each brought. Lamps: their middles
+  // (the lamps a sample saw, weighted by their light) and their share of the light; the rest (sky and bounced light):
+  // its mean direction, shorter the more it comes from all around. A change near the face starts them over (a lamp
+  // taken away leaves no highlight behind).
+  struct FaceDir {
+    float w = 0;                    // samples in the means (a fresh one counts two, as in addSample)
+    float lampE = 0, restE = 0;     // light per sample (luminance): from lamps, and from the sky and bounces
+    int16_t lampP[3] = {0, 0, 0};   // the lamps' middle relative to the chunk's origin, 1/64 voxels
+    int16_t restM[3] = {0, 0, 0};   // the rest's mean direction (x 32767)
+  };
+  std::vector<FaceDir> fdir;
+  // what is drawn of them: a texel a face (see dirTexel in lighting.cpp), after the corners of the plain light block
+  std::unique_ptr<std::atomic<uint32_t>[]> dirEnc;
   // what the GPU draws (see the top of this file): lightBlockSize(n, greedy, sub) values, and which faces changed
   std::unique_ptr<std::atomic<uint32_t>[]> disp;
   std::unique_ptr<std::atomic<uint64_t>[]> dirty;
@@ -240,6 +265,10 @@ class Lighting {
   uint32_t lightStamp(ivec3 cpos) const;  // (0 while it has none)
   std::string debugFace(ivec3 c, int face) const;  // what is known about one face (tests)
   std::string debugUnsettled(int max) const;
+  // Where the light of face `face` of cell c comes from besides the sun, as drawn (see dirTexel in lighting.cpp):
+  // lamps' share of it and their middle (world position), or the mean direction of the sky's and bounced light.
+  // False while nothing is known.
+  bool lightDirAt(ivec3 c, int face, float& lampShare, vec3& lampMid, vec3& restDir) const;
   std::string debugCell(ivec3 cell) const;  // the light faces of one cell and what they hold (tests)       // chunks in view that are not lit yet, and why (tests)
   LightingStats stats;
   float exposureAmbient = 1.0f;
@@ -253,7 +282,7 @@ class Lighting {
                   bool& seen);
   void addSample(LightChunk& lc, size_t si, int k, uint16_t s0, bool fresh, vec3 Lsum, vec2 sv, bool pt, LightChunk::Prior* pr, bool seen,
                  int tgt);
-  void finishFace(LightChunk& lc, size_t i, LightChunk::Prior* pr, bool seen, int tgt);
+  void finishFace(LightChunk& lc, size_t i, LightChunk::Prior* pr, bool seen, int tgt, const LightDirSum& ds);
   bool endSlice(LightChunk& lc, size_t i, uint32_t lo, uint32_t hi, int tgt);
   bool bounceLight(const LightChunk& lc, ivec3 hc, int hf, uint32_t hs, const SkyState& sky, vec3& L);
   vec3 skyLight(vec3 d, const SkyState& sky) const;

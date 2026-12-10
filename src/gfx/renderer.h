@@ -83,8 +83,12 @@ struct ChunkGPU {
   int count[3] = {0, 0, 0};
   int nTris = 0;
   int lightBase = -1, lightCount = 0;
+  int dirBase = -1;                   // where each face's light comes from: a texel a face (see lightDirOffset)
   int detailBase = -1, lightSub = 1;  // N x N light texels per face (block owned by Lighting)
   int greedy = 0;  // its first `greedy` faces are block faces: (N+1)^2 light corners each (see lighting.h)
+  // it has opaque faces whose texture stands out at Parallax (a height shape: bricks, tiles, boards, panels); the
+  // others are drawn by a program without it (opaqueShadedProg_)
+  bool relief = false;
   uint32_t version = 0;
   // its translucent quads, kept to be drawn back to front: put in order again as the camera moves (sortedAt: the
   // camera relative to the origin at the last sort)
@@ -259,7 +263,7 @@ class Renderer {
     GLint uScale, uLodLight, uSunDir, uSunCol, uAmb, uCamFwd, uZMin, uCamRel, uSeaRel, uRuns, uGreedy, uExposure, uClip, uGhost;
     GLint uZenith = -1, uHorizon = -1;
     GLint uVoxCam = -1, uVoxFrac = -1, uVoxLo = -1, uVoxHi = -1, uVoxSteps = -1;
-    GLint uBodyQ = -1, uPivot = -1, uDynN = -1, uDynPos = -1, uDynCol = -1;
+    GLint uBodyQ = -1, uPivot = -1, uDynN = -1, uDynPos = -1, uDynCol = -1, uDirBase = -1;
     bool turnSet = false;  // uBodyQ / uPivot hold a turn (set back to none before drawing anything else)
   };
   void setTurn(Prog& p, const ChunkGPU& g);
@@ -277,6 +281,9 @@ class Renderer {
   void loadProg(Prog& p, GLuint id);
   Prog quadProg_, triProg_;
   Prog opaqueProg_;  // quads of the opaque pass: the world shader without discard, so early depth tests work
+  // At Parallax, the same for chunks where nothing stands out (no texture with a height shape within its reach): its
+  // code alone makes the whole program hold more registers (Mali spills them to memory), which every pixel paid for
+  Prog opaqueShadedProg_;
   GLuint skyProg_ = 0, skyVao_ = 0;
   GLuint texDef_ = 0, matTex_ = 0, images_ = 0;
   GLuint noise_ = 0;  // 64^3 random lattice values: value noise in one filtered fetch (see vn in shaders.cpp)

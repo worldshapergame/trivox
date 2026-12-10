@@ -40,6 +40,15 @@ setting reflect 1
 wait 3
 setting reflect 2
 wait 3
+# a lamp placed by hand: the faces it lights know where it is (their highlights and relief come from it)
+fill -7 0 -3 -7 3 3 full stone
+fill -6 -1 -3 -4 -1 3 full stone
+fill -6 0 -3 -4 3 3 full air
+fill -5 0 0 -5 0 0 full lamp_warm
+waitlamp 90 -7 0 1 0 -5 0 0
+waitlamp 90 -6 -1 2 2 -5 0 0
+fill -5 0 0 -5 0 0 full air
+waitlamp 90 -7 0 1 0
 # a block left floating comes loose as a body; none of it may show in the next world opened
 fly on
 fill 3 3 -3 4 4 -3 full stone_bricks

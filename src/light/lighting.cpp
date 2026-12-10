@@ -38,6 +38,48 @@ static inline uint32_t encodeLightVis(vec3 L, vec2 v) { return (encodeLight(L) &
 // what a face not lit yet is taken to see: no sun (no highlight that may not be there), half the sky
 static const vec2 kVisGuess(0.0f, 0.5f);
 
+// What the world shader is told of where a face's light comes from besides the sun (LightChunk::FaceDir), one texel:
+//  * alpha 0: nothing known yet (the shader takes the sky's light as coming from above, as it always did);
+//  * alpha 128 + s (s 1..127): lamps give s / 127 of the face's light other than the sun's, and rgb is where from:
+//    their middle relative to the chunk's origin, in half voxels + 96 (-48 .. 79.5: lamps reach 28 voxels out);
+//  * alpha 64: no lamp to speak of, and rgb is the mean direction of the sky's and bounced light (x 127.5 + 127.5),
+//    as long as the light comes from one way (shorter the more it comes from all around).
+static constexpr float kLampShareMin = 0.04f;  // less of a lamp's light than this: the sky's and bounces' direction
+static uint32_t dirTexel(const LightChunk::FaceDir& d) {
+  const float tot = d.lampE + d.restE;
+  if (d.w <= 0 || tot <= 1e-6f) return 0;
+  const float share = d.lampE / tot;
+  if (share >= kLampShareMin) {
+    auto q = [](int16_t v) { return (uint32_t)std::clamp((int)std::lround(v * (1.0f / 32.0f)) + 96, 0, 255); };
+    const uint32_t a = 128u + (uint32_t)std::clamp((int)std::lround(share * 127.0f), 1, 127);
+    return q(d.lampP[0]) | (q(d.lampP[1]) << 8) | (q(d.lampP[2]) << 16) | (a << 24);
+  }
+  auto s = [](int16_t v) { return (uint32_t)std::clamp((int)std::lround(v * (127.5f / 32767.0f) + 127.5f), 0, 255); };
+  return s(d.restM[0]) | (s(d.restM[1]) << 8) | (s(d.restM[2]) << 16) | (64u << 24);
+}
+// a face's direction means with a slice's samples added (see LightChunk::FaceDir)
+static void addDirSum(LightChunk::FaceDir& F, const LightDirSum& s) {
+  if (s.w <= 0) return;
+  const float w0 = F.w, w1 = w0 + s.w;
+  auto put = [](int16_t* o, vec3 v, float k) {
+    o[0] = (int16_t)std::clamp((int)std::lround(v.x * k), -32767, 32767);
+    o[1] = (int16_t)std::clamp((int)std::lround(v.y * k), -32767, 32767);
+    o[2] = (int16_t)std::clamp((int)std::lround(v.z * k), -32767, 32767);
+  };
+  const float la = F.lampE * w0, ra = F.restE * w0;
+  if (la + s.lampE > 0) {
+    const vec3 p0 = vec3(F.lampP[0], F.lampP[1], F.lampP[2]) * (1.0f / 64.0f);
+    put(F.lampP, (p0 * la + s.lampP) / (la + s.lampE), 64.0f);
+  }
+  if (ra + s.restE > 0) {
+    const vec3 m0 = vec3(F.restM[0], F.restM[1], F.restM[2]) * (1.0f / 32767.0f);
+    put(F.restM, (m0 * ra + s.restM) / (ra + s.restE), 32767.0f);
+  }
+  F.lampE = (la + s.lampE) / w1;
+  F.restE = (ra + s.restE) / w1;
+  F.w = std::min(w1, 1e6f);
+}
+
 // ---------------------------------------------------------------------------------------- tracer
 struct Tracer {
   World* w;
@@ -448,6 +490,20 @@ const std::array<vec3, 13>& skyDirs() {
   }();
   return d;
 }
+// The mean direction of the fixed sky rays in front of a face of normal n, weighted as a sample weighs them (see
+// runSlice): where the light of a face that sees the whole sky comes from.
+vec3 skyMeanDir(vec3 n) {
+  vec3 s(0, 0, 0);
+  float wsum = 0;
+  for (const vec3& sd : skyDirs()) {
+    const float c = dot(sd, n);
+    if (c <= 0.05f) continue;
+    const float wgt = c * (0.6f + 0.4f * sd.y);
+    s += sd * wgt;
+    wsum += wgt;
+  }
+  return wsum > 0 ? s / wsum : vec3(0, 0, 0);
+}
 }  // namespace
 
 Lighting::~Lighting() {
@@ -803,6 +859,20 @@ std::string Lighting::debugFace(ivec3 c, int face) const {
   return r;
 }
 
+bool Lighting::lightDirAt(ivec3 c, int face, float& lampShare, vec3& lampMid, vec3& restDir) const {
+  auto lc = get(ivec3(c.x >> CS_BITS, c.y >> CS_BITS, c.z >> CS_BITS));
+  if (!lc || !lc->dirEnc) return false;
+  int32_t i = lc->find(cidx(c.x & (CS - 1), c.y & (CS - 1), c.z & (CS - 1)), face);
+  if (i < 0 || (size_t)i >= lc->fdir.size()) return false;
+  const uint32_t e = lc->dirEnc[(size_t)i].load(), a = e >> 24;
+  if (a == 0) return false;
+  const vec3 v((float)(e & 255u), (float)((e >> 8) & 255u), (float)((e >> 16) & 255u));
+  lampShare = a >= 128u ? (float)(a - 128u) / 127.0f : 0.0f;
+  lampMid = a >= 128u ? lc->origin + (v - vec3(96, 96, 96)) * 0.5f : vec3(0, 0, 0);
+  restDir = a >= 128u ? vec3(0, 0, 0) : (v - vec3(127.5f, 127.5f, 127.5f)) * (1.0f / 127.5f);
+  return true;
+}
+
 std::string Lighting::debugCell(ivec3 cell) const {
   ivec3 cp(cell.x >> CS_BITS, cell.y >> CS_BITS, cell.z >> CS_BITS);
   std::shared_ptr<LightChunk> lc;
@@ -899,6 +969,9 @@ std::shared_ptr<LightChunk> Lighting::makeLC(const MeshData& md, int lightBase, 
   const size_t ss = (size_t)(sub * sub);
   lc->enc.reset(new std::atomic<uint32_t>[n ? n : 1]);
   lc->encVis.reset(new std::atomic<uint8_t>[n ? n : 1]);
+  lc->fdir.assign(n, LightChunk::FaceDir());
+  lc->dirEnc.reset(new std::atomic<uint32_t>[n ? n : 1]);
+  for (size_t i = 0; i < n; i++) lc->dirEnc[i].store(0, std::memory_order_relaxed);
   lc->acc.assign(n * ss, vec3(0, 0, 0));
   lc->samples.assign(n * ss, 0);
   lc->vis.assign(n * ss, kVisGuess);
@@ -959,6 +1032,11 @@ std::shared_ptr<LightChunk> Lighting::makeLC(const MeshData& md, int lightBase, 
       lc->enc[ni].store(e, std::memory_order_relaxed);
       const uint8_t ev = old->encVis[o].load(std::memory_order_relaxed);
       lc->encVis[ni].store(ev, std::memory_order_relaxed);
+      // where its light comes from goes on as it was (a job may still be adding to the old means: no matter)
+      if (o < old->fdir.size()) {
+        lc->fdir[ni] = old->fdir[o];
+        lc->dirEnc[ni].store(old->dirEnc[o].load(std::memory_order_relaxed), std::memory_order_relaxed);
+      }
       if (oldSame && old->acc.size() >= (o + 1) * ss) {
         // the texels and their samples go on (the edit's own event says which of them to work out again)
         for (size_t k = 0; k < ss; k++) {
@@ -1005,6 +1083,11 @@ std::shared_ptr<LightChunk> Lighting::makeLC(const MeshData& md, int lightBase, 
   for (size_t k = 0; k < bs; k++) lc->disp[k].store(d[k], std::memory_order_relaxed);
   int base = sub > 1 ? lc->detailBase : lightBase;
   if (base >= 0 && bs) (sub > 1 ? ren_->detail : ren_->light).upload(base, d.data(), (int)bs);
+  if (lightBase >= 0 && n) {
+    std::vector<uint32_t> dd(n);
+    for (size_t i = 0; i < n; i++) dd[i] = lc->dirEnc[i].load(std::memory_order_relaxed);
+    ren_->light.upload(lightBase + (int)lightDirOffset(n), dd.data(), (int)n);
+  }
   return lc;
 }
 
@@ -1165,19 +1248,33 @@ void Lighting::applyEvents(LightChunk& lc, int tgt) {
   for (size_t i = 0; i < n; i++) {
     const LightFace& f = lc.faces[i];
     vec3 p = lc.origin + vec3(f.x, f.y, f.z) / 16.0f;
-    bool hit = false;
+    bool hit = false, lamp = false;  // lamp: a lamp came or went within its reach
     for (const LightEvent& e : evs) {
       vec3 q(std::max(std::max(e.mn.x - p.x, p.x - e.mx.x), 0.0f), std::max(std::max(e.mn.y - p.y, p.y - e.mx.y), 0.0f),
              std::max(std::max(e.mn.z - p.z, p.z - e.mx.z), 0.0f));
-      if (length(q) < 32 + e.reach) { hit = true; break; }
+      const float dq = length(q);
+      if (dq < 32 + e.reach) {
+        hit = true;
+        lamp = lamp || (e.reach > 0 && dq < e.reach + 1.0f);
+        if (lamp) break;
+        continue;
+      }
       if (e.sunDir.y > 0.02f) {
         vec3 mid = (e.mn + e.mx) * 0.5f, w = mid - p;
         float t = dot(w, e.sunDir);
-        if (t > 0 && t < 220 && length(w - e.sunDir * t) < length(e.mx - e.mn) * 0.5f + 1.5f) { hit = true; break; }
+        if (t > 0 && t < 220 && length(w - e.sunDir * t) < length(e.mx - e.mn) * 0.5f + 1.5f) hit = true;
       }
     }
     if (!hit) continue;
     any = true;
+    // where its light comes from: worked out again too, the old means worth no more than its samples keep (what is
+    // drawn stays until the new ones are in); a lamp that came or went is left out of them at once (no highlight of
+    // a lamp that is gone)
+    if (i < lc.fdir.size()) {
+      LightChunk::FaceDir& F = lc.fdir[i];
+      F.w = std::min(F.w, pt ? 2.0f * (float)ss : 0.0f);
+      if (lamp || !pt) F.lampE = 0;
+    }
     uint32_t e0 = lc.enc[i].load(std::memory_order_relaxed);
     if (!pt) {
       for (size_t k = 0; k < ss; k++) lc.samples[i * ss + k] = 0;
@@ -1308,8 +1405,13 @@ uint8_t Lighting::slicePrelude(LightChunk& lc, int tgt) {
   size_t n = lc.faces.size();
   if (lc.cursor >= n) lc.cursor = 0;
   int keepN = lc.resetKeep.exchange(-1);
-  if (keepN >= 0)
+  if (keepN >= 0) {
     for (auto& s : lc.samples) s = std::min<uint16_t>(s, (uint16_t)keepN);
+    // (where light comes from: the old means worth as much as the samples kept, half a sample a texel at least, so
+    // that what is drawn changes only as the new samples come in)
+    const float wk = std::max((float)keepN, 0.5f) * (float)(lc.sub * lc.sub);
+    for (auto& F : lc.fdir) F.w = std::min(F.w, wk);
+  }
   if (keepN >= 0) {  // starting over (the sun moved, the mode changed): priors no longer apply
     std::lock_guard<std::mutex> l(lc.priMu);
     lc.priors.clear();
@@ -1399,8 +1501,13 @@ void Lighting::addSample(LightChunk& lc, size_t si, int k, uint16_t s0, bool fre
 }
 
 // After a face's samples: the face texel (read by bounce rays) is the average of the sub-texels with light, without
-// priors; priors that are all out go; the sweep goes on while the face needs more.
-void Lighting::finishFace(LightChunk& lc, size_t i, LightChunk::Prior* pr, bool seen, int tgt) {
+// priors; priors that are all out go; the sweep goes on while the face needs more. ds: where the light of these
+// samples came from (it goes into the face's direction means, see LightChunk::FaceDir).
+void Lighting::finishFace(LightChunk& lc, size_t i, LightChunk::Prior* pr, bool seen, int tgt, const LightDirSum& ds) {
+  if (ds.w > 0 && i < lc.fdir.size()) {
+    addDirSum(lc.fdir[i], ds);
+    lc.dirEnc[i].store(dirTexel(lc.fdir[i]), std::memory_order_relaxed);
+  }
   const int ss = lc.sub * lc.sub;
   const size_t b0 = i * (size_t)ss;
   auto cleanOf = [&](int k, vec3& c) -> bool {
@@ -1562,6 +1669,7 @@ bool Lighting::runSlice(LightChunk& lc, Tracer& tr, const std::vector<Emitter>& 
     const LightFace& f = lc.faces[i];
     const FaceFrame g = faceFrame(f, xf ? vec3(0, 0, 0) : origin);
     const vec3 nrm = xf ? qrot(xf->q, g.nrm) : g.nrm;
+    LightDirSum ds;  // where the light of its samples comes from (not for a turned body's faces: the shader has none)
     for (int k : ks) {
     const size_t si = b0 + (size_t)k;
     const uint16_t s0 = lc.samples[si];
@@ -1575,6 +1683,7 @@ bool Lighting::runSlice(LightChunk& lc, Tracer& tr, const std::vector<Emitter>& 
     vec3 p = pts[0];
     vec3 Lsum(0, 0, 0);
     vec2 sv(0.0f, -1.0f);  // the sun and sky it sees (see LightChunk::vis)
+    LightDirSum one;       // where this sample's light came from
     bool skip = false;  // the bounce hit a face not lit yet: no sample this time (it would only add a guess)
     // --- sun / moon
     float cs = dot(nrm, sunDir);
@@ -1597,7 +1706,7 @@ bool Lighting::runSlice(LightChunk& lc, Tracer& tr, const std::vector<Emitter>& 
       // shadows mode / first PT sample: fixed sky rays in front of the face (ambient occlusion + sky light).
       // Shadows mode lets occluded directions return a little light so overhangs are dim, never pitch black;
       // path tracing adds nothing that is not there (its bounces bring the light in).
-      vec3 vis(0, 0, 0);
+      vec3 vis(0, 0, 0), visDir(0, 0, 0);
       float wsum = 0;
       int si2 = 0;
       for (const vec3& sd : kSkyDirs) {
@@ -1605,26 +1714,41 @@ bool Lighting::runSlice(LightChunk& lc, Tracer& tr, const std::vector<Emitter>& 
         if (c <= 0.05f) continue;
         float wgt = c * (0.6f + 0.4f * sd.y);
         wsum += wgt;
-        if (!tr.trace(pts[(si2++) % np], sd, 28.0f)) vis += tr.tint * wgt;
+        if (!tr.trace(pts[(si2++) % np], sd, 28.0f)) {
+          vis += tr.tint * wgt;
+          visDir += sd * (wgt * lum(tr.tint));
+        }
       }
       vis = wsum > 0 ? vis / wsum : vec3(0, 0, 0);
-      if (nrm.y < -0.5f) vis = vis * 0.5f;  // undersides only see light bounced off the ground
+      visDir = wsum > 0 ? visDir / wsum : vec3(0, 0, 0);
+      if (nrm.y < -0.5f) {  // undersides only see light bounced off the ground
+        vis = vis * 0.5f;
+        visDir = visDir * 0.5f;
+      }
       sv.y = std::min(1.0f, lum(vis));
       const float floor0 = pt ? 0.0f : 0.08f, part = pt ? 1.0f : 0.92f;
-      Lsum += sky.ambient * vec3(floor0 + part * vis.x, floor0 + part * vis.y, floor0 + part * vis.z) * exposureAmbient;
+      const vec3 S = sky.ambient * vec3(floor0 + part * vis.x, floor0 + part * vis.y, floor0 + part * vis.z) * exposureAmbient;
+      Lsum += S;
+      // (the floor of shadows mode comes from all around: its mean direction is two thirds of the normal)
+      one.restE = lum(S);
+      one.restM = (nrm * (floor0 * 0.667f) + visDir * part) * (lum(sky.ambient) * exposureAmbient);
     } else {
       vec3 d = cosineSample(nrm, rng);
       ivec3 hc;
       int hf = 0;
       bool onBody = false;
-      if (!tr.trace(p, d, 56.0f, &hc, &hf, true, &onBody)) Lsum += skyLight(d, sky) * tr.tint;
-      else if (onBody) Lsum += lc.acc[si] * 0.4f;  // bounce off a rigid body: about as lit as this face is
+      vec3 C(0, 0, 0);  // what came back
+      if (!tr.trace(p, d, 56.0f, &hc, &hf, true, &onBody)) C = skyLight(d, sky) * tr.tint;
+      else if (onBody) C = lc.acc[si] * 0.4f;  // bounce off a rigid body: about as lit as this face is
       else {
         const vec3 T = tr.tint;  // (through water, glass: the bounced light comes back tinted)
         vec3 B(0, 0, 0);
         skip = !bounceLight(lc, hc, hf, tr.stateAt(hc), sky, B);
-        Lsum += B * T;
+        C = B * T;
       }
+      Lsum += C;
+      one.restE = lum(C);
+      one.restM = d * one.restE;
     }
     // --- emitters (direct, shadowed)
     int ei = 0;
@@ -1663,14 +1787,25 @@ bool Lighting::runSlice(LightChunk& lc, Tracer& tr, const std::vector<Emitter>& 
         if (enters && rayCellLight(reg, e.state, e.cell, pe, l, std::max(0.0f, tEnter), th, hf, e.glow) && th < d) continue;
       }
       Lsum += contrib;
+      const float cl = lum(contrib);
+      one.lampE += cl;
+      one.lampP += (e.pos - origin) * cl;  // (the lamp's middle, not the point picked on it: exact for one lamp)
     }
     if (skip) {
       lc.sweepNeed = true;
       continue;
     }
     addSample(lc, si, k, s0, fresh, Lsum, sv, pt, pr, seen, tgt);
+    if (!xf) {
+      const float dw = pt && fresh ? 2.0f : 1.0f;
+      ds.w += dw;
+      ds.lampE += one.lampE * dw;
+      ds.lampP += one.lampP * dw;
+      ds.restE += one.restE * dw;
+      ds.restM += one.restM * dw;
+    }
     }  // sub-texels
-    finishFace(lc, i, pr, seen, tgt);
+    finishFace(lc, i, pr, seen, tgt, ds);
     done += (long)ks.size();
     lo = std::min(lo, (uint32_t)i);
     hi = (uint32_t)i + 1;
@@ -1784,15 +1919,19 @@ void Lighting::gpuFinish(std::shared_ptr<GpuSlice> sl, std::shared_ptr<GpuBatch>
   long done = 0;
   if (b) {
     Tracer tr(world_, this);  // (the states of the cells bounce rays hit)
+    const vec3 origin = lc.origin;
+    const float skyLum = lum(sky.ambient) * exposureAmbient;
     for (const GpuSlice::Face& F : sl->faces) {
       const size_t i = F.i, b0 = i * (size_t)ss;
-      const float csun = dot(faceFrame(lc.faces[i], vec3(0, 0, 0)).nrm, sky.sunDir);  // (what the GPU's sun term has in it)
+      const vec3 fn = faceFrame(lc.faces[i], vec3(0, 0, 0)).nrm;
+      const float csun = dot(fn, sky.sunDir);  // (what the GPU's sun term has in it)
       LightChunk::Prior* pr = nullptr;
       if (!lc.priors.empty()) {
         std::lock_guard<std::mutex> l(lc.priMu);
         auto it = lc.priors.find((uint32_t)i);
         if (it != lc.priors.end()) pr = &it->second;
       }
+      LightDirSum ds;
       for (uint32_t t = F.first; t < F.first + F.count; t++) {
         const GpuSlice::Tex& T = sl->texels[t];
         const GpuResult& R = b->results[t];
@@ -1804,22 +1943,33 @@ void Lighting::gpuFinish(std::shared_ptr<GpuSlice> sl, std::shared_ptr<GpuBatch>
         vec3 Lsum = sky.sunColor * R.sun + R.lamps;
         vec2 sv(csun > 0.02f ? std::min(1.0f, lum(R.sun) / csun) : 0.0f, T.fresh ? std::min(1.0f, lum(R.sky)) : -1.0f);
         bool skip = false;
-        if (T.fresh) Lsum += sky.ambient * R.sky * exposureAmbient;
-        else if (R.kind == 1) Lsum += skyLight(R.dir, sky) * R.tint;
-        else if (R.kind == 2) Lsum += lc.acc[si] * 0.4f;
+        vec3 C(0, 0, 0);  // the sky's or the bounce's light
+        if (T.fresh) C = sky.ambient * R.sky * exposureAmbient;
+        else if (R.kind == 1) C = skyLight(R.dir, sky) * R.tint;
+        else if (R.kind == 2) C = lc.acc[si] * 0.4f;
         else if (R.kind == 3) {
           ivec3 hc = T.cell + R.cell;
           vec3 B(0, 0, 0);
           skip = !bounceLight(lc, hc, R.face, tr.stateAt(hc), sky, B);
-          Lsum += B * R.tint;
+          C = B * R.tint;
         }
+        Lsum += C;
         if (skip) {
           lc.sweepNeed = true;
           continue;
         }
         addSample(lc, si, T.k, T.s0, T.fresh, Lsum, sv, true, pr, F.seen, tgt);
+        // where it came from: the lamps' middle (relative to the sample's point), the bounce's way (a fresh sample's
+        // sky rays are not told apart: the sky in front of the face)
+        const float dw = T.fresh ? 2.0f : 1.0f, cl = lum(R.lamps), cr = lum(C);
+        const GpuSample& S = b->samples[t];
+        ds.w += dw;
+        ds.lampE += cl * dw;
+        ds.lampP += (vec3(S.p[0], S.p[1], S.p[2]) + R.lampAt - origin) * (cl * dw);
+        ds.restE += cr * dw;
+        ds.restM += (T.fresh ? skyMeanDir(fn) * (lum(R.sky) * skyLum) : R.dir * cr) * dw;
       }
-      finishFace(lc, i, pr, F.seen, tgt);
+      finishFace(lc, i, pr, F.seen, tgt, ds);
       done += (long)F.count;
       lo = std::min(lo, (uint32_t)i);
       hi = (uint32_t)i + 1;
@@ -2281,9 +2431,17 @@ void Lighting::update(const Camera& cam, const SkyState& sky, float frameDt) {
       buf.resize(tb - ta);
       for (size_t k = ta; k < tb; k++) buf[k - ta] = lc->disp[k].load(std::memory_order_relaxed);
       if (base >= 0) (N > 1 ? ren_->detail : ren_->light).upload(base + (int)ta, buf.data(), (int)buf.size());
-      lc->shown++;
       ub -= (long)buf.size();
       uploaded_ += buf.size();
+      // and where their light comes from (in the plain block, whatever the detail)
+      if (lc->lightBase >= 0) {
+        buf.resize(runB - runA);
+        for (size_t i = runA; i < runB; i++) buf[i - runA] = lc->dirEnc[i].load(std::memory_order_relaxed);
+        ren_->light.upload(lc->lightBase + (int)(lightDirOffset(n) + runA), buf.data(), (int)buf.size());
+        ub -= (long)buf.size();
+        uploaded_ += buf.size();
+      }
+      lc->shown++;
       runA = runB = 0;
     };
     for (size_t w = 0; w < words; w++) {

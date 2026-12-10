@@ -27,8 +27,11 @@ enum TexPattern : uint8_t {
   PAT_MOSS, PAT_PLANT, PAT_FLOWER, PAT_IMAGE, PAT_COUNT
 };
 extern const char* kPatternNames[PAT_COUNT];
-// Height shapes a texture's texels can shift with (one-step parallax: an exact shape that is cheap to compute, so
-// the shift never makes texels swim). Must match proxyHeight in the world shader.
+// Height shapes a texture can stand out with at Parallax: boxes (a brick, a tile, a board or a panel) between joints
+// a texel wide, an exact shape that is cheap to compute, so texels never swim. 1 brick bond (rows of 4 texels, bricks
+// of 8, every other row half a brick along), 2 tile grid (square cells of 4, 8 or 16 texels by params.x), 3 boards (4
+// texels wide along model X; on the x faces their 4 x 4 ends), 4 panels (16 texels, joints at the voxel's edges).
+// Must match parJoint in the world shader.
 enum ParallaxShape : uint8_t { PAR_NONE = 0, PAR_BOND, PAR_GRID, PAR_BOARDS, PAR_PANEL, PAR_COUNT };
 extern const char* kParallaxNames[PAR_COUNT];
 // Connected textures: how a full cube's faces join the faces beside them of the same block (see meshChunk, which

@@ -31,6 +31,10 @@ Every push to `main` is built for all three platforms. The files are on the [Lat
   - the sky is reflected only where it is in view (a covered or cave surface reflects its dim surroundings instead),
     with glancing angles reflecting more, so water and glass mirror the sky at a low angle and let you see in from
     above; moving lights (a carried torch) give highlights too;
+  - lamps and glowing blocks light each texel from where they are: the light's rays also record, for each face, where
+    its light comes from (the lamps' middle, or the mean direction of the sky's and bounced light), so bumps,
+    bevels and the sides of bricks turn toward a lamp or away from it, and a lamp placed by hand gives highlights as
+    soon as its light is in (not only lamps that fall);
   - smooth surfaces (water, glass, ice, polished stone, tiles, metal) reflect the world itself: their reflected rays
     run through a copy of the blocks around the camera on the GPU and show the blocks they meet as those are lit,
     lamps and lava glowing in them, what is behind the camera or off screen too (world-space, not screen-space).
@@ -39,8 +43,9 @@ Every push to `main` is built for all three platforms. The files are on the [Lat
   - thin films interfere for real: heat-tinted titanium (straw, bronze, purple, blue with the oxide's thickness),
     bismuth crystals, iridized glass, at red, green and blue wavelengths, washing out as real thick films do.
   - Settings > Graphics > *Surface depth*: *Flat* (cheapest: plain colours, no reflection), *Shaded* (each texel lit
-    by its own normal, reflections) or *Parallax* (the joints of bricks, tiles, boards and panels also shift with the
-    view, so they look sunken; the default, on phones too). What each costs a phone:
+    by its own normal, reflections) or *Parallax* (bricks, tiles, boards and panels stand out of their joints for
+    real: seen at a slant they hide the joints behind them and show their sides, lit as sides, and the boxes shade
+    the joints from the sun or a lamp; the default, on phones too). What each costs a phone:
     [docs/phone-performance.md](docs/phone-performance.md).
   - With Show statistics on, *Texture channels* shows one channel at a time: colour, roughness, metal, height or the
     surface normal.
