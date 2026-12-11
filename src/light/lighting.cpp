@@ -2628,13 +2628,14 @@ void Lighting::update(const Camera& cam, const SkyState& sky, float frameDt) {
   int conv = 0;
   bool viewDone = true, allDone = true, bodiesDone = true;
   for (auto& lc : list) {
-    bool ok = lc->converged && lc->sceneStamp == stamp_ && !lc->busy.load() && !lc->uploadPending.load() && lc->sub == lc->want;
+    const bool lit = lc->converged && lc->sceneStamp == stamp_ && !lc->busy.load() && !lc->uploadPending.load();
+    const bool ok = lit && lc->sub == lc->want;
     conv += ok;
     if (!ok && !lc->faces.empty()) {
       allDone = false;
       if (lc->inView) viewDone = false;
-      if (lc->body) bodiesDone = false;
     }
+    if (!lit && !lc->faces.empty() && lc->body) bodiesDone = false;
   }
   if (now - rayClock_ > 1.0) {
     uint64_t r = rays_.exchange(0);

@@ -2275,7 +2275,8 @@ void App::testStep() {
     }
     if (c == "waitlit" && game) {
       // waitlit SECS [bodies]: until the light of everything in view is worked out (with bodies: there is a rigid body,
-      // and the light of every one is); fails after SECS and says what is not
+      // and the light of every one is, at the detail it has so far: more detail may still be on its way); fails after
+      // SECS and says what is not
       const bool bodies = a.size() > 2 && a[2] == "bodies";
       const LightingStats& ls = game->lighting.stats;
       const bool ok = bodies ? !game->bodies.list().empty() && ls.bodiesDone : ls.viewDone;
