@@ -233,6 +233,9 @@ and everyday names work too: `cobblestone`, `oak`, `cube`, `ball`, `post`.
   at that size, in pieces; `sized 2` makes it twice that.
 - **Cornices:** a line or a curve of a cornice or a moulding follows the way at any slope, without steps, its back
   against the wall beside it: `line from here to there with stone cornice`; `thickness 2` makes it twice as big.
+- **Roofs:** `roof selection with slate` puts a gable over the selection, its eaves on top of the lowest blocks;
+  `pitch 35` makes it steeper, `facing south` makes one slope falling south, `thickness 2` makes it thicker. 45 is
+  built of wedges, 26.6 of half wedges, gentle ones of layers, any other pitch of turned layers.
 - **Layers:** up to four things share one cell: `place lantern inside there`, `glass pane + oak frame`. A thing goes
   inside only where its solid part does not overlap another's (plants, panes of no thickness and glass, leaves or
   water fit anywhere).
@@ -1318,6 +1321,28 @@ a smooth curve of blocks through places, one after another (makes blocks). Also:
 curve through 0 40 0, 10 48 5, 20 40 0 with stone
 curve from here through there to 0 50 0 with gold thickness 2
 ```
+
+### roof
+
+a roof over an area: one slope of any pitch, or a gable (two slopes meeting at a ridge) (makes blocks). Also: `pitched roof`.
+
+    roof <area> with <block> [pitch <how steep (degrees, 30 when not given)>] [facing <which way it falls (none: a gable)>] [thickness <blocks under its surface>] [force|static]
+
+- the words right after it: an area (area), needed
+- `with` or `of`: a block, block (needed)
+- `pitch`, `slope` or `steepness`: an angle, how steep (degrees, 30 when not given)
+- `facing`, `falling`, `falling toward` or `sloping toward`: a direction, which way it falls (none: a gable)
+- `thickness` or `thick`: a number, blocks under its surface
+- flag `force`
+- flag `static`, `anchored` or `pinned`
+
+```cmd
+roof selection with slate
+roof selection pitch 35 with roof tiles
+roof from 0 40 0 to 12 40 8 pitch 12 facing south with oak planks thickness 2
+```
+
+Its eaves rest on top of the area's lowest blocks (pick its corners on top of the walls). Without a way it is a gable, the ridge along the longer side. Any pitch from 1 to 80 degrees: 45 is built of wedges, 26.6 (one up for two across) of half wedges, 14 or less of stacked layers, any other of turned layers (in steps of 1/256 of a turn) with blocks under them.
 
 ## Commands: Copy & transform
 

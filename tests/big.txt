@@ -7,6 +7,11 @@
 # big_night.png: the same row at night, lit by a lamp in front of it
 # big_cornice.png: cornices swept along a wall of stone bricks: one raking 30 voxels at 13 degrees (7 up), one level
 #   above it, and in front a curve of cornice standing free; big_cornice_near.png: the raking one close up
+# big_roofs_a.png: plaster houses with gable roofs from the south, from the left: 10 degrees (layers), 26.6 (half
+#   wedges), 30 (turned layers); big_roofs_b.png: 45 (wedges), 60 (turned layers) and a lean-to falling south at 20
+# big_roof30_near.png: the 30-degree gable's end and slope close up; big_roof60_near.png: the 60-degree one's
+# big_roof30_steps.png: the same 30-degree gable as it had to be built before, in steps of whole blocks, seen as
+#   big_roof30_near.png; big_leanto_near.png: the lean-to's end and slope close up
 # The flat world's ground is at y 12 (create 42 4), so the commands name places directly.
 setting daycycle 0
 setting resauto 0
@@ -68,3 +73,47 @@ lua game.teleport(4 / 3, 13 / 3, -33 / 3)
 look 0 -5
 lightbench settle 90
 shot big_cornice_near.png
+cmd /fill from 36 13 -34 to 118 40 -4 with air
+cmd /fill from 40 13 -28 to 48 16 -22 with plaster walls
+cmd /fill from 51 13 -28 to 59 16 -22 with plaster walls
+cmd /fill from 62 13 -28 to 70 16 -22 with plaster walls
+cmd /fill from 73 13 -28 to 81 16 -22 with plaster walls
+cmd /fill from 84 13 -28 to 92 16 -22 with plaster walls
+cmd /fill from 95 13 -28 to 101 15 -22 with plaster walls
+cmd /fill from 106 13 -28 to 114 16 -22 with plaster walls
+cmd /roof from 40 16 -28 to 48 16 -22 pitch 10 with roof tiles
+cmd /roof from 51 16 -28 to 59 16 -22 pitch 26.6 with roof tiles
+cmd /roof from 62 16 -28 to 70 16 -22 pitch 30 with roof tiles
+cmd /roof from 73 16 -28 to 81 16 -22 pitch 45 with slate
+cmd /roof from 84 16 -28 to 92 16 -22 pitch 60 with slate
+cmd /roof from 95 15 -28 to 101 15 -22 pitch 20 facing south with thatch
+cmd /fill from 106 17 -28 to 114 17 -22 with roof tiles
+cmd /fill from 106 18 -26 to 114 18 -24 with roof tiles
+waitcmds 30
+time 0.4
+lua game.teleport(64 / 3, 26 / 3, -6 / 3)
+waitworld 120
+look -25 -21
+lightbench settle 120
+shot big_roofs_a.png
+lua game.teleport(96 / 3, 26 / 3, -6 / 3)
+waitworld 60
+look -25 -21
+lightbench settle 120
+shot big_roofs_b.png
+lua game.teleport(74 / 3, 17 / 3, -15 / 3)
+look -50 -10
+lightbench settle 90
+shot big_roof30_near.png
+lua game.teleport(118 / 3, 17 / 3, -15 / 3)
+look -50 -10
+lightbench settle 90
+shot big_roof30_steps.png
+lua game.teleport(96 / 3, 19 / 3, -15 / 3)
+look -50 -14
+lightbench settle 90
+shot big_roof60_near.png
+lua game.teleport(106 / 3, 17 / 3, -16 / 3)
+look -55 -8
+lightbench settle 90
+shot big_leanto_near.png

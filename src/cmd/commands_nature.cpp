@@ -8,6 +8,7 @@
 #include <cmath>
 #include <cstring>
 #include <unordered_set>
+#include "arch/slope.h"
 #include "arch/sweep.h"
 #include "cmd/cmdutil.h"
 #include "cmd/lexer.h"
@@ -1067,6 +1068,69 @@ int runCurve(Exec& ex, const Stmt& st) {
   return startPath(ex, pts, "Drew a curve:");
 }
 
+// roof: one plane of any pitch over an area, falling the way asked, or a gable (see arch/slope.h). Its eaves rest on
+// the area's lowest row of blocks; its pieces go in as layers where they fit (a cell already full keeps what it has)
+int runRoof(Exec& ex, const Stmt& st) {
+  RegionP area;
+  FilterP f;
+  std::string where;
+  if (!targetArea(ex, st, area, f, where)) return RES_ERR;
+  if (area->empty()) return ex.fail("a roof over what? (roof selection with slate)"), RES_ERR;
+  BlockP blk;
+  if (!ex.block(ex.ph("with"), blk)) return RES_ERR;
+  if (blk->air || blk->pieces.empty() || !blk->pieces[0].n) return ex.fail("a roof of what? (roof selection with slate)"), RES_ERR;
+  double pitch = 30, thick = 1;
+  if (NodeP n = ex.ph("pitch"))
+    if (!ex.degrees(n, pitch)) return RES_ERR;
+  if (!(pitch >= 1 && pitch <= 80)) return ex.fail("a pitch of 1 to 80 degrees"), RES_ERR;
+  if (NodeP t = ex.ph("thickness"))
+    if (!ex.blocks(t, thick)) return RES_ERR;
+  if (!(thick >= 1 && thick <= 16)) return ex.fail("a thickness of 1 to 16 blocks"), RES_ERR;
+  SlopeSpec s;
+  s.x0 = area->lo.x;
+  s.z0 = area->lo.z;
+  s.x1 = area->hi.x;
+  s.z1 = area->hi.z;
+  s.eaveY = area->lo.y;
+  if ((int64_t)(s.x1 - s.x0 + 1) * (s.z1 - s.z0 + 1) > 512 * 512) return ex.fail("a roof up to 512 by 512 blocks"), RES_ERR;
+  if (NodeP n = ex.ph("facing")) {
+    ivec3 d;
+    if (!ex.dir(n, d)) return RES_ERR;
+    if (d.y) return ex.fail(n, "a roof falls toward north, south, east or west"), RES_ERR;
+    s.fall = d;
+  }
+  s.pitch = (float)pitch;
+  s.thick = (int)std::lround(thick);
+  s.mat = blk->pieces[0].l[0];
+  SlopeStats ss;
+  const std::vector<BuildPiece> pieces = fitSlope(ex.reg, s, &ss);
+  // (layers of the roof may overlap each other: a piece is tested against what was in its cell, not the roof's own)
+  Reader& rd = ex.reader();
+  Edits list;
+  for (const BuildPiece& pc : pieces) {
+    const uint32_t cur = rd.get(pc.cell);
+    Layer ls[MAX_LAYERS];
+    int n = 0;
+    if (cur) {
+      const BlockState& cs = ex.reg.state(cur);
+      for (int i = 0; i < cs.n; i++) ls[n++] = cs.l[i];
+    }
+    const int had = n;
+    for (int i = 0; i < pc.n && n < MAX_LAYERS; i++)
+      if (!cur || ex.reg.fits(cur, pc.l[i])) ls[n++] = pc.l[i];
+    if (n > had) list.push_back({pc.cell, ex.reg.internLayers(ls, n)});
+  }
+  if (list.empty()) return ex.fail("there is no room for a roof there"), RES_ERR;
+  char how[64];
+  switch (ss.fit) {
+    case SlopeFit::Layers: snprintf(how, sizeof how, "in layers, %.1f degrees", ss.pitch); break;
+    case SlopeFit::Wedges: snprintf(how, sizeof how, "in wedges, 45 degrees"); break;
+    case SlopeFit::HalfWedges: snprintf(how, sizeof how, "in half wedges, 26.6 degrees"); break;
+    case SlopeFit::Panels: snprintf(how, sizeof how, "in turned layers, %.1f degrees", ss.pitch); break;
+  }
+  return startList(ex, std::move(list), reporter(ex, "Built a roof:", " of " + blk->describe(ex.reg) + ", " + how));
+}
+
 // reshape: blocks take another shape (model, and its turn when one is given) and keep what they are made of
 int runReshape(Exec& ex, const Stmt& st) {
   RegionP area;
@@ -1528,6 +1592,28 @@ void addNatureCommands(std::vector<CmdDef>& out) {
     c.flags = {"force"};
     c.examples = {"curve through 0 40 0, 10 48 5, 20 40 0 with stone", "curve from here through there to 0 50 0 with gold thickness 2"};
     c.run = runCurve;
+    add(c);
+  }
+  {
+    CmdDef c;
+    c.names = "roof|pitched roof";
+    c.group = "Shapes";
+    c.effect = O_CREATES;
+    c.help = "a roof over an area: one slope of any pitch, or a gable (two slopes meeting at a ridge)";
+    c.object = K_AREA;
+    c.objectRequired = true;
+    c.objectHelp = "area";
+    c.phrases = {P("with|of", K_BLOCK, true, false, "block"), P("pitch|slope|steepness", K_ANGLE, false, false, "how steep (degrees, 30 when not given)"),
+                 P("facing|falling|falling toward|sloping toward", K_DIR, false, false, "which way it falls (none: a gable)"),
+                 P("thickness|thick", K_NUM, false, false, "blocks under its surface")};
+    c.flags = {"force"};
+    c.examples = {"roof selection with slate", "roof selection pitch 35 with roof tiles",
+                  "roof from 0 40 0 to 12 40 8 pitch 12 facing south with oak planks thickness 2"};
+    c.more = "Its eaves rest on top of the area's lowest blocks (pick its corners on top of the walls). Without a way it is "
+             "a gable, the ridge along the longer side. Any pitch from 1 to 80 degrees: 45 is built of wedges, 26.6 (one "
+             "up for two across) of half wedges, 14 or less of stacked layers, any other of turned layers (in steps of "
+             "1/256 of a turn) with blocks under them.";
+    c.run = runRoof;
     add(c);
   }
   {

@@ -186,6 +186,43 @@ does not fill the cells the way passes. It chains copies of the block along the 
 - **Known:** seen from close by, faint lines show at some joints, where the overlapping copies' faces meet a
   sixteenth or less apart.
 
+### The slope fitter
+
+`roof <area> pitch N [facing DIR] with M [thickness T]` covers an area with a roof (`src/arch/slope.h`). Its eaves
+rest on top of the area's lowest blocks. With a direction it is one plane falling that way. Without one it is a gable:
+two planes falling to the long sides and meeting at a ridge along the middle. Each pitch is fitted the way that
+shows it best:
+
+- **14° or less** (a rise of a quarter voxel or less per voxel): a stack of layers in each column, its top as high
+  as the plane over the column's middle, in 1/16 steps.
+- **45°**: wedges. **26.6°** (one up for two across): half wedges and half wedges on a half block, in turn. Both are
+  exact.
+- **Any other pitch**: turned layers, chained down the plane like a sweep's copies, the pitch in 1/256 steps of a
+  turn (30° becomes 21/256, 29.53°). They are as thick as the rise across a column and 2/16 more (measured straight
+  down), so the blocks and layers filling under them reach their underside at each column's high edge and still stay
+  1/16 under the plane at its low edge: no gap under them, nothing poking through. They start below the eave, so the
+  eave is cut straight down.
+- **No steps between them.** Offsets go in 1/16 voxel, so a copy sits a little off the plane (up to 1/23 voxel when
+  placed evenly). Each copy goes where its offset's rounding leaves it nearest the plane: within 1/128 if it can, as
+  far up as it can go, searching a quarter voxel back, overlapping the one before by 1/32 at least. The tests find all
+  within 1/86 voxel of the plane.
+- **Each plane keeps to its own columns.** A turned layer reaching past them is cut at their side, so a gable's two
+  planes meet at the ridge with nothing sticking up, and a one-plane roof ends straight at its high edge.
+- **An odd width's ridge** runs over the middle of its middle column, where no cell side can cut the planes off.
+  The column is filled flat to the planes' feet and two turned wedges make the point: a corner of each at the ridge,
+  one side of each along its plane. The corner is the widest that fits between the planes (the wedge's 90° and 45°
+  corners, the half wedge's 63.4° and 26.6° ones), so the two together fill the angle; at 45° one wedge fills it
+  alone. Past 76.7° not even the 26.6° corner fits: one wedge stands under the ridge as high as it can without
+  crossing either plane, so the ridge falls short of its point, by up to 0.73 voxel at 80°. An even width meets on a
+  cell side and has no such limit. Layer roofs are flat over the middle column, as over every column.
+- **Thickness** is straight down, `thickness 1` by default. Under wedges the same shape turned over closes the
+  underside, so the roof is a sloping slab; under layers the bottom steps like the top. A steep turned roof is at
+  least its turned layer.
+- **Into the cells as layers**, as sweeps go: the roof's layers may overlap each other, and each is tested only
+  against what the cell held. A full block of the roof keeps only itself. A cell over four layers drops the one the
+  others hide; the tests check none is ever dropped.
+- **Known:** where turned copies meet, a hairline can still show close by, as with the sweeps.
+
 ### Checks
 
 - Unit tests (`TRIVOX_TEST_ONLY=big`, and in the full run):
@@ -198,11 +235,22 @@ does not fill the cells the way passes. It chains copies of the block along the 
     around a quarter circle of radius 6. None leaves a gap: points inside its cross-section, every 1/32 voxel along
     the way, are all in some piece's solid. No piece is left out, and the rake's copies all have one turn, 9/256 of
     a turn about z.
+  - the slope fitter (`testSlopes`): the fit each pitch gets; planes at 10, 12.5, 20, 26.57, 30, 45, 60 and 75°,
+    falling each of the four ways, 1 and 2 thick; gables 9 and 10 wide at 10, 20, 26.57, 30, 45, 50, 60, 70, 75 and
+    80° (an odd width's ridge at its point, but 80°'s within 0.73 voxel, and nothing hanging under the middle
+    column's underside). The roof's solid is
+    read 1/16 voxel at a time every 1/8 voxel across: its top is on the plane (within 1/16, at right angles to it;
+    turned layers 3/32; layers within half a column's rise), it is solid straight down at least as thick as asked
+    (less half a column's rise for layers and turned layers), no layer is left out, all of a plane's turned layers
+    have one turn, and each sits within 1/64 voxel of the plane.
 - Commands (`testTransformCommands`): `place single bed` fills the bed's 24 cells and `undo` takes them all;
   `place dining chair sized 2`; `line ... with cornice` along a wall makes turned pieces in the cells in front of it
-  only (the way turned round to put its back to the wall), and `undo` takes them.
+  only (the way turned round to put its back to the wall), and `undo` takes them. `roof ... pitch 30` makes a gable
+  of turned layers with its ridge where it belongs and nothing past its eaves, and on plaster walls leaves the walls
+  as they were; `roof ... pitch 45 facing south
+  thickness 2` makes wedges, low at the south eave; `undo` takes both.
 - Pictures: [tests/big.txt](../tests/big.txt): the old furniture and the real-size, by day and by a lamp at night;
-  cornices along a wall, raking and level, and a curve of one standing free.
+  cornices along a wall, raking and level, and a curve of one standing free; roofs at 10, 26.6, 30, 45 and 60°.
 
 ## What today's builder gets wrong
 

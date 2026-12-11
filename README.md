@@ -102,6 +102,9 @@ Every push to `main` is built for all three platforms. The files are on the [Lat
   - **Cornices along any slope.** A line or a curve of a cornice or a moulding is laid along the way at any slope or
     bend, as turned copies with no gaps or steps, its back against the wall beside it
     (`line from here to there with stone cornice`). Mods make such a profile with `profile = true`.
+  - **Roofs at any pitch.** `roof selection pitch 35 with slate` puts a gable over an area (`facing south`: one
+    slope). 45° is built of wedges and 26.6° of half wedges; gentle roofs of layers; any other pitch of turned layers
+    with blocks under them, with no gaps and nothing sticking through.
   - A block stands on the face you place it on, and its front (a stair's low step, a slope's low edge) faces you: on the ground or a ceiling it turns toward where you look from, on a wall it faces out of the wall. Slabs, stairs and slopes placed on a ceiling or the upper half of a side hang upside down.
   - Slabs, layers, panes, walls and pillars grow thicker: tap one with another of its kind in the same texture (on a side it grows from) and it becomes the thicker model. Two slabs make a full block.
   - **The rotation pad** (above the mode button in Place and Inside modes on touch screens; keys on PC, with no buttons on screen) turns, mirrors, sizes and moves the next blocks. Its buttons work as you see the block (it is placed facing you), whichever way you look:

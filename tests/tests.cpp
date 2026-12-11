@@ -15,6 +15,7 @@
 #include "world/chunk.h"
 #include "world/registry.h"
 #include "build/place.h"
+#include "arch/slope.h"
 #include "arch/sweep.h"
 #include "world/world.h"
 #include "world/mixshare.h"
@@ -62,6 +63,7 @@
 #include "net/tls.h"
 #include "net/transport.h"
 #include "net/ws.h"
+#include <array>
 #include <map>
 
 static int g_pass = 0, g_fail = 0;
@@ -950,6 +952,182 @@ static void testSweeps(Content& c) {
     for (const SweepCopy& cp : copies) ok = ok && cp.x.size == size;
     CHECK(ok);
   }
+}
+
+// The slope fitter: each pitch fitted its own way (layers, wedges, half wedges, turned layers), the roof's top where
+// the plane is (measured on its solid, 1/16 voxel at a time), no holes through it, nothing left out, every turned
+// layer of a plane turned the same; a gable's two planes meet at the ridge, nothing sticking up there
+static void testSlopes(Content& c) {
+  constexpr float kPi = 3.14159265f;
+  Registry& reg = c.reg;
+  const int stone = reg.textureId("stone");
+  CHECK(stone >= 0 && reg.modelId("wedge") >= 0 && reg.modelId("wedge_half") >= 0 && reg.modelId("wedge_half_top") >= 0);
+  if (stone < 0) return;
+  CHECK(slopeFitFor(10) == SlopeFit::Layers && slopeFitFor(12.5f) == SlopeFit::Layers && slopeFitFor(14) == SlopeFit::Layers);
+  CHECK(slopeFitFor(45) == SlopeFit::Wedges && slopeFitFor(26.57f) == SlopeFit::HalfWedges);
+  CHECK(slopeFitFor(30) == SlopeFit::Panels && slopeFitFor(60) == SlopeFit::Panels && slopeFitFor(20) == SlopeFit::Panels);
+  Layer mat;
+  mat.model = (uint16_t)reg.modelFull;
+  mat.texA = mat.texB = (uint16_t)stone;
+  using Occ = std::array<uint64_t, 64>;
+  using Key = std::tuple<int, int, int>;
+  auto solidOf = [&](const std::vector<BuildPiece>& ps) {
+    std::map<Key, Occ> m;
+    for (const BuildPiece& p : ps) {
+      Occ& o = m[std::make_tuple(p.cell.x, p.cell.y, p.cell.z)];
+      for (int k = 0; k < p.n; k++) {
+        uint64_t a[64];
+        reg.occupancy(p.l[k], a);
+        for (int w = 0; w < 64; w++) o[(size_t)w] |= a[w];
+      }
+    }
+    return m;
+  };
+  // whether the 1/16 voxel at height k/16 over (x, z) is solid
+  auto solid = [&](const std::map<Key, Occ>& m, float x, float z, int k) {
+    const int cx = (int)std::floor(x), cz = (int)std::floor(z), cy = floordiv(k, 16);
+    auto it = m.find(std::make_tuple(cx, cy, cz));
+    if (it == m.end()) return false;
+    const int bx = std::clamp((int)std::floor((x - (float)cx) * 16), 0, 15), bz = std::clamp((int)std::floor((z - (float)cz) * 16), 0, 15);
+    const int i = (floormod(k, 16) * 16 + bz) * 16 + bx;
+    return ((it->second[(size_t)(i >> 6)] >> (i & 63)) & 1) != 0;
+  };
+  struct Result {
+    float up = 0, down = 0, thinnest = 1e9f;  // the top's worst error above and below the plane, at right angles to it
+    float thinAt[3] = {0, 0, 0};              // (where it is thinnest: x, z, the top)
+    int holes = 0;
+  };
+  // the roof's top over each sample (every 1/8 voxel, between the 1/16 grid's lines) against the plane there, and
+  // how deep it is solid straight down
+  auto measure = [&](const std::vector<BuildPiece>& ps, const SlopeSpec& s, float cosine, const auto& want) {
+    Result r;
+    const auto m = solidOf(ps);
+    for (float x = (float)s.x0 + 1.0f / 32; x < (float)s.x1 + 1; x += 1.0f / 8)
+      for (float z = (float)s.z0 + 1.0f / 32; z < (float)s.z1 + 1; z += 1.0f / 8) {
+        int k = (s.eaveY + 48) * 16;
+        while (k > (s.eaveY - 24) * 16 && !solid(m, x, z, k)) k--;
+        if (k <= (s.eaveY - 24) * 16) {
+          r.holes++;
+          continue;
+        }
+        const float top = (float)(k + 1) / 16.0f, w = want(x, z);
+        r.up = std::max(r.up, (top - w) * cosine);
+        r.down = std::max(r.down, (w - top) * cosine);
+        // (from just under the plane: turned copies meet in small steps, which a steep roof's vertical crosses
+        // slowly)
+        const int k0 = std::min(k, (int)std::floor(16.0f * (w - 0.125f / cosine)));
+        int d = 0;
+        while (solid(m, x, z, k0 - d)) d++;
+        const float depth = d ? top - (float)(k0 - d + 1) / 16.0f : 0.0f;
+        if (depth < r.thinnest) {
+          r.thinnest = depth;
+          r.thinAt[0] = x;
+          r.thinAt[1] = z;
+          r.thinAt[2] = top;
+        }
+      }
+    return r;
+  };
+  // one plane falling each way, at each pitch: 10 voxels down it, 4 along its ridge. Turned layers sit within 1/64
+  // of the plane (each copy placed where its offset's rounding leaves it nearest), so neighbours meet without steps
+  float worstOff = 0;
+  const ivec3 falls[4] = {ivec3(1, 0, 0), ivec3(-1, 0, 0), ivec3(0, 0, 1), ivec3(0, 0, -1)};
+  for (float pitch : {10.0f, 12.5f, 20.0f, 26.57f, 30.0f, 45.0f, 60.0f, 75.0f})
+    for (int thick = 1; thick <= 2; thick++)
+      for (const ivec3 f : falls) {
+        SlopeSpec s;
+        s.x1 = f.x ? 9 : 3;
+        s.z1 = f.x ? 3 : 9;
+        s.eaveY = 40;
+        s.fall = f;
+        s.pitch = pitch;
+        s.thick = thick;
+        s.mat = mat;
+        SlopeStats st;
+        const std::vector<BuildPiece> ps = fitSlope(reg, s, &st);
+        const float a = st.pitch * kPi / 180, tn = std::tan(a), cs = std::cos(a);
+        auto want = [&](float x, float z) {  // (in from the eave edge)
+          const float d = f.x > 0 ? (float)(s.x1 + 1) - x : f.x < 0 ? x - (float)s.x0 : f.z > 0 ? (float)(s.z1 + 1) - z : z - (float)s.z0;
+          return (float)(s.eaveY + 1) + d * tn;
+        };
+        const Result r = measure(ps, s, cs, want);
+        // layers: flat over each column, at the plane over its middle (to 1/32); the others: on the plane, to the
+        // 1/16 grid the solid is measured on (turned layers: and their offsets' rounding)
+        const float tol = st.fit == SlopeFit::Layers ? (tn * 0.5f + 1.0f / 32) * cs + 0.01f
+                          : st.fit == SlopeFit::Panels ? 3.0f / 32 : 1.0f / 16 + 0.01f;
+        bool turns = true;
+        int turned = 0;
+        const int16_t* q0 = nullptr;
+        for (const BuildPiece& p : ps)
+          for (int k = 0; k < p.n; k++)
+            if (p.l[k].xf) {
+              turned++;
+              const Xform& x = reg.xform(p.l[k].xf);
+              if (!q0) q0 = x.q;
+              turns = turns && !memcmp(x.q, q0, sizeof x.q);
+            }
+        worstOff = std::max(worstOff, st.offPlane);
+        const bool ok = r.holes == 0 && r.up <= tol && r.down <= tol && st.dropped == 0 && st.offPlane <= 1.0f / 64 &&
+                        r.thinnest >= (float)thick - 1.0f / 16 - (st.fit == SlopeFit::Layers || st.fit == SlopeFit::Panels ? tn * 0.5f : 0) &&
+                        turns && (st.fit == SlopeFit::Panels) == (turned > 0);
+        if (!ok)
+          std::printf("  slope %.2f thick %d fall %d %d: fit %d built %.2f layer %d, holes %d up %.3f down %.3f (tol %.3f) thinnest %.3f (at %.3f %.3f top %.3f) dropped %d turns %d off %.4f\n",
+                      pitch, thick, f.x, f.z, (int)st.fit, st.pitch, st.layer, r.holes, r.up, r.down, tol, r.thinnest, r.thinAt[0],
+                      r.thinAt[1], r.thinAt[2], st.dropped, (int)turns, st.offPlane);
+        CHECK(ok);
+      }
+  std::printf("slopes: turned layers at most %.4f off the plane\n", worstOff);
+  // the pitch as built: turned layers in 1/256 turns (30 degrees: 21 of them, 29.53), thicker than the rise across a
+  // voxel (straight down) by 2/16
+  {
+    SlopeSpec s;
+    s.x1 = 5;
+    s.z1 = 5;
+    s.fall = ivec3(1, 0, 0);
+    s.pitch = 30;
+    s.mat = mat;
+    SlopeStats st;
+    fitSlope(reg, s, &st);
+    CHECK(st.fit == SlopeFit::Panels && std::fabs(st.pitch - 21 * 360.0f / 256) < 1e-3f && st.layer == 10);
+  }
+  // gables: the ridge along the longer side; both planes meet there with nothing sticking up and nothing missing, an
+  // odd width's ridge over its middle column's middle too (two turned wedges, a corner of each at the ridge: past
+  // 76.7 degrees one, under it, short of the point). Under the ridge it is no deeper than the planes
+  for (float pitch : {10.0f, 20.0f, 26.57f, 30.0f, 45.0f, 50.0f, 60.0f, 70.0f, 75.0f, 80.0f})
+    for (int width : {9, 10}) {
+      SlopeSpec s;
+      s.x1 = 11;
+      s.z1 = width - 1;
+      s.eaveY = 40;
+      s.pitch = pitch;
+      s.mat = mat;
+      SlopeStats st;
+      const std::vector<BuildPiece> ps = fitSlope(reg, s, &st);
+      const float a = st.pitch * kPi / 180, tn = std::tan(a), cs = std::cos(a);
+      auto want = [&](float, float z) {
+        const float d = std::min(z - (float)s.z0, (float)(s.z1 + 1) - z);
+        return (float)(s.eaveY + 1) + d * tn;
+      };
+      const Result r = measure(ps, s, cs, want);
+      const float tol = st.fit == SlopeFit::Layers ? (tn * 0.5f + 1.0f / 32) * cs + 0.01f
+                        : st.fit == SlopeFit::Panels ? 3.0f / 32 : 1.0f / 16 + 0.01f;
+      // (past 76.7 degrees an odd width's ridge falls short of its point: 0.73 voxel at 80)
+      const float tolDown = pitch > 76.7f && width % 2 ? 0.75f * cs : tol;
+      // nothing hangs under the ridge column's underside (the planes' feet, as deep as the roof)
+      int under = 0;
+      if (width % 2 && st.fit != SlopeFit::Layers) {
+        const auto m = solidOf(ps);
+        const int bottom = (int)std::floor(16.0f * ((float)(s.eaveY + 1) + (float)(width / 2) * tn) + 1e-3f) - 16;
+        for (float x = (float)s.x0 + 1.0f / 32; x < (float)s.x1 + 1; x += 1.0f / 8)
+          for (float z = (float)(width / 2) + 1.0f / 32; z < (float)(width / 2 + 1); z += 1.0f / 8)
+            for (int k = bottom - 48; k < bottom; k++) under += solid(m, x, z, k);
+      }
+      const bool ok = r.holes == 0 && r.up <= tol && r.down <= tolDown && st.dropped == 0 && under == 0;
+      if (!ok)
+        std::printf("  gable %.2f width %d: fit %d holes %d up %.3f down %.3f (tol %.3f) under the ridge %d dropped %d\n", pitch,
+                    width, (int)st.fit, r.holes, r.up, r.down, tol, under, st.dropped);
+      CHECK(ok);
+    }
 }
 
 // Blocks behave like the texture they are made of; a mix like the texture covering most of it, half and half
@@ -5459,6 +5637,48 @@ static void testTransformCommands(Content& c, World& w, TestCmdEnv& env, cmd::Co
     CHECK(countIn(ivec3(39, y1, 60), ivec3(70, y1 + 11, 65), notAir) == 0);
     run("undo");
   }
+  // a roof: without a way a gable, its ridge along the longer side, its eaves on top of the area's lowest blocks; at
+  // 30 degrees of turned layers, at 45 of wedges
+  {
+    run("delete " + box(ivec3(38, y1, 38), ivec3(53, y1 + 12, 50)) + " force");  // (what the tests before left there)
+    CHECK(countIn(ivec3(39, y1, 39), ivec3(52, y1 + 12, 49), notAir) == 0);
+    run("roof " + box(ivec3(40, y1 + 3, 40), ivec3(51, y1 + 3, 48)) + " pitch 30 with stone");
+    CHECK(env.said("Built a roof") && env.said("turned layers"));
+    // (eaves at y1 + 4, the ridge a flat column at z 44, 4 columns in: 4 tan 29.5 = 2.27 higher)
+    CHECK(w.get(ivec3(45, y1 + 6, 44)) != 0 && w.get(ivec3(45, y1 + 7, 44)) == 0);
+    CHECK(countIn(ivec3(39, y1 + 7, 39), ivec3(52, y1 + 12, 49), notAir) == 0);  // (nothing over it)
+    CHECK(countIn(ivec3(39, y1, 39), ivec3(52, y1 + 2, 49), notAir) == 0);       // (nor under its eaves' row)
+    CHECK(countIn(ivec3(39, y1, 39), ivec3(52, y1 + 12, 39), notAir) == 0 && countIn(ivec3(39, y1, 49), ivec3(52, y1 + 12, 49), notAir) == 0);
+    int turned = 0;
+    for (int x = 40; x <= 51; x++)
+      for (int y = y1 + 3; y <= y1 + 7; y++)
+        for (int z = 40; z <= 48; z++) {
+          const BlockState& bs = reg.state(w.get(ivec3(x, y, z)));
+          for (int i = 0; i < bs.n; i++) turned += bs.l[i].xf != 0;
+        }
+    CHECK(turned > 50);
+    run("undo");
+    CHECK(countIn(ivec3(39, y1, 39), ivec3(52, y1 + 12, 49), notAir) == 0);
+    // (falling south, toward +z: the eave at z 45 low, the high edge at z 40 five up)
+    run("roof " + box(ivec3(40, y1 + 3, 40), ivec3(45, y1 + 3, 45)) + " pitch 45 facing south with stone thickness 2");
+    CHECK(env.said("in wedges"));
+    const int wedge = reg.modelId("wedge");
+    CHECK(reg.state(w.get(ivec3(42, y1 + 4, 45))).l[0].model == wedge && reg.state(w.get(ivec3(42, y1 + 9, 40))).l[0].model == wedge);
+    CHECK(w.get(ivec3(42, y1 + 8, 40)) == reg.simple(reg.modelFull, reg.textureId("stone")) && w.get(ivec3(42, y1 + 10, 40)) == 0);
+    run("undo");
+    CHECK(countIn(ivec3(39, y1, 39), ivec3(52, y1 + 12, 49), notAir) == 0);
+    // on walls, its eaves' row their top one: a roof's piece joins a wall's cell only where it fits (full ones keep what
+    // they have)
+    run("fill " + box(ivec3(40, y1, 40), ivec3(51, y1 + 3, 48)) + " with plaster walls");
+    const uint32_t plaster = w.get(ivec3(45, y1 + 3, 40));
+    CHECK(plaster != 0 && w.get(ivec3(45, y1 + 3, 44)) == 0);
+    run("roof " + box(ivec3(40, y1 + 3, 40), ivec3(51, y1 + 3, 48)) + " pitch 30 with stone");
+    CHECK(w.get(ivec3(45, y1 + 3, 40)) == plaster && w.get(ivec3(45, y1 + 3, 48)) == plaster && w.get(ivec3(51, y1 + 3, 44)) == plaster);
+    CHECK(w.get(ivec3(45, y1 + 4, 40)) != 0 && w.get(ivec3(45, y1 + 6, 44)) != 0);
+    run("undo");
+    CHECK(w.get(ivec3(45, y1 + 4, 40)) == 0 && w.get(ivec3(45, y1 + 3, 40)) == plaster);
+    run("undo");
+  }
   run("delete " + box(ivec3(40, y1, 40), ivec3(70, y1 + 12, 70)) + " force");
 }
 
@@ -7183,6 +7403,7 @@ int main(int argc, char** argv) {
   } else if (c.ok && only && std::string(only) == "big") {  // (blocks bigger than a voxel; the layer budget)
     testBigBlocks(c, tmp);
     testSweeps(c);
+    testSlopes(c);
   } else if (c.ok && only && std::string(only) == "docs") {
     testDocs(c, tmp);
   } else if (c.ok && only && std::string(only) == "worldgen") {
@@ -7230,6 +7451,7 @@ int main(int argc, char** argv) {
     testTransforms(c, tmp);
     testBigBlocks(c, tmp);
     testSweeps(c);
+    testSlopes(c);
     testCommands(c, tmp);
     testArchLand(c, tmp);
     testDocs(c, tmp);
