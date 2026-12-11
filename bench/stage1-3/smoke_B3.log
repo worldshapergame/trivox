@@ -1,0 +1,141 @@
+0 error: XDG_RUNTIME_DIR is invalid or not set in the environment.
+0 ALSA lib confmisc.c:855:(parse_card) cannot find card '0'
+0 ALSA lib conf.c:5208:(_snd_config_evaluate) function snd_func_card_inum returned error: No such file or directory
+0 ALSA lib confmisc.c:422:(snd_func_concat) error evaluating strings
+0 ALSA lib conf.c:5208:(_snd_config_evaluate) function snd_func_concat returned error: No such file or directory
+0 ALSA lib confmisc.c:1342:(snd_func_refer) error evaluating name
+0 ALSA lib conf.c:5208:(_snd_config_evaluate) function snd_func_refer returned error: No such file or directory
+0 ALSA lib conf.c:5731:(snd_config_expand) Evaluate error: No such file or directory
+0 ALSA lib pcm.c:2721:(snd_pcm_open_noupdate) Unknown PCM default
+0 [audio] no output device: ALSA: Couldn't open audio device: No such file or directory
+0 GL: 4.5 (Core Profile) Mesa 25.2.8-0ubuntu0.24.04.5 / llvmpipe (LLVM 20.1.2, 256 bits) (GPU timing)
+6 content: 155 textures, 87 models
+6 [test] wait 10
+12 [test] screen settings
+12 [test] wait 5
+12 [test] screen title
+12 [test] setting distance 5
+12 [test] setting lodkm 4
+12 [test] setting loddetail 2
+12 [test] setting quality 2
+12 [test] create 42
+12 [test] waitready 180
+12 GPU light tracing on (llvmpipe (LLVM 20.1.2, 256 bits), storage buffers up to 128 MB)
+39 light atlas: 2048 -> 4096 rows (16 MB)
+48 [test] wait 20
+54 [test] creative on
+54 [test] wait 10
+56 [test] creative off
+56 [test] wait 5
+57 [test] setting surface 0
+57 [test] wait 3
+68 [test] setting surface 1
+68 [test] wait 3
+82 [test] setting texdebug 1
+82 [test] wait 2
+92 [test] setting texdebug 2
+92 [test] wait 2
+100 [test] setting texdebug 3
+100 [test] wait 2
+106 [test] setting texdebug 4
+106 [test] wait 2
+114 [test] setting texdebug 5
+114 [test] wait 2
+121 [test] setting texdebug 0
+121 [test] setting surface 2
+121 [test] wait 3
+137 [test] fill -3 -1 -6 3 -1 -4 full water
+137 [test] fill -3 0 -7 3 2 -7 full glass
+137 [test] fill 4 0 -6 4 1 -6 full gold
+137 [test] setting reflect 0
+137 [test] wait 3
+156 [test] setting reflect 1
+156 [test] wait 3
+174 [test] setting reflect 2
+174 [test] wait 3
+174 [test] fill -7 0 -3 -7 3 3 full stone
+174 [test] fill -6 -1 -3 -4 -1 3 full stone
+174 [test] fill -6 0 -3 -4 3 3 full air
+174 [test] fill -5 0 0 -5 0 0 full lamp_warm
+174 [test] waitlamp 90 -7 0 1 0 -5 0 0
+180 [test] light of -7 16 1 face 0: known, lamps 0.94 of it, their middle -4.50 16.50 0.50
+180 [test] waitlamp 90 -6 -1 2 2 -5 0 0
+182 [test] light of -6 15 2 face 2: known, lamps 0.82 of it, their middle -4.50 16.50 0.50
+182 [test] fill -5 0 0 -5 0 0 full air
+182 [test] waitlamp 90 -7 0 1 0
+184 [test] light of -7 16 1 face 0: known, lamps 0.00 of it, their middle 0.00 0.00 0.00
+184 [test] fly on
+184 [test] setting daycycle 0
+184 [test] setting detail 1
+184 [test] fill 3 3 -3 4 4 -3 full stone_bricks
+184 [test] wait 40
+191 [test] waitlit 90 bodies
+197 [test] every body lit
+197 [test] setting detailauto 1
+197 [test] setting daycycle 1
+197 [test] leave
+197 [test] wait 5
+197 [test] create 7 4
+197 [test] waitready 180
+197 GPU light tracing on (llvmpipe (LLVM 20.1.2, 256 bits), storage buffers up to 128 MB)
+200 [test] wait 10
+200 [test] checkparts 0
+200 [test] cmd /fill from 2 40 2 to 4 42 4 with stone
+200 [test] the command took 2.88 ms of the frame it was sent in
+200 [test] waitcmds 30
+200 [test] check game.get(3, 41, 3) ~= 0
+200 [test] cmd /undo
+200 [test] waitcmds 30
+200 [test] check game.get(3, 41, 3) == 0
+200 [test] cmd /redo then count stone within 8 of 3 41 3
+200 [test] waitchat 20 27 blocks
+200 [test] check game.get(3, 41, 3) ~= 0
+200 [test] cmd /give apple to me
+200 [test] waitchat 10 unknown block `apple`
+200 [test] controls pc
+200 [test] uikey /
+202 [test] chattype fill from 6 40 6 to 7 41 7 with stone bri
+202 [test] uikey Tab
+202 [test] uikey Return
+202 [test] waitcmds 30
+202 [test] check game.get(6, 40, 6) ~= 0 and game.get(7, 41, 7) ~= 0
+202 [test] cmd /fill from 10 40 10 to 12 41 12 with stone; place oak stairs facing north at 10 42 10; select from 10 40 10 to 12 42 12
+202 [test] waitcmds 30
+202 [test] cmd /rotate selection 90 then mirror selection along x then move selection 3 up
+202 [test] waitcmds 30
+202 [test] check game.get(11, 43, 11) ~= 0 and game.get(11, 40, 11) == 0
+202 [test] cmd /rotate selection 30
+202 [test] waitcmds 30
+202 [test] waitturned 1 30
+202 [test] check game.get(11, 43, 11) == 0
+202 [test] cmd /undo
+202 [test] waitcmds 30
+202 [test] check game.get(11, 43, 11) ~= 0
+202 [test] cmd /sphere of glass radius 3 at 20 50 20 then write "Hi" with stone at 30 40 30 then scale selection 2
+202 [test] the command took 1.48 ms of the frame it was sent in
+202 [test] waitcmds 30
+202 [test] check game.get(20, 50, 20) ~= 0 and game.get(20, 53, 20) ~= 0 and game.get(20, 54, 20) == 0
+202 [test] cmd /place command block at 40 40 40 running { place lamp_warm above self } every 1 s
+202 [test] waitfor 30 game.get(40, 41, 40) ~= 0
+203 [test] tweak 40 40 40
+203 [test] wait 5
+203 [test] uikey End ctrl
+203 [test] chattype ; place glass at 40 42 40
+204 [test] uikey Return ctrl
+204 [test] waitfor 30 game.get(40, 42, 40) ~= 0
+204 [test] tweak close
+204 [test] tweak 40 41 40
+204 [test] wait 5
+204 [test] tweak close
+204 [test] cmd /place command block at 44 40 40 running { place glass at 44 41 40 } on load
+204 [test] waitcmds 30
+204 [test] check game.get(44, 41, 40) == 0
+204 [test] leave
+204 [test] wait 5
+204 [test] open 7
+204 [test] waitready 180
+205 GPU light tracing on (llvmpipe (LLVM 20.1.2, 256 bits), storage buffers up to 128 MB)
+209 [test] waitcblock 30 40 40 40 place glass at 40 42 40
+209 [test] waitfor 30 game.get(44, 41, 40) ~= 0
+209 [test] quit
+209 EXIT 0
