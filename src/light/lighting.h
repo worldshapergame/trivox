@@ -221,6 +221,7 @@ struct LightingStats {
   int gpuTasks = 0;             // chunk slices on their way through the GPU
   bool viewDone = false;        // everything in view is lit at its detail
   bool allDone = false;         // everything loaded is
+  bool bodiesDone = false;      // every rigid body's light is (one that keeps moving never is)
   double raysPerSec = 0;
   double evalRate = 0;          // texel evaluations per second while working
   uint64_t evals = 0, rays = 0, uploaded = 0;  // totals: texel evaluations, rays (steps/8), texels uploaded

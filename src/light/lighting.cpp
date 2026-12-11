@@ -1679,7 +1679,10 @@ bool Lighting::runSlice(LightChunk& lc, Tracer& tr, const std::vector<Emitter>& 
     vec3 pts[4];
     const int np = openTexelPoints(tr, f, g, xf ? vec3(0, 0, 0) : origin, sub, k, pt, rng, pts, xf);
     if (np == 0) {
-      // covered all over (not seen either): it keeps the light it has
+      // covered all over (not seen either): it keeps the light it has. No new sample can take the place of old light
+      // kept there (a prior), so that goes at once: else the face would want samples for good and its chunk would be
+      // swept again and again (a body at rest: its bottom face, on the floor, after it landed)
+      if (pr) pr->k[(size_t)k] = 0;
       addSample(lc, si, k, s0, s0 == 0, lc.acc[si], vec2(-1, -1), pt, nullptr, seen, tgt);
       continue;
     }
@@ -1940,6 +1943,7 @@ void Lighting::gpuFinish(std::shared_ptr<GpuSlice> sl, std::shared_ptr<GpuBatch>
         const GpuResult& R = b->results[t];
         const size_t si = b0 + T.k;
         if (T.covered) {
+          if (pr) pr->k[(size_t)T.k] = 0;  // (old light kept there goes at once: see runSlice)
           addSample(lc, si, T.k, T.s0, T.s0 == 0, lc.acc[si], vec2(-1, -1), true, nullptr, F.seen, tgt);
           continue;
         }
@@ -2622,13 +2626,14 @@ void Lighting::update(const Camera& cam, const SkyState& sky, float frameDt) {
   }
   // stats
   int conv = 0;
-  bool viewDone = true, allDone = true;
+  bool viewDone = true, allDone = true, bodiesDone = true;
   for (auto& lc : list) {
     bool ok = lc->converged && lc->sceneStamp == stamp_ && !lc->busy.load() && !lc->uploadPending.load() && lc->sub == lc->want;
     conv += ok;
     if (!ok && !lc->faces.empty()) {
       allDone = false;
       if (lc->inView) viewDone = false;
+      if (lc->body) bodiesDone = false;
     }
   }
   if (now - rayClock_ > 1.0) {
@@ -2643,6 +2648,7 @@ void Lighting::update(const Camera& cam, const SkyState& sky, float frameDt) {
   stats.unlit = unlit;
   stats.viewDone = viewDone;
   stats.allDone = allDone;
+  stats.bodiesDone = bodiesDone;
   stats.jobs = running_;
   stats.gpu = gpuOn;
   stats.gpuTasks = gpuTasks_;

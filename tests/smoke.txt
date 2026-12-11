@@ -49,10 +49,15 @@ waitlamp 90 -7 0 1 0 -5 0 0
 waitlamp 90 -6 -1 2 2 -5 0 0
 fill -5 0 0 -5 0 0 full air
 waitlamp 90 -7 0 1 0
-# a block left floating comes loose as a body; none of it may show in the next world opened
+# a block left floating comes loose as a body; none of it may show in the next world opened. At rest its light is
+# worked out and then left alone: its face on the ground has nothing new to sample, and must not keep the light's
+# workers busy for good (the sun stands still meanwhile, so that nothing starts its light over)
 fly on
+setting daycycle 0
 fill 3 3 -3 4 4 -3 full stone_bricks
 wait 40
+waitlit 90 bodies
+setting daycycle 1
 leave
 wait 5
 create 7 4

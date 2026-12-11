@@ -2273,6 +2273,25 @@ void App::testStep() {
       logInfo("[test] probe %d %d %d face %d: %s", p.x, p.y, p.z, (int)f(4), game->lighting.debugFace(p, (int)f(4)).c_str());
       continue;
     }
+    if (c == "waitlit" && game) {
+      // waitlit SECS [bodies]: until the light of everything in view is worked out (with bodies: there is a rigid body,
+      // and the light of every one is); fails after SECS and says what is not
+      const bool bodies = a.size() > 2 && a[2] == "bodies";
+      const LightingStats& ls = game->lighting.stats;
+      const bool ok = bodies ? !game->bodies.list().empty() && ls.bodiesDone : ls.viewDone;
+      if (!ok) {
+        if (realWaitUntil_ == 0) realWaitUntil_ = SDL_GetTicks() / 1000.0 + f(1, 60);
+        if (SDL_GetTicks() / 1000.0 < realWaitUntil_) { scriptPos_--; return; }
+      }
+      realWaitUntil_ = 0;
+      if (ok) {
+        logInfo("[test] %s lit", bodies ? "every body" : "everything in view");
+      } else {
+        logError("[test] FAILED: %s (%s)", line.c_str(), game->lighting.debugUnsettled(8).c_str());
+        testFailed_ = true;
+      }
+      continue;
+    }
     if (c == "waitlamp" && game) {
       // waitlamp SECS DX DY DZ FACE [LDX LDY LDZ] (relative to the player's feet): until the light face FACE (0..5:
       // +x -x +y -y +z -z) of that cell knows that the lamp at LDX LDY LDZ lights it (the highlights and relief of

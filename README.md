@@ -120,7 +120,8 @@ Every push to `main` is built for all three platforms. The files are on the [Lat
   and rolling thunder after it. Many blasts at once are mixed into one roll instead of clipping. Volume: *Settings > Other*.
 - **Per-face lighting.**
   - *Shadows* mode: sun shadows, sky occlusion and lamps.
-  - *Path traced* mode: progressive multi-bounce lighting that converges, then stops working.
+  - *Path traced* mode: progressive multi-bounce lighting that converges, then stops working (a block resting as a
+    body too: its face on the ground, which no light reaches, keeps the light it has).
     - It is smoothed: light is blended across each face and its neighbours, so the light values never show as blocks.
     - Light appears everywhere quickly, with a first rough pass over every chunk, and then sharpens. The *Unlimited* quality keeps sharpening while nothing changes, as far as the device allows.
     - Edits and detail changes start from the light that was already there instead of from black.

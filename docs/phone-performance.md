@@ -75,6 +75,13 @@ Details of the method:
   - Every target is cleared when drawing starts, so nothing is loaded back from memory.
   - When the 3D view is drawn offscreen, its depth buffer is discarded once it is done (`glInvalidateFramebuffer`), so it is never written out.
 - **Worker threads on Android:** half the cores, at most 4, at low priority.
+- **Light that stops when it is in.** Until December 2026, a block resting as a body (a fallen lamp, stone or sand)
+  kept the light's workers busy for good wherever the sun stood still (at night, or with the day cycle off). Its face
+  on the ground has nothing to sample. Old light kept there from before it landed was never taken out, so its chunk
+  was swept again and again: 20 million texel evaluations in 30 seconds on the build machine, for nothing. A texel
+  that nothing reaches now lets old light go at once (`runSlice` in `src/light/lighting.cpp`, and the GPU tracer's
+  results). A stone or lamp dropped at night is settled in under a second, and the smoke test checks it
+  (`waitlit 90 bodies`).
 - **GPU timing** and a statistics line. See below.
 
 ## Results
