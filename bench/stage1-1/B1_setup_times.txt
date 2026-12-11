@@ -1,0 +1,13 @@
+27 s [test] setting resauto 0
+27 s [test] setting res 1
+27 s [test] waitworld 180
+193 s [test] world settled: 202 chunks
+199 s [test] wait 20
+205 s [test] waitworld 180
+386 s [test] world settled: 202 chunks
+386 s [test] lightbench warm 400 all
+386 s [test] setting res 1
+386 s [test] waitworld 180
+567 s [test] world settled: 202 chunks
+567 s [test] look 30 -18
+567 s [test] lightbench settle 60 all
