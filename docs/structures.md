@@ -249,6 +249,10 @@ shows it best:
   of turned layers with its ridge where it belongs and nothing past its eaves, and on plaster walls leaves the walls
   as they were; `roof ... pitch 45 facing south
   thickness 2` makes wedges, low at the south eave; `undo` takes both.
+- Two players ([tests/multiplayer.sh](../tests/multiplayer.sh)): the host places a real-size dining chair and the
+  visitor's command builds a 30° roof five wide; both log a fingerprint of every layer there (model, texture,
+  orientation and transform, which `game.layers` gives), and the two must match with at least 50 turned pieces
+  (11 December 2026: 94 cells, 178 turned, the same on both).
 - Pictures: [tests/big.txt](../tests/big.txt): the old furniture and the real-size, by day and by a lamp at night;
   cornices along a wall, raking and level, and a curve of one standing free; roofs at 10, 26.6, 30, 45 and 60°.
 
