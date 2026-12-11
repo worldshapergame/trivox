@@ -6,6 +6,11 @@
 setting daycycle 0
 setting resauto 0
 setting detail 2
+# (the graphics computers started with until 11 December 2026: what this measures needs no more)
+setting distance 5
+setting lodkm 4
+setting loddetail 2
+setting quality 2
 create 42 4
 waitready 180
 fly on

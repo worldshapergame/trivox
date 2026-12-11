@@ -1703,17 +1703,18 @@ void App::testStep() {
       continue;
     }
     if (c == "atlas" && game) {  // light atlas use (tests)
-      long long held = 0, rowsHeld = 0;
+      long long held = 0, rowsHeld = 0, wanted = 0;
       int n = 0, none = 0;
       for (auto& kv : game->ren.chunks()) {
         n++;
-        if (kv.second.lightBase < 0) { none++; continue; }
+        if (kv.second.lightBase < 0) { none++; wanted += kv.second.lightCount; continue; }
         held += kv.second.lightCount;
         rowsHeld += (kv.second.lightCount + LightAtlas::W - 1) / LightAtlas::W;
       }
-      logInfo("[test] atlas: light %d of %d rows (chunks %d hold %lld texels, %lld rows; %d without light), detail %d of %d rows",
-              game->ren.light.usedRows(), game->ren.light.maxRows(), n, held, rowsHeld, none, game->ren.detail.usedRows(),
-              game->ren.detail.totalTexels() / LightAtlas::W);
+      logInfo("[test] atlas: light %d of %d rows in %d pages, %d MB (chunks %d hold %lld texels, %lld rows; %d without light, "
+              "wanting %lld texels), detail %d of %d rows",
+              game->ren.light.usedRows(), game->ren.light.maxRows(), game->ren.light.pages(), (int)(game->ren.light.bytes() >> 20), n,
+              held, rowsHeld, none, wanted, game->ren.detail.usedRows(), game->ren.detail.totalTexels() / LightAtlas::W);
       continue;
     }
     if (c == "lightcell" && game) {  // lightcell dx dy dz: the light faces of a cell (relative to the player's feet)

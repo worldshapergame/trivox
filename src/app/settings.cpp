@@ -4,7 +4,7 @@
 #include "core/util.h"
 
 Settings g_settings;
-static constexpr int kDefaultsVersion = 2;  // raise when the graphics defaults change
+static constexpr int kDefaultsVersion = 3;  // raise when the graphics defaults change
 
 void Settings::resetTab(int tab) {
   Settings d;
@@ -44,13 +44,12 @@ void Settings::load(const std::string& path) {
   std::string text;
   if (!readTextFile(path, text)) return;
   Json j = Json::parse(text);
-  // settings saved before the current defaults keep only what is not graphics (the graphics defaults changed)
+  // settings saved before the current defaults keep only what is not graphics (the graphics defaults changed: last on
+  // 11 December 2026, to the best looking ones)
   bool graphics = j["defaults"].i(0) >= kDefaultsVersion;
   if (graphics) {
-    // (renderDistance2 since the chunks reach the render distance all around, 10 December 2026: a distance saved before
-    // is kept, but for the old default, 5, which becomes the new one; on phones that is 4, which draws as much as 5 did)
-    const int before = j["renderDistance"].i(0);
-    renderDistance = std::max(2, std::min(32, j["renderDistance2"].i(before > 0 && before != 5 ? before : renderDistance)));
+    // (renderDistance2 since the chunks reach the render distance all around, 10 December 2026)
+    renderDistance = std::clamp(j["renderDistance2"].i(renderDistance), 2, 32);
     lightMode = j["lightMode"].i(lightMode);
     lightQuality = std::clamp(j["lightQuality"].i(lightQuality), 0, 3);
     lightDetail = std::clamp(j["lightDetail"].i(lightDetail), 1, 32);

@@ -74,6 +74,8 @@ void LightAtlas::init(int rows, bool twoChannels, int maxRows) {
   H = rows;
   maxRows_ = std::max(rows, maxRows);
   rg = twoChannels;
+  for (auto& p : more_) glDeleteTextures(1, &p->tex);
+  more_.clear();
   glGenTextures(1, &tex);
   glBindTexture(GL_TEXTURE_2D, tex);
   if (rg) {
@@ -95,6 +97,26 @@ void LightAtlas::init(int rows, bool twoChannels, int maxRows) {
   used_ = 1;
 }
 int LightAtlas::alloc(int texels, bool grow) {
+  int base = allocHere(texels, grow);
+  if (base >= 0) return base;
+  // the next pages, as tall as they have grown (a new one when they are all full and there may be more)
+  if (maxPages_ > 1 && texels <= maxRows_ * W) {
+    for (size_t i = 0; i < more_.size(); i++) {
+      int b = more_[i]->allocHere(texels, grow);
+      if (b >= 0) return (int)(i + 1) << kPageShift | b;
+    }
+    if (grow && pages() < maxPages_) {
+      more_.push_back(std::make_unique<LightAtlas>());
+      more_.back()->init(std::min(2048, maxRows_), rg, maxRows_);
+      logInfo("light atlas: page %d of %d", pages(), maxPages_);
+      int b = more_.back()->allocHere(texels, grow);
+      if (b >= 0) return (int)more_.size() << kPageShift | b;
+    }
+  }
+  failed++;
+  return -1;
+}
+int LightAtlas::allocHere(int texels, bool grow) {
   int rows = std::max(1, (texels + W - 1) / W);
   for (int pass = 0; pass < 2; pass++) {
     for (auto it = free_.begin(); it != free_.end(); ++it) {
@@ -112,8 +134,17 @@ int LightAtlas::alloc(int texels, bool grow) {
     if (!free_.empty() && free_.rbegin()->first + free_.rbegin()->second == H) tail = free_.rbegin()->second;
     if (!growTo(std::max(H * 2, H - tail + rows))) break;
   }
-  failed++;
   return -1;
+}
+int LightAtlas::usedRows() const {
+  int n = used_;
+  for (const auto& p : more_) n += p->used_;
+  return n;
+}
+size_t LightAtlas::bytes() const {
+  size_t n = (size_t)H * W * (rg ? 2 : 4);
+  for (const auto& p : more_) n += p->bytes();
+  return n;
 }
 bool LightAtlas::growTo(int rows) {
   rows = std::min(rows, maxRows_);
@@ -159,6 +190,10 @@ bool LightAtlas::growTo(int rows) {
 }
 void LightAtlas::free(int base, int texels) {
   if (base < 0) return;
+  if (int page = pageOf(base)) {
+    if (page <= (int)more_.size()) more_[(size_t)page - 1]->free(inPage(base), texels);
+    return;
+  }
   int rows = std::max(1, (texels + W - 1) / W);
   int start = base / W;
   used_ -= rows;
@@ -197,7 +232,9 @@ void uploadRows(GLuint tex, int W, int base, const T* data, int count, GLenum fm
   if (sizeof(T) == 2) glPixelStorei(GL_UNPACK_ALIGNMENT, 4);
 }
 }  // namespace
-void LightAtlas::upload(int base, const uint32_t* data, int count) { uploadRows(tex, W, base, data, count, GL_RGBA); }
+void LightAtlas::upload(int base, const uint32_t* data, int count) {
+  if (base >= 0) uploadRows(texOf(pageOf(base)), W, inPage(base), data, count, GL_RGBA);
+}
 void LightAtlas::initQuads(int rows) {
   H = rows;
   glGenTextures(1, &tex);
@@ -220,7 +257,9 @@ void LightAtlas::uploadQuads(int base, const void* data, int count) {
   if (full > 0) glTexSubImage2D(GL_TEXTURE_2D, 0, 0, row, W, full, GL_RGBA_INTEGER, GL_UNSIGNED_INT, p);
   if (rem > 0) glTexSubImage2D(GL_TEXTURE_2D, 0, 0, row + full, rem, 1, GL_RGBA_INTEGER, GL_UNSIGNED_INT, p + (size_t)full * W * 16);
 }
-void LightAtlas::uploadRG(int base, const uint16_t* data, int count) { uploadRows(tex, W, base, data, count, GL_RG); }
+void LightAtlas::uploadRG(int base, const uint16_t* data, int count) {
+  if (base >= 0) uploadRows(texOf(pageOf(base)), W, inPage(base), data, count, GL_RG);
+}
 
 // ------------------------------------------------------------------ renderer
 static const char* kSkyVS = R"(
@@ -533,14 +572,27 @@ bool Renderer::init() {
     glTexParameteri(GL_TEXTURE_3D, GL_TEXTURE_WRAP_R, GL_REPEAT);
   }
   {
-    // light atlas: 1024 wide, as tall as the GPU allows up to 4096 rows on phones (16 MB) and 8192 on PCs
-    // (32 MB): finer per-face light ("light detail") is budgeted inside it, nearest chunks first
+    // light atlas: 1024 wide, as tall as the GPU allows up to 16384 rows (64 MB). The plain light starts at 8 MB and
+    // grows with the chunks loaded; the finer per-face light ("light detail") of the nearest chunks has its own fixed
+    // 16 MB on phones, 32 MB on PCs
     GLint maxTex = 2048;
     glGetIntegerv(GL_MAX_TEXTURE_SIZE, &maxTex);
-    // (the plain light starts at 8 MB and grows with the chunks loaded; light detail gets a fixed 16 MB on phones,
-    // 32 MB on PCs)
+    // Computers draw 24 chunks around them to start with: over 3,300 chunks with faces in hills, of about 10,000 light
+    // texels each (35,000 rows of 1,024, about 140 MB, measured 11 December 2026), more than two textures as tall as
+    // GPUs allow (16,384 rows). So their light goes on in more pages, up to four (256 MB: about 6,500 chunks, 33 chunks
+    // around in hills). A phone's 6 chunks take a quarter of a page (4,061 rows, measured the same day), and a second
+    // page is there for a phone whose textures may only be half as tall. (TRIVOX_LIGHT_PAGES and TRIVOX_LIGHT_ROWS:
+    // another number of pages and another height for each, for tests)
+#ifdef __ANDROID__
     const int maxRows = std::max(2048, std::min(16384, (int)maxTex));
     light.init(2048, false, maxRows);
+    light.setMaxPages(2);
+#else
+    const int maxRows = getenv("TRIVOX_LIGHT_ROWS") ? std::clamp(atoi(getenv("TRIVOX_LIGHT_ROWS")), 64, std::min(16384, (int)maxTex))
+                                                    : std::max(2048, std::min(16384, (int)maxTex));
+    light.init(std::min(2048, maxRows), false, maxRows);
+    light.setMaxPages(getenv("TRIVOX_LIGHT_PAGES") ? std::clamp(atoi(getenv("TRIVOX_LIGHT_PAGES")), 1, 64) : 4);
+#endif
 #ifdef __ANDROID__
     detail.init(std::max(2048, std::min(4096, (int)maxTex)));
 #else
@@ -916,7 +968,8 @@ bool Renderer::buildGPU(ChunkGPU& g, const MeshData& md) {
   g.lightCount = (int)md.faces.size() * 5;
   g.lightBase = light.alloc(g.lightCount, true);
   g.dirBase = g.lightBase < 0 ? -1 : g.lightBase + (int)md.faces.size() * 4;
-  if (g.lightBase < 0 && light.failed < 4) logInfo("light atlas full (%d rows): a chunk is drawn without its light", light.usedRows());
+  if (g.lightBase < 0 && light.failed < 4)
+    logInfo("light atlas full (%d rows in %d pages): a chunk is drawn without its light", light.usedRows(), light.pages());
   return true;
 }
 void Renderer::freeGPU(ChunkGPU& g) {
@@ -1048,11 +1101,25 @@ void Renderer::noLight(Prog& p, bool on) {
   glUniform1f(p.uFlatLight, on ? 0.8f : 0.0f);
   if (on) glUniform3f(p.uFlatDir, 0.4f, 0.9f, 0.6f);
 }
+void Renderer::setChunkLight(Prog& p, const ChunkGPU& g) {
+  const bool lit = g.lightBase >= 0;
+  const int page = lit ? LightAtlas::pageOf(g.lightBase) : lightBound_;
+  if (page != lightBound_) {
+    glActiveTexture(GL_TEXTURE2);
+    glBindTexture(GL_TEXTURE_2D, light.texOf(page));
+    glActiveTexture(GL_TEXTURE0);
+    lightBound_ = page;
+  }
+  glUniform1ui(p.uLightBase, lit ? (unsigned)LightAtlas::inPage(g.lightBase) : 0u);
+  noLight(p, !lit);
+  glUniform1ui(p.uDirBase, g.dirBase < 0 || g.turned ? 0u : (unsigned)LightAtlas::inPage(g.dirBase));
+}
 
 void Renderer::bindWorldCommon(GLuint, const Camera&, const SkyState&, float, float) {
   glActiveTexture(GL_TEXTURE0); glBindTexture(GL_TEXTURE_2D, texDef_);
   glActiveTexture(GL_TEXTURE1); glBindTexture(GL_TEXTURE_2D, matTex_);
   glActiveTexture(GL_TEXTURE2); glBindTexture(GL_TEXTURE_2D, light.tex);
+  lightBound_ = 0;
   glActiveTexture(GL_TEXTURE3); glBindTexture(GL_TEXTURE_2D_ARRAY, images_);
   glActiveTexture(GL_TEXTURE4); glBindTexture(GL_TEXTURE_3D, noise_);
   glActiveTexture(GL_TEXTURE6); glBindTexture(GL_TEXTURE_2D, detail.tex);
@@ -1146,9 +1213,7 @@ void Renderer::render(const Camera& cam, const SkyState& sky, float fogStart, fl
     glUniform3f(p.uChunkOffset, off.x, off.y, off.z);
     ivec3 ct = g->texel;
     glUniform3i(p.uChunkTexel, ct.x + OFS, ct.y + OFS, ct.z + OFS);
-    glUniform1ui(p.uLightBase, g->lightBase < 0 ? 0u : (unsigned)g->lightBase);
-    noLight(p, g->lightBase < 0);
-    glUniform1ui(p.uDirBase, g->dirBase < 0 || g->turned ? 0u : (unsigned)g->dirBase);
+    setChunkLight(p, *g);
     bool det = g->lightSub > 1 && g->detailBase >= 0;
     glUniform1ui(p.uLightSub, det ? (unsigned)g->lightSub : 1u);
     glUniform1ui(p.uDetailBase, det ? (unsigned)g->detailBase : 0u);
@@ -1301,9 +1366,7 @@ void Renderer::renderTranslucent(const Camera& cam, const SkyState& sky, float f
     glUniform3f(p.uChunkOffset, off.x, off.y, off.z);
     ivec3 ct = v.g->texel;
     glUniform3i(p.uChunkTexel, ct.x + OFS, ct.y + OFS, ct.z + OFS);
-    glUniform1ui(p.uLightBase, v.g->lightBase < 0 ? 0u : (unsigned)v.g->lightBase);
-    noLight(p, v.g->lightBase < 0);
-    glUniform1ui(p.uDirBase, v.g->dirBase < 0 || v.g->turned ? 0u : (unsigned)v.g->dirBase);
+    setChunkLight(p, *v.g);
     bool det = v.g->lightSub > 1 && v.g->detailBase >= 0;
     glUniform1ui(p.uLightSub, det ? (unsigned)v.g->lightSub : 1u);
     glUniform1ui(p.uDetailBase, det ? (unsigned)v.g->detailBase : 0u);
@@ -1591,6 +1654,7 @@ void Renderer::renderLod(const Camera& cam, const SkyState& sky, float fogStart,
   stats.lodTiles += (int)draws.size();
   glBindVertexArray(0);
   glActiveTexture(GL_TEXTURE2); glBindTexture(GL_TEXTURE_2D, light.tex); glActiveTexture(GL_TEXTURE0);
+  lightBound_ = 0;
 }
 
 void Renderer::renderLodTranslucent(const Camera& cam, const SkyState& sky, float fogStart, float fogEnd, const std::vector<LodDraw>& draws,
@@ -1647,6 +1711,7 @@ void Renderer::renderLodTranslucent(const Camera& cam, const SkyState& sky, floa
   glEnable(GL_CULL_FACE);
   glDisable(GL_BLEND);
   glActiveTexture(GL_TEXTURE2); glBindTexture(GL_TEXTURE_2D, light.tex); glActiveTexture(GL_TEXTURE0);
+  lightBound_ = 0;
 }
 
 void Renderer::clearIconCache() {

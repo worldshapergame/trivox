@@ -59,20 +59,32 @@ class LightAtlas {
   void init(int rows, bool twoChannels = false, int maxRows = 0);  // maxRows > rows: grows when full (alloc)
   void initQuads(int rows);        // RGBA32UI: 16-byte quads (LOD tiles)
   void uploadQuads(int base, const void* data, int count);
-  int alloc(int texels, bool grow = false);  // returns base texel index (row aligned) or -1
+  // returns base texel index (row aligned) or -1. With pages (setMaxPages), a block that finds no room in the first
+  // page grown as far as it may goes to the next: its base says which page in the bits from kPageShift up, and where
+  // it starts there below them (pageOf, inPage). The shaders read a page with its own base (bound per draw: texOf).
+  int alloc(int texels, bool grow = false);
   void free(int base, int texels);
-  int freeTexels() const { return (H - used_) * W; }
+  int freeTexels() const { return (H - used_) * W; }  // (of the first page)
   int totalTexels() const { return H * W; }
   void upload(int base, const uint32_t* data, int count);
   void uploadRG(int base, const uint16_t* data, int count);
-  int usedRows() const { return used_; }
+  int usedRows() const;            // of every page
   int failed = 0;                  // allocations that found no room
-  int maxRows() const { return maxRows_; }
+  int maxRows() const { return maxRows_ * maxPages_; }
+  static constexpr int kPageShift = 24;  // (a page holds at most 2^24 texels: 16384 rows)
+  void setMaxPages(int n) { maxPages_ = std::max(1, n); }
+  int pages() const { return 1 + (int)more_.size(); }
+  static int pageOf(int base) { return base >> kPageShift; }
+  static int inPage(int base) { return base & ((1 << kPageShift) - 1); }
+  GLuint texOf(int page) const { return page <= 0 || page > (int)more_.size() ? tex : more_[(size_t)page - 1]->tex; }
+  size_t bytes() const;            // of every page's texture
  private:
+  int allocHere(int texels, bool grow);
   bool growTo(int rows);           // a taller texture, the old rows copied over on the GPU
-  int maxRows_ = 0;
+  int maxRows_ = 0, maxPages_ = 1;
   std::map<int, int> free_;        // start row -> row count
   int used_ = 0;
+  std::vector<std::unique_ptr<LightAtlas>> more_;  // pages after the first (each with one page)
 };
 
 struct ChunkGPU {
@@ -278,6 +290,10 @@ class Renderer {
   static Anchored anchored(const Camera& cam);
   void setCamera(Prog& p, const Anchored& a);
   void noLight(Prog& p, bool on);
+  // a chunk's light: its page of `light` bound (when another is), and where its block and its light directions
+  // start in that page
+  void setChunkLight(Prog& p, const ChunkGPU& g);
+  int lightBound_ = 0;  // the page of `light` on texture unit 2 (-1: something else)
   void loadProg(Prog& p, GLuint id);
   Prog quadProg_, triProg_;
   Prog opaqueProg_;  // quads of the opaque pass: the world shader without discard, so early depth tests work

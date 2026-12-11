@@ -4,6 +4,12 @@ wait 10
 screen settings
 wait 5
 screen title
+# (the graphics computers started with until 11 December 2026: loading 24 chunks and 256 km of distant terrain
+# would only slow the checks below)
+setting distance 5
+setting lodkm 4
+setting loddetail 2
+setting quality 2
 create 42
 waitready 180
 wait 20

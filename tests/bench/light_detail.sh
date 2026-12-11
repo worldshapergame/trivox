@@ -11,6 +11,10 @@ DIR=${2:-/tmp/trivox_light_bench}
 mkdir -p "$DIR" && cd "$DIR"
 scene() {
 cat <<S
+setting distance 5
+setting lodkm 4
+setting loddetail 2
+setting quality 2
 create 42
 waitready 120
 setting stats 1

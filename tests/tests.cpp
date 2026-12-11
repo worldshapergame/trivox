@@ -128,26 +128,43 @@ static void testJson() {
   CHECK(j["s"].str() == "q\"uote");
 }
 
-// A render distance saved before the chunks reached it all around (the key renderDistance) is kept, but for the old
-// default, which becomes the new one (4 on phones); one saved since (renderDistance2) is kept as it is.
+// The graphics defaults are the best looking ones (11 December 2026). Graphics settings saved before them (defaults
+// version 2 or older) give way to them once; everything else in the file is kept, and settings saved since are kept.
 static void testSettings(const std::string& tmp) {
   const std::string path = pathJoin(tmp, "settings_test.json");
-  const int def = Settings().renderDistance;
-  auto distanceAfter = [&](const char* text) {  // (null: the file as it is)
+  const Settings def;
+#ifdef __ANDROID__
+  CHECK(def.renderDistance == 6);
+#else
+  CHECK(def.renderDistance == 24);
+#endif
+  CHECK(def.resAuto && def.lightMode == 1 && def.lightQuality == 3 && def.lightDetailAuto && def.surface == 2);
+  CHECK(def.reflections == 2 && def.lod && def.lodKm == 256 && def.lodDetail == 3 && def.lodCards == 2);
+  CHECK(def.fov == 50 && !def.showStats);
+  auto after = [&](const char* text) {  // (null: the file as it is)
     if (text) CHECK(writeTextFile(path, text));
     Settings s;
     s.load(path);
-    return s.renderDistance;
+    return s;
   };
-  CHECK(distanceAfter("{\"defaults\": 2, \"renderDistance\": 5}") == def);
-  CHECK(distanceAfter("{\"defaults\": 2, \"renderDistance\": 8}") == 8);
-  CHECK(distanceAfter("{\"defaults\": 2, \"renderDistance\": 3}") == 3);
-  CHECK(distanceAfter("{\"defaults\": 2, \"renderDistance\": 8, \"renderDistance2\": 5}") == 5);
-  CHECK(distanceAfter("{\"defaults\": 1, \"renderDistance\": 8}") == def);  // (graphics saved before version 2: defaults)
-  Settings s;
-  s.renderDistance = 6;
-  s.save(path);
-  CHECK(distanceAfter(nullptr) == 6);
+  // saved before these defaults: the graphics are the defaults, the rest is kept
+  Settings s = after("{\"defaults\": 2, \"renderDistance2\": 8, \"lightQuality\": 1, \"lodKm\": 4, \"lodDetail2\": 1, "
+                     "\"lodCards\": 0, \"reflections\": 1, \"sensitivity\": 1.5}");
+  CHECK(s.renderDistance == def.renderDistance && s.lightQuality == 3 && s.lodKm == 256 && s.lodDetail == 3);
+  CHECK(s.lodCards == 2 && s.reflections == 2);
+  CHECK(s.sensitivity == 1.5f);
+  CHECK(after("{\"defaults\": 1, \"renderDistance\": 8}").renderDistance == def.renderDistance);
+  // saved since: kept as they are (the distance within 2..32)
+  s = after("{\"defaults\": 3, \"renderDistance2\": 8, \"lightQuality\": 1, \"lodKm\": 4, \"lodDetail2\": 1, "
+            "\"lodCards\": 0, \"reflections\": 1}");
+  CHECK(s.renderDistance == 8 && s.lightQuality == 1 && s.lodKm == 4 && s.lodDetail == 1 && s.lodCards == 0 && s.reflections == 1);
+  CHECK(after("{\"defaults\": 3, \"renderDistance2\": 99}").renderDistance == 32);
+  Settings w;
+  w.renderDistance = 7;
+  w.lodKm = 16;
+  w.save(path);
+  s = after(nullptr);
+  CHECK(s.renderDistance == 7 && s.lodKm == 16 && s.lightQuality == 3);
 }
 
 struct Content {

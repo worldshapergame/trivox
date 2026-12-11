@@ -10,8 +10,11 @@
 #        set before the world is made: chunks loaded at a longer distance stay until the player moves away, and
 #        until 10 December 2026 a DIST under 5 measured the chunks out to 5 that the start had loaded);
 #        SURFACE=0|1|2 the surface depth (Flat, Shaded, Parallax; unset: the default, which is Parallax on computers)
-#        LODDETAIL=0..3 distant detail (Low to Ultra; unset: the default, which is Medium on phones and High here)
-#        REFLECT=0|1|2 reflections (Sky only, Near, Far; unset: the default). The fourth view looks over a pool behind
+#        LODDETAIL=0..3 distant detail (Low to Ultra; unset: High, what computers started with until 11 December 2026)
+#        LODCARDS=0|1|2 distant trees (Blocks, Cards near, Cards; unset: 2), LODKM the view distance (unset: 4 km),
+#        LIGHT=0|1 shadows or path traced (unset: 0) and QUALITY=0..3 its quality (unset: 2, High): unset, every run
+#        measures what it did before the defaults went up to the best looking ones (11 December 2026)
+#        REFLECT=0|1|2 reflections (Sky only, Near, Far; unset: 2, Far). The fourth view looks over a pool behind
 #        the start, with walls and lamps around it (water covers most of the screen: what reflections cost most on).
 #        The pool is built once every chunk around is there: built earlier, parts of its walls were left out, other
 #        parts in every run, and the fourth view's time varied by a fifth.
@@ -52,14 +55,17 @@ S
 {
 cat <<S
 setting distance ${DIST:-8}
+setting lodkm ${LODKM:-4}
+setting loddetail ${LODDETAIL:-2}
+setting lodcards ${LODCARDS:-2}
+setting quality ${QUALITY:-2}
+setting reflect ${REFLECT:-2}
 create 42
 waitready 120
 setting stats 1
-setting light 0
+setting light ${LIGHT:-0}
 setting detail 1
 ${SURFACE:+setting surface $SURFACE}
-${REFLECT:+setting reflect $REFLECT}
-${LODDETAIL:+setting loddetail $LODDETAIL}
 time 0.4
 fly on
 cmd /rule liquids flow off

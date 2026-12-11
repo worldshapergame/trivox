@@ -5,18 +5,17 @@
 
 struct Settings {
   // Defaults are the same on phones and PCs (Auto picks resolution and light detail for each device), but for the
-  // render distance, reflections, distant detail and distant trees.
+  // render distance. They are the best looking ones (chosen 11 December 2026): Auto lowers the 3D resolution and the
+  // light detail where a device cannot hold 60 fps with them.
   // Graphics
-  // render distance in chunks (1 chunk = 32 voxels = 10.7 m). Phones start one lower: since the chunks reach it all
-  // around (World::update, 10 December 2026), 4 draws as many chunks as 5 did before, when the outermost ring was left
-  // out, or more, at the same time per frame on the phone benchmark (docs/distant-terrain.md).
+  // render distance in chunks (1 chunk = 32 voxels = 10.7 m), reached all around (World::update)
 #ifdef __ANDROID__
-  int renderDistance = 4;
+  int renderDistance = 6;
 #else
-  int renderDistance = 5;
+  int renderDistance = 24;
 #endif
   int lightMode = 1;          // 0 shadows, 1 path traced
-  int lightQuality = 2;       // 0 low, 1 medium, 2 high, 3 unlimited
+  int lightQuality = 3;       // 0 low, 1 medium, 2 high, 3 unlimited
   int lightDetail = 1;        // light texels per voxel face edge (N x N per face), 1..8
   bool lightDetailAuto = true;   // pick the highest detail that keeps 60 fps
   bool gpuLight = true;          // path tracing on the graphics card where it can (PCs: OpenGL 4.3)
@@ -24,23 +23,14 @@ struct Settings {
   bool lightCull = true, lightGuard = true;
   bool caveCull = true;          // skip chunks hidden behind solid ground (off only to measure it)
   bool lod = true;            // unlimited view distance: terrain past the chunks as coarser and coarser voxels
-  // 0 low .. 3 ultra: how big a distant voxel may look, in pixels of the 3D picture: 12, 8, 6, 4 (see lod/lod.h).
-  // Phones start a step lower: with their small picture that is the detail High gave before detail went by pixels.
-#ifdef __ANDROID__
-  int lodDetail = 1;
-#else
-  int lodDetail = 2;
-#endif
-  int lodKm = 4;              // how far distant terrain reaches (km), up to kLodKmMax
+  // 0 low .. 3 ultra: how big a distant voxel may look, in pixels of the 3D picture: 12, 8, 6, 4 (see lod/lod.h)
+  int lodDetail = 3;
+  int lodKm = 256;            // how far distant terrain reaches (km), up to kLodKmMax
   static constexpr int kLodKmMax = 256;
   // distant trees near the chunks: 0 as blocks, 1 as crossed cards cut out as their leaves on the nearest level of
-  // distant terrain, 2 on the three nearest (LodManager::setCardLevels). Phones: blocks, as the cards cost them up
-  // to a tenth more time per frame (docs/distant-terrain.md).
-#ifdef __ANDROID__
-  int lodCards = 0;
-#else
+  // distant terrain, 2 on the three nearest (LodManager::setCardLevels). On a phone the cards cost up to a tenth more
+  // time per frame (docs/distant-terrain.md).
   int lodCards = 2;
-#endif
   static int lodCardLevels(int setting) { return setting <= 0 ? 0 : setting == 1 ? 1 : 3; }
   float fov = 50;
   float resScale = 1.0f;      // 3D render resolution scale (0.4-1 per axis)
@@ -51,11 +41,7 @@ struct Settings {
   int surface = 2;
   // reflections of the world on smooth surfaces (water, glass, polished stone, metal): 0 only the sky and the light
   // around, 1 near (rays follow 24 steps through the blocks around the camera), 2 far (64 steps). Needs surface depth.
-#ifdef __ANDROID__
-  int reflections = 1;
-#else
   int reflections = 2;
-#endif
   int texDebug = 0;           // not saved: a texture channel shown instead of the lit world (Renderer::setSurface)
   // Controls
   float guiScale = 1.0f;

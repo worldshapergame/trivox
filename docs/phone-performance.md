@@ -331,7 +331,7 @@ benchmark below it is within the run-to-run variation.
 
 Instructions per pixel on the Adreno 630 (Mesa's compiler, counted with nops), before the remake and after it at
 each surface depth (Shaded and Parallax with the physically based light; the last column with world reflections at
-Near, the default on phones), connected textures included. At Parallax, materials that do not stand out are drawn by
+Near, the default on phones until 11 December 2026), connected textures included. At Parallax, materials that do not stand out are drawn by
 Shaded's program (see Parallax above), so their figures there are Shaded's:
 
 | material | before | Flat | Shaded | Parallax | Parallax, Near reflections |
@@ -459,8 +459,8 @@ coloured wool and lamps, with water over most of the screen, which is where refl
 | Far (computers) | 185.7 ms | 91.1 ms | 202.3 ms | 284.1 ms |
 
 - **Near costs nothing measurable where there is little water or glass**, and 11% where water fills the screen.
-- **Far costs 3–11% elsewhere and 29% over water.** Its 64 steps reach further, so it is the default only on
-  computers.
+- **Far costs 3–11% elsewhere and 29% over water.** Its 64 steps reach further, so until 11 December 2026 it was
+  the default only on computers. Since then it is everyone's (see [The defaults](#the-defaults-since-11-december-2026)).
 
 Standing out for real and the lamps' direction (December 2026), against the build just before them, run old, new,
 new, old (each the mean of its two runs), Parallax with Near reflections, 2400 × 1080. The first four views are in a
@@ -539,6 +539,57 @@ Settings > Graphics > **3D resolution** draws the world at 40–100% of the scre
 - a display held at 30 fps, where a lower resolution cannot help (the view stays sharp)
 - a single long stall
 
+## The defaults since 11 December 2026
+
+Every graphics setting now starts at its best looking value, on phones as on computers: the render distance (6
+chunks on phones, 24 on computers), path traced light at Unlimited quality, Parallax, Far reflections, a view
+distance of 256 km at Ultra distant detail, and distant trees as cards. Until then phones started at 4 chunks, High
+light quality, Near reflections, 4 km at Medium detail and trees as blocks; computers at 5 chunks, High light
+quality and 4 km at High detail. Auto lowers the 3D resolution and the light detail by itself until frames fit.
+Nothing lowers the rest: that is for each player to do, if their phone needs it.
+
+`tests/bench/phone.sh` with the old phone defaults and the new ones, 2400 × 1080 on the software renderer (as in
+[Software renderer at 2400×1080](#software-renderer-at-24001080)), one run each, one after the other on the same
+4-core machine. The benchmark keeps distant terrain to a computer's memory limits unless told otherwise, so the last
+two rows are the new defaults again with a phone's (`TRIVOX_LOD_BUDGET_MB=64,48 TRIVOX_LOD_EXACT=1
+TRIVOX_LOD_EXACT_SHARE=0.5`, as an Android build has them). Average frame time in each view:
+
+| | wide | down | along the ground | over water |
+|---|---|---|---|---|
+| old defaults, 100% | 270 ms | 119 ms | 340 ms | 388 ms |
+| new defaults, 100% | 366 ms | 107 ms | 433 ms | 529 ms |
+| old defaults, Auto | 108 ms | 48 ms | 124 ms | 130 ms |
+| new defaults, Auto | 254 ms | 42 ms | 323 ms | 325 ms |
+| new defaults, a phone's limits, 100% | 248 ms | 110 ms | 264 ms | 335 ms |
+| new defaults, a phone's limits, Auto | 151 ms | 45 ms | 187 ms | 178 ms |
+
+Auto stayed at its lowest, 40%, in every run: the software renderer cannot reach 60 fps at any resolution.
+
+- **On a phone, at Auto, the new defaults take 37–50% longer where the horizon is in view**, and no longer looking
+  down. That compares the last row with the old defaults at Auto: their distant terrain took 17 MB there, well under
+  a phone's 64 MB, so a phone draws it as the benchmark did. At full resolution it took 71 MB, which a phone would
+  have drawn coarser, so the full-resolution rows compare only with each other.
+- **A phone cannot hold Ultra to 256 km in its 64 MB.** To fit, its distant terrain draws the trees without their
+  crossed cards, the far ground in whole steps, and every distant voxel coarser: up to 6 pixels at Auto and 14 at
+  full resolution, where Ultra asks for 4 (see the memory budget in [distant-terrain.md](distant-terrain.md)). That
+  is 214,000–263,000 quads, against 80,000–105,000 with the old defaults. With a computer's limits it draws
+  470,000–590,000 at 40%: that, and 1.8–2.3 times as many chunks in view (50–78 against 28–43), is why those rows
+  are 2.4–2.6 times the old ones. With fewer pixels the geometry is most of the work.
+- **The light keeps working.** At Unlimited quality, when nothing else needs light, the nearest chunks in view
+  double their samples, up to about 4,000 a texel. After 400 seconds 17–25 chunks in view were still being refined,
+  and up to 68 while the views were timed at 40%; with High, the light had settled before the views were timed, and
+  at most 15 were being lit while they were. On this machine the light's work shares the four cores with the software
+  renderer.
+- **With a computer's limits the distant terrain to 256 km was still being made** while the first views were timed
+  (472 columns waiting at the first, at full resolution), on the same cores too. With a phone's it was done by then.
+
+On a computer (the same machine, desktop OpenGL, seed 42, the light traced on the CPU since llvmpipe has no GPU
+tracing), 24 chunks are 3,334 chunks with faces around the start. Every one got its light: 34.4 million texels in 3
+pages, 144 MB of GPU memory. The distant terrain to 256 km took 105 MB of GPU memory, and the game 2.6 GB at its
+peak. 600 chunks came in during the first minute and 2,000 in five; the last few hundred were still coming at 39
+minutes, while the distant terrain was made at the same time. With the old computer defaults (5 chunks, 4 km): 310
+chunks in 65 seconds, 16 MB of light, 782 MB in all.
+
 ## Checking on a phone
 
 Settings > Graphics > **Show statistics** adds a line like:
@@ -562,7 +613,7 @@ How to read it:
 - **No real phone was measured.** The compiler figures come from Mesa's Adreno and Mali compilers; the vendors' drivers compile differently in detail.
 - **The software-renderer frame times are for a desktop CPU,** not a phone. They show relative changes, not phone fps.
 - **Light atlas uploads.**
-  - Lighting updates rewrite parts of a 16 MB texture that the GPU may still be drawing with.
+  - Lighting updates rewrite parts of the light textures (up to 64 MB each) that the GPU may still be drawing with.
   - Some drivers then copy the texture or wait for the GPU.
   - Uploads are capped per frame and stop once the light has settled, but while light is being worked out they may cost time on some phones.
 - **Auto aims at 60 fps,** also on 90 and 120 Hz screens.

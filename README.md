@@ -40,7 +40,7 @@ Every push to `main` is built for all three platforms. The files are on the [Lat
   - smooth surfaces (water, glass, ice, polished stone, tiles, metal) reflect the world itself: their reflected rays
     run through a copy of the blocks around the camera on the GPU and show the blocks they meet as those are lit,
     lamps and lava glowing in them, what is behind the camera or off screen too (world-space, not screen-space).
-    Settings > Graphics > *Reflections*: *Sky only*, *Near* (the default on phones) or *Far*;
+    Settings > Graphics > *Reflections*: *Sky only*, *Near* or *Far* (the default);
   - metals' colours are their measured reflectance (iron 56%, copper, gold), tarnish is an oxide, not metal;
   - thin films interfere for real: heat-tinted titanium (straw, bronze, purple, blue with the oxide's thickness),
     bismuth crystals, iridized glass, at red, green and blue wavelengths, washing out as real thick films do.
@@ -147,13 +147,13 @@ Every push to `main` is built for all three platforms. The files are on the [Lat
   - **Light that moves.** A glowing thing you carry, or one that falls or slides, lights what is around it as it moves, every frame, in its own colour; so do explosions, with a flash that fades. Up to 8 of the brightest such lights near you are drawn at once, without shadows, so it costs the same on a phone.
 - **Unlimited view distance.**
   - Past the full-detail chunks, the terrain carries on as real voxels that double in size each time the distance doubles (2, 4, 8 … blocks). Each step outwards costs about the same, so seeing 16 km costs little more than seeing 2 km.
-  - Distant terrain comes straight from the world generator, in the same shapes and materials. Trees stand where they really are, trunks included. Near you, a distant voxel of leaves or branches is drawn as three crossed cards cut out in the shape of the real tree in it, so pines are pointed and crowns round (on the nearest three levels on computers; phones draw trees as blocks unless you turn the cards on). Houses, towers, ruins and wells show while they are a pixel or more: block by block nearer, then as small boxes in their roof and wall colours. At the default detail that is out to 2.5–4 km on a phone (by the resolution it picks) and 8 km on a full HD computer screen, with the view distance set that far. Far forests are a mix of the canopy's colour and the ground's, the ground's outline is kept to half a distant voxel, and each face of a distant voxel has its own colour, drawn by a shader that costs a tenth of the world's. It has sun shadows and sky light, and your edits show in it, walls one block thick included. Next to the full-detail chunks it is made a second time from the real voxels, a few seconds after it appears, so it shows what the chunks hold there: overhangs, cave mouths, every edit (the nearest level on phones, the nearest two on computers). Nothing is a painted backdrop or a smooth stand-in surface.
+  - Distant terrain comes straight from the world generator, in the same shapes and materials. Trees stand where they really are, trunks included. Near you, a distant voxel of leaves or branches is drawn as three crossed cards cut out in the shape of the real tree in it, so pines are pointed and crowns round (on the nearest three levels; *Distant trees* can turn the cards off). Houses, towers, ruins and wells show while they are a pixel or more: block by block nearer, then as small boxes in their roof and wall colours. With *Distant detail* on Medium that is out to 2.5–4 km on a phone (by the resolution it picks), and on High 8 km on a full HD computer screen, with the view distance set that far. Far forests are a mix of the canopy's colour and the ground's, the ground's outline is kept to half a distant voxel, and each face of a distant voxel has its own colour, drawn by a shader that costs a tenth of the world's. It has sun shadows and sky light, and your edits show in it, walls one block thick included. Next to the full-detail chunks it is made a second time from the real voxels, a few seconds after it appears, so it shows what the chunks hold there: overhangs, cave mouths, every edit (the nearest level on phones, the nearest two on computers). Nothing is a painted backdrop or a smooth stand-in surface.
   - Settings > Graphics:
-    - *View distance*: 2 to 256 km. The default is 4 km.
-    - *Distant detail*: how big a distant voxel may look, in pixels of the 3D picture: 12 (Low), 8 (Medium), 6 (High) or 4 (Ultra). A bigger or sharper picture gets more distant voxels, so it looks as fine as a small one.
-    - *Distant trees*: near trees as blocks of their real shape (Blocks, the default on phones), or as crossed cards cut out as their leaves on the nearest level of distant terrain (Cards, near) or the nearest three (Cards, the default on computers). On a phone the cards cost about a tenth more time per frame.
+    - *View distance*: 2 to 256 km. The default is 256 km.
+    - *Distant detail*: how big a distant voxel may look, in pixels of the 3D picture: 12 (Low), 8 (Medium), 6 (High) or 4 (Ultra). A bigger or sharper picture gets more distant voxels, so it looks as fine as a small one. The default is Ultra.
+    - *Distant trees*: near trees as blocks of their real shape (Blocks), or as crossed cards cut out as their leaves on the nearest level of distant terrain (Cards, near) or the nearest three (Cards, the default). On a phone the cards cost about a tenth more time per frame.
     - Distant terrain keeps to a memory budget (64 MB on phones, 256 MB on computers, of GPU memory). If a setting asks for more, near trees are drawn as whole voxels again (the crossed cards go first), then distant voxels get bigger (all of them by the same share), and the statistics line says so.
-    - *Render distance*: how far the full-detail chunks go, in chunks of 32 blocks: 4 on phones and 5 on computers to start with. They reach it all around; until 10 December 2026 the outermost ring was left out, so 5 reached about as far as 4 does now, at the same cost on a phone. A phone still on the old default, 5, moves to 4; a distance chosen otherwise is kept.
+    - *Render distance*: how far the full-detail chunks go, in chunks of 32 blocks: 6 on phones and 24 on computers to start with. They reach it all around. Every chunk has its light: at 24 that takes about 140 MB of GPU memory, in pages of 64 MB, up to four on a computer (a phone's 6 chunks fill a quarter of one). Before 11 December 2026 it all had to fit in one, and chunks past it were lit flat.
   - How it works, and the measurements: [docs/distant-terrain.md](docs/distant-terrain.md).
 - **Runs on phones.** Every texture is computed per pixel, so phones are limited by how many pixels they shade.
   - **3D resolution** (Settings > Graphics) draws the world with fewer pixels than the screen and stretches it to fit; the interface stays sharp. **Auto** (the default) measures the GPU time of each frame (or, where the phone can't, the frame times) and picks the sharpest resolution that keeps 60 fps.
@@ -452,12 +452,15 @@ In a shared world, the host and the visitors can all set the time, and everyone 
 
 ## Settings
 
-Phones and PCs start with the same settings, but for four: 3D resolution Auto, path-traced lighting at High quality,
-GPU light tracing on (PCs that support it), light detail Auto, unlimited view distance on to 4 km, field of view 50,
-sound volume 80%, statistics off. The four that differ: render distance is 4 chunks on phones and 5 on PCs, reflections
-are Near on phones and Far on PCs, distant detail is Medium on phones and High on PCs, and distant trees are Blocks on
-phones and Cards on PCs. Auto adjusts the 3D resolution and light detail to each device. Each settings tab has a Reset
-button (tap it twice) that puts that tab back to these defaults.
+Phones and PCs start with the same settings, the best looking ones, but for the render distance: 3D resolution Auto,
+path-traced lighting at Unlimited quality, GPU light tracing on (PCs that support it), light detail Auto, surface
+depth Parallax, reflections Far, unlimited view distance on to 256 km, distant detail Ultra, distant trees as Cards,
+field of view 50, sound volume 80%, statistics off. The render distance is 6 chunks on phones and 24 on PCs. Auto
+lowers the 3D resolution and the light detail where a device cannot keep 60 fps with them; the rest is for you to
+lower if it is too much for yours (what they cost on a phone:
+[docs/phone-performance.md](docs/phone-performance.md#the-defaults-since-11-december-2026)). Graphics settings saved
+by a build from before 11 December 2026 give way to these once; controls and the rest are kept. Each settings tab has
+a Reset button (tap it twice) that puts that tab back to these defaults.
 
 Settings > Other > **About and licences** shows the game's version, what it does with data (nothing leaves the
 device except what playing together needs; see [the privacy policy](docs/privacy-policy.md)), the Play together

@@ -24,6 +24,10 @@ echo 'game.log("ownmod running")' > "$W/visitor/mods/ownmod/init.lua"
 
 cat > "$W/host.txt" <<EOF
 name Alice
+setting distance 5
+setting lodkm 4
+setting loddetail 2
+setting quality 2
 create 42 4
 waitready 240
 tp 0.5 5 0.5
@@ -65,6 +69,10 @@ quit
 EOF
 cat > "$W/visitor.txt" <<EOF
 name Bob
+setting distance 5
+setting lodkm 4
+setting loddetail 2
+setting quality 2
 join $W/code.txt
 netwait mods 300
 acceptmods

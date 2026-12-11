@@ -7,6 +7,11 @@ setting stats 1
 setting daycycle 0
 setting light 0
 setting res 0.5
+# (the graphics computers started with until 11 December 2026: what this measures needs no more)
+setting distance 5
+setting lodkm 4
+setting loddetail 2
+setting quality 2
 create 42
 waitready 180
 waitworld 400
