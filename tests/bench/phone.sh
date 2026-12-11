@@ -18,6 +18,11 @@
 #        the start, with walls and lamps around it (water covers most of the screen: what reflections cost most on).
 #        The pool is built once every chunk around is there: built earlier, parts of its walls were left out, other
 #        parts in every run, and the fourth view's time varied by a fifth.
+# Comparing two builds: run them old, new, new, old (a steady drift between runs then counts the same against
+# both). The 3D resolution is fixed before the world is made (the first of SCALES; 100% for Auto), so distant
+# terrain is made once at that size, and before each timed view the light settles (up to a minute): turning to a
+# view brings new light work, which on a software renderer shares the CPU with the drawing (December 2026: 5 of 16
+# views were timed with it still working, and their times varied by up to a fifth).
 set -e
 BIN=$(realpath "${1:-build/trivox}")
 DIR=${2:-/tmp/trivox_phone_bench}
@@ -28,32 +33,40 @@ views() {  # $1: label suffix; $2: 1 to take screenshots
 cat <<S
 look 30 -18
 wait 3
+lightbench settle 60
 S
 [ "$2" = 1 ] && echo "shot view_wide.png"
 cat <<S
 framebench wide_$1 6
 look 30 -60
 wait 3
+lightbench settle 60
 S
 [ "$2" = 1 ] && echo "shot view_down.png"
 cat <<S
 framebench down_$1 6
 look 120 0
 wait 3
+lightbench settle 60
 S
 [ "$2" = 1 ] && echo "shot view_flat.png"
 cat <<S
 framebench flat_$1 6
 look 225 -14
 wait 3
+lightbench settle 60
 S
 [ "$2" = 1 ] && echo "shot view_lake.png"
 cat <<S
 framebench lake_$1 6
 S
 }
+FIRSTRES=${SCALES%% *}
+[ "$FIRSTRES" = auto ] && FIRSTRES=1
 {
 cat <<S
+setting resauto 0
+setting res $FIRSTRES
 setting distance ${DIST:-8}
 setting lodkm ${LODKM:-4}
 setting loddetail ${LODDETAIL:-2}
@@ -112,4 +125,4 @@ done
 echo quit
 } > phone.txt
 LIBGL_ALWAYS_SOFTWARE=${LIBGL_ALWAYS_SOFTWARE:-1} timeout 3000 "$BIN" --gles --size "$SIZE" --test phone.txt --shots . --data data > phone.log 2>&1 || true
-grep "\[bench\]" phone.log | grep -v "drawn " | sed 's/ | detail.*//'
+grep "\[bench\]" phone.log | grep -v "drawn \|\] settle" | sed 's/ | detail.*//'
