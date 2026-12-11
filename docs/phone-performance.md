@@ -637,6 +637,27 @@ over all 17):
   opaque program grew 3–6% (140 to 149 cycles at Flat), with 1–4 more values spilled; no pixel runs all of it.
 - A coloured block costs the same as an uncoloured one: the shader cannot tell them apart.
 
+On the software renderer, nothing coloured, the build with colours against the one before them (`tests/bench/phone.sh`
+at 2400 × 1080, full resolution, render distance 4, distant detail Medium, distant trees as blocks, Near
+reflections), run old, new, old, new on a 4-core cloud machine (Intel Xeon @ 2.10GHz, Mesa 25.2.8 llvmpipe, LLVM 20)
+with nothing else running. Average frame time:
+
+| | wide | down | along the ground | over water |
+|---|---|---|---|---|
+| before colours, run 1 | 237.8 ms | 99.2 ms | 271.0 ms | 338.1 ms |
+| with colours, run 1 | 261.4 ms | 110.4 ms | 302.4 ms | 347.2 ms |
+| before colours, run 2 | 281.7 ms | 113.2 ms | 311.3 ms | 361.3 ms |
+| with colours, run 2 | 280.8 ms | 118.8 ms | 291.4 ms | 375.5 ms |
+| with against before, both runs | +4.4% | +7.9% | +2.0% | +3.3% |
+| the two runs before colours apart | 18.5% | 14.1% | 14.8% | 6.9% |
+
+- **No cost the runs can show.** Every difference is smaller than the gap between the two runs of the same build. The
+  noise is large: in 5 of the 16 timed views the light was still being worked out on the same four cores. So a cost
+  of 2–3% cannot be ruled out; the shader counts above put it at about half a percent on the Malis.
+- **Over water was the only view without that noise** in all four runs, and it got slower run after run (338, 347, 361,
+  376 ms), which the old, new, old, new order counts against the new build. Allowing for that, with colours it is
+  0.3% faster: the same.
+- An attempt on a Windows desktop was dropped: other programs kept spoiling the runs.
 
 ## Checking on a phone
 
