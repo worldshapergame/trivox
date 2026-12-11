@@ -1,5 +1,11 @@
--- Models: game.model{ name, boxes = {{x0,y0,z0,x1,y1,z1}, ...}, polys = {{{x,y,z},...}, ...}, rule, flip, collide }
+-- Models: game.model{ name, boxes = {{x0,y0,z0,x1,y1,z1}, ...}, polys = {{{x,y,z},...}, ...}, rule, flip, collide,
+-- cells, profile }
 -- Coordinates are 0..16 inside one voxel. +Y is up, the "front" of a model faces +Z.
+-- cells = {w, h, d}: a real-size model, w x h x d voxels (up to 255/16 = 15.9 each). Its coordinates are its real
+-- 1/16 units, 0..16w, 0..16h, 0..16d. It is placed at that size, standing on the cell it is placed in, centred across
+-- it (half a voxel off across a side that takes an even number of cells, so it fills whole cells).
+-- profile = true: a moulding drawn along x (its cross-section in y and z). A line or a curve of it is swept along the
+-- way, one turned copy after the next, instead of filling the cells the way passes.
 -- rule: "upright" (stays upright; placed against the side of a block its front faces away from it, on the ground
 -- it faces +Z; flip=true lets it hang upside down when placed on a ceiling or the upper half of a side),
 -- "attach" (its +Y points out of the face you tap: pillars, panels, buttons), "random4" (random turn, for
@@ -106,6 +112,11 @@ M("stub_4", {{6, 0, 6, 10, 10, 10}}, fam("stub", 4, "xz", false, {rule = "attach
 M("stub_8", {{4, 0, 4, 12, 12, 12}}, fam("stub", 8, "xz", false, {rule = "attach", category = 2}))
 M("stub_12", {{2, 0, 2, 14, 14, 14}}, fam("stub", 12, "xz", false, {rule = "attach", category = 2, hidden = true}))
 M("beam", {{0, 4, 4, 16, 12, 12}}, {category = 2})
+-- profiles: drawn along x, the cross-section in y and z, the back (-z) against a wall. A line or a curve of one
+-- sweeps it: each copy turned along the way, any slope, no steps (see docs/structures.md)
+M("cornice", {{0, 0, 0, 16, 3, 5}, {0, 3, 0, 16, 6, 8}, {0, 6, 0, 16, 9, 11}, {0, 9, 0, 16, 14, 15},
+  {0, 14, 0, 16, 16, 16}}, {profile = true, category = 2})
+M("moulding", {{0, 0, 0, 16, 2, 3}, {0, 2, 0, 16, 6, 5}, {0, 6, 0, 16, 8, 3}}, {profile = true, category = 2})
 M("wall", {{0, 0, 4, 16, 16, 12}}, fam("pane", 8, "z", true, {category = 2}))
 M("thin_wall", {{0, 0, 6, 16, 16, 10}}, fam("pane", 4, "z", true, {category = 2, hidden = true}))
 M("pane", {{0, 0, 7, 16, 16, 9}}, fam("pane", 2, "z", true, {category = 2}))
@@ -174,6 +185,15 @@ M("shelf", {{0, 0, 8, 16, 2, 16}, {0, 7, 8, 16, 9, 16}, {0, 14, 8, 16, 16, 16}, 
   {category = 4})
 M("crate", {{0, 0, 0, 16, 16, 16}}, {rule = "none", category = 4, hidden = true})
 M("bed", {{0, 0, 0, 16, 5, 16}, {0, 5, 0, 16, 7, 5}}, {category = 4})
+-- real size (cells = {w, h, d} voxels: drawn in real 1/16 units, 0..16w etc.; the player is 1.8 wide and 6 tall)
+M("dining_chair", {{0, 21, 0, 24, 24, 24}, {1, 0, 1, 4, 21, 4}, {20, 0, 1, 23, 21, 4}, {1, 0, 20, 4, 21, 23},
+  {20, 0, 20, 23, 21, 23}, {1, 24, 0, 4, 48, 3}, {20, 24, 0, 23, 48, 3}, {4, 30, 0, 20, 46, 2}},
+  {cells = {1.5, 3, 1.5}, category = 4})
+M("dining_table", {{0, 37, 0, 64, 40, 40}, {2, 0, 2, 5, 37, 5}, {59, 0, 2, 62, 37, 5}, {2, 0, 35, 5, 37, 38},
+  {59, 0, 35, 62, 37, 38}}, {cells = {4, 2.5, 2.5}, category = 4})
+M("single_bed", {{0, 0, 0, 3, 3, 3}, {45, 0, 0, 48, 3, 3}, {0, 0, 93, 3, 3, 96}, {45, 0, 93, 48, 3, 96},
+  {0, 3, 0, 48, 9, 96}, {1, 9, 1, 47, 15, 95}, {6, 15, 5, 42, 19, 20}, {0, 0, 0, 48, 24, 3}},
+  {cells = {3, 1.5, 6}, category = 4})
 M("back_panel", {{0, 0, 0, 16, 16, 2}}, {flip = true, category = 4})
 M("step", {{0, 0, 8, 16, 4, 16}}, {flip = true, category = 4})
 M("rail_post", {{6, 0, 6, 10, 12, 10}, {5, 12, 5, 11, 14, 11}}, {category = 4})

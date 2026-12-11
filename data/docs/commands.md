@@ -229,7 +229,13 @@ and everyday names work too: `cobblestone`, `oak`, `cube`, `ball`, `post`.
 - **Any angle, size and offset,** as the rotation pad does: `turned 30` (about up), `turned 45 around x`,
   `tilted 15`, `rolled 10`, `mirrored left-right`, `sized 2` (bigger blocks become pieces), `sized 50%`,
   `offset 0.25 up`.
-- **Layers:** up to four things share one cell: `place lantern inside there`, `glass pane + oak frame`.
+- **Real size:** furniture made at the size of the real thing (`dining chair`, `dining table`, `single bed`) is placed
+  at that size, in pieces; `sized 2` makes it twice that.
+- **Cornices:** a line or a curve of a cornice or a moulding follows the way at any slope, without steps, its back
+  against the wall beside it: `line from here to there with stone cornice`; `thickness 2` makes it twice as big.
+- **Layers:** up to four things share one cell: `place lantern inside there`, `glass pane + oak frame`. A thing goes
+  inside only where its solid part does not overlap another's (plants, panes of no thickness and glass, leaves or
+  water fit anywhere).
 - **Variety:** `50% stone, 30% andesite, 20% gravel` picks one per block; `checker of stone and gold`,
   `stripes of oak planks and birch planks`, `gradient from stone to snow upward`.
 - **Colours:** any texture in any colour, before it (`red marble`, `#c03020 planks`) or after it (`marble coloured
@@ -3103,6 +3109,8 @@ The shapes blocks take. Without one a block is a cube (`full`).
 - `stub 8`: of the stub family (thicken and thin step through it)
 - `stub 12`: of the stub family (thicken and thin step through it), not in the creative menu
 - `beam`
+- `cornice`
+- `moulding`
 - `wall`: of the pane family (thicken and thin step through it)
 - `thin wall` (also `thin wall`): of the pane family (thicken and thin step through it), not in the creative menu
 - `pane`: of the pane family (thicken and thin step through it)
@@ -3147,6 +3155,9 @@ The shapes blocks take. Without one a block is a cube (`full`).
 - `shelf`
 - `crate`: not in the creative menu
 - `bed`
+- `dining chair`
+- `dining table`
+- `single bed`
 - `back panel`: turns upside down on ceilings
 - `step`: turns upside down on ceilings
 - `rail post`

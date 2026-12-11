@@ -91,7 +91,17 @@ Every push to `main` is built for all three platforms. The files are on the [Lat
       of the texture, with the same pattern. A phone holds at least 1,893 such copies (most hold thousands more);
       past that, more are drawn without their colour (see
       [docs/phone-performance.md](docs/phone-performance.md#colours-on-blocks)).
-  - Up to 4 models can share one cell (the "Inside" mode). Tapping one of them breaks just that one.
+  - Up to 4 models can share one cell (the "Inside" mode), as long as their solid parts don't overlap. Plants, panes
+    of no thickness and blocks you see through (glass, leaves, water) fit with anything: a lantern goes in a glass
+    case. Tapping one of them breaks just that one.
+  - **Furniture at real size.** Some models have the size of the real thing: a dining chair is 1.5 × 3 × 1.5 voxels, a
+    dining table 4 × 2.5 × 2.5 and a single bed 3 × 1.5 × 6. They are placed at that size, by hand and by commands
+    (`place single bed`). The rotation pad still turns them, and its size scales them from their real size. Mods give
+    a model its real size with `cells = {w, h, d}` (see `data/base/models.lua`). The largest is about 16 voxels; bigger
+    things are made of several blocks.
+  - **Cornices along any slope.** A line or a curve of a cornice or a moulding is laid along the way at any slope or
+    bend, as turned copies with no gaps or steps, its back against the wall beside it
+    (`line from here to there with stone cornice`). Mods make such a profile with `profile = true`.
   - A block stands on the face you place it on, and its front (a stair's low step, a slope's low edge) faces you: on the ground or a ceiling it turns toward where you look from, on a wall it faces out of the wall. Slabs, stairs and slopes placed on a ceiling or the upper half of a side hang upside down.
   - Slabs, layers, panes, walls and pillars grow thicker: tap one with another of its kind in the same texture (on a side it grows from) and it becomes the thicker model. Two slabs make a full block.
   - **The rotation pad** (above the mode button in Place and Inside modes on touch screens; keys on PC, with no buttons on screen) turns, mirrors, sizes and moves the next blocks. Its buttons work as you see the block (it is placed facing you), whichever way you look:
@@ -101,7 +111,7 @@ Every push to `main` is built for all three platforms. The files are on the [Lat
     - bottom corners: turn left or right about the vertical.
     Each press turns by the step (15 degrees at first). The middle shows the block as it will be placed on the ground, seen from where you look and as big as the box takes, with a thin arrow pointing the way you face. Tap it to straighten the block (turn and mirrors back). Hold it for the settings: the step (typed, or one degree at a time with - and +), the size (a quarter of a voxel to 8 voxels) and an offset (to your right, up, toward you), all shown live on a bigger preview with the one-voxel cube drawn around it so you see what sticks out. After each turn or mirror the block shows see-through for a moment where it would go.
     On PC: Up and Down tilt, Left and Right roll, Ctrl + Left and Right turn about the vertical, `,` mirrors sideways, `.` mirrors upside down, Backspace straightens, and R opens the settings (which also list these keys).
-  - Turned, mirrored, scaled and moved blocks are real blocks: they collide, carry weight, cast shadows and are saved and shared in multiplayer like any other. A block bigger than a voxel, or one that sticks out of its cell, is stored in pieces, one per cell it reaches. A tap (or click) breaks it like voxels: only the piece in that cell goes. Holding breaks the whole block. Where a piece is gone, the pieces left are closed with flat cut faces, so a block missing pieces (broken, fallen, or placed into another block) never shows holes into its inside.
+  - Turned, mirrored, scaled and moved blocks are real blocks: they collide, carry weight, cast shadows and are saved and shared in multiplayer like any other. A block bigger than a voxel, or one that sticks out of its cell, is stored in pieces, one per cell it reaches. A piece that would overlap a solid part of what is already in a cell (by the same rule as Inside) is left out there. A tap (or click) breaks it like voxels: only the piece in that cell goes. Holding breaks the whole block. Where a piece is gone, the pieces left are closed with flat cut faces, so a block missing pieces (broken, fallen, or placed into another block) never shows holes into its inside.
   - **Blocks behave like their texture.** A block made with the sand texture falls like sand whatever its shape; water flows, wood burns, lamps glow. A mix behaves like the texture that covers most of the block. At exactly half each (as the sliders show it, to 1%), the simpler, more static texture wins: solid before powder, liquid, gas and fire.
 - **Rigid voxel physics.**
   - Anything no longer connected to the ground breaks off and falls as one piece. Cut a roof loose and it drops.

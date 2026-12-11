@@ -8,6 +8,7 @@
 #include <cmath>
 #include <cstring>
 #include <unordered_set>
+#include "arch/sweep.h"
 #include "cmd/cmdutil.h"
 #include "cmd/lexer.h"
 #include "cmd/parser.h"
@@ -937,6 +938,57 @@ void cellsAlong(const std::vector<vec3>& pts, float r, std::vector<ivec3>& out) 
   }
 }
 
+// the one layer of a profile block (a cornice), with its size in 1/16 voxel; false: any other block
+static bool profileLayer(Registry& reg, const BlockVal& b, Layer& l, int& size) {
+  if (b.air || b.variety != BlockAst::SINGLE || !b.choices.empty() || b.cmd || b.pieces.empty() || b.pieces[0].n != 1)
+    return false;
+  l = b.pieces[0].l[0];
+  if ((int)l.model >= reg.modelCount() || !reg.model(l.model).profile) return false;
+  size = l.xf ? reg.xform(l.xf).size : 16;
+  l.xf = 0;
+  l.rot = 0;
+  return true;
+}
+
+// a profile swept along the way: its back against whatever is solid beside it (the way turned round when there is
+// more on its right), its pieces in the cells as layers where they fit (a cell already full keeps what it has)
+static int startSweep(Exec& ex, std::vector<vec3> pts, const Layer& l, int size, const BlockVal& blk, const std::string& verb) {
+  Reader& rd = ex.reader();
+  int left = 0, right = 0;
+  for (size_t k = 0; k + 1 < pts.size(); k++) {
+    vec3 d = pts[k + 1] - pts[k];
+    vec3 r = cross(d, vec3(0, 1, 0));
+    if (length(r) < 1e-4f) continue;
+    r = normalize(r) * 0.75f;
+    const int n = std::max(1, (int)std::ceil(length(d)));
+    for (int s = 0; s < n; s++) {
+      vec3 p = pts[k] + d * ((s + 0.5f) / n);
+      auto solid = [&](vec3 q) { return rd.get(ivec3((int)std::floor(q.x), (int)std::floor(q.y), (int)std::floor(q.z))) != 0; };
+      right += solid(p + r);
+      left += solid(p - r);
+    }
+  }
+  if (right > left) std::reverse(pts.begin(), pts.end());
+  std::vector<BuildPiece> pieces = sweepPieces(ex.reg, l, sweepCopies(pts, size));
+  // (the copies overlap on purpose: a piece is tested against what was in its cell, not against the other copies)
+  Edits list;
+  for (const BuildPiece& pc : pieces) {
+    const uint32_t cur = rd.get(pc.cell);
+    Layer ls[MAX_LAYERS];
+    int n = 0;
+    if (cur) {
+      const BlockState& cs = ex.reg.state(cur);
+      for (int i = 0; i < cs.n; i++) ls[n++] = cs.l[i];
+    }
+    const int had = n;
+    for (int i = 0; i < pc.n && n < MAX_LAYERS; i++)
+      if (!cur || ex.reg.fits(cur, pc.l[i])) ls[n++] = pc.l[i];
+    if (n > had) list.push_back({pc.cell, ex.reg.internLayers(ls, n)});
+  }
+  if (list.empty()) return ex.fail("there is no room along that way"), RES_ERR;
+  return startList(ex, std::move(list), reporter(ex, verb, " of " + blk.describe(ex.reg)));
+}
+
 int startPath(Exec& ex, const std::vector<vec3>& pts, const std::string& verb) {
   BlockP blk;
   if (!ex.block(ex.ph("with"), blk)) return RES_ERR;
@@ -944,6 +996,13 @@ int startPath(Exec& ex, const std::vector<vec3>& pts, const std::string& verb) {
   if (NodeP t = ex.ph("thickness"))
     if (!ex.blocks(t, thick)) return RES_ERR;
   if (thick <= 0 || thick > 64) return ex.fail("a thickness of 1 to 64 blocks"), RES_ERR;
+  Layer prof;
+  int size = 16;
+  if (profileLayer(ex.reg, *blk, prof, size)) {  // (a thickness sizes the profile: thickness 2 is twice as big)
+    size = (int)std::lround(size * thick);
+    if (size < 1 || size > 255) return ex.fail("a profile from 1/16 to 255/16 of a block across"), RES_ERR;
+    return startSweep(ex, pts, prof, size, *blk, verb);
+  }
   std::vector<ivec3> cells;
   cellsAlong(pts, (float)thick * 0.5f, cells);
   ivec3 lo = cells.empty() ? ivec3(0, 0, 0) : cells[0], hi = lo;

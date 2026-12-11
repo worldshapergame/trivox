@@ -1097,6 +1097,10 @@ bool Exec::blockAst(const BlockAst& b, BlockVal& out, const NodeP& at) {
     Xform xf;
     bool hasXf = false, randomYaw = false;
     if (!layerOf(L, l, xf, hasXf, randomYaw, at)) return false;
+    if ((int)l.model < reg.modelCount() && reg.model(l.model).natural != 16) {  // (a real-size model: its own size)
+      xf = reg.withNatural(l.model, hasXf ? xf : Xform());
+      hasXf = true;
+    }
     std::vector<BlockPiece> ps = blockPieces(reg, &l, 1, hasXf ? xf : Xform(), ivec3(0, 0, 0));
     if (b.layers.size() == 1 && !hasXf && randomYaw) yaw = true;
     for (auto& p : ps) {

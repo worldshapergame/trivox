@@ -318,6 +318,20 @@ static int l_model(lua_State* L) {
     }
   }
   readStrings(L, 1, "aliases", m.aliases);
+  m.profile = optBool(L, 1, "profile", false);
+  // cells = {w, h, d}: a real-size model, drawn in its real 1/16 units (see ModelDef::cells)
+  lua_getfield(L, 1, "cells");
+  if (lua_istable(L, -1)) {
+    for (int k = 0; k < 3; k++) {
+      lua_rawgeti(L, -1, k + 1);
+      m.cells[k] = (float)lua_tonumber(L, -1);
+      lua_pop(L, 1);
+      if (m.cells[k] < 0 || m.cells[k] > MAX_MODEL_CELLS)
+        return luaL_error(L, "model '%s': cells go from 0 to %.2f voxels (bigger things are made of several blocks)",
+                          m.name.c_str(), (double)MAX_MODEL_CELLS);
+    }
+  }
+  lua_pop(L, 1);
   lua_pushinteger(L, h->reg->addModel(m));
   return 1;
 }

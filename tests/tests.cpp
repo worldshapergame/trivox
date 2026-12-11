@@ -14,6 +14,8 @@
 #include "core/json.h"
 #include "world/chunk.h"
 #include "world/registry.h"
+#include "build/place.h"
+#include "arch/sweep.h"
 #include "world/world.h"
 #include "world/mixshare.h"
 #include "gen/worldgen.h"
@@ -713,6 +715,240 @@ static void testTransforms(Content& c, const std::string& tmp) {
       sides |= c & 3u;
     }
     CHECK(qs.size() >= 2 && sides == 3u);  // joined to the left and to the right
+  }
+}
+
+// Stage 1: blocks bigger than a voxel. Real-size models (cells = {w, h, d}) keep their size as a block turn; the
+// layer budget says what fits in a cell.
+static void testBigBlocks(Content& c, const std::string& tmp) {
+  Registry& reg = c.reg;
+  const int chair = reg.modelId("dining_chair"), bed = reg.modelId("single_bed"), table = reg.modelId("dining_table");
+  const int oak = reg.textureId("planks_oak"), stone = reg.textureId("stone");
+  CHECK(chair >= 0 && bed >= 0 && table >= 0 && oak >= 0 && stone >= 0);
+  if (chair < 0 || bed < 0 || table < 0 || oak < 0 || stone < 0) return;
+  CHECK(reg.model(chair).natural == 48 && reg.model(bed).natural == 96 && reg.model(table).natural == 64);
+  CHECK(reg.model(reg.modelFull).natural == 16 && reg.withNatural(reg.modelFull, Xform()).identity());
+  auto pieces = [&](int model, const Xform& x) {
+    Layer l;
+    l.model = (uint16_t)model;
+    l.texA = l.texB = (uint16_t)oak;
+    return blockPieces(reg, &l, 1, reg.withNatural(model, x), ivec3(0, 0, 0));
+  };
+  auto bounds = [&](const std::vector<BuildPiece>& ps, ivec3& lo, ivec3& hi) {
+    lo = ivec3(99, 99, 99), hi = ivec3(-99, -99, -99);
+    for (auto& p : ps)
+      if (p.n)
+        for (int a = 0; a < 3; a++) { lo[a] = std::min(lo[a], p.cell[a]); hi[a] = std::max(hi[a], p.cell[a]); }
+  };
+  // the chair: 1.5 x 3 x 1.5, two cells across from the one it is placed in, three high; its pieces hold exactly the
+  // model's real volume (3,428 of 4,096 sixteenths cubed: no box of it overlaps another)
+  {
+    auto ps = pieces(chair, Xform());
+    ivec3 lo, hi;
+    bounds(ps, lo, hi);
+    CHECK(lo == ivec3(0, 0, 0) && hi == ivec3(1, 2, 1));
+    CHECK(!ps.empty() && ps[0].cell == ivec3(0, 0, 0) && ps[0].n == 1);
+    float v = 0;
+    int collide = 0;
+    for (auto& p : ps)
+      for (int i = 0; i < p.n; i++) {
+        const LayerShape& S = reg.shapeOf(p.l[i]);
+        v += S.volume;
+        collide += !S.collision.empty();
+      }
+    CHECK(std::fabs(v * 4096 - 3428) < 0.5f);
+    CHECK(collide == (int)ps.size());  // (every piece holds some of it, and collides)
+    // the seat's top: 24/16 up, solid across the two cells
+    std::vector<AABB> boxes;
+    float top = 0;
+    for (auto& p : ps) {
+      boxes.clear();
+      cellCollision(reg, reg.internLayers(p.l, p.n), p.cell.f(), boxes);
+      for (auto& b : boxes)
+        if (b.mn.y < 1.4f && b.mx.x - b.mn.x > 0.5f) top = std::max(top, b.mx.y);
+    }
+    CHECK(std::fabs(top - 1.5f) < 1e-3f);
+  }
+  // the bed: 3 x 1.5 x 6, three cells across about its own, two high, six long (even: from 2 behind to 3 ahead)
+  {
+    auto ps = pieces(bed, Xform());
+    ivec3 lo, hi;
+    bounds(ps, lo, hi);
+    CHECK(lo == ivec3(-1, 0, -2) && hi == ivec3(1, 1, 3));
+  }
+  // the pad still sizes it: twice the chair is 3 across, an odd number of cells, so it stays centred
+  {
+    Xform x;
+    x.size = 32;
+    Xform n = reg.withNatural(chair, x);
+    CHECK(n.size == 96 && n.off[0] == 0 && n.off[2] == 0);
+    auto ps = pieces(chair, x);
+    ivec3 lo, hi;
+    bounds(ps, lo, hi);
+    CHECK(lo == ivec3(-1, 0, -1) && hi == ivec3(1, 5, 1));
+    Xform big;
+    big.size = 64;  // (four times the bed is beyond the largest block: it stops at 255/16)
+    CHECK(reg.withNatural(bed, big).size == 255);
+  }
+  // a turned table: a quarter turn about y makes 2.5 x 2.5 x 4 (the turn stays a turn, the size stays)
+  {
+    Layer l;
+    l.model = (uint16_t)table;
+    l.texA = l.texB = (uint16_t)oak;
+    l.rot = (uint8_t)orientationFrom(2, 5);  // (standing on the ground, facing the other way round)
+    ivec3 lo, hi;
+    Layer p = l;
+    p.xf = reg.internXform(reg.withNatural(table, Xform()));
+    reg.blockCells(p, lo, hi);
+    ivec3 d = hi - lo + ivec3(1, 1, 1);
+    CHECK(d.y == 3 && ((d.x == 4 && d.z == 3) || (d.x == 3 && d.z == 4)));
+  }
+  // files carry it (the transform itself, as every turned block's)
+  {
+    GenParams gp;
+    gp.applyPreset(4);
+    World w(reg);
+    w.init(gp, pathJoin(tmp, "bigworld"));
+    auto ps = pieces(bed, Xform());
+    bool same = !ps.empty();
+    for (auto& p : ps) {
+      uint32_t s = reg.internLayers(p.l, p.n);
+      ByteWriter bw;
+      w.writeState(bw, s);
+      ByteReader br(bw.buf);
+      same = same && w.readState(br) == s && !br.err;
+    }
+    CHECK(same);
+  }
+  // the layer budget: what fits in a cell
+  {
+    const int slab = reg.modelId("slab"), tuft = reg.modelId("tuft");
+    CHECK(slab >= 0 && tuft >= 0);
+    if (slab < 0 || tuft < 0) return;
+    Layer full, low, high, sheet;
+    full.model = (uint16_t)reg.modelFull;
+    full.texA = full.texB = (uint16_t)stone;
+    low = full;
+    low.model = (uint16_t)slab;
+    high = low;
+    high.rot = (uint8_t)orientationFrom(3, 4);  // (upside down: the cell's top half)
+    uint32_t air = 0, cube = reg.internLayers(&full, 1), half = reg.internLayers(&low, 1);
+    CHECK(reg.fits(air, full) && reg.fits(air, low));
+    CHECK(!reg.fits(cube, low) && !reg.fits(half, low) && reg.overlaps(full, low));
+    CHECK(reg.fits(half, high) && !reg.overlaps(low, high));
+    sheet = full;
+    sheet.model = (uint16_t)tuft;
+    CHECK(reg.fits(cube, sheet));  // (a plant has no inside: it shares with anything)
+    // four layers and no more, overlapping or not
+    uint32_t s = cube;
+    for (int i = 1; i < 4 && s; i++) s = reg.fits(s, sheet) ? reg.withLayer(s, sheet) : 0;
+    CHECK(s && reg.state(s).n == 4 && !reg.fits(s, sheet));
+    // a big block's pieces against what is in the cells they reach: an upper slab is in the way of the bed's lower
+    // pieces (its mattress), not of its upper ones (1.5 high: the lower half of their cells)
+    auto ps = pieces(bed, Xform());
+    const uint32_t upper = reg.internLayers(&high, 1);
+    int clash = 0;
+    for (auto& p : ps)
+      if (p.n && !reg.fits(upper, p.l[0])) clash += p.cell.y == 0 ? 1 : 100;
+    CHECK(clash == 18);  // (the 18 of the lower row, none of the upper)
+  }
+}
+
+// Sweeps: a cornice chained along a way, each copy turned along it in 1/256 turns, overlapping so no gap shows (a
+// 30-voxel raking cornice at 12.5 degrees, and a quarter circle)
+static void testSweeps(Content& c) {
+  constexpr float kPi = 3.14159265f;
+  Registry& reg = c.reg;
+  const int cornice = reg.modelId("cornice"), stone = reg.textureId("stone");
+  CHECK(cornice >= 0 && stone >= 0);
+  if (cornice < 0 || stone < 0) return;
+  CHECK(reg.model(cornice).profile && !reg.model(reg.modelFull).profile);
+  Layer l;
+  l.model = (uint16_t)cornice;
+  l.texA = l.texB = (uint16_t)stone;
+  // inside the cornice's cross-section (model y, z in 1/16), at least 1.5 from its outline
+  const float cross[][2] = {{1.5f, 2.5f}, {4.5f, 3}, {4.5f, 6}, {7.5f, 5}, {7.5f, 9}, {11, 4}, {11, 12.5f}, {12.5f, 8}, {8, 2}};
+  // the way's points with no piece's solid there, sampled every 1/32 voxel along it (up: as near up as the way lets)
+  auto gaps = [&](const std::vector<vec3>& way, int& nPieces, int& dropped) {
+    std::vector<SweepCopy> copies = sweepCopies(way, 16);
+    std::vector<BuildPiece> ps = sweepPieces(reg, l, copies);
+    int want = 0;
+    for (const SweepCopy& cp : copies) {
+      Layer b = l;
+      for (const BuildPiece& pc : blockPieces(reg, &b, 1, cp.x, cp.cell)) want += pc.n;
+    }
+    std::map<std::tuple<int, int, int>, const BuildPiece*> at;
+    int got = 0;
+    for (const BuildPiece& p : ps) {
+      at[std::make_tuple(p.cell.x, p.cell.y, p.cell.z)] = &p;
+      got += p.n;
+    }
+    nPieces = got;
+    dropped = want - got;
+    auto covered = [&](vec3 p) {
+      ivec3 cell((int)std::floor(p.x), (int)std::floor(p.y), (int)std::floor(p.z));
+      auto it = at.find(std::make_tuple(cell.x, cell.y, cell.z));
+      if (it == at.end()) return false;
+      int b[3];
+      for (int a = 0; a < 3; a++) b[a] = std::clamp((int)std::floor((p[a] - cell[a]) * 16), 0, 15);
+      const int i = (b[1] * 16 + b[2]) * 16 + b[0];
+      for (int k = 0; k < it->second->n; k++) {
+        uint64_t occ[64];
+        reg.occupancy(it->second->l[k], occ);
+        if ((occ[i >> 6] >> (i & 63)) & 1) return true;
+      }
+      return false;
+    };
+    int missing = 0;
+    for (size_t k = 0; k + 1 < way.size(); k++) {
+      const vec3 d = way[k + 1] - way[k];
+      const float len = length(d);
+      const vec3 f = d * (1.0f / len);
+      const vec3 right = normalize(::cross(f, vec3(0, 1, 0))), up = ::cross(right, f);
+      for (float t = 0; t < len; t += 1.0f / 32)
+        for (auto& q : cross)
+          if (!covered(way[k] + f * t + up * ((q[0] - 8) / 16) + right * ((q[1] - 8) / 16))) missing++;
+    }
+    return missing;
+  };
+  int n = 0, dropped = 0;
+  // the raking cornice: 30 voxels along x, rising at 12.5 degrees
+  {
+    const float a = 12.5f * kPi / 180;
+    std::vector<vec3> way = {vec3(0.5f, 40.5f, 0.5f), vec3(0.5f, 40.5f, 0.5f) + vec3(std::cos(a), std::sin(a), 0) * 30.0f};
+    CHECK(gaps(way, n, dropped) == 0);
+    CHECK(dropped == 0 && n > 60);
+    // its turns: all one, a whole number of 1/256 turns about z (12.5 degrees is 8.89 of them: 9, 12.66 degrees)
+    std::vector<SweepCopy> copies = sweepCopies(way, 16);
+    CHECK(copies.size() >= 31 && copies.size() <= 40);
+    bool same = true, steps = true;
+    for (const SweepCopy& cp : copies) {
+      same = same && !memcmp(cp.x.q, copies[0].x.q, sizeof cp.x.q);
+      const float turn = 2 * std::atan2((float)cp.x.q[2], (float)cp.x.q[3]) / (2 * kPi) * 256;
+      steps = steps && std::fabs(turn - 9) < 0.01f && cp.x.q[0] == 0 && cp.x.q[1] == 0;
+    }
+    CHECK(same && steps);
+  }
+  // the other way round and level along z: the same, turned
+  {
+    std::vector<vec3> way = {vec3(5.5f, 40.5f, 30.5f), vec3(5.5f, 40.5f, 0.5f)};
+    CHECK(gaps(way, n, dropped) == 0 && dropped == 0);
+  }
+  // a quarter circle of radius 6 (a polyline of 24 sides), level: copies come closer together on the bend
+  {
+    std::vector<vec3> way;
+    for (int k = 0; k <= 24; k++) {
+      const float t = k * (kPi / 2) / 24;
+      way.push_back(vec3(0.5f + 6 * std::cos(t), 40.5f, 0.5f + 6 * std::sin(t)));
+    }
+    CHECK(gaps(way, n, dropped) == 0 && dropped == 0);
+  }
+  // two of them sized up and down
+  for (int size : {8, 40}) {
+    std::vector<SweepCopy> copies = sweepCopies({vec3(0.5f, 40.5f, 0.5f), vec3(12.5f, 43.5f, 0.5f)}, size);
+    bool ok = !copies.empty();
+    for (const SweepCopy& cp : copies) ok = ok && cp.x.size == size;
+    CHECK(ok);
   }
 }
 
@@ -5186,6 +5422,43 @@ static void testTransformCommands(Content& c, World& w, TestCmdEnv& env, cmd::Co
     for (auto& ps : shapes) results += ps.area == PreviewShape::RESULT;
     CHECK(results == 3);
   }
+  // a real-size model keeps its size: a bed is 3 x 1.5 x 6 (2 cells high), placed by a command as by hand
+  {
+    const ivec3 b(60, y1, 60);
+    run("place single_bed at " + at(b.x, b.y, b.z));
+    // (the 18 cells of its lower row; above them only the headboard and the pillow reach the upper row: 6 more)
+    CHECK(countIn(b - ivec3(1, 0, 2), b + ivec3(1, 0, 3), notAir) == 18);
+    CHECK(countIn(b + ivec3(-1, 1, -2), b + ivec3(1, 1, -1), notAir) == 6);
+    CHECK(countIn(b - ivec3(3, 0, 4), b + ivec3(3, 3, 5), notAir) == 24);
+    run("inspect " + at(b.x, b.y, b.z));
+    CHECK(env.said("a piece of a bigger block") || env.said("single bed"));
+    run("undo");
+    CHECK(countIn(b - ivec3(3, 0, 4), b + ivec3(3, 3, 5), notAir) == 0);
+    run("place dining_chair sized 2 at " + at(b.x, b.y, b.z));  // (twice its real size: 3 x 6 x 3)
+    CHECK(countIn(b - ivec3(1, 0, 1), b + ivec3(1, 5, 1), notAir) > 20 && countIn(b - ivec3(3, 0, 3), b + ivec3(3, 8, 3), notAir) ==
+          countIn(b - ivec3(1, 0, 1), b + ivec3(1, 5, 1), notAir));
+    run("undo");
+  }
+  // a line of cornice is swept, not stepped: turned copies along the slope, the back against the wall beside it
+  // (here the way runs with the wall on its right, so it is turned round), in the cells in front of it only
+  {
+    run("fill " + box(ivec3(40, y1, 66), ivec3(69, y1 + 10, 66)) + " with stone");
+    run("line from " + at(40, y1 + 2, 65) + " to " + at(69, y1 + 9, 65) + " with cornice");
+    CHECK(env.said("Drew a line"));
+    const int row = countIn(ivec3(39, y1, 65), ivec3(70, y1 + 11, 65), notAir);
+    CHECK(row >= 50 && row <= 90);  // (32 columns along it, two or three cells high each: 71)
+    CHECK(countIn(ivec3(39, y1, 60), ivec3(70, y1 + 11, 64), notAir) == 0);  // (nothing sticks out in front)
+    const BlockState& bs = reg.state(w.get(ivec3(55, y1 + 6, 65)));
+    CHECK(bs.n >= 1 && bs.l[0].xf && reg.model(bs.l[0].model).profile);
+    // (copies overlap: where two meet, the cell holds a piece of each, not only the first)
+    int two = 0;
+    for (int x = 40; x <= 69; x++)
+      for (int y = y1; y <= y1 + 11; y++) two += reg.state(w.get(ivec3(x, y, 65))).n >= 2;
+    CHECK(two >= 20);
+    run("undo");
+    CHECK(countIn(ivec3(39, y1, 60), ivec3(70, y1 + 11, 65), notAir) == 0);
+    run("undo");
+  }
   run("delete " + box(ivec3(40, y1, 40), ivec3(70, y1 + 12, 70)) + " force");
 }
 
@@ -6907,6 +7180,9 @@ int main(int argc, char** argv) {
   } else if (c.ok && only && std::string(only) == "colours") {  // (colours on blocks; the commands' too: commands)
     testPaintBlocks(c, tmp);
     testModColours(c);
+  } else if (c.ok && only && std::string(only) == "big") {  // (blocks bigger than a voxel; the layer budget)
+    testBigBlocks(c, tmp);
+    testSweeps(c);
   } else if (c.ok && only && std::string(only) == "docs") {
     testDocs(c, tmp);
   } else if (c.ok && only && std::string(only) == "worldgen") {
@@ -6952,6 +7228,8 @@ int main(int argc, char** argv) {
     lodCrowns(c, false);
     lodTruths(c, false);
     testTransforms(c, tmp);
+    testBigBlocks(c, tmp);
+    testSweeps(c);
     testCommands(c, tmp);
     testArchLand(c, tmp);
     testDocs(c, tmp);

@@ -1451,7 +1451,8 @@ bool Bodies::addLayer(const BodyHit& h, const Layer& l) {
   const BodyShape& S = *b->look;
   uint32_t cur = S.at(h.cell.x, h.cell.y, h.cell.z);
   if (!cur) return false;
-  uint32_t ns = const_cast<Registry*>(reg_)->withLayer(cur, l);
+  Registry& reg = *const_cast<Registry*>(reg_);
+  uint32_t ns = reg.fits(cur, l) ? reg.withLayer(cur, l) : 0;  // (the layer budget)
   if (!ns) return false;
   auto n = std::make_shared<BodyShape>(S);
   n->cells[n->idx(h.cell.x, h.cell.y, h.cell.z)] = ns;

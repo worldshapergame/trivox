@@ -1,0 +1,70 @@
+# Blocks bigger than a voxel (Stage 1 of docs/structures.md), pictures in --shots:
+#   build/trivox --test tests/big.txt --data DIR --shots DIR        (add --gles for the phone path)
+# big_furniture.png: in a row from the left, a player-sized pillar (6 high, 2 across), the old chair, table and bed
+#   (one voxel each), then at real size a dining chair, a dining table and a single bed, a dining chair twice that
+#   size and one turned 30 degrees
+# big_near.png: the dining chair and table close up
+# big_night.png: the same row at night, lit by a lamp in front of it
+# big_cornice.png: cornices swept along a wall of stone bricks: one raking 30 voxels at 13 degrees (7 up), one level
+#   above it, and in front a curve of cornice standing free; big_cornice_near.png: the raking one close up
+# The flat world's ground is at y 12 (create 42 4), so the commands name places directly.
+setting daycycle 0
+setting resauto 0
+setting detail 2
+setting distance 5
+setting lodkm 4
+setting loddetail 2
+setting quality 2
+create 42 4
+waitready 180
+fly on
+hud off
+time 0.4
+cmd /rule sand falls off
+cmd /rule liquids flow off
+cmd /rule gas rises off
+cmd /rule fire burns off
+cmd /rule explosives off
+waitcmds 20
+cmd /fill from -6 13 -30 to 34 30 -6 with air
+cmd /fill from -6 13 -45 to 34 30 -31 with air
+cmd /fill from -3 13 -20 to -2 18 -20 with stone
+cmd /place oak chair at 0 13 -20
+cmd /place oak table at 2 13 -20
+cmd /place oak bed at 4 13 -20
+cmd /place oak dining chair at 8 13 -20
+cmd /place oak dining table at 12 13 -20
+cmd /place oak single bed at 18 13 -20
+cmd /place oak dining chair sized 2 at 23 13 -20
+cmd /place oak dining chair turned 30 at 28 13 -20
+waitcmds 20
+lua game.teleport(13 / 3, 13 / 3, 4 / 3)
+waitworld 120
+look 0 -12
+lightbench settle 90
+shot big_furniture.png
+lua game.teleport(10 / 3, 13 / 3, -13 / 3)
+look 0 -20
+lightbench settle 90
+shot big_near.png
+lua game.set(13, 13, -16, game.state{tex = "lamp_white", static = true})
+lua game.teleport(13 / 3, 13 / 3, 4 / 3)
+time 0.0
+look 0 -12
+lightbench settle 120
+shot big_night.png
+cmd /fill from -6 13 -40 to 34 28 -40 with stone bricks
+cmd /line from -4 15 -39 to 26 22 -39 with stone cornice
+cmd /line from -4 25 -39 to 26 25 -39 with stone cornice
+cmd /curve through 0 14 -31, 6 14 -28, 12 14 -31 with marble cornice
+waitcmds 20
+time 0.4
+lua game.teleport(11 / 3, 15 / 3, -16 / 3)
+waitworld 120
+look 0 -6
+lightbench settle 120
+shot big_cornice.png
+lua game.teleport(4 / 3, 13 / 3, -33 / 3)
+look 0 -5
+lightbench settle 90
+shot big_cornice_near.png

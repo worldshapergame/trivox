@@ -132,7 +132,17 @@ struct ModelDef {
   uint8_t growFaces = 0;          // bit f: tapping model face f (unturned) grows it
   bool fills = false;             // the family ends in the full cube (16 thick)
   std::vector<std::string> aliases;  // other names commands know it by ("cube" for full)
+  // Real size (`cells = {w, h, d}` in voxels; 0: a model of one voxel). A mod draws such a model in its real 1/16
+  // units (0..16w, 0..16h, 0..16d); addModel keeps it in the usual 0..16 cube, its longest side filling it, centred
+  // across and standing on the bottom, and every placement gives it back its size as a block turn (withNatural):
+  // natural is its longest side in 1/16 voxel.
+  float cells[3] = {0, 0, 0};
+  uint8_t natural = 16;
+  // a profile (`profile = true`): a moulding drawn along x, its cross-section in y and z; lines and curves of it sweep
+  // it along the way (see arch/sweep.h)
+  bool profile = false;
 };
+constexpr float MAX_MODEL_CELLS = 255 / 16.0f;  // the longest side of a real-size model (a block turn's largest size)
 
 // A layer's free transform, on top of its orientation (rot): any turn, a mirror, a size and an offset. Blocks
 // bigger than a voxel (or moved partly out of it) are kept as pieces, one layer per cell they reach, each drawing
@@ -364,8 +374,21 @@ class Registry {
   uint32_t mixed(int model, int texA, int texB, int mix, const uint8_t p[4], int rot = 0, uint16_t paintA = 0, uint16_t paintB = 0);
   const BlockState& state(uint32_t id) const { return pages_[id >> PAGE_BITS][id & (PAGE - 1)]; }
   uint32_t stateCount() const { return stateCount_.load(std::memory_order_acquire); }
-  // add a layer to an existing state (returns 0 if no room / overlap)
+  // add a layer to an existing state (returns 0 when it already has MAX_LAYERS). It does not test overlap: world
+  // generation grows leaves around thin wood on purpose. What a player or the builder adds asks fits() first.
   uint32_t withLayer(uint32_t state, const Layer& l);
+  // The layer budget: whether l can join the state's layers. No when the cell already has MAX_LAYERS, or when l's
+  // solid and a layer's there share any 1/16 cell. Sheets with no inside (plants, panes of no thickness) share with
+  // anything, and so do layers you see through (glass, leaves, water: a lantern in a glass case). The solid: the
+  // layer's on the 1/16 grid of its cell, turned and cut as it is drawn (overlaps tests that alone).
+  bool fits(uint32_t state, const Layer& l);
+  bool overlaps(const Layer& a, const Layer& b);
+  // the layer's solid on the 1/16 grid of its cell (bit i = (y*16+z)*16+x), 64 words
+  void occupancy(const Layer& l, uint64_t out[64]);
+  // a block turn with the model's real size given back: x's size times the model's natural size (x's 16 = the
+  // natural size), and half a voxel more offset across each side whose size rounds up to an even number of voxels,
+  // so the block fills whole cells from the one it is placed in. A model of one voxel: x as it is.
+  Xform withNatural(int model, Xform x) const;
   uint32_t withoutLayer(uint32_t state, int layerIndex);
   // the same block, static or not (air stays air)
   uint32_t withFixed(uint32_t state, bool fixed);

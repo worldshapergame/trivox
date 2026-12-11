@@ -134,6 +134,76 @@ against them: within 10% per pixel of today's.
 | Memory while generating a palace | under 64 MB | under 256 MB |
 | New texture patterns | per-pixel cost within 10% of today's (Mali, Adreno) | — |
 
+## Stage 1: blocks bigger than a voxel
+
+Stage 1 comes in parts; this section grows with each.
+
+### Real-size models
+
+A model can have the size of the real thing: `game.model{cells = {w, h, d}, ...}`, drawn in its real 1/16 units
+(0..16w, 0..16h, 0..16d). The base game has three: `dining_chair` (1.5 × 3 × 1.5), `dining_table` (4 × 2.5 × 2.5) and
+`single_bed` (3 × 1.5 × 6). Today's one-voxel chair, table and bed stay for the old houses until Stage 2.
+
+- **Stored as a block turn.** The registry keeps the model in the usual 0..16 cube, its longest side filling it,
+  centred across and standing on the bottom, with its natural size (`ModelDef::natural`, the longest side in 1/16
+  voxel). Placing it by hand or by command (`Registry::withNatural`) makes the block turn's size the natural size times
+  the pad's or the command's (`sized 2`). It adds half a voxel of offset across a side that takes an even number of
+  cells, so the block fills whole cells from the one it is placed in.
+- From there it is any sized block: stored in pieces, one per cell it reaches (`blockPieces`), broken whole by
+  holding, colliding with its real shape, lit, saved and shared in multiplayer as the block turn itself.
+- **The limit** is a block turn's largest size, 255/16 voxels (about 16); `game.model` refuses bigger.
+  Bigger things are made of several blocks.
+- `inspect` gives the size relative to the real one ("sized 2" is twice the real size).
+
+### The layer budget
+
+`Registry::fits(state, layer)` says whether a layer can join a cell. It cannot when the cell already has 4 layers, or
+when its solid and a layer's there share any of the cell's 16³ small cells (`Registry::occupancy`: the solid as it is
+drawn, turned and cut). Sheets with no inside (plants, panes of no thickness) fit with anything, and so do layers you
+see through (glass, leaves, water: a lantern in a glass case).
+
+- Placing inside by hand, `place ... inside`, a big block's pieces reaching into cells that hold something, and bodies
+  taking a layer all ask it first. A piece that does not fit is left out (the pieces left close themselves).
+- `withLayer` does not test it, and says so: world generation grows leaves around thin wood on purpose.
+
+### Sweeps
+
+A profile is a moulding drawn along its x, its cross-section in y and z, its back (−z) against a wall:
+`game.model{profile = true, ...}`. The base game has `cornice` and `moulding`. A `line` or a `curve` of a profile
+does not fill the cells the way passes. It chains copies of the block along the way (`src/arch/sweep.h`):
+
+- **Each copy is a block turn**, one voxel long and across (`sized` and `thickness 2` make them bigger). Its middle
+  line (the model's y 8, z 8) lies on the way and its x runs along it. Its top stays as near up as the way lets it,
+  so a raking cornice leans with the slope and does not twist.
+- **Turns go in 1/256 steps** of a full turn, yaw and pitch, so a long straight run is one turn repeated. A 12.5°
+  rake becomes 9/256 of a turn (12.66°).
+- **No gaps.** Copies overlap by a sixteenth and a little more, and come closer together on a bend, so the outer
+  corners still meet. The chain runs half a voxel past each end, to the edge of the end cells.
+- **Its back goes against the wall.** The front faces right of the way, walking from its start. If there is more
+  solid on the right than on the left, the way is turned round. A profile standing free faces right.
+- **Into the cells as layers.** Several copies' pieces in one cell become layers of it (four at most). In a cell
+  that holds something, a piece joins it only if it fits (see the layer budget); a full stone cell keeps what it has.
+- **Known:** seen from close by, faint lines show at some joints, where the overlapping copies' faces meet a
+  sixteenth or less apart.
+
+### Checks
+
+- Unit tests (`TRIVOX_TEST_ONLY=big`, and in the full run):
+  - the three models' natural sizes;
+  - the cells each covers (the chair 2 × 3 × 2 from its own cell, the bed 3 × 2 × 6) and their sizes doubled;
+  - the chair's pieces adding up to its real volume, every one colliding, the seat's top at 1.5;
+  - a quarter-turned table; saving every piece;
+  - the budget: slabs, cubes, plants, the four-layer limit, and the bed's pieces against an upper slab;
+  - sweeps (`testSweeps`): a cornice raking 30 voxels at 12.5°, one level along z drawn the other way, and one
+    around a quarter circle of radius 6. None leaves a gap: points inside its cross-section, every 1/32 voxel along
+    the way, are all in some piece's solid. No piece is left out, and the rake's copies all have one turn, 9/256 of
+    a turn about z.
+- Commands (`testTransformCommands`): `place single bed` fills the bed's 24 cells and `undo` takes them all;
+  `place dining chair sized 2`; `line ... with cornice` along a wall makes turned pieces in the cells in front of it
+  only (the way turned round to put its back to the wall), and `undo` takes them.
+- Pictures: [tests/big.txt](../tests/big.txt): the old furniture and the real-size, by day and by a lamp at night;
+  cornices along a wall, raking and level, and a curve of one standing free.
+
 ## What today's builder gets wrong
 
 Read from `src/gen/structures.cpp`, and seen in the tour's pictures. Stage 2 fixes the first part for the world's

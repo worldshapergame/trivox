@@ -436,8 +436,36 @@ void Registry::finalizeModel(ModelDef& m) {
   }
 }
 
+// A real-size model, drawn in its real 1/16 units, into the 0..16 cube: its longest side fills it, centred across
+// and standing on the bottom (where a sized block turn grows from: see layerAffine)
+static void scaleToCells(ModelDef& m) {
+  float D = 0;
+  for (int a = 0; a < 3; a++) {
+    m.cells[a] = std::max(0.0f, m.cells[a]);
+    D = std::max(D, m.cells[a]);
+  }
+  if (D <= 0) return;
+  for (int a = 0; a < 3; a++)
+    if (m.cells[a] <= 0) m.cells[a] = 1;
+  D = std::min(std::max(D, 1.0f), MAX_MODEL_CELLS);
+  m.natural = (uint8_t)std::clamp((int)std::lround(D * 16), 16, 255);
+  const float s = 16.0f / m.natural;
+  auto map = [&](vec3 p) { return vec3(8 + (p.x - 8 * m.cells[0]) * s, p.y * s, 8 + (p.z - 8 * m.cells[2]) * s); };
+  auto mapBoxes = [&](std::vector<ModelBox>& bs) {
+    for (ModelBox& b : bs) {
+      vec3 a = map(vec3(b.a[0], b.a[1], b.a[2])), c = map(vec3(b.b[0], b.b[1], b.b[2]));
+      for (int k = 0; k < 3; k++) { b.a[k] = std::min(a[k], c[k]); b.b[k] = std::max(a[k], c[k]); }
+    }
+  };
+  mapBoxes(m.boxes);
+  mapBoxes(m.collision);
+  for (ModelPoly& p : m.polys)
+    for (int i = 0; i < p.n; i++) p.v[i] = map(p.v[i]);  // (a uniform scale: normals stay)
+}
+
 int Registry::addModel(ModelDef m) {
   contentVersion_++;
+  scaleToCells(m);
   finalizeModel(m);
   auto it = modelByName_.find(m.name);
   if (it != modelByName_.end()) { models_[(size_t)it->second] = m; return it->second; }
@@ -1143,6 +1171,74 @@ void Registry::blockCells(const Layer& l, ivec3& lo, ivec3& hi) {
     hi[a] = (int)std::floor((mx[a] - 1e-3f) / 16);
     if (hi[a] < lo[a]) hi[a] = lo[a];
   }
+}
+
+Xform Registry::withNatural(int model, Xform x) const {
+  if (model < 0 || model >= (int)models_.size()) return x;
+  const ModelDef& m = models_[(size_t)model];
+  if (m.natural == 16) return x;
+  const int size = std::clamp((int)std::lround(m.natural * (x.size / 16.0)), 1, 255);
+  for (int a = 0; a < 3; a += 2) {  // (across: x and z; it stands on y)
+    const float side = m.cells[a] * size / m.natural;
+    const int k = std::max(1, (int)std::ceil(side - 1e-3f));
+    if (!(k & 1)) x.off[a] = (int8_t)std::clamp(x.off[a] + 8, -127, 127);
+  }
+  x.size = (uint8_t)size;
+  return x;
+}
+
+void Registry::occupancy(const Layer& l, uint64_t out[64]) {
+  memset(out, 0, 64 * sizeof(uint64_t));
+  if (l.model >= models_.size()) return;
+  if (l.xf) {
+    const LayerShape& S = shapeOf(l);
+    if (S.occ.size() == 64) memcpy(out, S.occ.data(), 64 * sizeof(uint64_t));
+    return;
+  }
+  const ModelDef& m = models_[l.model];
+  for (const ModelBox& b : m.solid) {
+    vec3 p0 = rotatePoint16(l.rot % 24, vec3(b.a[0], b.a[1], b.a[2])), p1 = rotatePoint16(l.rot % 24, vec3(b.b[0], b.b[1], b.b[2]));
+    int lo[3], hi[3];
+    for (int a = 0; a < 3; a++) {
+      lo[a] = std::max(0, (int)std::lround(std::min(p0[a], p1[a])));
+      hi[a] = std::min(16, (int)std::lround(std::max(p0[a], p1[a])));
+    }
+    for (int y = lo[1]; y < hi[1]; y++)
+      for (int z = lo[2]; z < hi[2]; z++)
+        for (int x = lo[0]; x < hi[0]; x++) {
+          int i = (y * 16 + z) * 16 + x;
+          out[i >> 6] |= 1ull << (i & 63);
+        }
+  }
+}
+
+bool Registry::overlaps(const Layer& a, const Layer& b) {
+  uint64_t oa[64], ob[64];
+  occupancy(a, oa);
+  occupancy(b, ob);
+  for (int i = 0; i < 64; i++)
+    if (oa[i] & ob[i]) return true;
+  return false;
+}
+
+// a layer you see through (glass, leaves, water: either texture of it): what is inside it still shows
+static bool seeThrough(const Registry& r, const Layer& l) {
+  return r.tex(l.texA).alpha != AlphaMode::Opaque || r.tex(l.texB).alpha != AlphaMode::Opaque;
+}
+
+bool Registry::fits(uint32_t st, const Layer& l) {
+  const BlockState& s = state(st);
+  if (s.n >= MAX_LAYERS) return false;
+  if (!s.n || seeThrough(*this, l)) return true;
+  uint64_t ol[64], o[64];
+  occupancy(l, ol);
+  for (int k = 0; k < s.n; k++) {
+    if (seeThrough(*this, s.l[k])) continue;
+    occupancy(s.l[k], o);
+    for (int i = 0; i < 64; i++)
+      if (ol[i] & o[i]) return false;
+  }
+  return true;
 }
 
 // How much of each colour passes through a translucent surface: the light that goes through its clear part plus

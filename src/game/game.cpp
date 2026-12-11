@@ -715,7 +715,8 @@ std::vector<Game::Piece> Game::placement(uint32_t item, const RayHit& h, ivec3 t
   std::vector<Piece> out;
   const BlockState& st = reg.state(item);
   if (!st.n) return out;
-  bool turned = usePad && !pad.identity();
+  const bool real = reg.model(st.l[0].model).natural != 16;  // (a real-size model: always a sized block turn)
+  bool turned = (usePad && !pad.identity()) || real;
   int facing = facingFace();
   int rot = baseRot(reg, st, h, target, turned && !pad.turnIsIdentity(), facing);
   Layer ls[MAX_LAYERS];
@@ -733,7 +734,8 @@ std::vector<Game::Piece> Game::placement(uint32_t item, const RayHit& h, ivec3 t
     return out;
   }
   // the pad's turn is yours (right, up, away from you): in the block's own frame
-  Xform x = pad.xformIn(orientation(rot), orientation(orientationFrom(2, frontFace(h, facing))));
+  Xform x = usePad ? pad.xformIn(orientation(rot), orientation(orientationFrom(2, frontFace(h, facing)))) : Xform();
+  x = reg.withNatural(st.l[0].model, x);
   Layer probe = ls[0];
   probe.xf = reg.internXform(x);
   probe = reg.canonical(probe);
@@ -774,7 +776,7 @@ bool Game::placePieces(const std::vector<Piece>& ps, bool inside, bool fixed) {
       else {
         if (k > 0 && cur && (reg.state(cur).flags & SF_FULL_OPAQUE)) continue;
         res = cur;
-        for (int i = 0; i < pc.n && res; i++) res = reg.withLayer(res, pc.l[i]);
+        for (int i = 0; i < pc.n && res; i++) res = reg.fits(res, pc.l[i]) ? reg.withLayer(res, pc.l[i]) : 0;  // (the layer budget)
         if (!res || res == cur) {
           if (k == 0) { toast("No room inside"); return false; }
           continue;

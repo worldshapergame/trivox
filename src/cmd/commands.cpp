@@ -366,6 +366,8 @@ int runPlace(Exec& ex, const Stmt& st) {
           const BlockState& c = ex.reg.state(cur);
           const BlockState& n = ex.reg.state(s);
           if (c.n + n.n > MAX_LAYERS) return ex.fail("that cell already has " + std::to_string(c.n) + " layers (4 at most)"), RES_ERR;
+          for (int i = 0; i < n.n; i++)  // (the layer budget: no solid overlaps another)
+            if (!ex.reg.fits(cur, n.l[i])) return ex.fail("that would overlap what is in " + fmtPos(a.cell)), RES_ERR;
           Layer ls[MAX_LAYERS];
           for (int i = 0; i < c.n; i++) ls[i] = c.l[i];
           for (int i = 0; i < n.n; i++) ls[c.n + i] = n.l[i];
@@ -384,6 +386,9 @@ int runPlace(Exec& ex, const Stmt& st) {
         if (cur) {
           const BlockState& cs = ex.reg.state(cur);
           if (cs.n + p.n > MAX_LAYERS) continue;
+          bool fit = true;
+          for (int i = 0; i < p.n && fit; i++) fit = ex.reg.fits(cur, p.l[i]);
+          if (!fit) continue;  // (a piece that would overlap what is there is left out)
           Layer ls[MAX_LAYERS];
           for (int i = 0; i < cs.n; i++) ls[i] = cs.l[i];
           for (int i = 0; i < p.n; i++) ls[cs.n + i] = p.l[i];
@@ -483,11 +488,14 @@ int runInspect(Exec& ex, const Stmt& st) {
       std::string l = "  layer " + std::to_string(i + 1) + ": " + layerWords(reg, b.l[i]);
       if (b.l[i].xf) {
         const Xform& x = reg.xform(b.l[i].xf);
-        l += " (turned";
-        if (x.size != 16) l += ", sized " + num1(x.size / 16.0);
-        if (x.mirror) l += ", mirrored";
-        if (x.piece[0] || x.piece[1] || x.piece[2]) l += ", a piece of a bigger block";
-        l += ")";
+        const int nat = reg.model(b.l[i].model).natural;  // (a real-size model's size is 1 at its real size)
+        std::string w;
+        auto say = [&](const std::string& s) { w += (w.empty() ? "" : ", ") + s; };
+        if (x.q[0] || x.q[1] || x.q[2]) say("turned");
+        if (x.size != nat) say("sized " + num1(x.size / (double)nat));
+        if (x.mirror) say("mirrored");
+        if (x.piece[0] || x.piece[1] || x.piece[2]) say("a piece of a bigger block");
+        if (!w.empty()) l += " (" + w + ")";
       }
       ex.out(l, 0);
     }
