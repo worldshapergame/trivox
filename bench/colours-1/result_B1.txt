@@ -1,0 +1,15 @@
+[bench] warm: done after 0.69 s | texel evals 0k rays 0.0M uploaded 0.00 MB | frame avg 96.98 ms p95 101.11 ms max 101.11 ms, 6/6 over 16.7 ms
+[bench] warm: distant terrain 108 tile draws in 137 draw calls of 576 runs, 82307 quads
+[bench] warm: 3D view 960x432 (40% auto), GPU 95.12 ms avg over 7 frames
+[bench] wide_1: done after 6.02 s | texel evals 131k rays 1.7M uploaded 2.72 MB | frame avg 261.45 ms p95 278.39 ms max 317.90 ms, 22/22 over 16.7 ms
+[bench] wide_1: distant terrain 234 tile draws in 317 draw calls of 1350 runs, 286759 quads
+[bench] wide_1: 3D view 2400x1080 (100% fixed), GPU 156.05 ms avg over 23 frames
+[bench] down_1: done after 6.07 s | texel evals 0k rays 0.0M uploaded 0.00 MB | frame avg 110.43 ms p95 123.11 ms max 132.00 ms, 54/54 over 16.7 ms
+[bench] down_1: distant terrain 8 tile draws in 4 draw calls of 22 runs, 744 quads
+[bench] down_1: 3D view 2400x1080 (100% fixed), GPU 0.95 ms avg over 55 frames
+[bench] flat_1: done after 6.13 s | texel evals 0k rays 0.0M uploaded 0.00 MB | frame avg 302.43 ms p95 364.42 ms max 364.42 ms, 19/19 over 16.7 ms
+[bench] flat_1: distant terrain 238 tile draws in 312 draw calls of 1389 runs, 378069 quads
+[bench] flat_1: 3D view 2400x1080 (100% fixed), GPU 85.54 ms avg over 20 frames
+[bench] lake_1: done after 6.22 s | texel evals 0k rays 0.0M uploaded 0.00 MB | frame avg 347.25 ms p95 377.51 ms max 377.51 ms, 17/17 over 16.7 ms
+[bench] lake_1: distant terrain 269 tile draws in 359 draw calls of 1684 runs, 355794 quads
+[bench] lake_1: 3D view 2400x1080 (100% fixed), GPU 108.49 ms avg over 18 frames
