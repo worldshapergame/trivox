@@ -37,13 +37,37 @@ jobs:
         run: cmake --build build
       - name: Unit tests
         run: ./build/trivox_tests
+      # Mesa keeps every shader it compiles in ~/.cache/mesa_shader_cache (newer versions: mesa_shader_cache_db or
+      # _sf), and compiling them is about two thirds of the smoke test's time on a fresh machine (bench/stage1-3 on
+      # the cloud's branch: GL smoke 209 s with nothing compiled before, 65 s with all). The build cache keeps them
+      # from one run to the next. Mesa finds a shader there only when its source, the Mesa version and the processor
+      # are the same, so a changed shader is still compiled and checked. A new entry is saved when the code that
+      # writes shaders changes (src/gfx, src/light); otherwise the newest entry is restored and kept as it is. Mesa
+      # holds it to 256 MB, dropping the shaders it read longest ago.
+      - name: Shaders compiled before (build cache)
+        id: mesacache
+        uses: actions/cache/restore@v4
+        with:
+          path: ~/.cache/mesa_shader_cache*
+          key: mesa-shaders-ubuntu-22.04-${{ hashFiles('src/gfx/**', 'src/light/**') }}
+          restore-keys: mesa-shaders-ubuntu-22.04-
       # phones run OpenGL ES: every shader must compile there too (Mesa's software renderer does both)
       - name: Smoke test on OpenGL and OpenGL ES
+        id: smoke
         run: |
           sudo apt-get install -y xvfb libgl1-mesa-dri
-          export LIBGL_ALWAYS_SOFTWARE=1
+          du -sh ~/.cache/mesa_shader_cache* 2>/dev/null || echo "No shaders compiled before: all are compiled now."
+          export LIBGL_ALWAYS_SOFTWARE=1 MESA_SHADER_CACHE_MAX_SIZE=256M
           timeout 600 xvfb-run -a -s "-screen 0 1280x720x24" ./build/trivox --test tests/smoke.txt --data "$RUNNER_TEMP/smoke_gl"
           timeout 600 xvfb-run -a -s "-screen 0 1280x720x24" ./build/trivox --gles --test tests/smoke.txt --data "$RUNNER_TEMP/smoke_gles"
+      # saved even when the smoke test failed (a run cut off by its time limit leaves the next one less to compile),
+      # but not when this exact entry was restored: an entry cannot be replaced
+      - name: Keep the compiled shaders
+        if: ${{ !cancelled() && (steps.smoke.outcome == 'success' || steps.smoke.outcome == 'failure') && steps.mesacache.outputs.cache-hit != 'true' }}
+        uses: actions/cache/save@v4
+        with:
+          path: ~/.cache/mesa_shader_cache*
+          key: mesa-shaders-ubuntu-22.04-${{ hashFiles('src/gfx/**', 'src/light/**') }}
       # signalling through local servers with certificates checked for real (and refused when they should be)
       - name: Signalling test
         run: tests/signal_check.sh build/trivox_tests "$RUNNER_TEMP/sig"
