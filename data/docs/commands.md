@@ -533,6 +533,8 @@ game.after(2, function() game.chat("two seconds later") end)   -- once, after th
 game.on("tick", function(dt) end)                               -- every frame
 local s = game.get(2, 45, 2)          -- the block there (0: air)
 local layers = game.layers(s)         -- what it is: {{model = "full", tex = "lamp_warm", ...}} (and static = true)
+-- a turned, sized or moved piece also has xf (this game's number for it) and transform = {q = {x, y, z, w} (the turn,
+-- times 32767), mirror, size (1/16 voxel), off = {x, y, z} (1/16 voxel), piece = {x, y, z} (its cell of the block)}
 game.set(2, 46, 2, game.state{model = "full", tex = "stone", static = true})  -- static: stays put
 ```
 

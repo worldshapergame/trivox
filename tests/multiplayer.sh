@@ -7,8 +7,9 @@
 # changed chunks, edits both ways (coloured blocks among them), the world's clock set from either side, a visitor's
 # commands (run by the host: a fill both see; the host teleporting the visitor and giving them a coloured block), a
 # command block (the host's runs and the visitor sees what it does and what it holds; the visitor changes its
-# commands and the host runs them), a definition the host made that the visitor knows and uses, a turned body, chat
-# and leaving; then muting, reporting and blocking: the visitor comes back, is removed when the host blocks them, and
+# commands and the host runs them), a definition the host made that the visitor knows and uses, a real-size chair
+# the host placed and a roof the visitor's command built (an odd width: turned layers and turned ridge wedges) alike
+# on both sides, every piece's turn, size and offset included, a turned body, chat and leaving; then muting, reporting and blocking: the visitor comes back, is removed when the host blocks them, and
 # is refused when they try again.
 # usage: tests/multiplayer.sh BUILD/trivox WORKDIR      (needs python3, openssl and xvfb-run)
 #        MP_PUBLIC=1 tests/multiplayer.sh ...           the same through the public relays (needs the internet)
@@ -49,6 +50,11 @@ cmd /place command block at 8 13 -8 running { place glass above self } every 1 s
 waitcblock 120 8 13 -8 planks_oak
 lua game.set(-2, 13, 6, game.state({model="full", tex="planks_oak"})); game.set(-3, 13, 6, game.state({model="full", tex="stone", tex_b="moss", mix="veins", colour_b="olive"}))
 lua game.set(4, 22, 6, game.state({model="full", tex="stone_bricks"})); game.set(5, 22, 6, game.state({model="full", tex="stone_bricks"}))
+cmd /place oak dining chair at 30 13 0
+lua function sig() local n, t, h, chair, roof = 0, 0, 0, false, false; for x = 26, 40 do for y = 13, 22 do for z = -4, 10 do local s = game.get(x, y, z); if s ~= 0 then n = n + 1; for _, l in ipairs(game.layers(s)) do local k = x .. "," .. y .. "," .. z .. ":" .. l.model .. "/" .. l.tex .. "/" .. l.rot; if l.model:find("chair") then chair = true end; if l.tex == "slate" then roof = true end; if l.transform then t = t + 1; local f = l.transform; k = k .. "/" .. table.concat(f.q, ",") .. "/" .. f.size .. "/" .. table.concat(f.off, ",") .. "/" .. table.concat(f.piece, ",") .. "/" .. tostring(f.mirror) end; for i = 1, #k do h = (h * 31 + k:byte(i)) % 4294967296 end end end end end end; return n .. " cells, " .. t .. " turned, hash " .. math.floor(h), chair and roof end
+lua last, same = nil, 0; function settled() local s, both = sig(); if s == last then same = same + 1 else same, last = 0, s end; return both and same >= 60 end
+waitfor 120 game.get(33, 15, 6) ~= 0 and settled()
+lua game.log("stage1 sig " .. sig())
 turnbodies 45 120
 lua function top(x, z) for y = 40, -40, -1 do if game.get(x, y, z) ~= 0 then return y end end return -99 end
 lua function crater() local ref, n = top(56, 20), 0; for x = 17, 24 do for z = 17, 24 do if top(x, z) < ref - 1 then n = n + 1 end end end; return n end
@@ -98,6 +104,12 @@ cmd /glasspost 3
 waitfor 120 game.get(14, 16, -8) ~= 0
 setcblock 8 13 -8 place planks_oak at 8 15 -8
 waitfor 120 game.get(8, 15, -8) ~= 0
+cmd /roof from 30 13 4 to 36 13 8 pitch 30 with slate
+waitchat 60 Built a roof
+lua function sig() local n, t, h, chair, roof = 0, 0, 0, false, false; for x = 26, 40 do for y = 13, 22 do for z = -4, 10 do local s = game.get(x, y, z); if s ~= 0 then n = n + 1; for _, l in ipairs(game.layers(s)) do local k = x .. "," .. y .. "," .. z .. ":" .. l.model .. "/" .. l.tex .. "/" .. l.rot; if l.model:find("chair") then chair = true end; if l.tex == "slate" then roof = true end; if l.transform then t = t + 1; local f = l.transform; k = k .. "/" .. table.concat(f.q, ",") .. "/" .. f.size .. "/" .. table.concat(f.off, ",") .. "/" .. table.concat(f.piece, ",") .. "/" .. tostring(f.mirror) end; for i = 1, #k do h = (h * 31 + k:byte(i)) % 4294967296 end end end end end end; return n .. " cells, " .. t .. " turned, hash " .. math.floor(h), chair and roof end
+lua last, same = nil, 0; function settled() local s, both = sig(); if s == last then same = same + 1 else same, last = 0, s end; return both and same >= 60 end
+waitfor 120 settled()
+lua game.log("stage1 sig " .. sig())
 waitfor 120 game.get(-2, 13, 6) ~= 0
 waitfor 120 col(-3, 13, 6, "colour_b") == "#7a7a2e" and col(-3, 13, 6) == nil
 waitturned 1 120
@@ -181,6 +193,14 @@ expect "$W/visitor.log" "\[net\] The host of this game isn't letting you in" "th
 expect "$W/host.log" "\[blast\] energy 8" "the fire set the host's TNT off"
 expect "$W/visitor.log" "\[net\] blast: energy 8" "the visitor saw and heard the blast"
 [ "$(grep -c '\[mod ownmod\] ownmod running' "$W/visitor.log")" -ge 2 ] || { echo "FAILED: the visitor's own mod is back after leaving"; fail=1; }
+hs=$(grep -o "stage1 sig .*" "$W/host.log" | tail -1)
+vs=$(grep -o "stage1 sig .*" "$W/visitor.log" | tail -1)
+if [ -z "$hs" ] || [ "$hs" != "$vs" ]; then
+  echo "FAILED: the visitor has the host's real-size chair and roof, every piece alike (host: ${hs:-none}; visitor: ${vs:-none})"
+  fail=1
+fi
+turned=$(echo "$hs" | sed -n 's/.* \([0-9]*\) turned.*/\1/p')
+[ "${turned:-0}" -ge 50 ] || { echo "FAILED: the chair and roof are made of turned pieces (${hs:-none})"; fail=1; }
 [ ! -e "$W/visitor/visit" ] || { echo "FAILED: the visit's downloads were not deleted"; fail=1; }
 [ ! -e "$W/visitor/mods/hostmod" ] || { echo "FAILED: the host's mod was installed among the visitor's own"; fail=1; }
 if [ $fail -ne 0 ]; then

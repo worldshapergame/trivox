@@ -531,7 +531,25 @@ static int l_layers(lua_State* L) {
     lua_pushstring(L, h->reg->tex(l.texB).name.c_str()); lua_setfield(L, -2, "tex_b");
     lua_pushinteger(L, l.mix); lua_setfield(L, -2, "mix");
     lua_pushinteger(L, l.rot); lua_setfield(L, -2, "rot");
-    if (l.xf) { lua_pushinteger(L, l.xf); lua_setfield(L, -2, "xf"); }
+    if (l.xf) {
+      lua_pushinteger(L, l.xf);
+      lua_setfield(L, -2, "xf");
+      // what the transform is (the xf number is this game's own: two games, a host and a visitor, compare these)
+      const Xform& x = h->reg->xform(l.xf);
+      lua_createtable(L, 0, 5);
+      auto ints = [&](const char* key, std::initializer_list<int> v) {
+        lua_createtable(L, (int)v.size(), 0);
+        int k = 1;
+        for (int i : v) { lua_pushinteger(L, i); lua_rawseti(L, -2, k++); }
+        lua_setfield(L, -2, key);
+      };
+      ints("q", {x.q[0], x.q[1], x.q[2], x.q[3]});
+      ints("off", {x.off[0], x.off[1], x.off[2]});
+      ints("piece", {x.piece[0], x.piece[1], x.piece[2]});
+      lua_pushboolean(L, x.mirror & 1); lua_setfield(L, -2, "mirror");
+      lua_pushinteger(L, x.size); lua_setfield(L, -2, "size");
+      lua_setfield(L, -2, "transform");
+    }
     // colours, as game.state reads them ("#c03020", "multiply", 0.6)
     auto pushPaint = [&](uint16_t id, const std::string& key) {
       if (!id) return;

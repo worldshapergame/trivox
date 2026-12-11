@@ -1128,6 +1128,41 @@ static void testSlopes(Content& c) {
                     width, (int)st.fit, r.holes, r.up, r.down, tol, under, st.dropped);
       CHECK(ok);
     }
+  // from Lua, a turned piece says what its transform is (its xf number is this game's own; a host and a visitor
+  // compare the transform)
+  {
+    SlopeSpec s;
+    s.x1 = 3;
+    s.z1 = 3;
+    s.fall = ivec3(1, 0, 0);
+    s.pitch = 30;
+    s.mat = mat;
+    const Layer* turned = nullptr;
+    const std::vector<BuildPiece> ps = fitSlope(reg, s, nullptr);
+    for (const BuildPiece& p : ps)
+      for (int k = 0; k < p.n && !turned; k++)
+        if (p.l[k].xf) turned = &p.l[k];
+    CHECK(turned != nullptr);
+    if (turned) {
+      const Xform& x = reg.xform(turned->xf);
+      const uint32_t st = reg.internLayers(turned, 1);
+      char code[640];
+      std::snprintf(code, sizeof code,
+                    "local L = game.layers(%u)[1]\n"
+                    "local t = assert(L.transform, 'a transform')\n"
+                    "assert(L.xf == %u and t.size == %d and t.mirror == false, 'xf, size, mirror')\n"
+                    "assert(t.q[1] == %d and t.q[2] == %d and t.q[3] == %d and t.q[4] == %d, 'turn')\n"
+                    "assert(t.off[1] == %d and t.off[2] == %d and t.off[3] == %d, 'offset')\n"
+                    "assert(t.piece[1] == %d and t.piece[2] == %d and t.piece[3] == %d, 'piece')\n"
+                    "assert(game.layers(game.state{tex = 'stone'})[1].transform == nil, 'none')\n",
+                    st, turned->xf, x.size, x.q[0], x.q[1], x.q[2], x.q[3], x.off[0], x.off[1], x.off[2], x.piece[0], x.piece[1],
+                    x.piece[2]);
+      std::string e;
+      const bool fine = c.mods.lua.run(code, "test_transform", e);
+      if (!fine) std::printf("lua: %s\n", e.c_str());
+      CHECK(fine);
+    }
+  }
 }
 
 // Blocks behave like the texture they are made of; a mix like the texture covering most of it, half and half
