@@ -19,14 +19,17 @@ int32_t LightChunk::find(int cell, int face) const {
   return -1;
 }
 
+// The light a texel holds, a byte a channel: the fourth root of L / 64 (the world shader's decodeLight and
+// lightCorner undo it). Up to 64, so that a lamp's light beside the sun's (2.6 at most, and the sky's) is not cut off:
+// a placed lamp by day lights what is around it as a moving one does. In the dark the steps are as fine as before
+// (about 15% at 0.01; 9% at the night sky's 0.06), in daylight about 3%, under the path tracer's own noise.
 static inline uint32_t encodeLight(vec3 L) {
-  auto e = [](float v) { return (uint32_t)std::clamp((int)std::lround(std::sqrt(std::max(0.0f, v) * 0.25f) * 255.0f), 0, 255); };
+  auto e = [](float v) {
+    return (uint32_t)std::clamp((int)std::lround(std::sqrt(std::sqrt(std::max(0.0f, v) * (1.0f / 64.0f))) * 255.0f), 0, 255);
+  };
   return e(L.x) | (e(L.y) << 8) | (e(L.z) << 16) | 0xff000000u;
 }
-static inline vec3 decodeLight(uint32_t c) {
-  auto d = [](uint32_t v) { float x = (v & 255) / 255.0f; return x * x * 4.0f; };
-  return vec3(d(c), d(c >> 8), d(c >> 16));
-}
+static inline vec3 decodeLight(uint32_t c) { return decodeLightTexel(c); }
 // A display corner's alpha byte: how much of the sun (high 4 bits) and of the sky (low 4) its texels see (see
 // LightChunk::vis). The world shader lights materials' reflections with them.
 static inline uint32_t packVis(vec2 v) {

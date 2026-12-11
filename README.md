@@ -34,7 +34,9 @@ Every push to `main` is built for all three platforms. The files are on the [Lat
   - lamps and glowing blocks light each texel from where they are: the light's rays also record, for each face, where
     its light comes from (the lamps' middle, or the mean direction of the sky's and bounced light), so bumps,
     bevels and the sides of bricks turn toward a lamp or away from it, and a lamp placed by hand gives highlights as
-    soon as its light is in, by day as at night (not only lamps that fall);
+    soon as its light is in, by day as at night (not only lamps that fall); by day it lights what is around it as
+    brightly as the same lamp dropped there, in its own colour (the stored light goes up to 64 where the sun gives a
+    floor about 3, so a lamp's light on top of the sun's is not cut off);
   - smooth surfaces (water, glass, ice, polished stone, tiles, metal) reflect the world itself: their reflected rays
     run through a copy of the blocks around the camera on the GPU and show the blocks they meet as those are lit,
     lamps and lava glowing in them, what is behind the camera or off screen too (world-space, not screen-space).

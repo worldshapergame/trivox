@@ -41,6 +41,13 @@ class GpuTracer;
 struct GpuBatch;
 struct BodyShape;
 
+// The light an atlas texel holds (LightChunk::enc and the display corners), a byte a channel: the fourth root of
+// L / 64 (see encodeLight in lighting.cpp; the world shader's decodeLight and lightCorner undo it the same way).
+inline vec3 decodeLightTexel(uint32_t c) {
+  auto d = [](uint32_t v) { float x = (float)(v & 255) * (1.0f / 255.0f); x = x * x * 8.0f; return x * x; };
+  return vec3(d(c), d(c >> 8), d(c >> 16));
+}
+
 // a rigid body as seen by light rays (a snapshot; shapes are immutable)
 // (shape: its own cells; a turned body has them turned by q about their centre, which lies at `pivot`; mn, mx: the
 // world box it takes)

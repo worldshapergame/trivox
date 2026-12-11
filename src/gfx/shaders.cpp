@@ -874,13 +874,17 @@ ivec3 modelNormal(int ax, int sg, uint rc){
   return ivec3(equal(a & 3u, uvec3(uint(ax)))) * s;
 }
 
+// a light texel: the fourth power of what it holds; times 64 is its light (see encodeLight in lighting.cpp), done
+// once the corners are blended
 vec3 decodeLight(uint idx){
-  vec4 l = texelFetch(uLight, ivec2(int(idx & 1023u), int(idx >> 10u)), 0);
-  return l.rgb * l.rgb * 4.0;
+  vec3 q = texelFetch(uLight, ivec2(int(idx & 1023u), int(idx >> 10u)), 0).rgb;
+  q *= q;
+  return q * q;
 }
 vec3 decodeDetail(uint idx){
-  vec4 l = texelFetch(uDetail, ivec2(int(idx & 1023u), int(idx >> 10u)), 0);
-  return l.rgb * l.rgb * 4.0;
+  vec3 q = texelFetch(uDetail, ivec2(int(idx & 1023u), int(idx >> 10u)), 0).rgb;
+  q *= q;
+  return q * q;
 }
 vec3 lightTexel(uint idx, bool det){ return det ? decodeDetail(idx) : decodeLight(idx); }
 )";
@@ -1221,13 +1225,15 @@ uniform vec3 uDynCol[8];
 uniform vec3 uZenith; uniform vec3 uHorizon;  // the sky's colours, as the sky is drawn (reflections see it)
 out vec4 oColor;
 #if RELIEF >= 1
-// a light corner: its light, and where it sees the sun and the sky (alpha: sun in the high four bits, sky the low)
+// a light corner: its light, and where it sees the sun and the sky (alpha: sun in the high four bits, sky the low;
+// 0..15 here, scaled once the corners are blended)
 vec3 lightCorner(uint idx, bool det, out vec2 sv){
   ivec2 at = ivec2(int(idx & 1023u), int(idx >> 10u));
   vec4 l = det ? texelFetch(uDetail, at, 0) : texelFetch(uLight, at, 0);
-  float a = floor(l.a * 255.0 + 0.5), hi = floor(a * 0.0625);
-  sv = vec2(hi, a - hi * 16.0) * (1.0 / 15.0);
-  return l.rgb * l.rgb * 4.0;
+  float hi = floor(l.a * 15.9375 + 0.03);  // (alpha x 255 / 16)
+  sv = vec2(hi, l.a * 255.0 - hi * 16.0);
+  vec3 q = l.rgb * l.rgb;  // (decodeLight: times 64 once blended)
+  return q * q;
 }
 float pow5(float x){ float x2 = x * x; return x2 * x2 * x; }
 // Reflectance through a thin transparent film (gFilm nm thick, index gFilmIor) at an angle of cosine c: light
@@ -1560,11 +1566,11 @@ void main(){
 #if RELIEF >= 1
       vec2 v0, v1, v2, v3;
       vec3 l0 = lightCorner(c, det, v0), l1 = lightCorner(c + 1u, det, v1), l2 = lightCorner(c + M, det, v2), l3 = lightCorner(c + M + 1u, det, v3);
-      L = mix(mix(l0, l1, w.x), mix(l2, l3, w.x), w.y);
-      vis = mix(mix(v0, v1, w.x), mix(v2, v3, w.x), w.y);
+      L = mix(mix(l0, l1, w.x), mix(l2, l3, w.x), w.y) * 64.0;
+      vis = mix(mix(v0, v1, w.x), mix(v2, v3, w.x), w.y) * (1.0 / 15.0);
       if (uDirBase != 0u) dirIdx = uDirBase + idx;
 #else
-      L = mix(mix(lightTexel(c, det), lightTexel(c + 1u, det), w.x), mix(lightTexel(c + M, det), lightTexel(c + M + 1u, det), w.x), w.y);
+      L = mix(mix(lightTexel(c, det), lightTexel(c + 1u, det), w.x), mix(lightTexel(c + M, det), lightTexel(c + M + 1u, det), w.x), w.y) * 64.0;
 #endif
     }
   }

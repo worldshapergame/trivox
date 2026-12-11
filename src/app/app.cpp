@@ -1724,9 +1724,7 @@ void App::testStep() {
               const LightFace& lf = lc->faces[i];
               if (lf.kind < 2) continue;
               total++;
-              uint32_t en = lc->enc[i].load();
-              auto dl = [](uint32_t v) { float x = (v & 255) / 255.0f; return x * x * 4.0f; };
-              vec3 e(dl(en), dl(en >> 8), dl(en >> 16));
+              vec3 e = decodeLightTexel(lc->enc[i].load());
               if (e.x + e.y + e.z > 0.05f || (lc->enc[i].load() >> 24) != 255) continue;
               dark++;
               if (shown++ >= 6) continue;

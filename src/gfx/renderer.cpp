@@ -82,8 +82,8 @@ void LightAtlas::init(int rows, bool twoChannels, int maxRows) {
     glTexImage2D(GL_TEXTURE_2D, 0, GL_RG8, W, H, 0, GL_RG, GL_UNSIGNED_BYTE, init.data());
     glPixelStorei(GL_UNPACK_ALIGNMENT, 4);
   } else {
-    std::vector<uint32_t> init((size_t)W * H, 0xff606060u);
-    init[0] = 0xff808080u;  // texel 0: light 1.0 (sqrt-encoded 0.5)
+    std::vector<uint32_t> init((size_t)W * H, 0xff4e4e4eu);  // (light 0.56, see encodeLight in lighting.cpp)
+    init[0] = 0xff5a5a5au;  // texel 0: light 1.0
     glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA8, W, H, 0, GL_RGBA, GL_UNSIGNED_BYTE, init.data());
   }
   glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
