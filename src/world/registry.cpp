@@ -2,6 +2,7 @@
 #include "core/util.h"
 #include "world/mixshare.h"
 #include <cstring>
+#include <cctype>
 #include <algorithm>
 #include <cmath>
 
@@ -59,8 +60,8 @@ static uint8_t unitByte(float v) { return (uint8_t)std::clamp((int)std::lround(v
 void packTexDef(const TextureDef& t, uint8_t p[TEXDEF_BYTES]) {
   memset(p, 0, TEXDEF_BYTES);
   p[0] = t.pattern;
-  p[1] = (uint8_t)t.alpha;
-  p[2] = (uint8_t)t.anim;
+  // p[1], p[2]: a coloured copy's id less its texture's, the seed of its pattern (Renderer::paintedTex); 0 here (the
+  // alpha mode and the animation are the CPU's)
   p[3] = (uint8_t)std::max(0, t.imageLayer);
   memcpy(p + 4, t.params, 4);
   memcpy(p + 8, t.colors, 16);
@@ -198,6 +199,7 @@ Registry::Registry() {
   initOrient();
   xfPages_[0].reset(new Xform[PAGE]);
   xfCount_.store(1);
+  paints_.reset(new Paint[kMaxPaints + 1]);
   BlockState air;
   intern(air);
   Material m;
@@ -213,6 +215,46 @@ void Registry::clearContent() {
   reactions.clear();
   images.clear();
   customPatterns.clear();
+  colourNames_.clear();
+  colourByName_.clear();
+}
+
+// a colour's name as it is kept: lower case, words apart by one space, "gray" as "grey" (as commands read it)
+static std::string colourKey(const std::string& s) {
+  std::string r;
+  for (char ch : s) {
+    char k = ch == '_' || ch == '-' || ch == '\t' ? ' ' : (char)std::tolower((unsigned char)ch);
+    if (k == ' ' && (r.empty() || r.back() == ' ')) continue;
+    r += k;
+  }
+  while (!r.empty() && r.back() == ' ') r.pop_back();
+  for (size_t at = r.find("gray"); at != std::string::npos; at = r.find("gray", at + 4)) r.replace(at, 4, "grey");
+  return r;
+}
+
+void Registry::addColourName(const std::string& name, uint32_t rgb, bool pigment) {
+  const std::string k = colourKey(name);
+  if (k.empty()) return;
+  auto it = colourByName_.find(k);
+  if (it != colourByName_.end()) {
+    ColourName& c = colourNames_[(size_t)it->second];
+    c.rgb = rgb & 0xffffffu;
+    c.pigment = pigment;
+    return;
+  }
+  colourByName_.emplace(k, (int)colourNames_.size());
+  colourNames_.push_back({k, rgb & 0xffffffu, pigment});
+}
+
+int Registry::colourNamed(const std::string& name) const {
+  auto it = colourByName_.find(colourKey(name));
+  return it == colourByName_.end() ? -1 : it->second;
+}
+
+std::string Registry::colourNameOf(uint32_t rgb) const {
+  for (const ColourName& c : colourNames_)
+    if (c.rgb == (rgb & 0xffffffu)) return c.name;
+  return "";
 }
 
 static float lum(vec3 c) { return c.x * 0.2126f + c.y * 0.7152f + c.z * 0.0722f; }
@@ -1027,6 +1069,42 @@ uint32_t Registry::internXform(const Xform& x) {
   return id;
 }
 
+uint16_t Registry::internPaint(const Paint& p) {
+  // (a paint that changes nothing on any texture is none: Multiply by white, Add black and the like)
+  if (p.none() || (paintForm(p, vec3(0.2f, 0.5f, 0.8f)).identity() && paintForm(p, vec3(0.7f, 0.3f, 0.1f)).identity())) return 0;
+  const uint64_t key = (uint64_t)p.r | (uint64_t)p.g << 8 | (uint64_t)p.b << 16 | (uint64_t)p.mode << 24 | (uint64_t)p.amount << 32;
+  std::lock_guard<std::mutex> lk(paintMu_);
+  auto it = paintIds_.find(key);
+  if (it != paintIds_.end()) return it->second;
+  uint32_t id = paintCount_.load(std::memory_order_relaxed);
+  if (id <= kMaxPaints) {
+    paints_[id] = p;
+    paintCount_.store(id + 1, std::memory_order_release);
+    paintIds_.emplace(key, (uint16_t)id);
+    return (uint16_t)id;
+  }
+  // full: the nearest there, in the same mode if any is (by colour, then by amount)
+  paintsFull_.store(true, std::memory_order_relaxed);
+  uint32_t best = 0;
+  long bestD = -1;
+  for (uint32_t i = 1; i <= kMaxPaints; i++) {
+    const Paint& q = paints_[i];
+    long dr = (long)q.r - p.r, dg = (long)q.g - p.g, db = (long)q.b - p.b, da = (long)q.amount - p.amount;
+    long d = (q.mode == p.mode ? 0 : 1L << 40) + (dr * dr + dg * dg + db * db) * 4 + da * da;
+    if (bestD < 0 || d < bestD) { bestD = d; best = i; }
+  }
+  return (uint16_t)best;
+}
+
+PaintForm Registry::paintFormOf(const Material& m, int slot) const {
+  const uint16_t id = slot == 0 ? m.paintA : m.paintB;
+  const int t = slot == 0 ? m.texA : (m.texB < textures_.size() ? m.texB : m.texA);
+  if (!id || t >= (int)textures_.size()) return PaintForm();
+  // the texture's average colour in its texels' own (gamma) values, as the forms take them
+  const vec3 al = textures_[(size_t)t].albedo;
+  return paintForm(paint(id), vec3(std::sqrt(std::max(0.0f, al.x)), std::sqrt(std::max(0.0f, al.y)), std::sqrt(std::max(0.0f, al.z))));
+}
+
 Layer Registry::canonical(Layer l) {
   if (!l.xf) return l;
   const Xform& x = xform(l.xf);
@@ -1106,6 +1184,7 @@ void Registry::derive(BlockState& s) {
     Material mat;
     mat.texA = L.texA; mat.texB = L.texB < textures_.size() ? L.texB : L.texA; mat.mix = L.mix;
     memcpy(mat.p, L.p, 4);
+    mat.paintA = L.paintA; mat.paintB = L.mix == MIX_NONE ? L.paintA : L.paintB;
     s.mat[i] = internMaterial(mat);
     const Material& M = material(s.mat[i]);
     // behaviour comes from the texture that covers most of the layer (sand falls, water flows, wood burns)
@@ -1142,7 +1221,7 @@ void Registry::derive(BlockState& s) {
       s.flags |= SF_EMISSIVE;
       s.glowLayers |= (uint8_t)(1u << i);
       s.emission += M.emission;
-      if (mixing && M.texA != M.texB && length(ta.emission - tb.emission) > 1e-6f) s.flags |= SF_EMIT_VARIES;
+      if (mixing && (M.texA != M.texB || M.paintA != M.paintB) && length(M.emitA - M.emitB) > 1e-6f) s.flags |= SF_EMIT_VARIES;
     }
     if (i == 0) s.albedo = M.albedo;
     // light through translucent layers takes their colour (fire glows, it does not filter)
@@ -1183,7 +1262,10 @@ void Registry::derive(BlockState& s) {
 uint32_t Registry::intern(const BlockState& in) {
   BlockState s;
   s.n = in.n;
-  for (int i = 0; i < in.n; i++) s.l[i] = in.l[i];
+  for (int i = 0; i < in.n; i++) {
+    s.l[i] = in.l[i];
+    if (s.l[i].mix == MIX_NONE) s.l[i].paintB = s.l[i].paintA;  // (only A is drawn)
+  }
   s.fixed = in.fixed && in.n > 0;
   uint64_t h = hash64(&s.n, 1);
   h = hash64(s.l, sizeof(Layer) * s.n, h);
@@ -1213,15 +1295,17 @@ uint32_t Registry::internLayers(const Layer* layers, int n) {
   for (int i = 0; i < s.n; i++) s.l[i] = layers[i];
   return intern(s);
 }
-uint32_t Registry::simple(int model, int tex, int rot) {
+uint32_t Registry::simple(int model, int tex, int rot, uint16_t paint) {
   Layer l;
   l.model = (uint16_t)model; l.texA = l.texB = (uint16_t)tex; l.rot = (uint8_t)rot;
+  l.paintA = l.paintB = paint;
   return internLayers(&l, 1);
 }
-uint32_t Registry::mixed(int model, int texA, int texB, int mix, const uint8_t p[4], int rot) {
+uint32_t Registry::mixed(int model, int texA, int texB, int mix, const uint8_t p[4], int rot, uint16_t paintA, uint16_t paintB) {
   Layer l;
   l.model = (uint16_t)model; l.texA = (uint16_t)texA; l.texB = (uint16_t)texB; l.rot = (uint8_t)rot; l.mix = (uint8_t)mix;
   memcpy(l.p, p, 4);
+  l.paintA = paintA; l.paintB = paintB;
   return internLayers(&l, 1);
 }
 uint32_t Registry::withLayer(uint32_t st, const Layer& l) {
@@ -1268,6 +1352,7 @@ void Registry::resetStates() {
 
 uint32_t Registry::internMaterial(const Material& m) {
   uint64_t h = hash64(&m.texA, 2, hash64(&m.texB, 2, hash64(&m.mix, 1, hash64(m.p, 4))));
+  if (m.paintA || m.paintB) h = hash64(&m.paintA, 2, hash64(&m.paintB, 2, h));
   std::lock_guard<std::mutex> lk(matMu_);
   auto& bucket = matHash_[h];
   for (uint32_t id : bucket)
@@ -1288,57 +1373,75 @@ uint32_t Registry::internMaterial(const Material& m) {
 void Registry::deriveMaterial(Material& m) const {
   int n = (int)textures_.size();
   for (int k = 0; k < 3; k++) { m.face[k] = m.shaded[k] = m.sunlit[k] = vec3(0, 0, 0); m.cover[k] = 1; m.a2[k] = 1; m.metal[k] = 0; }
-  if (n == 0 || m.texA >= n) { m.prop = 0; m.shareB = 0; m.albedo = m.emission = vec3(0, 0, 0); m.opacity = 1; return; }
+  if (n == 0 || m.texA >= n) {
+    m.prop = 0; m.shareB = 0; m.albedo = m.emission = m.emitA = m.emitB = vec3(0, 0, 0); m.opacity = 1;
+    return;
+  }
   int a = m.texA, b = m.texB < n ? m.texB : m.texA;
   const TextureDef &A = textures_[(size_t)a], &B = textures_[(size_t)b];
+  // each texture's colours with its paint on (see world/paint.h): its average light, the light it gives and its colour
+  // on each side of a block, as the world shader draws them
+  const PaintForm fa = paintFormOf(m, 0), fb = paintFormOf(m, 1);
+  const bool pa = !fa.identity(), pb = !fb.identity();
+  auto lin = [](const PaintForm& f, bool on, vec3 c) { return on ? f.applyLinear(c) : c; };
+  auto emit = [&](const TextureDef& T, const PaintForm& f, bool on) {
+    return on ? f.applyLinear(T.glowAlbedo.x >= 0 ? T.glowAlbedo : T.albedo) * T.glow : T.emission;
+  };
+  const vec3 albA = lin(fa, pa, A.albedo), albB = lin(fb, pb, B.albedo);
+  m.emitA = emit(A, fa, pa);
+  m.emitB = emit(B, fb, pb);
   float faceShare[3];
   float share = mixShares(m, faceShare);
   int pct = mixSharePercent(m, share);
   m.shareB = share;
   m.prop = (uint16_t)(pct > 50 ? b : pct < 50 ? a : (simplerTexture(A, a, B, b) ? a : b));
-  bool mixing = m.mix != MIX_NONE && m.mix != MIX_LUMA && m.mix != MIX_TINT && a != b;
-  m.albedo = mixing ? A.albedo * (1 - share) + B.albedo * share : A.albedo;
+  bool mixing = m.mix != MIX_NONE && m.mix != MIX_LUMA && m.mix != MIX_TINT && (a != b || m.paintA != m.paintB);
+  m.albedo = mixing ? albA * (1 - share) + albB * share : albA;
   m.opacity = mixing ? A.opacity * (1 - share) + B.opacity * share : m.mix == MIX_LUMA ? B.opacity : A.opacity;
-  m.emission = mixing ? A.emission * (1 - share) + B.emission * share : A.emission;
+  m.emission = mixing ? m.emitA * (1 - share) + m.emitB * share : m.emitA;
   // per side of a block, as the world shader draws the material (materialColor in gfx/shaders.cpp)
   auto gamma = [](uint32_t c) { return vec3((float)(c & 255u), (float)((c >> 8) & 255u), (float)((c >> 16) & 255u)) * (1.0f / 255.0f); };
+  auto gam = [&](const PaintForm& f, bool on, uint32_t c) { return on ? f.apply(gamma(c)) : gamma(c); };
   const float amount = m.p[1] / 255.0f;
   for (int k = 0; k < 3; k++) {
     m.a2[k] = A.faceA2[k];
     m.metal[k] = A.faceMetal[k];
+    const vec3 faceA = lin(fa, pa, A.faceAlbedo[k]), faceB = lin(fb, pb, B.faceAlbedo[k]);
+    const vec3 shadedA = lin(fa, pa, A.faceShaded[k]), shadedB = lin(fb, pb, B.faceShaded[k]);
     if (mixing) {
       // each texture's share of the face, and of what is drawn of it
       float wa = A.faceCover[k] * (1 - faceShare[k]), wb = B.faceCover[k] * faceShare[k];
       m.cover[k] = wa + wb;
       if (wa + wb <= 1e-6f) { wa = 1 - faceShare[k]; wb = faceShare[k]; }
       const float inv = 1.0f / std::max(wa + wb, 1e-6f);
-      m.face[k] = (A.faceAlbedo[k] * wa + B.faceAlbedo[k] * wb) * inv;
-      m.shaded[k] = (A.faceShaded[k] * wa + B.faceShaded[k] * wb) * inv;
+      m.face[k] = (faceA * wa + faceB * wb) * inv;
+      m.shaded[k] = (shadedA * wa + shadedB * wb) * inv;
       m.a2[k] = (A.faceA2[k] * wa + B.faceA2[k] * wb) * inv;
       m.metal[k] = (A.faceMetal[k] * wa + B.faceMetal[k] * wb) * inv;
     } else if (m.mix == MIX_LUMA) {
       // the light and dark of B's pattern in A's colour: on the texel's own (gamma) values
-      vec3 gb(std::sqrt(B.faceAlbedo[k].x), std::sqrt(B.faceAlbedo[k].y), std::sqrt(B.faceAlbedo[k].z));
+      vec3 gb(std::sqrt(faceB.x), std::sqrt(faceB.y), std::sqrt(faceB.z));
       const float l = gb.x * 0.3f + gb.y * 0.59f + gb.z * 0.11f;
-      vec3 g = gb * (1 - amount) + (gamma(A.colors[1]) + gamma(A.colors[2])) * (0.5f * l * 2.0f * amount);
+      const vec3 meanA = (gamma(A.colors[1]) + gamma(A.colors[2])) * 0.5f;
+      vec3 g = gb * (1 - amount) + (pa ? fa.apply(meanA) : meanA) * (l * 2.0f * amount);
       m.face[k] = vec3(g.x * g.x, g.y * g.y, g.z * g.z);
       m.cover[k] = B.faceCover[k];
       m.a2[k] = B.faceA2[k];  // (the surface is the pattern's)
       m.metal[k] = B.faceMetal[k];
       // (B's crevices)
-      const vec3 fb = B.faceAlbedo[k], sb = B.faceShaded[k];
-      m.shaded[k] = vec3(m.face[k].x * (fb.x > 1e-5f ? sb.x / fb.x : 1.0f), m.face[k].y * (fb.y > 1e-5f ? sb.y / fb.y : 1.0f),
-                         m.face[k].z * (fb.z > 1e-5f ? sb.z / fb.z : 1.0f));
+      const vec3 fb2 = B.faceAlbedo[k], sb = B.faceShaded[k];
+      m.shaded[k] = vec3(m.face[k].x * (fb2.x > 1e-5f ? sb.x / fb2.x : 1.0f), m.face[k].y * (fb2.y > 1e-5f ? sb.y / fb2.y : 1.0f),
+                         m.face[k].z * (fb2.z > 1e-5f ? sb.z / fb2.z : 1.0f));
     } else if (m.mix == MIX_TINT) {
       // A's texels times B's first colour (twice it at full strength): squared, as light is
-      vec3 t = gamma(B.colors[0]) * (2.0f * amount) + vec3(1 - amount, 1 - amount, 1 - amount);
+      vec3 t = gam(fb, pb, B.colors[0]) * (2.0f * amount) + vec3(1 - amount, 1 - amount, 1 - amount);
       t = vec3(t.x * t.x, t.y * t.y, t.z * t.z);
-      m.face[k] = vec3(A.faceAlbedo[k].x * t.x, A.faceAlbedo[k].y * t.y, A.faceAlbedo[k].z * t.z);
-      m.shaded[k] = vec3(A.faceShaded[k].x * t.x, A.faceShaded[k].y * t.y, A.faceShaded[k].z * t.z);
+      m.face[k] = vec3(faceA.x * t.x, faceA.y * t.y, faceA.z * t.z);
+      m.shaded[k] = vec3(shadedA.x * t.x, shadedA.y * t.y, shadedA.z * t.z);
       m.cover[k] = A.faceCover[k];
     } else {
-      m.face[k] = A.faceAlbedo[k];
-      m.shaded[k] = A.faceShaded[k];
+      m.face[k] = faceA;
+      m.shaded[k] = shadedA;
       m.cover[k] = A.faceCover[k];
     }
     // in the sun a crevice is darker by half of what it is out of it (see the world shader's aoS)
@@ -1347,6 +1450,7 @@ void Registry::deriveMaterial(Material& m) const {
 }
 
 void Registry::refreshDerived() {
+  derivedVersion_.fetch_add(1, std::memory_order_acq_rel);  // (the paints' forms follow the textures' colours)
   {
     std::lock_guard<std::mutex> lk(matMu_);
     uint32_t n = matCount_.load();
@@ -1363,11 +1467,10 @@ vec3 Registry::emissionAt(uint32_t sid, ivec3 cell) const {
   vec3 e(0, 0, 0);
   for (int i = 0; i < s.n; i++) {
     const Material& M = material(s.mat[i]);
-    bool mixing = M.mix != MIX_NONE && M.mix != MIX_LUMA && M.mix != MIX_TINT && M.texA != M.texB;
+    bool mixing = M.mix != MIX_NONE && M.mix != MIX_LUMA && M.mix != MIX_TINT && (M.texA != M.texB || M.paintA != M.paintB);
     if (!mixing || M.texB >= textures_.size()) { e += M.emission; continue; }
-    const TextureDef &A = textures_[M.texA], &B = textures_[M.texB];
     float sh = blockShare(M, cell);
-    e += A.emission * (1 - sh) + B.emission * sh;
+    e += M.emitA * (1 - sh) + M.emitB * sh;  // (each texture's light with its paint)
   }
   return e;
 }

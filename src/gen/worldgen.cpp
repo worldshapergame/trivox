@@ -1042,7 +1042,7 @@ void WorldGen::generateCells(ivec3 cpos, uint32_t* out, const ColumnInfo* given)
             }
             if (model >= 0) {
               uint8_t p[4] = {L.p[0], L.p[1], L.p[2], L.p[3]};
-              uint32_t sl = reg.mixed(model, L.texA, L.texB, L.mix, p, rot);
+              uint32_t sl = reg.mixed(model, L.texA, L.texB, L.mix, p, rot, L.paintA, L.paintB);
               if (rot2 >= 0) {
                 Layer two[2] = {reg.state(sl).l[0], reg.state(sl).l[0]};
                 two[1].rot = (uint8_t)rot2;

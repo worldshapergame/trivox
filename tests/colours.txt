@@ -1,0 +1,89 @@
+# Colours on blocks: every mode on four textures, a row of colours, coloured mixes, coloured glass and lamps at night,
+# and the colour picker open (pictures in --shots):
+#   build/trivox --test tests/colours.txt --data DIR --shots DIR        (add --gles for the phone path)
+# col_modes1.png, col_modes2.png: a column per mode, all in one blue (the first column of col_modes1 has no colour, to
+#   compare), a row per texture (from the top: marble, oak planks, stone bricks, grass); col_modes1_near.png close up
+# col_colours.png: marble in Paint mode, in colours and historical pigments (the top row: on oak planks)
+# col_mixes.png: stone and moss veins with no colour, the moss coloured, the stone coloured, both, a mix of two colours
+#   of one texture, and a coloured checker
+# col_night.png: white lamps in shells of coloured glass, and coloured lamps in front, at night
+# col_picker.png, col_picker_mix.png: the creative menu's colour picker, on the texture and on a mix's second texture
+# Light detail and resolution are fixed and each picture waits for the light to settle, so two runs can be compared
+# pixel by pixel.
+setting daycycle 0
+setting resauto 0
+setting detail 2
+# (the graphics computers started with until 11 December 2026: what this shows needs no more)
+setting distance 5
+setting lodkm 4
+setting loddetail 2
+setting quality 2
+create 42 4
+waitready 180
+fly on
+hud off
+time 0.4
+cmd /rule sand falls off
+cmd /rule liquids flow off
+cmd /rule gas rises off
+cmd /rule fire burns off
+cmd /rule explosives off
+waitcmds 20
+lua GY = 200; while GY > -60 and game.get(0, GY, -20) == 0 do GY = GY - 1 end; OZ = -20
+lua function CLEAR() for x = -4, 32 do for y = GY + 1, GY + 14 do for z = OZ - 8, OZ + 8 do game.set(x, y, z, 0) end end end end
+lua function CUBE(c, r, s) for dx = 0, 1 do for dy = 0, 1 do for dz = 0, 1 do game.set(c * 3 + dx, GY + 1 + r * 3 + dy, OZ - dz, s) end end end end
+lua function CAM(k) if k == 1 then game.teleport(11.5 / 3, (GY + 2) / 3, (OZ + 19) / 3) else game.teleport(1 / 3, (GY + 1.5) / 3, (OZ + 7) / 3) end end
+lua MODES = {"none", "paint", "multiply", "screen", "add", "subtract", "overlay", "softlight", "hardlight", "darken", "lighten", "colour", "hue", "saturation", "luminosity", "replace"}; TEX = {"grass", "stone_bricks", "planks_oak", "marble"}
+lua function MODEROW(first) CLEAR(); for c = 0, 7 do local m = MODES[first + c]; for r = 0, 3 do local t = {tex = TEX[r + 1], static = true}; if m ~= "none" then t.colour = "#3f7fbf"; t.colour_mode = m end; CUBE(c, r, game.state(t)) end end end
+# ---- every mode
+lua MODEROW(1); CAM(1)
+waitworld 120
+look 0 -8
+lightbench settle 90
+shot col_modes1.png
+lua CAM(2)
+look 30 -10
+lightbench settle 90
+shot col_modes1_near.png
+lua MODEROW(9); CAM(1)
+waitworld 120
+look 0 -8
+lightbench settle 90
+shot col_modes2.png
+# ---- colours and pigments (Paint, the default mode)
+lua COLS = {"white", "black", "red", "orange", "yellow", "green", "blue", "purple", "vermilion", "ochre", "ultramarine", "malachite", "verdigris", "egyptian blue", "han purple", "lead white", "lamp black", "terracotta", "celadon", "imperial yellow", "#c03020", "#20a0c0", "#f0f0f0", "#101010"}
+lua CLEAR(); for i = 0, 23 do CUBE(i % 8, i // 8, game.state{tex = "marble", colour = COLS[i + 1], static = true}) end; for c = 0, 7 do CUBE(c, 3, game.state{tex = "planks_oak", colour = COLS[c + 1], static = true}) end; CAM(1)
+waitworld 120
+look 0 -8
+lightbench settle 90
+shot col_colours.png
+# ---- mixes: no colour, the moss coloured, the stone coloured, both; one texture in two colours; a coloured checker
+lua V = {tex = "stone", tex_b = "moss", mix = "veins", static = true}
+lua function W(extra) local t = {}; for k, v in pairs(V) do t[k] = v end; for k, v in pairs(extra) do t[k] = v end; return game.state(t) end
+lua CLEAR(); CUBE(0, 0, W{}); CUBE(1, 0, W{colour_b = "olive"}); CUBE(2, 0, W{colour = "red"}); CUBE(3, 0, W{colour = "#2c55b0", colour_b = "yellow"}); CUBE(4, 0, game.state{tex = "marble", tex_b = "marble", mix = "veins", colour = "white", colour_b = "vermilion", static = true}); CUBE(5, 0, game.state{tex = "planks_oak", tex_b = "planks_oak", mix = "checker", colour = "black", colour_b = "imperial yellow", colour_b_mode = "multiply", static = true}); CUBE(6, 0, W{colour = "green", colour_mode = "hue"}); CUBE(7, 0, W{colour_b = "#ff00ff", colour_b_mode = "replace", colour_b_amount = 0.5}); CAM(1)
+waitworld 120
+look 0 -12
+lightbench settle 90
+shot col_mixes.png
+# ---- at night: white lamps in shells of coloured glass, coloured lamps in front, on a marble floor
+lua CLEAR(); NC = {"red", "orange", "yellow", "green", "blue", "purple"}; local floor = game.state{tex = "marble", static = true}; for x = -4, 32 do for z = OZ - 8, OZ + 8 do game.set(x, GY, z, floor) end end; local lamp = game.state{tex = "lamp_white", static = true}; for c = 0, 5 do local g = game.state{tex = "glass", colour = NC[c + 1], static = true}; local x0 = c * 5; for dx = 0, 2 do for dy = 0, 2 do for dz = 0, 2 do game.set(x0 + dx, GY + 1 + dy, OZ - 4 + dz, g) end end end; game.set(x0 + 1, GY + 2, OZ - 3, lamp); game.set(x0 + 1, GY + 1, OZ + 3, game.state{tex = "lamp_white", colour = NC[c + 1], static = true}) end
+lua game.teleport(13.5 / 3, (GY + 8) / 3, (OZ + 20) / 3)
+time 0.0
+waitworld 120
+look 0 -20
+lightbench settle 120
+shot col_night.png
+# ---- the picker
+time 0.4
+hud on
+picker 0 #c03020 multiply 60
+wait 3
+shot col_picker.png
+mixing on
+picker 1 #2c55b0
+wait 3
+shot col_picker_mix.png
+picker off
+mixing off
+creative off
+quit

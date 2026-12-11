@@ -305,6 +305,12 @@ void Draw2D::triangle(vec2 a, vec2 b, vec2 c, Color col) {
   verts_.push_back({b.x, b.y, kWhiteU, kWhiteV, cc, 0});
   verts_.push_back({c.x, c.y, kWhiteU, kWhiteV, cc, 0});
 }
+void Draw2D::triangle(vec2 a, vec2 b, vec2 c, Color ca, Color cb, Color cc) {
+  setMode(M_FONT, fontTex_);
+  verts_.push_back({a.x, a.y, kWhiteU, kWhiteV, ca.packed(), 0});
+  verts_.push_back({b.x, b.y, kWhiteU, kWhiteV, cb.packed(), 0});
+  verts_.push_back({c.x, c.y, kWhiteU, kWhiteV, cc.packed(), 0});
+}
 void Draw2D::circle(float cx, float cy, float rad, Color c, int seg) {
   for (int i = 0; i < seg; i++) {
     float a0 = i * 2 * PI / seg, a1 = (i + 1) * 2 * PI / seg;

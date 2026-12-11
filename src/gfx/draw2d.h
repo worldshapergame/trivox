@@ -58,6 +58,8 @@ class Draw2D {
   void circle(float cx, float cy, float radius, Color c, int seg = 32);
   void ring(float cx, float cy, float radius, float thick, Color c, int seg = 40);
   void triangle(vec2 a, vec2 b, vec2 c, Color col);
+  // a colour on each corner, blended straight across (the colour picker's ring and triangle)
+  void triangle(vec2 a, vec2 b, vec2 c, Color ca, Color cb, Color cc);
   // text with 8x8 font; scale = pixel size of one font pixel
   float text(float x, float y, const std::string& s, float scale, Color c, bool shadow = true);
   float textWidth(const std::string& s, float scale) const;

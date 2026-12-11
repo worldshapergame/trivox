@@ -307,6 +307,26 @@ class Renderer {
   int relief_ = 0, texDebug_ = 0, reflect_ = 0;
   bool worldReady_ = false;
   uint32_t matUploaded_ = 0;
+  // Colours on blocks: a coloured texture is drawn as a copy of its definition with its four colours coloured on the
+  // CPU (paintReference, as an image editor works the mode on each; with a mod image, each of its pixels too), under
+  // an id of its own after the textures' (and a layer of its own after the images'). Its row also says how far its id
+  // is from its texture's, so its pattern has the same seed (texColor): the same pattern in its colours, and a
+  // coloured texel costs the world shader nothing more. Made as materials come; coloured again, under the same ids,
+  // when the textures' average colours change (Registry::derivedVersion: Paint, Hue and Saturation work against them).
+  std::vector<uint8_t> texDefBytes_;                // uTexDef's rows: the textures, then the copies
+  std::vector<uint32_t> imagePx_;                   // uImages' layers: the images, then the copies'
+  int texDefRows_ = 0, imageLayers_ = 0;            // allocated on the GPU
+  int baseTex_ = 0, baseImages_ = 0, maxTexDefRows_ = 0;
+  std::unordered_map<uint32_t, uint16_t> painted_;  // texture | paint << 16 -> its copy's id
+  struct PaintedTex { uint16_t tex, paint; int16_t layer; };  // (layer: its image's copy, -1 none)
+  std::vector<PaintedTex> paintedList_;             // the copies, by id - baseTex_
+  uint32_t paintVersion_ = 0;
+  bool paintedFull_ = false;                        // (said once)
+  // the id texture tex is drawn under with paint on it: its own with none, its copy (made if new), or its own again
+  // past what the GPU holds (said once); image: set when a new copy took a new image layer
+  uint16_t paintedTex(const Registry& r, uint16_t tex, uint16_t paint, bool& image);
+  void paintCopy(const Registry& r, size_t copy);   // colours copy's row (and its image layer)
+  void uploadTexDefRows(int from, bool images);     // uTexDef from that row on (all, larger, when outgrown); uImages
   std::unordered_map<ivec3, ChunkGPU, IVec3Hash> chunks_;
   std::unordered_map<uint64_t, ChunkGPU> parts_;
   std::unordered_map<uint64_t, LodGPU> lod_;

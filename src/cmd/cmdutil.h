@@ -15,6 +15,9 @@ using Edits = std::vector<std::pair<ivec3, uint32_t>>;
 std::string plural(int64_t n, const std::string& one, const std::string& many);  // "1 block", "4,096 blocks"
 std::string num1(double v);                                                       // 50, 12.5
 std::string stateWords(const Registry& reg, uint32_t s);                          // "oak stairs facing north"
+// a colour in words that make it again: its name where one is exactly it, else #rrggbb; its mode unless Paint, its
+// amount unless all of it ("vermilion", "#c03020 multiply 60%"; "no colour" for none)
+std::string paintWords(const Registry& reg, uint16_t paint);
 // the area a target names: what blocks in which area ("ice in the selection"), or an area
 bool targetArea(Exec& ex, const Stmt& st, RegionP& area, FilterP& f, std::string& where);
 // the line a finished edit reports: "Filled 4,096 blocks with stone"

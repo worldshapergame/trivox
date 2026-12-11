@@ -451,26 +451,7 @@ void main() {
 
 // ------------------------------------------------------------------------------------------------ helpers
 namespace {
-float halfToFloat(uint16_t h) {
-  uint32_t s = (uint32_t)(h >> 15) << 31, e = (h >> 10) & 31, m = h & 1023;
-  uint32_t f;
-  if (e == 0) {
-    if (m == 0) f = s;
-    else {  // subnormal
-      e = 127 - 15 + 1;
-      while (!(m & 1024)) { m <<= 1; e--; }
-      m &= 1023;
-      f = s | (e << 23) | (m << 13);
-    }
-  } else if (e == 31) {
-    f = s | 0x7f800000u | (m << 13);
-  } else {
-    f = s | ((e + 127 - 15) << 23) | (m << 13);
-  }
-  float r;
-  std::memcpy(&r, &f, 4);
-  return r;
-}
+// (halfToFloat is world/paint.h's)
 vec3 octUnpack(uint32_t v) {
   float x = std::clamp((float)(int16_t)(v & 0xffffu) / 32767.0f, -1.0f, 1.0f);
   float y = std::clamp((float)(int16_t)(v >> 16) / 32767.0f, -1.0f, 1.0f);

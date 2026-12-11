@@ -1,7 +1,8 @@
 #pragma once
 // Trivox commands: the lexer. A command line is words, numbers (with units), "strings", { groups } (command text
-// inside a command, nesting without escapes), $variables, @players, ~ and ^ relative coordinates, symbols, and
-// # comments. Every token keeps where it came from in the line, so errors, colours and suggestions point at it.
+// inside a command, nesting without escapes), $variables, @players, ~ and ^ relative coordinates, symbols, colours
+// (#c03020, #c32) and # comments (a # that is not a colour: "# a note"). Every token keeps where it came from in the
+// line, so errors, colours and suggestions point at it.
 #include <string>
 #include <vector>
 #include <cstdint>
@@ -19,6 +20,7 @@ enum class T : uint8_t {
   View,     // ^ or ^n (relative to where you look)
   Sym,      // ; , ( ) + - * / % = < > ! . : [ ]  and <= >= == != ; "\n" for a line break
   Comment,  // # to the end of the line
+  Colour,   // # and 3 or 6 hex digits, as a word of its own (text: "#rrggbb", lowercase; num: 0xRRGGBB)
   End
 };
 
@@ -39,6 +41,8 @@ struct Token {
 std::vector<Token> lex(const std::string& src, int base = 0);
 // a unit word ("metres", "deg", "seconds"...) as its canonical form, or "" when it is not one
 std::string canonicalUnit(const std::string& w);
+// a colour at s[i] (a #, 3 or 6 hex digits, then no more of a word): where it ends, or -1 when it is not one
+int colourEnd(const std::string& s, int i);
 // a name as the vocabulary keys it: lowercase, _ and - as spaces, single spaces
 std::string normName(const std::string& s);
 // quote a text for a command line (escapes " and \)

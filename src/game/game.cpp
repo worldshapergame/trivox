@@ -474,7 +474,13 @@ void Game::save() {
 
 void Game::savePlayer() {
   ByteWriter w;
-  w.u8(1);
+  // 2: the hotbar holds coloured blocks (only then, so the games before colours still read the rest)
+  bool painted = false;
+  for (uint32_t s : hotbar) {
+    const BlockState& st = reg.state(s);
+    for (int i = 0; i < st.n; i++) painted |= st.l[i].painted();
+  }
+  w.u8(painted ? 2 : 1);
   w.f32(player.pos.x); w.f32(player.pos.y); w.f32(player.pos.z);
   w.f32(player.yaw); w.f32(player.pitch);
   w.u8(player.flying);
@@ -489,7 +495,8 @@ void Game::loadPlayer() {
   std::vector<uint8_t> data;
   if (!readFile(pathJoin(dir, "player.bin"), data)) return;
   ByteReader r(data);
-  if (r.u8() != 1) return;
+  const int ver = r.u8();
+  if (ver != 1 && ver != 2) return;
   player.pos.x = r.f32(); player.pos.y = r.f32(); player.pos.z = r.f32();
   player.yaw = r.f32(); player.pitch = r.f32();
   player.flying = r.u8() != 0;
@@ -2313,7 +2320,9 @@ void Game::drawHUD(UI& ui) {
     auto icon = [&](Rect r, const cmd::Suggestion& sg) {
       int tex = sg.tex >= 0 ? sg.tex : chatEd.ctx.heldTex >= 0 ? chatEd.ctx.heldTex : std::max(0, reg.textureId("stone"));
       int model = sg.model >= 0 ? sg.model : reg.modelFull;
-      ren.drawStateIcon(d, r, reg.simple(model, tex), (float)ui.time * 0.6f, 0.5f);
+      // (a colour: the block in it)
+      uint16_t paint = sg.rgb >= 0 ? reg.internPaint(Paint::of((uint32_t)sg.rgb)) : 0;
+      ren.drawStateIcon(d, r, reg.simple(model, tex, 0, paint), (float)ui.time * 0.6f, 0.5f);
     };
     const WidgetId cid = ui.id("chat_field");
     if (chatOpen && chatFocused_ && ui.focused() != cid) chatOpen = false;  // (something else took the keyboard)

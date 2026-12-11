@@ -43,8 +43,8 @@ int words(const std::string& k) { return (int)std::count(k.begin(), k.end(), ' '
 }  // namespace
 
 void Vocab::build(const Registry& reg) {
-  tex.clear(); model.clear(); mix.clear();
-  texNames.clear(); modelNames.clear(); mixNames.clear();
+  tex.clear(); model.clear(); mix.clear(); colour.clear();
+  texNames.clear(); modelNames.clear(); mixNames.clear(); colourNames.clear();
   // own names first, then aliases, then the automatic forms (so a real name always wins)
   for (int i = 0; i < reg.textureCount(); i++) add(tex, texNames, reg.tex(i).name, i, true);
   for (int i = 0; i < reg.modelCount(); i++) add(model, modelNames, reg.model(i).name, i, true);
@@ -85,10 +85,19 @@ void Vocab::build(const Registry& reg) {
   }
   for (int i = 0; i < MIX_COUNT; i++) add(mix, mixNames, kMixWords[i], i, true);
   for (auto& s : kMixSyn) add(mix, mixNames, s.w, s.mode, false);
+  // colour names, and "gray" where they say "grey"
+  const auto& cn = reg.colourNames();
+  for (int i = 0; i < (int)cn.size(); i++) add(colour, colourNames, cn[(size_t)i].name, i, true);
+  for (int i = 0; i < (int)cn.size(); i++) {
+    std::string k = normName(cn[(size_t)i].name);
+    size_t at = k.find("grey");
+    if (at != std::string::npos) add(colour, colourNames, k.replace(at, 4, "gray"), i, false);
+  }
   maxWords = 1;
   for (auto& n : texNames) maxWords = std::max(maxWords, words(n.text));
   for (auto& n : modelNames) maxWords = std::max(maxWords, words(n.text));
   for (auto& n : mixNames) maxWords = std::max(maxWords, words(n.text));
+  for (auto& n : colourNames) maxWords = std::max(maxWords, words(n.text));
   version = reg.contentVersion();
 }
 

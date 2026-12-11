@@ -11,6 +11,7 @@
 #include <cstring>
 #include <memory>
 #include "core/math.h"
+#include "world/paint.h"
 
 constexpr int TEX_SIZE = 16;  // texels per voxel edge (pixel-art resolution of procedural textures)
 
@@ -156,14 +157,21 @@ struct Layer {
   uint16_t model = 0, texA = 0, texB = 0;
   uint8_t rot = 0, mix = 0;
   uint8_t p[4] = {128, 128, 128, 0};
+  // a colour laid over each texture (an interned Paint, 0: none; see world/paint.h). Without a mix only paintA is
+  // drawn, and paintB is the same (Registry::intern). Ids are per session: files and the network carry the paints
+  uint16_t paintA = 0, paintB = 0;
   uint32_t xf = 0;  // interned Xform (0: none); ids are per session, files and the network carry the Xform itself
   bool operator==(const Layer& o) const {
     return model == o.model && texA == o.texA && texB == o.texB && rot == o.rot && mix == o.mix &&
-           p[0] == o.p[0] && p[1] == o.p[1] && p[2] == o.p[2] && p[3] == o.p[3] && xf == o.xf;
+           p[0] == o.p[0] && p[1] == o.p[1] && p[2] == o.p[2] && p[3] == o.p[3] && paintA == o.paintA &&
+           paintB == o.paintB && xf == o.xf;
   }
-  bool sameMaterial(const Layer& o) const { return texA == o.texA && texB == o.texB && mix == o.mix && !memcmp(p, o.p, 4); }
+  bool sameMaterial(const Layer& o) const {
+    return texA == o.texA && texB == o.texB && mix == o.mix && !memcmp(p, o.p, 4) && paintA == o.paintA && paintB == o.paintB;
+  }
+  bool painted() const { return paintA || paintB; }
 };
-static_assert(sizeof(Layer) == 16, "Layer size");
+static_assert(sizeof(Layer) == 20, "Layer size");  // (no padding: states are hashed byte by byte)
 constexpr int MAX_LAYERS = 4;
 
 // The geometry of one layer in its cell (0..16 units), with its orientation and transform applied and cut to the
@@ -264,6 +272,7 @@ struct Material {
   uint16_t texA = 0, texB = 0;
   uint8_t mix = 0;
   uint8_t p[4] = {128, 128, 128, 0};
+  uint16_t paintA = 0, paintB = 0;  // the colour on each texture (interned Paint ids, 0: none)
   // derived (not part of the identity): the texture whose behaviour it has, the share of B (0..1), and its
   // average colour and light, both weighted by the share of each texture
   uint16_t prop = 0;
@@ -278,7 +287,11 @@ struct Material {
   vec3 shaded[3] = {{0, 0, 0}, {0, 0, 0}, {0, 0, 0}}, sunlit[3] = {{0, 0, 0}, {0, 0, 0}, {0, 0, 0}};
   // how each reflects from far away (see TextureDef::faceA2)
   float a2[3] = {1, 1, 1}, metal[3] = {0, 0, 0};
-  bool operator==(const Material& o) const { return texA == o.texA && texB == o.texB && mix == o.mix && !memcmp(p, o.p, 4); }
+  // the light each texture gives, its colour painted (a mix's blocks give each texture's by its share there)
+  vec3 emitA{0, 0, 0}, emitB{0, 0, 0};
+  bool operator==(const Material& o) const {
+    return texA == o.texA && texB == o.texB && mix == o.mix && !memcmp(p, o.p, 4) && paintA == o.paintA && paintB == o.paintB;
+  }
 };
 
 enum MixMode : uint8_t {
@@ -331,12 +344,24 @@ class Registry {
   void contentChanged() { contentVersion_++; }  // (names added: game.alias)
   std::vector<ModelDef>& modelsMut() { return models_; }
   void clearContent();
+  // colour names (game.colours): what commands, the colour picker and inspect call colours. Pigments are historical
+  // ones, which the picker shows in a row of their own, in the order they came. Names are kept lower case, words
+  // apart by one space ("Light_Blue" and "light-blue" are "light blue")
+  struct ColourName {
+    std::string name;
+    uint32_t rgb = 0;  // 0xRRGGBB
+    bool pigment = false;
+  };
+  void addColourName(const std::string& name, uint32_t rgb, bool pigment);  // (a later one of a name replaces it)
+  const std::vector<ColourName>& colourNames() const { return colourNames_; }
+  int colourNamed(const std::string& name) const;  // its index in colourNames(), -1 if none
+  std::string colourNameOf(uint32_t rgb) const;    // the first name of exactly this colour, "" if none
 
   // block states (thread-safe interning; reads are lock free)
   uint32_t intern(const BlockState& s);
   uint32_t internLayers(const Layer* layers, int n);
-  uint32_t simple(int model, int tex, int rot = 0);
-  uint32_t mixed(int model, int texA, int texB, int mix, const uint8_t p[4], int rot = 0);
+  uint32_t simple(int model, int tex, int rot = 0, uint16_t paint = 0);
+  uint32_t mixed(int model, int texA, int texB, int mix, const uint8_t p[4], int rot = 0, uint16_t paintA = 0, uint16_t paintB = 0);
   const BlockState& state(uint32_t id) const { return pages_[id >> PAGE_BITS][id & (PAGE - 1)]; }
   uint32_t stateCount() const { return stateCount_.load(std::memory_order_acquire); }
   // add a layer to an existing state (returns 0 if no room / overlap)
@@ -349,6 +374,18 @@ class Registry {
   uint32_t internXform(const Xform& x);
   const Xform& xform(uint32_t id) const { return xfPages_[id >> PAGE_BITS][id & (PAGE - 1)]; }
   uint32_t xformCount() const { return xfCount_.load(std::memory_order_acquire); }
+  // paints (thread-safe interning; reads lock free). 0 is "none" (a paint that changes nothing is none too). A session
+  // holds at most kMaxPaints: past that the nearest one there is given instead, and paintsFull() says so
+  static constexpr uint32_t kMaxPaints = 65535;
+  uint16_t internPaint(const Paint& p);
+  const Paint& paint(uint16_t id) const { return paints_[id]; }
+  uint32_t paintCount() const { return paintCount_.load(std::memory_order_acquire); }
+  bool paintsFull() const { return paintsFull_.load(std::memory_order_relaxed); }
+  // the form a material's paint takes on one of its textures (slot 0: A, 1: B), worked out from that texture's
+  // average colour (see paintForm); the identity without a paint
+  PaintForm paintFormOf(const Material& m, int slot) const;
+  // raised whenever what the forms are worked out from changes (refreshDerived): the renderer uploads them again
+  uint32_t derivedVersion() const { return derivedVersion_.load(std::memory_order_acquire); }
   // the geometry of a layer (built when first asked; shared, never freed while states live)
   const LayerShape& shapeOf(const Layer& l);
   // a layer with its transform folded into rot when it is just a quarter turn (fewer, simpler shapes)
@@ -424,6 +461,16 @@ class Registry {
   std::atomic<uint32_t> matCount_{0};
   std::unordered_map<uint64_t, std::vector<uint32_t>> matHash_;
   std::mutex matMu_;
+  std::atomic<uint32_t> derivedVersion_{1};
+
+  std::unique_ptr<Paint[]> paints_;  // kMaxPaints + 1 of them (0: none), so reads need no lock
+  std::atomic<uint32_t> paintCount_{1};
+  std::atomic<bool> paintsFull_{false};
+  std::unordered_map<uint64_t, uint16_t> paintIds_;
+  std::mutex paintMu_;
+
+  std::vector<ColourName> colourNames_;
+  std::unordered_map<std::string, int> colourByName_;
 };
 
 extern Registry* g_reg;

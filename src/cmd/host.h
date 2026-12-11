@@ -116,6 +116,8 @@ using FilterP = std::shared_ptr<const FilterVal>;
 struct FilterVal {
   enum T : uint8_t { TEX, MODEL, BOTH, PROP, NOT, OR } t = TEX;
   int tex = -1, model = -1;
+  // TEX, BOTH: the colour on the texture matched (0xRRGGBB; -1 any, -2 none); PROP "colour": the colour on any
+  int colour = -1;
   std::string prop;
   std::vector<FilterP> kids;
   bool matches(const Registry& reg, uint32_t s) const;
@@ -166,6 +168,10 @@ struct BlockVal {
   int size = 1;
   // a command block's commands and trigger (running {...}, every 2 s...): what the blocks it makes hold
   std::shared_ptr<const CmdSpec> cmd;
+  // only a colour was said ("paint ... with ochre"): the colour each texture gets (paint keeps the blocks' textures;
+  // placed, it is the block held in that colour, which pieces and state hold)
+  bool colourOnly = false;
+  uint16_t paintA = 0, paintB = 0;
   // what one cell of a fill gets (lo..hi: the area filled)
   uint32_t stateAt(Registry& reg, ivec3 cell, ivec3 lo, ivec3 hi) const;
   std::string describe(const Registry& reg) const;
@@ -362,6 +368,7 @@ class Exec {
   bool cmdSpec(const BlockAst& b, std::shared_ptr<const CmdSpec>& out);
  private:
   std::string err_;
+  bool paintsFullTold_ = false;  // ("as many colours as it can hold" said once)
   std::unique_ptr<Reader> reader_;
   bool blockAst(const BlockAst& b, BlockVal& out, const NodeP& at);
   bool layerOf(const LayerAst& L, Layer& out, Xform& xf, bool& hasXf, bool& randomYaw, const NodeP& at);

@@ -44,12 +44,8 @@ TextStyle textBase() {
   return t;
 }
 
-Color texColor(const Registry& reg, int tex) {
-  if (tex < 0 || tex >= reg.textureCount()) return Color(200, 200, 200);
-  vec3 a = reg.tex(tex).albedo;
-  float c[3];
-  for (int k = 0; k < 3; k++) c[k] = std::pow(std::clamp(a[k], 0.0f, 1.0f), 1.0f / 2.2f);
-  // light enough to read on the dark chat glass: dark textures are lifted towards white (keeping their hue)
+// light enough to read on the dark chat glass: dark colours are lifted towards white (keeping their hue)
+static Color readable(float (&c)[3]) {
   float l = 0.2126f * c[0] + 0.7152f * c[1] + 0.0722f * c[2];
   const float minL = 0.6f;
   if (l < minL) {
@@ -57,6 +53,19 @@ Color texColor(const Registry& reg, int tex) {
     for (float& v : c) v = v + (1.0f - v) * t;
   }
   return Color((uint8_t)std::lround(c[0] * 255), (uint8_t)std::lround(c[1] * 255), (uint8_t)std::lround(c[2] * 255));
+}
+
+Color texColor(const Registry& reg, int tex) {
+  if (tex < 0 || tex >= reg.textureCount()) return Color(200, 200, 200);
+  vec3 a = reg.tex(tex).albedo;
+  float c[3];
+  for (int k = 0; k < 3; k++) c[k] = std::pow(std::clamp(a[k], 0.0f, 1.0f), 1.0f / 2.2f);
+  return readable(c);
+}
+
+Color colourWordColor(uint32_t rgb) {
+  float c[3] = {((rgb >> 16) & 255) / 255.0f, ((rgb >> 8) & 255) / 255.0f, (rgb & 255) / 255.0f};
+  return readable(c);
 }
 
 Color areaColor(int n) { return kArea[(n < 0 ? 0 : n) % 6]; }
@@ -91,6 +100,11 @@ TextStyle styleOf(const Span& s, const Registry& reg) {
     case Cat::Property: t.fill = kProperty; break;
     case Cat::Function: t.fill = kFunction; break;
     case Cat::Error: t.fill = kError; break;
+    case Cat::Colour:  // (in the colour, made readable, over a line of the colour itself)
+      t.fill = colourWordColor((uint32_t)std::max(0, s.id));
+      t.underKind = LINE_SOLID;
+      t.under = Color::hex((uint32_t)std::max(0, s.id));
+      break;
     default: break;
   }
   t.outline = outlineOf(s.outline);

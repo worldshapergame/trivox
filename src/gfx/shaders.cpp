@@ -25,7 +25,8 @@ static std::string rotTable() {
 }
 
 static const char* kCommon = R"(
-uniform highp sampler2D uTexDef;  // 8 x N RGBA8 texture definitions (highp: ids are rebuilt from bytes)
+uniform highp sampler2D uTexDef;  // 9 x N RGBA8 texture definitions (highp: ids are rebuilt from bytes); a coloured
+                                  // texture is a copy of its texture in its colours, under an id of its own
 uniform highp usampler2D uMat; // 1024 x M material table
 uniform highp sampler2D uLight;   // face light atlas (1024 wide)
 uniform highp sampler2D uDetail;  // light detail blocks (1024 wide)
@@ -218,7 +219,9 @@ vec4 texColor(int t, uvec3 p, ivec3 n, vec3 lp){
   gRough = sf.r; gMetal = sf.g; gDepth = sf.b * 4.0; gHeight = 1.0; gSlope = vec2(0.0);
   vec4 h0 = tdef(t, 0); vec4 prm = tdef(t, 1);
   int pat = int(h0.r * 255.0 + 0.5);
-  uint s = uint(t) * 7919u + 13u;
+  // the pattern's seed: its texture's id (a coloured copy's row says how far its own is from it, so it draws the same
+  // pattern in its colours; from bytes already fetched, nothing more is kept through the patterns)
+  uint s = (uint(t) - (uint(h0.g * 255.0 + 0.5) | uint(h0.b * 255.0 + 0.5) << 8u)) * 7919u + 13u;
   uint rh = hsh3(p, s);  // this texel's random bits: r is the top 24, grain2 takes the low 8
   float r = float(rh >> 8) * (1.0 / 16777216.0);
   uint fu, fv, fd; faceUV(p, n, fu, fv, fd);
@@ -814,7 +817,8 @@ float mixWeight(uint mode, vec4 pr, uint seed, uvec3 p, ivec3 n, vec3 wp){
   return 0.0;
 }
 
-// a material's row of the material table: r texture A | B << 16, g mixing mode and params, b param and seed
+// a material's row of the material table: r texture A | B << 16 (a coloured texture's copy), g mixing mode and
+// params, b param and seed
 uvec4 materialRow(uint matId){ return texelFetch(uMat, ivec2(int(matId & 1023u), int(matId >> 10u)), 0); }
 // Evaluate a material (row m: texA/texB/mix) at world texel wt (offset-positive); pm, mn: the texel and normal in
 // model space (the block's orientation undone), see modelTexel().

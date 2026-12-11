@@ -3,6 +3,7 @@
 -- evaluated from 3D world coordinates, so they never repeat.
 game.require("textures")
 game.require("models")
+game.require("colours")
 
 -- reactions: when texture A touches texture B, A becomes RA and B becomes RB (nil = unchanged)
 game.reaction("lava", "water", "basalt", "steam")

@@ -1464,6 +1464,213 @@ static void testTreeCost(Content& c) {
   CHECK(totalFaces < 354000);
 }
 
+// Colours on blocks, the forms: every mode's one-line form matches the mode as image editors have it, over a grid of
+// texels, colours, amounts and texture averages; Paint gives a texture the picked colour; the words and the halves
+static void testPaint() {
+  const vec3 means[] = {{0.5f, 0.5f, 0.5f}, {0.62f, 0.41f, 0.22f}, {0.15f, 0.3f, 0.12f}, {0.9f, 0.88f, 0.8f}};
+  const uint32_t cols[] = {0xc03020u, 0x2040e0u, 0xffffffu, 0x000000u, 0x80c040u, 0x7f7f7fu, 0xe0b010u};
+  const int amounts[] = {255, 191, 128, 1};
+  float worst = 0;
+  int worstMode = 0;
+  for (int mode = PAINT_PAINT; mode < PAINT_COUNT; mode++)
+    for (uint32_t c : cols)
+      for (int amt : amounts)
+        for (vec3 mean : means) {
+          Paint p = Paint::of(c, mode, amt);
+          PaintForm f = paintForm(p, mean);
+          for (int r = 0; r <= 4; r++)
+            for (int g = 0; g <= 4; g++)
+              for (int b = 0; b <= 4; b++) {
+                vec3 t(r * 0.25f, g * 0.25f, b * 0.25f);
+                vec3 a = f.apply(t), e = paintReference(p, t, mean);
+                float d = std::max(std::fabs(a.x - e.x), std::max(std::fabs(a.y - e.y), std::fabs(a.z - e.z)));
+                if (d > worst) { worst = d; worstMode = mode; }
+              }
+        }
+  CHECK(worst < 1e-4f);
+  if (worst >= 1e-4f) std::printf("  paint form: %s off by %g\n", kPaintModeNames[worstMode], worst);
+
+  // none, and an amount of 0, leave a texel as it is
+  CHECK(paintForm(Paint(), vec3(0.5f, 0.5f, 0.5f)).identity());
+  CHECK(paintForm(Paint::of(0xc03020u, PAINT_MULTIPLY, 0), vec3(0.5f, 0.5f, 0.5f)).identity());
+
+  // Paint gives a texture's average light exactly the picked colour's, wherever that colour can be reached: a texture
+  // of texels around its mean, each scaled the same way, averages to the colour squared
+  {
+    const vec3 texels[] = {{0.42f, 0.30f, 0.20f}, {0.55f, 0.38f, 0.26f}, {0.48f, 0.33f, 0.24f}, {0.36f, 0.27f, 0.17f}};
+    vec3 lin(0, 0, 0);
+    for (vec3 t : texels) lin += vec3(t.x * t.x, t.y * t.y, t.z * t.z) * 0.25f;
+    const vec3 mu(std::sqrt(lin.x), std::sqrt(lin.y), std::sqrt(lin.z));
+    for (uint32_t c : {0xc03020u, 0x406080u, 0x8a8a8au, 0x60a030u}) {
+      Paint p = Paint::of(c, PAINT_PAINT);
+      PaintForm f = paintForm(p, mu);
+      vec3 out(0, 0, 0);
+      for (vec3 t : texels) {
+        vec3 q = f.apply(t);
+        out += vec3(q.x * q.x, q.y * q.y, q.z * q.z) * 0.25f;
+      }
+      vec3 want = p.colour();
+      CHECK(std::fabs(std::sqrt(out.x) - want.x) < 1.0f / 255 && std::fabs(std::sqrt(out.y) - want.y) < 1.0f / 255 &&
+            std::fabs(std::sqrt(out.z) - want.z) < 1.0f / 255);
+      // the registry's own sum (applyLinear) agrees
+      vec3 l2 = f.applyLinear(lin);
+      CHECK(std::fabs(l2.x - out.x) < 1e-4f && std::fabs(l2.y - out.y) < 1e-4f && std::fabs(l2.z - out.z) < 1e-4f);
+    }
+  }
+
+  // words for colours and modes
+  uint32_t rgb = 0;
+  CHECK(parseHexColour("#c03020", rgb) && rgb == 0xc03020u);
+  CHECK(parseHexColour("#ABC", rgb) && rgb == 0xaabbccu);
+  CHECK(parseHexColour("0f0f0f", rgb) && rgb == 0x0f0f0fu);
+  CHECK(!parseHexColour("#c0302", rgb) && !parseHexColour("#ggg", rgb) && !parseHexColour("#", rgb));
+  CHECK(hexColour(0xc03020u) == "#c03020" && hexColour(0x00000au) == "#00000a");
+  CHECK(paintModeNamed("soft light") == PAINT_SOFT_LIGHT && paintModeNamed("Soft-Light") == PAINT_SOFT_LIGHT);
+  CHECK(paintModeNamed("color") == PAINT_COLOUR && paintModeNamed("colour") == PAINT_COLOUR);
+  CHECK(paintModeNamed("multiply") == PAINT_MULTIPLY && paintModeNamed("paint") == PAINT_PAINT);
+  CHECK(paintModeNamed("sideways") == -1 && paintModeNamed("none") == -1);
+  for (uint32_t c : cols) {
+    float h, s, v;
+    vec3 x = Paint::of(c).colour();
+    rgbToHsv(x, h, s, v);
+    vec3 y = hsvToRgb(h, s, v);
+    CHECK(std::fabs(x.x - y.x) < 1e-5f && std::fabs(x.y - y.y) < 1e-5f && std::fabs(x.z - y.z) < 1e-5f);
+  }
+
+  // the forms go to the GPU as half floats, packed as GLSL's packHalf2x16 packs them
+  CHECK(packHalf2(1.0f, -2.5f) == (0x3c00u | 0xc100u << 16));
+  CHECK(floatToHalf(0.0f) == 0 && floatToHalf(65504.0f) == 0x7bffu && floatToHalf(1e6f) == 0x7c00u);
+  CHECK(floatToHalf(std::ldexp(1.0f, -24)) == 1 && halfToFloat(1) == std::ldexp(1.0f, -24));  // (the smallest)
+  for (float v : {0.3f, -0.7f, 1.0f / 3, 3.999f, 0.0021f, 0.00004f, 1234.5f}) {
+    float back = halfToFloat(floatToHalf(v));
+    CHECK(std::fabs(back - v) <= std::fabs(v) * (1.0f / 2048) + std::ldexp(1.0f, -25));
+  }
+}
+
+// Colours on blocks, as data: paints interned (none for those that change nothing, the cap), in blocks and materials
+// (their colours and light), and kept by files, messages and bodies
+static void testPaintBlocks(Content& c, const std::string& tmp) {
+  Registry& reg = c.reg;
+  CHECK(reg.internPaint(Paint()) == 0);
+  CHECK(reg.internPaint(Paint::of(0xffffffu, PAINT_MULTIPLY)) == 0);  // (white multiplied, black added: nothing)
+  CHECK(reg.internPaint(Paint::of(0x000000u, PAINT_ADD)) == 0);
+  CHECK(reg.internPaint(Paint::of(0xc03020u, PAINT_PAINT, 0)) == 0);
+  CHECK(reg.internPaint(Paint::of(0x808080u)) != 0);  // (grey paint is a colour: it is not nothing on every texture)
+  const uint16_t red = reg.internPaint(Paint::of(0xc03020u)), blue = reg.internPaint(Paint::of(0x2040e0u));
+  CHECK(red && blue && red != blue && reg.internPaint(Paint::of(0xc03020u)) == red);
+  CHECK(reg.paint(red) == Paint::of(0xc03020u) && !reg.paintsFull());
+  const int full = reg.modelFull, stone = reg.textureId("stone"), moss = reg.textureId("moss"), glow = reg.textureId("glowstone");
+  CHECK(stone >= 0 && moss >= 0 && glow >= 0);
+  if (stone < 0 || moss < 0 || glow < 0) return;
+
+  // without a mix, B's colour is A's (one block, one state)
+  const uint32_t sRed = reg.simple(full, stone, 0, red), sPlain = reg.simple(full, stone);
+  CHECK(reg.state(sRed).l[0].paintA == red && reg.state(sRed).l[0].paintB == red);
+  {
+    Layer L = reg.state(sRed).l[0];
+    L.paintB = blue;
+    CHECK(reg.internLayers(&L, 1) == sRed);
+  }
+  CHECK(sRed != sPlain && reg.state(sRed).mat[0] != reg.state(sPlain).mat[0]);
+  CHECK(reg.simple(full, stone, 0, red) == sRed);
+  // Paint makes the texture's average light the colour's (light is a texel squared)
+  {
+    const Material& M = reg.material(reg.state(sRed).mat[0]);
+    const vec3 want = Paint::of(0xc03020u).colour();
+    CHECK(std::fabs(std::sqrt(M.albedo.x) - want.x) < 1.5f / 255 && std::fabs(std::sqrt(M.albedo.y) - want.y) < 1.5f / 255 &&
+          std::fabs(std::sqrt(M.albedo.z) - want.z) < 1.5f / 255);
+    const vec3 sa = reg.state(sRed).albedo;
+    CHECK(sa.x > sa.y * 3 && sa.x > sa.z * 3);
+  }
+  // a mix: each texture has its own colour; one texture in two colours is a mix too
+  {
+    const uint8_t p[4] = {128, 128, 128, 0};
+    const uint32_t plainMix = reg.mixed(full, stone, moss, MIX_NOISE, p), blueMoss = reg.mixed(full, stone, moss, MIX_NOISE, p, 0, 0, blue);
+    CHECK(plainMix != blueMoss && reg.state(blueMoss).l[0].paintA == 0 && reg.state(blueMoss).l[0].paintB == blue);
+    CHECK(reg.state(blueMoss).albedo.z > reg.state(plainMix).albedo.z);
+    const uint32_t two = reg.mixed(full, stone, stone, MIX_NOISE, p, 0, red, blue);
+    const Material& M = reg.material(reg.state(two).mat[0]);
+    CHECK(M.shareB > 0.2f && M.shareB < 0.8f);
+    CHECK(mixShareB(M) > 0.2f && mixShareB(reg.material(reg.state(plainMix).mat[0])) > 0.2f);
+    CHECK(mixShareB(reg.material(reg.state(reg.mixed(full, stone, stone, MIX_NOISE, p, 0, red, red)).mat[0])) == 0);
+  }
+  // a glowing block gives light in its colour
+  {
+    const uint32_t lamp = reg.simple(full, glow), blueLamp = reg.simple(full, glow, 0, blue);
+    const vec3 e0 = reg.state(lamp).emission, e1 = reg.state(blueLamp).emission;
+    CHECK(e0.x > e0.z && e1.z > e1.x * 2 && e1.z > 0);
+  }
+
+  // files and messages carry the colour itself; a chunk without colours keeps the format the games before them read
+  {
+    GenParams gp;
+    gp.applyPreset(4);
+    gp.vegetation = 0;
+    gp.trees = 0;
+    World w(reg);
+    w.init(gp, pathJoin(tmp, "paintworld"));
+    CHECK(loadAround(w, vec3(0, 12, 0)));
+    const int gy = groundY(w, 3, 3);
+    const ivec3 P(3, gy + 2, 3);
+    const uint8_t half[4] = {128, 128, 128, 0};
+    const uint32_t mixState = reg.mixed(full, stone, stone, MIX_NOISE, half, 0, red, blue);
+    auto version = [&](const std::vector<uint8_t>& data) {
+      std::vector<uint8_t> raw;
+      return decompressBytes(data.data(), data.size(), raw) && !raw.empty() ? (int)raw[0] : -1;
+    };
+    auto ch = w.chunk(ivec3(P.x >> CS_BITS, P.y >> CS_BITS, P.z >> CS_BITS));
+    CHECK(ch != nullptr);
+    if (ch) {
+      auto save = [&]() {
+        std::lock_guard<std::mutex> l(ch->mu);
+        return w.serializeChunk(*ch);
+      };
+      CHECK(version(save()) == 2);
+      w.set(P.x, P.y, P.z, sRed);
+      w.set(P.x + 1, P.y, P.z, mixState);
+      std::vector<uint8_t> data = save();
+      CHECK(version(data) == 4);
+      std::vector<uint32_t> back(CS3);
+      CHECK(w.deserializeChunk(data, back.data()));
+      const int lx = P.x & (CS - 1), ly = P.y & (CS - 1), lz = P.z & (CS - 1);
+      CHECK(back[(size_t)cidx(lx, ly, lz)] == sRed && back[(size_t)cidx(lx + 1, ly, lz)] == mixState);
+      w.set(P.x, P.y, P.z, 0);
+      w.set(P.x + 1, P.y, P.z, 0);
+      CHECK(version(save()) == 2);
+    }
+    ByteWriter bw;
+    w.writeState(bw, sRed);
+    w.writeState(bw, mixState);
+    w.writeState(bw, sPlain);
+    ByteReader br(bw.buf);
+    CHECK(w.readState(br) == sRed && w.readState(br) == mixState && w.readState(br) == sPlain && !br.err);
+    // a paint in a mode this build does not know reads as none
+    {
+      ByteWriter ow;
+      w.writeState(ow, sRed);
+      std::vector<uint8_t> b = ow.buf;
+      // (the layer: count, model, textures, rot, mix | 0x80, p[4], then the paints: r g b mode amount, twice)
+      const size_t paintAt = 1 + 6 + 2 + 4;
+      CHECK(b.size() == paintAt + 10 && (b[1 + 6 + 1] & 0x80));
+      if (b.size() == paintAt + 10) {
+        b[paintAt + 3] = b[paintAt + 8] = 200;
+        ByteReader rr(b);
+        CHECK(w.readState(rr) == sPlain && !rr.err);
+      }
+    }
+  }
+
+  // the cap: a session holds kMaxPaints paints; past that the nearest one there is given, and paintsFull says so
+  {
+    Registry r;
+    for (uint32_t i = 0; i < Registry::kMaxPaints; i++) r.internPaint(Paint::of(i, PAINT_MULTIPLY));
+    CHECK(r.paintCount() == Registry::kMaxPaints + 1 && !r.paintsFull());
+    const uint16_t near = r.internPaint(Paint::of(0x010005u, PAINT_MULTIPLY));
+    CHECK(r.paintsFull() && near == r.internPaint(Paint::of(0x000005u, PAINT_MULTIPLY)) && near == 6);
+    CHECK(r.internPaint(Paint::of(0x000005u, PAINT_MULTIPLY)) == 6 && r.paintCount() == Registry::kMaxPaints + 1);
+  }
+}
+
 static void testRetiredModels(Content& c) {
   Registry& reg = c.reg;
   World w(reg);
@@ -1869,7 +2076,10 @@ static void testBodies(Content& c, const std::string& tmp) {
   // carried bodies turn: a 3x1x1 bar turned a quarter about the vertical lies along z and collides that way, a
   // 15 degree turn keeps it standing on its own layer, the turn survives saving, and a ray finds it where it is drawn
   {
-    for (int x = 50; x <= 52; x++) w.set(x, gy + 9, 0, brick);
+    // (its middle block coloured: bodies keep colours, and are saved in the newer format only then)
+    CHECK(bodies.save()[4] == 2);
+    const uint32_t redBrick = reg.simple(reg.modelFull, reg.textureId("stone_bricks"), 0, reg.internPaint(Paint::of(0xc03020u)));
+    for (int x = 50; x <= 52; x++) w.set(x, gy + 9, 0, x == 51 ? redBrick : brick);
     settle(5);
     Body* bar = nullptr;
     for (auto& b : bodies.list())
@@ -1914,6 +2124,8 @@ static void testBodies(Content& c, const std::string& tmp) {
         for (auto& b : again.list())
           if (b->look->size == ivec3(3, 1, 1) && b->turned) b2 = b.get();
         CHECK(b2 && b2->shape->size == ivec3(1, 1, 3) && length(b2->pivot() - P1) < 1e-3f);
+        CHECK(data.size() > 4 && data[4] == 3);
+        CHECK(b2 && std::count(b2->look->cells.begin(), b2->look->cells.end(), redBrick) == 1);
         again.clear();
       }
     }
@@ -5419,6 +5631,192 @@ static void testModCommands(Content& c, World& w, TestCmdEnv& env, cmd::CommandH
   g_modHooks.runCommand = prevRun;
 }
 
+// Colours in commands, each checked on the block it makes: hex and names, before the texture or after it, modes and
+// amounts, each texture of a mix its own; texture names first ("red sand"); filters by colour; paint with a colour
+// alone; inspect's words make the same block again; a # where no colour can go is a comment, as it was before
+// colours; and the same from Lua (game.state, game.layers, game.colours).
+template <class RunFn>
+static void testColourCommands(Content& c, World& w, TestCmdEnv& env, RunFn& run, int gy) {
+  using namespace cmd;
+  Registry& reg = c.reg;
+  const int y1 = gy + 1;
+  const std::string Y0 = std::to_string(y1);
+  auto at = [&](int x, int z) { return std::to_string(x) + " " + Y0 + " " + std::to_string(z); };
+  auto L0 = [&](int x, int z) {
+    const uint32_t s = w.get(x, y1, z);
+    return s ? reg.state(s).l[0] : Layer();
+  };
+  auto paintOf = [&](uint16_t id) { return id ? reg.paint(id) : Paint(); };
+  auto rgbOf = [&](const char* name) {
+    const int i = reg.colourNamed(name);
+    return i >= 0 ? reg.colourNames()[(size_t)i].rgb : 0xFFFFFFFFu;
+  };
+  const int marble = reg.textureId("marble"), moss = reg.textureId("moss"), stoneT = reg.textureId("stone");
+  CHECK(rgbOf("vermilion") == 0xd6402a && rgbOf("light blue") == 0x9cc4e8 && rgbOf("Egyptian  Blue") == 0x1f4fa0 &&
+        rgbOf("gray") == rgbOf("grey") && rgbOf("no such colour") == 0xFFFFFFFFu);
+  run("fill from " + at(0, 22) + " to 16 " + std::to_string(y1 + 3) + " 30 with air");
+  // after its texture, before it, straight after it in hex, by name
+  run("place marble coloured #c03020 at " + at(0, 24));
+  {
+    const Layer l = L0(0, 24);
+    const Paint p = paintOf(l.paintA);
+    CHECK(l.texA == marble && l.paintA && l.paintB == l.paintA && p.rgb() == 0xc03020 && p.mode == PAINT_PAINT && p.amount == 255);
+  }
+  run("place #c03020 marble at " + at(1, 24) + "; place marble #C03020 at " + at(2, 24) + "; place marble colored #c03020 at " + at(3, 24));
+  CHECK(w.get(0, y1, 24) && w.get(1, y1, 24) == w.get(0, y1, 24) && w.get(2, y1, 24) == w.get(0, y1, 24) &&
+        w.get(3, y1, 24) == w.get(0, y1, 24));
+  run("place marble #c32 at " + at(3, 24));  // (#rgb)
+  CHECK(paintOf(L0(3, 24).paintA).rgb() == 0xcc3322);
+  run("place vermilion oak planks at " + at(4, 24));
+  CHECK(L0(4, 24).texA == reg.textureId("planks_oak") && paintOf(L0(4, 24).paintA).rgb() == 0xd6402a);
+  // texture names come first: red sand is the red sand texture; "colour sand" is a colour
+  run("place red sand at " + at(5, 24));
+  CHECK(L0(5, 24).texA == reg.textureId("red_sand") && L0(5, 24).paintA == 0);
+  run("place colour sand stone at " + at(6, 24));
+  CHECK(L0(6, 24).texA == stoneT && paintOf(L0(6, 24).paintA).rgb() == rgbOf("sand"));
+  run("place colour red sand at " + at(12, 24) + "; place red sand coloured red at " + at(13, 24));  // (sand in red; red sand in red)
+  CHECK(L0(12, 24).texA == reg.textureId("sand") && paintOf(L0(12, 24).paintA).rgb() == rgbOf("red"));
+  CHECK(L0(13, 24).texA == reg.textureId("red_sand") && paintOf(L0(13, 24).paintA).rgb() == rgbOf("red"));
+  // a mode and an amount
+  run("place marble coloured ochre multiply 60% at " + at(7, 24));
+  {
+    const Paint p = paintOf(L0(7, 24).paintA);
+    CHECK(p.rgb() == rgbOf("ochre") && p.mode == PAINT_MULTIPLY && p.amount == 153);
+  }
+  run("place marble painted light blue soft light at " + at(8, 24));
+  CHECK(paintOf(L0(8, 24).paintA).mode == PAINT_SOFT_LIGHT && paintOf(L0(8, 24).paintA).rgb() == 0x9cc4e8);
+  run("place stone and moss veins, moss coloured olive at " + at(9, 24));
+  {
+    const Layer l = L0(9, 24);
+    CHECK(l.texA == stoneT && l.texB == moss && l.mix == MIX_VEINS && l.paintA == 0 && paintOf(l.paintB).rgb() == rgbOf("olive"));
+  }
+  run("place stone and blue moss at " + at(10, 24));
+  {
+    const Layer l = L0(10, 24);
+    CHECK(l.texB == moss && l.paintA == 0 && paintOf(l.paintB).rgb() == rgbOf("blue"));
+  }
+  run("place stone coloured red and moss coloured #445566 screen at " + at(11, 24));
+  {
+    const Layer l = L0(11, 24);
+    CHECK(paintOf(l.paintA).rgb() == rgbOf("red") && paintOf(l.paintB).rgb() == 0x445566 && paintOf(l.paintB).mode == PAINT_SCREEN);
+  }
+  // filters: by colour and texture, by colour alone, coloured and uncoloured
+  run("place red marble at " + at(0, 26) + "; place blue marble at " + at(1, 26) + "; place marble at " + at(2, 26) +
+      "; place red stone at " + at(3, 26));
+  const std::string row = "from " + at(0, 26) + " to " + at(3, 26);
+  run("replace red marble with green marble in " + row);
+  CHECK(paintOf(L0(0, 26).paintA).rgb() == rgbOf("green") && paintOf(L0(1, 26).paintA).rgb() == rgbOf("blue") &&
+        L0(2, 26).paintA == 0 && paintOf(L0(3, 26).paintA).rgb() == rgbOf("red") && L0(3, 26).texA == stoneT);
+  auto counted = [&](const std::string& s) {  // (what count says starts with how many)
+    for (auto& o : env.out)
+      if (o.second.rfind(s, 0) == 0) return true;
+    return false;
+  };
+  run("count coloured marble in " + row);
+  CHECK(counted("2 blocks "));
+  run("count uncoloured marble in " + row);
+  CHECK(counted("1 block "));
+  run("count red in " + row);
+  CHECK(counted("1 block "));
+  run("delete uncoloured marble in " + row);
+  CHECK(w.get(2, y1, 26) == 0 && w.get(1, y1, 26) != 0);
+  // paint with a colour alone: each block keeps its textures; with no colour; with a texture in a colour
+  run("paint " + row + " with ochre");
+  CHECK(env.said("Coloured"));
+  CHECK(L0(0, 26).texA == marble && L0(3, 26).texA == stoneT && paintOf(L0(0, 26).paintA).rgb() == rgbOf("ochre") &&
+        L0(3, 26).paintA == L0(0, 26).paintA && L0(3, 26).paintB == L0(3, 26).paintA && w.get(2, y1, 26) == 0);
+  run("paint from " + at(0, 26) + " to " + at(1, 26) + " with no colour");
+  CHECK(L0(0, 26).texA == marble && L0(0, 26).paintA == 0 && L0(1, 26).paintA == 0 && L0(3, 26).paintA != 0);
+  run("paint from " + at(3, 26) + " to " + at(3, 26) + " with marble coloured #123456");
+  CHECK(L0(3, 26).texA == marble && paintOf(L0(3, 26).paintA).rgb() == 0x123456);
+  // inspect: the colour by name where one is exactly it, in hex otherwise; its words make the same block again
+  run("place marble coloured #123457 overlay 40% at " + at(0, 28) + "; place glass coloured blue at " + at(1, 28) +
+      "; place vermilion oak stairs facing north at " + at(2, 28) + "; place stone coloured red 25% and moss coloured olive veins 30% at " + at(3, 28) +
+      "; place stone and moss coloured #102030 darken spots at " + at(4, 28));
+  for (int x = 0; x <= 4; x++) {
+    CHECK(w.get(x, y1, 28) != 0);
+    run("inspect " + at(x, 28));
+    std::string line;
+    for (auto& o : env.out)
+      if (o.second.rfind("To make it: /", 0) == 0) line = o.second.substr(13);
+    const size_t atp = line.rfind(" at ");
+    CHECK(!line.empty() && atp != std::string::npos);
+    if (x == 0) CHECK(line.find("coloured #123457 overlay 40%") != std::string::npos);
+    if (x == 1) CHECK(line.find("glass coloured blue") != std::string::npos);
+    if (atp == std::string::npos) continue;
+    run(line.substr(0, atp) + " at " + at(x, 30));
+    CHECK(w.get(x, y1, 30) == w.get(x, y1, 28));
+    if (w.get(x, y1, 30) != w.get(x, y1, 28)) std::printf("  inspect gave: %s\n", line.c_str());
+  }
+  // a # where no colour can go starts a comment, as before colours: at the start of a line, after a whole command
+  {
+    ScriptP a = parse(reg, "place stone at " + at(6, 26) + " # a note");
+    ScriptP b = parse(reg, "place stone at " + at(6, 26) + " #add more later; place dirt at " + at(7, 26));
+    ScriptP d = parse(reg, "#bad idea\nplace stone at " + at(6, 26));
+    ScriptP e = parse(reg, "place marble #c03020 at " + at(6, 26) + " #fed up");
+    CHECK(a->ok() && a->stmts.size() == 1 && b->ok() && b->stmts.size() == 1 && d->ok() && d->stmts.size() == 1 && e->ok() &&
+          e->stmts.size() == 1);
+    int comments = 0;
+    for (auto& sp : b->spans) comments += sp.cat == Cat::Comment && b->src.compare((size_t)sp.pos, 4, "#add") == 0;
+    CHECK(comments == 1);
+    run("place stone at " + at(6, 26) + " #add more later; place dirt at " + at(7, 26));
+    CHECK(L0(6, 26).texA == stoneT && L0(6, 26).paintA == 0 && w.get(7, y1, 26) == 0);
+    run("place marble #c03020 at " + at(8, 26) + " #fed up");
+    CHECK(paintOf(L0(8, 26).paintA).rgb() == 0xc03020);
+    // and a colour that cannot be read still says what is wrong
+    ScriptP f = parse(reg, "place marble coloured at " + at(6, 26));
+    CHECK(!f->ok());
+  }
+  // the same from Lua
+  {
+    std::string e;
+    const bool fine = c.mods.lua.run(
+        "S1 = game.state{tex = 'marble', colour = '#c03020', colour_mode = 'multiply', colour_amount = 0.6}\n"
+        "S2 = game.state{tex = 'stone', tex_b = 'moss', mix = 'veins', color = 'olive', color_b = 0x2c55b0}\n"
+        "local L1 = game.layers(S1)[1]\n"
+        "assert(L1.colour == '#c03020' and L1.colour_mode == 'multiply' and math.abs(L1.colour_amount - 153/255) < 1e-6, 'colour back')\n"
+        "assert(game.state(L1) == S1, 'state again')\n"
+        "local L2 = game.layers(S2)[1]\n"
+        "assert(L2.colour == '#7a7a2e' and L2.colour_b == '#2c55b0' and L2.colour_b_mode == 'paint', 'mix colours')\n"
+        "assert(game.state(L2) == S2, 'mix again')\n"
+        "assert(game.layers(game.state{tex = 'marble'})[1].colour == nil, 'none')\n"
+        "assert(not pcall(game.state, {tex = 'marble', colour = 'not a colour'}), 'a bad colour')\n"
+        "assert(not pcall(game.state, {tex = 'marble', colour = 'red', colour_mode = 'sparkle'}), 'a bad mode')\n",
+        "test_colours", e);
+    if (!fine) std::printf("lua: %s\n", e.c_str());
+    CHECK(fine);
+  }
+}
+
+// A mod's colour names (game.colours): in commands, game.state and the picker's pigments; a later one of a name
+// replaces it. (Adds colour names: runs after the docs test, whose reference lists every colour.)
+static void testModColours(Content& c) {
+  using namespace cmd;
+  Registry& reg = c.reg;
+  std::string e;
+  const bool fine = c.mods.lua.run(
+      "game.colours{{'test teal', '#108080'}}\n"
+      "game.colours({{'test woad', '#3b5a8a'}}, {pigment = true})\n"
+      "assert(game.layers(game.state{tex = 'marble', colour = 'test teal'})[1].colour == '#108080', 'a mod colour')\n"
+      "assert(not pcall(game.colours, {{'no hex', 'blue'}}), 'not a colour')\n",
+      "test_mod_colours", e);
+  if (!fine) std::printf("lua: %s\n", e.c_str());
+  CHECK(fine);
+  const int teal = reg.colourNamed("test teal"), woad = reg.colourNamed("Test  Woad");
+  CHECK(teal >= 0 && woad >= 0 && !reg.colourNames()[(size_t)teal].pigment && reg.colourNames()[(size_t)woad].pigment &&
+        reg.colourNameOf(0x3b5a8a) == "test woad");
+  ScriptP s = parse(reg, "place test teal marble at 1 2 3; place marble coloured test woad multiply at 1 2 3");
+  CHECK(s->ok() && s->stmts.size() == 2);
+  if (s->ok() && s->stmts.size() == 2) {
+    const LayerAst& a = s->stmts[0]->object->blk->layers[0];
+    const LayerAst& b = s->stmts[1]->object->blk->layers[0];
+    CHECK(a.texA == reg.textureId("marble") && a.paintSaid[0] && a.paint[0].rgb() == 0x108080);
+    CHECK(b.paintSaid[0] && b.paint[0].rgb() == 0x3b5a8a && b.paint[0].mode == PAINT_MULTIPLY);
+  }
+  CHECK(c.mods.lua.run("game.colours{{'test teal', '#108081'}}", "test_mod_colours", e));
+  CHECK(reg.colourNamed("test teal") >= 0 && reg.colourNames()[(size_t)reg.colourNamed("test teal")].rgb == 0x108081);
+}
+
 static void testCommands(Content& c, const std::string& tmp) {
   using namespace cmd;
   Registry& reg = c.reg;
@@ -5858,6 +6256,7 @@ static void testCommands(Content& c, const std::string& tmp) {
   testScriptCommands(c, w, env, host, run, gy);
   testNatureCommands(c, w, env, host, run, gy);
   testModCommands(c, w, env, host, run, pump, gy);
+  testColourCommands(c, w, env, run, gy);
 }
 
 // The docs (data/docs/commands.md, in the game file byte for byte): its reference is what the game makes now, every
@@ -6441,6 +6840,7 @@ int main(int argc, char** argv) {
   g_jobs.start(3);
   testPalette();
   testRotations();
+  testPaint();
   testJson();
   testSettings(tmp);
   testNostr();
@@ -6504,6 +6904,9 @@ int main(int argc, char** argv) {
     testCommands(c, tmp);
   } else if (c.ok && only && std::string(only) == "arch") {  // (buildings: the test land, today's builder timed)
     testArchLand(c, tmp);
+  } else if (c.ok && only && std::string(only) == "colours") {  // (colours on blocks; the commands' too: commands)
+    testPaintBlocks(c, tmp);
+    testModColours(c);
   } else if (c.ok && only && std::string(only) == "docs") {
     testDocs(c, tmp);
   } else if (c.ok && only && std::string(only) == "worldgen") {
@@ -6537,6 +6940,7 @@ int main(int argc, char** argv) {
     testStreaming(c, tmp);
     testRetiredModels(c);
     testMaterials(c);
+    testPaintBlocks(c, tmp);
     testSim(c, tmp);
     testBodies(c, tmp);
     testBlasts(c, tmp);
@@ -6551,6 +6955,7 @@ int main(int argc, char** argv) {
     testCommands(c, tmp);
     testArchLand(c, tmp);
     testDocs(c, tmp);
+    testModColours(c);
     testSurfaces(c);
     testWorldGrid(c);
   }

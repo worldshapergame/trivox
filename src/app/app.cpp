@@ -2241,6 +2241,23 @@ void App::testStep() {
     if (c == "rules") { g_settings.rulesAccepted = a.size() > 1 && a[1] == "agree" ? kRulesVersion : 0; continue; }  // rules agree|reset
     if (c == "creative" && game) { game->creative->open = a.size() > 1 && a[1] == "on"; continue; }
     if (c == "search" && game) { game->creative->setSearch(line.size() > 7 ? line.substr(7) : ""); continue; }
+    if (c == "picker" && game) {
+      // picker 0|1 [#rrggbb [MODE [AMOUNT]]]: the creative menu open with its colour picker on texture A or B, in that
+      // colour (MODE as one word: softlight; AMOUNT in %); picker off: the picker closed
+      if (a.size() > 1 && a[1] == "off") {
+        game->creative->closePicker();
+        continue;
+      }
+      const int slot = std::clamp((int)f(1, 0), 0, 1);
+      uint32_t rgb = 0xc03020;
+      if (a.size() > 2) parseHexColour(a[2], rgb);
+      int mode = a.size() > 3 ? paintModeNamed(a[3]) : (int)PAINT_PAINT;
+      if (mode <= PAINT_NONE) mode = PAINT_PAINT;
+      game->creative->open = true;
+      game->creative->paint[slot] = Paint::of(rgb, mode, std::clamp((int)std::lround(f(4, 100) * 2.55f), 0, 255));
+      game->creative->openPicker(slot);
+      continue;
+    }
     if (c == "mixing" && game) { game->creative->mixing = a.size() > 1 && a[1] == "on"; game->creative->settings = a.size() > 2 && a[2] == "settings"; continue; }
     if (c == "check" || c == "waitfor") {
       // check EXPR: a Lua expression that must be true; waitfor SECS EXPR: until it is (real seconds)

@@ -15,7 +15,7 @@ namespace cmd {
 
 enum SuggestKind : uint8_t {
   SK_WORD = 0, SK_VERB, SK_KEYWORD, SK_FLAG, SK_TEXTURE, SK_MODEL, SK_MIX, SK_PLACE, SK_PLAYER, SK_VARIABLE,
-  SK_DEFINITION, SK_VALUE
+  SK_DEFINITION, SK_VALUE, SK_COLOUR
 };
 
 struct Suggestion {
@@ -23,6 +23,7 @@ struct Suggestion {
   std::string desc;   // one line: what it is
   uint8_t kind = SK_WORD;
   int tex = -1, model = -1;  // a block icon
+  int rgb = -1;              // a colour (0xRRGGBB): the icon's block in it
   int score = 0;
   int from = -1;      // where what it replaces starts, when that is before the word ("oak pl" -> oak planks)
 };

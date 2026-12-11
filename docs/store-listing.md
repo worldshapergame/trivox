@@ -30,6 +30,7 @@ build can be detailed.
 BUILD WITH ANY SHAPE
 - Around 60 shapes: slabs, stairs, slopes, pillars, arches, furniture, plants and more.
 - Any texture on any shape, and two textures mixed with veins, spots, stripes or overlays.
+- Any colour on any texture, picked on a colour wheel, with 16 ways to lay it on: multiply, screen, overlay and more.
 - Up to four shapes in one cell, and blocks turned to any angle, mirrored, scaled and moved with the rotation pad.
 
 A WORLD THAT BEHAVES

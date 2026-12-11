@@ -281,11 +281,12 @@ bool World::set(int x, int y, int z, uint32_t s, int flags) {
   return true;
 }
 
-// A layer in files and messages: model, textures, orientation (bit 7: a transform follows), mix and its settings,
-// then the transform itself if any (its fields, never its session id)
+// A layer in files and messages: model, textures, orientation (bit 7: a transform follows), mix (bit 7: paints
+// follow) and its settings, then the transform itself if any (its fields, never its session id), then the paints on
+// texture A and B if any (colour, mode and amount: 5 bytes each, never their session ids)
 void World::writeLayer(ByteWriter& w, const Layer& L) const {
   w.u16(fileModel(L.model)); w.u16(fileTex(L.texA)); w.u16(fileTex(L.texB));
-  w.u8((uint8_t)(L.rot | (L.xf ? 0x80 : 0))); w.u8(L.mix);
+  w.u8((uint8_t)(L.rot | (L.xf ? 0x80 : 0))); w.u8((uint8_t)(L.mix | (L.painted() ? 0x80 : 0)));
   w.bytes(L.p, 4);
   if (L.xf) {
     const Xform& x = reg_.xform(L.xf);
@@ -293,6 +294,12 @@ void World::writeLayer(ByteWriter& w, const Layer& L) const {
     w.u8(x.mirror); w.u8(x.size);
     for (int i = 0; i < 3; i++) w.u8((uint8_t)x.off[i]);
     for (int i = 0; i < 3; i++) w.u8((uint8_t)x.piece[i]);
+  }
+  if (L.painted()) {
+    for (uint16_t id : {L.paintA, L.paintB}) {
+      const Paint& p = reg_.paint(id);  // (0: none, which reads back as none)
+      w.u8(p.r); w.u8(p.g); w.u8(p.b); w.u8(id ? p.mode : (uint8_t)PAINT_NONE); w.u8(p.amount);
+    }
   }
 }
 void World::readLayer(ByteReader& r, Layer& L, uint16_t& fileModelId, bool lenient) const {
@@ -307,8 +314,8 @@ void World::readLayer(ByteReader& r, Layer& L, uint16_t& fileModelId, bool lenie
     L.texA = (uint16_t)(ta < texRemap.size() ? texRemap[ta] : 0);
     L.texB = (uint16_t)(tb < texRemap.size() ? texRemap[tb] : 0);
   }
-  uint8_t rot = r.u8();
-  L.rot = (uint8_t)((rot & 0x7f) % 24); L.mix = r.u8();
+  uint8_t rot = r.u8(), mix = r.u8();
+  L.rot = (uint8_t)((rot & 0x7f) % 24); L.mix = (uint8_t)(mix & 0x7f);
   r.bytes(L.p, 4);
   L.xf = 0;
   if (rot & 0x80) {
@@ -318,6 +325,17 @@ void World::readLayer(ByteReader& r, Layer& L, uint16_t& fileModelId, bool lenie
     for (int i = 0; i < 3; i++) x.off[i] = (int8_t)r.u8();
     for (int i = 0; i < 3; i++) x.piece[i] = (int8_t)r.u8();
     L.xf = const_cast<Registry&>(reg_).internXform(x);
+  }
+  L.paintA = L.paintB = 0;
+  if (mix & 0x80) {
+    uint16_t ids[2];
+    for (uint16_t& id : ids) {
+      Paint p;
+      p.r = r.u8(); p.g = r.u8(); p.b = r.u8(); p.mode = r.u8(); p.amount = r.u8();
+      id = const_cast<Registry&>(reg_).internPaint(p);  // (a mode this build does not know is none)
+    }
+    L.paintA = ids[0];
+    L.paintB = ids[1];
   }
 }
 // A block in files and messages: how many layers (bit 7: static), then each layer
@@ -1023,11 +1041,16 @@ std::vector<uint8_t> World::serializeChunk(const Chunk& c) const {
     idx[i] = (uint16_t)it->second;
   }
   ByteWriter w;
-  // 2: layers may carry a transform (see writeLayer); 3: blocks may be static (bit 7 of their layer count). A chunk
-  // without static blocks stays 2, so the games before them can still read it
-  bool anyFixed = false;
-  for (uint32_t s : pal) anyFixed |= reg_.state(s).fixed;
-  w.u8(anyFixed ? 3 : 2);
+  // 2: layers may carry a transform (see writeLayer); 3: blocks may be static (bit 7 of their layer count); 4: layers
+  // may carry paints (bit 7 of their mix). A chunk stays at the lowest of these that holds it, so the games before
+  // static or coloured blocks can still read it
+  bool anyFixed = false, anyPaint = false;
+  for (uint32_t s : pal) {
+    const BlockState& st = reg_.state(s);
+    anyFixed |= st.fixed;
+    for (int i = 0; i < st.n; i++) anyPaint |= st.l[i].painted();
+  }
+  w.u8(anyPaint ? 4 : anyFixed ? 3 : 2);
   w.varu(pal.size());
   for (uint32_t s : pal) writeState(w, s);
   if (pal.size() > 1) {
@@ -1042,7 +1065,7 @@ bool World::deserializeChunk(const std::vector<uint8_t>& data, uint32_t* cells) 
   if (!decompressBytes(data.data(), data.size(), raw)) return false;
   ByteReader r(raw);
   uint8_t ver = r.u8();
-  if (ver < 1 || ver > 3) return false;
+  if (ver < 1 || ver > 4) return false;
   size_t np = (size_t)r.varu();
   if (np == 0 || np > CS3) return false;
   std::vector<uint32_t> pal(np);

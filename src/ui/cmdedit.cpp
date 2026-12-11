@@ -19,6 +19,7 @@ Color kindColor(const cmd::Suggestion& s, const Registry& reg) {
     case SK_TEXTURE: return texColor(reg, s.tex);
     case SK_MODEL: return Color(96, 224, 240);
     case SK_MIX: return Color(226, 164, 226);
+    case SK_COLOUR: return colourWordColor((uint32_t)std::max(0, s.rgb));
     case SK_PLACE: return Color(186, 148, 255);
     case SK_PLAYER: return Color(255, 146, 202);
     case SK_VARIABLE:
@@ -534,7 +535,7 @@ int CmdEditor::drawList(UI& ui, WidgetId wid, Rect field, float px, bool above, 
       if (p->released && !p->moved && row.contains(p->x, p->y)) tapped = i;
     if (i == sel) d.rect(row, Color(60, 100, 170, 200));
     Rect ic{row.x + px, row.y + (rowH - iconS) * 0.5f, iconS, iconS};
-    if (s.tex >= 0 || s.model >= 0) icon(ic, s);
+    if (s.tex >= 0 || s.model >= 0 || s.rgb >= 0) icon(ic, s);
     else {
       Color kc = kindColor(s, reg);
       d.rect({ic.cx() - px * 1.5f, ic.cy() - px * 1.5f, px * 3, px * 3}, kc);
@@ -566,7 +567,7 @@ int CmdEditor::drawChips(UI& ui, WidgetId wid, Rect area, float px, const Regist
   int tapped = -1;
   for (size_t i = 0; i < comp.items.size(); i++) {
     const cmd::Suggestion& s = comp.items[i];
-    bool hasIcon = s.tex >= 0 || s.model >= 0;
+    bool hasIcon = s.tex >= 0 || s.model >= 0 || s.rgb >= 0;
     float w = d.textWidth(s.text, px) + pad * 2 + (hasIcon ? iconS + pad * 0.5f : 0);
     if (x + w > area.r() && x > area.x) {
       x = area.x;

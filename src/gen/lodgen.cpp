@@ -18,7 +18,7 @@ uint32_t coarseCube(Registry& reg, uint32_t st) {
     if (reg.model(b.l[i].model).volume > reg.model(b.l[most].model).volume) most = i;
   const Layer L = b.l[most];
   if (b.n == 1 && L.model == (uint16_t)reg.modelFull && L.rot == 0 && L.xf == 0) return st;
-  return reg.mixed(reg.modelFull, L.texA, L.texB, L.mix, L.p, 0);
+  return reg.mixed(reg.modelFull, L.texA, L.texB, L.mix, L.p, 0, L.paintA, L.paintB);
 }
 
 uint32_t canopyCube(Registry& reg, uint32_t st, int patternTex) {
@@ -27,7 +27,7 @@ uint32_t canopyCube(Registry& reg, uint32_t st, int patternTex) {
   if (b.alpha[0] == AlphaMode::Opaque || patternTex < 0) return st;
   // the leaves' colour with an opaque pattern's light and dark: a canopy seen from far, no holes through the ground
   const uint8_t p[4] = {128, 255, 128, 0};
-  return reg.mixed(reg.modelFull, b.l[0].texA, patternTex, MIX_LUMA, p, 0);
+  return reg.mixed(reg.modelFull, b.l[0].texA, patternTex, MIX_LUMA, p, 0, b.l[0].paintA, 0);  // (in the leaves' colour)
 }
 
 // ------------------------------------------------------------------ coarse terrain

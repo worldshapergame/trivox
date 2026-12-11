@@ -175,6 +175,44 @@ std::string referenceMarkdown(const Registry& reg, bool withMods) {
     if (a >= 0 && std::strcmp(kMixParamNames[m][a], "-") != 0) o += "; a bare % sets " + toLower(kMixParamNames[m][a]);
     o += "\n";
   }
+  o += "\n## Colours\n\n";
+  o += "Any texture in any colour: before the texture (`red marble`, `#c03020 planks`, `colour sand stone`) or after it "
+       "(`marble coloured #c03020`; also `colored`, `painted`, `dyed` or `stained`; a hex colour needs no word: `marble "
+       "#c03020`), then how it lies on the texture and how much of it: `planks coloured ochre multiply 60%`. Each texture "
+       "of a mix has its own (`stone and blue moss`, `stone and moss, moss coloured olive`). A colour is a name below, "
+       "`#rgb` or `#rrggbb`; `no colour` (or `uncoloured`) is none. Texture names come first: `red sand` is the red sand "
+       "texture, `colour red sand` sand coloured red, and `red sand coloured red` the red sand texture coloured red. "
+       "`paint <area> with <colour>` colours blocks and keeps their "
+       "textures; `red marble`, `coloured` and `uncoloured` pick blocks out.\n\n";
+  o += "How the colour lies on the texture (`paint` unless another is said):\n\n";
+  static const char* kModeHelp[PAINT_COUNT] = {
+      "",
+      "the block comes out the colour, with its texture's light and dark",
+      "the texture times the colour: darker, as a glaze or a stain",
+      "the opposite of multiply: lighter, as coloured light on it",
+      "the texture plus the colour: lighter, toward white",
+      "the texture less the colour: darker, toward black",
+      "multiply in the texture's darks and screen in its lights: more contrast",
+      "a gentler overlay",
+      "overlay by the colour's light and dark instead of the texture's",
+      "the darker of the texture and the colour, in each of red, green and blue",
+      "the lighter of the two, in each of red, green and blue",
+      "the colour's hue and saturation at the texture's lightness",
+      "the colour's hue at the texture's saturation and lightness",
+      "the texture as saturated as the colour",
+      "the texture's hue and saturation at the colour's lightness",
+      "the colour itself (the texture's relief still shows in its light)",
+  };
+  for (int m = PAINT_PAINT; m < PAINT_COUNT; m++) o += "- `" + toLower(kPaintModeNames[m]) + "`: " + kModeHelp[m] + "\n";
+  for (int pig = 0; pig < 2; pig++) {
+    o += pig ? "\nHistorical pigments (the picker's row of them):\n\n" : "\nColour names (`gray` works for every `grey`):\n\n";
+    std::string line;
+    for (const auto& cn : reg.colourNames()) {
+      if (cn.pigment != (pig == 1)) continue;
+      line += (line.empty() ? "" : ", ") + std::string("`") + cn.name + "` " + hexColour(cn.rgb);
+    }
+    o += (line.empty() ? std::string("none") : line) + "\n";
+  }
   o += "\n";
   return o;
 }

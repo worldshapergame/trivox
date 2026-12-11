@@ -590,6 +590,54 @@ peak. 600 chunks came in during the first minute and 2,000 in five; the last few
 minutes, while the distant terrain was made at the same time. With the old computer defaults (5 chunks, 4 km): 310
 chunks in 65 seconds, 16 MB of light, 782 MB in all.
 
+## Colours on blocks
+
+Any texture can have any colour (December 2026), and the world shader does no colour work for it. A coloured texture
+is drawn as a copy of its row of the texture table: the CPU colours the row's four colours (for a mod image, each of
+its pixels) with the mode as an image editor works it, and the copy gets an id after the textures' (and a layer
+after the images'). Every texel a pattern draws comes from those four colours, so the copy is the texture in its
+colour. Two bytes of the row that the shader reads anyway and did not use say how far the copy's id is from its
+texture's, so the pattern keeps its seed: the same bricks and veins, in the colour.
+
+- **Exact for most modes.** The modes that act on each texel by itself (Hue, Saturation, Colour, Luminosity, Overlay
+  and the like) are exact at the four colours and blended between them, which is close because a pattern's texels
+  are blends of them. A few details are a fixed colour and keep it: glass's haze, ice's bubbles, a few small
+  highlights.
+- **As many copies as the GPU's textures are tall**, less the 155 textures: one per texture and colour that a block
+  in the world uses, kept for the session. That is 1,893 copies where textures can only be 2,048 tall, the least
+  OpenGL ES 3 allows, 8,037 where they can be 8,192 tall and 16,229 where 16,384. Past that, more are drawn without
+  their colour, and the log says so once.
+- **Lit as it looks.** For the light, reflections and distant terrain, the CPU works each mode into one form per
+  texture (`m * t + a + l * luma(t)`, or one of four operations per channel) and colours each texture's average
+  colours with it.
+
+A first version coloured each pixel in the world shader: one more texel fetch and about ten instructions, only for
+coloured materials. It cost every material, coloured or not, 4–18% more instructions on the Adreno and up to twice
+the cycles on the G57 (registers spilled where none did), because the compilers kept its values through the pattern
+code. So it went.
+
+What the copies cost a pixel, against the same build without colours (`tests/shaderstats`; per material, the range
+over all 17):
+
+| | Adreno 630 instructions | Mali-G52 cycles | Mali-G57 cycles |
+|---|---|---|---|
+| Flat | −1.7% to +4.6% | +0.3% to +1.4% | +0.9% to +2.2% |
+| Shaded | −1.5% to +2.5% | +0.2% to +1.0% | 0 to +1.6% |
+| Shaded, Near reflections | −0.7% to +2.4% | +0.2% to +0.7% | 0 to +0.7% |
+| Parallax | −0.9% to +3.4% | +0.2% to +0.9% | 0 to +1.1% |
+| Parallax, Near reflections | −0.8% to +2.2% | +0.1% to +0.5% | 0 to +0.9% |
+
+- **What is added is six instructions:** the seed is read from the row's two bytes instead of made from the id. The
+  Malis show that, about half a percent. On the Adreno the count moves by more, both ways, as the compiler schedules
+  the code differently; three materials of 17 (bricks at Flat, grass sides and dirt at Parallax) are more than 2%
+  up.
+- **No material spills where it did not**; water on the G57 reloads its one spilled value 5 times instead of 2, at
+  the same cycles.
+- **The whole programs:** within 0.1% in instructions on all three. The G57's estimate of the longest path through the
+  opaque program grew 3–6% (140 to 149 cycles at Flat), with 1–4 more values spilled; no pixel runs all of it.
+- A coloured block costs the same as an uncoloured one: the shader cannot tell them apart.
+
+
 ## Checking on a phone
 
 Settings > Graphics > **Show statistics** adds a line like:

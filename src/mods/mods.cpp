@@ -6,6 +6,7 @@
 #include "core/util.h"
 #include "core/json.h"
 #include <algorithm>
+#include <cctype>
 #include <map>
 #include <cmath>
 extern "C" {
@@ -375,8 +376,81 @@ static int l_alias(lua_State* L) {
   h->reg->contentChanged();
   return 0;
 }
+// game.colours{ {name, "#rrggbb"}, ... }: colour names for commands, the picker and inspect (a later one of a name
+// replaces it). game.colours({...}, {pigment = true}): historical pigments, which the picker shows in a row of their own
+static int l_colours(lua_State* L) {
+  LuaHost* h = host(L);
+  luaL_checktype(L, 1, LUA_TTABLE);
+  bool pigment = false;
+  if (lua_istable(L, 2)) {
+    lua_getfield(L, 2, "pigment");
+    pigment = lua_toboolean(L, -1) != 0;
+    lua_pop(L, 1);
+  }
+  const int n = (int)luaL_len(L, 1);
+  for (int i = 1; i <= n; i++) {
+    lua_rawgeti(L, 1, i);
+    std::string name, hex;
+    if (lua_istable(L, -1)) {
+      lua_rawgeti(L, -1, 1);
+      if (lua_isstring(L, -1)) name = lua_tostring(L, -1);
+      lua_pop(L, 1);
+      lua_rawgeti(L, -1, 2);
+      if (lua_isstring(L, -1)) hex = lua_tostring(L, -1);
+      lua_pop(L, 1);
+    }
+    lua_pop(L, 1);
+    uint32_t rgb = 0;
+    if (name.empty() || !parseHexColour(hex, rgb)) return luaL_error(L, "game.colours: entry %d is not {name, \"#rrggbb\"}", i);
+    h->reg->addColourName(name, rgb, pigment);
+  }
+  h->reg->contentChanged();
+  return 0;
+}
 static int l_texId(lua_State* L) { lua_pushinteger(L, host(L)->reg->textureId(luaL_checkstring(L, 1))); return 1; }
 static int l_modelId(lua_State* L) { lua_pushinteger(L, host(L)->reg->modelId(luaL_checkstring(L, 1))); return 1; }
+
+// a colour from Lua: a colour's name ("vermilion"), "#c03020" (or "c03020") or 0xRRGGBB
+static bool luaColour(lua_State* L, int idx, Registry* reg, uint32_t& rgb) {
+  if (lua_isinteger(L, idx)) {
+    rgb = (uint32_t)lua_tointeger(L, idx) & 0xffffffu;
+    return true;
+  }
+  if (!lua_isstring(L, idx)) return false;
+  const std::string s = lua_tostring(L, idx);
+  const int ci = s.empty() || s[0] == '#' ? -1 : reg->colourNamed(s);
+  if (ci >= 0) {
+    rgb = reg->colourNames()[(size_t)ci].rgb;
+    return true;
+  }
+  return parseHexColour(s, rgb);
+}
+// the colour a table gives one texture: <key> (or its "color" spelling), <key>_mode ("multiply"), <key>_amount
+// (0..1); 0 for none
+static uint16_t readPaint(lua_State* L, int t, Registry* reg, const std::string& key) {
+  std::string k = key;
+  lua_getfield(L, t, k.c_str());
+  if (lua_isnil(L, -1)) {
+    lua_pop(L, 1);
+    k = "color" + key.substr(6);
+    lua_getfield(L, t, k.c_str());
+  }
+  if (lua_isnil(L, -1)) {
+    lua_pop(L, 1);
+    return 0;
+  }
+  uint32_t rgb = 0;
+  const bool ok = luaColour(L, -1, reg, rgb);
+  lua_pop(L, 1);
+  if (!ok) luaL_error(L, "%s: not a colour (a colour's name, \"#rrggbb\" or 0xRRGGBB)", k.c_str());
+  int mode = PAINT_PAINT;
+  lua_getfield(L, t, (k + "_mode").c_str());
+  if (lua_isstring(L, -1)) mode = paintModeNamed(lua_tostring(L, -1));
+  lua_pop(L, 1);
+  if (mode <= PAINT_NONE) luaL_error(L, "%s_mode: not a mode (paint, multiply, screen, overlay, soft light...)", k.c_str());
+  const double amount = optNumber(L, t, (k + "_amount").c_str(), 1.0);
+  return reg->internPaint(Paint::of(rgb, mode, std::clamp((int)std::lround(amount * 255.0), 0, 255)));
+}
 
 static void readLayer(lua_State* L, int t, Registry* reg, Layer& l) {
   lua_getfield(L, t, "model"); l.model = (uint16_t)resolveModel(L, -1, reg); lua_pop(L, 1);
@@ -397,6 +471,9 @@ static void readLayer(lua_State* L, int t, Registry* reg, Layer& l) {
   if (lua_istable(L, -1))
     for (int i = 1; i <= 4; i++) { lua_rawgeti(L, -1, i); if (lua_isnumber(L, -1)) l.p[i - 1] = (uint8_t)std::clamp((int)lua_tointeger(L, -1), 0, 255); lua_pop(L, 1); }
   lua_pop(L, 1);
+  // colours: on texture A (colour, colour_mode, colour_amount) and on B (colour_b...)
+  l.paintA = readPaint(L, t, reg, "colour");
+  l.paintB = readPaint(L, t, reg, "colour_b");
 }
 
 // game.state{model=,tex=,...}  or  game.state{{...},{...}}  (static = true: a static block)
@@ -441,6 +518,21 @@ static int l_layers(lua_State* L) {
     lua_pushinteger(L, l.mix); lua_setfield(L, -2, "mix");
     lua_pushinteger(L, l.rot); lua_setfield(L, -2, "rot");
     if (l.xf) { lua_pushinteger(L, l.xf); lua_setfield(L, -2, "xf"); }
+    // colours, as game.state reads them ("#c03020", "multiply", 0.6)
+    auto pushPaint = [&](uint16_t id, const std::string& key) {
+      if (!id) return;
+      const Paint& pt = h->reg->paint(id);
+      lua_pushstring(L, hexColour(pt.rgb()).c_str());
+      lua_setfield(L, -2, key.c_str());
+      std::string m = kPaintModeNames[pt.mode < PAINT_COUNT ? pt.mode : 0];
+      for (char& ch : m) ch = (char)std::tolower((unsigned char)ch);
+      lua_pushstring(L, m.c_str());
+      lua_setfield(L, -2, (key + "_mode").c_str());
+      lua_pushnumber(L, pt.amount / 255.0);
+      lua_setfield(L, -2, (key + "_amount").c_str());
+    };
+    pushPaint(l.paintA, "colour");
+    if (l.mix != MIX_NONE) pushPaint(l.paintB, "colour_b");
     lua_createtable(L, 4, 0);
     for (int k = 0; k < 4; k++) { lua_pushinteger(L, l.p[k]); lua_rawseti(L, -2, k + 1); }
     lua_setfield(L, -2, "p");
@@ -864,6 +956,7 @@ static bool runModCommand(LuaHost& h, const cmd::CmdDef& d, const Json& ctx, con
 
 static const luaL_Reg kGameFns[] = {
     {"texture", l_texture}, {"model", l_model}, {"pattern", l_pattern}, {"reaction", l_reaction}, {"alias", l_alias},
+    {"colours", l_colours}, {"colors", l_colours},
     {"tex_id", l_texId}, {"model_id", l_modelId}, {"state", l_state}, {"layers", l_layers},
     {"get", l_get}, {"set", l_set}, {"cget", l_cget}, {"cset", l_cset},
     {"player", l_player}, {"teleport", l_teleport}, {"fly", l_fly}, {"hotbar", l_hotbar},

@@ -866,10 +866,10 @@ bool Exec::filter(const NodeP& n, FilterP& out) {
   if (!n) return fail("what blocks?"), false;
   auto f = std::make_shared<FilterVal>();
   switch (n->k) {
-    case N::FTex: f->t = FilterVal::TEX; f->tex = n->a; f->model = n->b; break;
+    case N::FTex: f->t = FilterVal::TEX; f->tex = n->a; f->model = n->b; f->colour = n->colour; break;
     case N::FModel: f->t = FilterVal::MODEL; f->model = n->b; break;
-    case N::FBoth: f->t = FilterVal::BOTH; f->tex = n->a; f->model = n->b; break;
-    case N::FProp: f->t = FilterVal::PROP; f->prop = n->s; break;
+    case N::FBoth: f->t = FilterVal::BOTH; f->tex = n->a; f->model = n->b; f->colour = n->colour; break;
+    case N::FProp: f->t = FilterVal::PROP; f->prop = n->s; f->colour = n->colour; break;
     case N::FNot: {
       f->t = FilterVal::NOT;
       FilterP k;
@@ -910,7 +910,8 @@ bool Exec::layerOf(const LayerAst& L, Layer& l, Xform& xf, bool& hasXf, bool& ra
   (void)at;
   int texA = L.texA, texB = L.texB, mix = L.mix;
   uint8_t p[4] = {128, 128, 128, 0};
-  if (texA < 0) {  // only a model: in what you hold
+  uint16_t paintA = 0, paintB = 0;
+  if (texA < 0) {  // only a model (or a colour): in what you hold, in its colours
     uint32_t h = env.held(ctx().player >= 0 ? ctx().player : 0);
     if (h && reg.state(h).n) {
       const Layer& hl = reg.state(h).l[0];
@@ -918,6 +919,8 @@ bool Exec::layerOf(const LayerAst& L, Layer& l, Xform& xf, bool& hasXf, bool& ra
       texB = hl.texB;
       if (mix < 0) mix = hl.mix;
       std::memcpy(p, hl.p, 4);
+      paintA = hl.paintA;
+      paintB = hl.paintB;
     } else {
       texA = reg.texStone >= 0 ? reg.texStone : 0;
     }
@@ -925,6 +928,17 @@ bool Exec::layerOf(const LayerAst& L, Layer& l, Xform& xf, bool& hasXf, bool& ra
   if (texB < 0) texB = texA;
   if (mix < 0) mix = L.texB >= 0 ? MIX_NOISE : MIX_NONE;
   if (mix == MIX_NONE) texB = texA;
+  // the colours said: on texture A and on B ("no colour": none); a colour alone colours both textures of a mix
+  if (L.texA < 0 && L.paintSaid[0] && !L.paintSaid[1]) paintA = paintB = reg.internPaint(L.paint[0]);
+  else {
+    if (L.paintSaid[0]) paintA = reg.internPaint(L.paint[0]);
+    if (L.paintSaid[1]) paintB = reg.internPaint(L.paint[1]);
+  }
+  if ((L.paintSaid[0] || L.paintSaid[1]) && reg.paintsFull() && !paintsFullTold_) {
+    paintsFullTold_ = true;
+    out("This world has as many colours as it can hold (65,535): the nearest one there was taken", 2);
+  }
+  if (mix == MIX_NONE) paintB = paintA;
   for (int i = 0; i < 4; i++) {
     if (!L.mixP[i]) continue;
     double v;
@@ -988,6 +1002,8 @@ bool Exec::layerOf(const LayerAst& L, Layer& l, Xform& xf, bool& hasXf, bool& ra
   l.mix = (uint8_t)mix;
   l.rot = (uint8_t)rot;
   std::memcpy(l.p, p, 4);
+  l.paintA = paintA;
+  l.paintB = paintB;
   // turned, tilted, rolled, mirrored, sized, offset: in the block's own frame (world axes when named)
   hasXf = false;
   if (L.ops.empty()) return true;
@@ -1066,6 +1082,13 @@ bool Exec::blockAst(const BlockAst& b, BlockVal& out, const NodeP& at) {
       out.size = std::max(1, (int)std::lround(s));
     }
     return true;
+  }
+  // a colour alone ("paint ... with ochre"): paint keeps the blocks' textures; elsewhere it is the block held
+  if (b.layers.size() == 1 && b.layers[0].colourOnly()) {
+    const LayerAst& L = b.layers[0];
+    out.colourOnly = true;
+    out.paintA = L.paintSaid[0] ? reg.internPaint(L.paint[0]) : 0;
+    out.paintB = L.paintSaid[1] ? reg.internPaint(L.paint[1]) : out.paintA;
   }
   std::vector<BlockPiece> merged;
   bool yaw = false;

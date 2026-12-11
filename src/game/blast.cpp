@@ -70,8 +70,9 @@ uint32_t charred(const Registry& reg, uint32_t s, float a) {
     if (l.p[1] >= ratio) return s;
     l.p[1] = ratio;
   } else {
-    // (what was mixed in before, a grass top say, burns away)
+    // (what was mixed in before, a grass top say, burns away; the char is its own colour)
     l.texB = (uint16_t)reg.texChar;
+    l.paintB = 0;
     l.mix = MIX_NOISE;
     l.p[0] = 32;  // blotches about half a voxel across
     l.p[1] = ratio;

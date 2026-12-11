@@ -82,6 +82,7 @@ struct Cand {
   int base = 0;
   bool multiOnly = false;  // only as the rest of words already typed ("oak pl" -> oak planks)
   int mix = -1;
+  int rgb = -1;
 };
 
 }  // namespace
@@ -227,6 +228,19 @@ Completion complete(const Script& sc, const Registry& reg, int caret, const Comp
   }
   if (kinds & K_MIX)
     for (auto& n : vb.mixNames) cand.push_back({n.text, "how the two textures mix", SK_MIX, -1, -1, 20 + (n.primary ? 8 : 0), false, n.id});
+  // colours (after textures of the same name: "red sand" is a texture)
+  if (blocks)
+    for (auto& n : vb.colourNames) {
+      if (n.id < 0 || n.id >= (int)reg.colourNames().size()) continue;
+      const auto& cn = reg.colourNames()[(size_t)n.id];
+      Cand c;
+      c.text = n.text;
+      c.kind = SK_COLOUR;
+      c.desc = cn.pigment ? "colour (a historical pigment)" : "colour";
+      c.base = n.primary ? 1 : 0;
+      c.rgb = (int)cn.rgb;
+      cand.push_back(c);
+    }
   if (kinds & (K_PLAYERS | K_POS | K_TARGET)) {
     for (auto& p : cx.players) cand.push_back({"@" + p, "a player", SK_PLAYER, -1, -1, 18, false});
   }
@@ -272,6 +286,7 @@ Completion complete(const Script& sc, const Registry& reg, int caret, const Comp
     sg.kind = c.kind;
     sg.tex = c.tex;
     sg.model = c.model;
+    sg.rgb = c.rgb;
     sg.score = score;
     sg.from = start;
     if (c.kind == SK_TEXTURE || c.kind == SK_MODEL || c.kind == SK_MIX) {

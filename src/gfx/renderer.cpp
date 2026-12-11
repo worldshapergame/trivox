@@ -695,23 +695,108 @@ bool Renderer::recompileWorld() {
 
 void Renderer::uploadTexDefs(const Registry& r) {
   reg = &r;
-  int n = std::max(64, r.textureCount());
-  std::vector<uint8_t> data((size_t)n * TEXDEF_BYTES, 0);
-  for (int i = 0; i < r.textureCount(); i++) packTexDef(r.tex(i), &data[(size_t)i * TEXDEF_BYTES]);
-  glBindTexture(GL_TEXTURE_2D, texDef_);
-  glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA8, TEXDEF_BYTES / 4, n, 0, GL_RGBA, GL_UNSIGNED_BYTE, data.data());
-  glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
-  glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
-  // mod images (16x16 RGBA layers)
-  glBindTexture(GL_TEXTURE_2D_ARRAY, images_);
-  if (!r.images.empty()) {
-    std::vector<uint32_t> px;
-    for (auto& im : r.images) px.insert(px.end(), im.begin(), im.end());
-    glTexImage3D(GL_TEXTURE_2D_ARRAY, 0, GL_RGBA8, 16, 16, (GLsizei)r.images.size(), 0, GL_RGBA, GL_UNSIGNED_BYTE, px.data());
+  baseTex_ = r.textureCount();
+  baseImages_ = (int)r.images.size();
+  texDefBytes_.assign((size_t)baseTex_ * TEXDEF_BYTES, 0);
+  for (int i = 0; i < baseTex_; i++) packTexDef(r.tex(i), &texDefBytes_[(size_t)i * TEXDEF_BYTES]);
+  imagePx_.clear();
+  for (auto& im : r.images) imagePx_.insert(imagePx_.end(), im.begin(), im.end());
+  // the coloured copies start again as materials come (syncMaterials)
+  painted_.clear();
+  paintedList_.clear();
+  paintVersion_ = r.derivedVersion();
+  if (!maxTexDefRows_) {
+    GLint maxTex = 2048;
+    glGetIntegerv(GL_MAX_TEXTURE_SIZE, &maxTex);
+    maxTexDefRows_ = std::min(65536, std::max(2048, (int)maxTex));  // (ids are 16 bits in the material table)
   }
+  texDefRows_ = 0;
+  uploadTexDefRows(0, true);
   matUploaded_ = 0;
   matRows_ = 0;
   clearIconCache();
+}
+
+void Renderer::uploadTexDefRows(int from, bool images) {
+  const int rows = (int)(texDefBytes_.size() / TEXDEF_BYTES);
+  glBindTexture(GL_TEXTURE_2D, texDef_);
+  if (rows > texDefRows_) {
+    // room for some more copies, so that each new one is not a new texture
+    texDefRows_ = std::max(rows, std::min(maxTexDefRows_, std::max(64, texDefRows_ + texDefRows_ / 2)));
+    std::vector<uint8_t> all((size_t)texDefRows_ * TEXDEF_BYTES, 0);
+    std::copy(texDefBytes_.begin(), texDefBytes_.end(), all.begin());
+    glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA8, TEXDEF_BYTES / 4, texDefRows_, 0, GL_RGBA, GL_UNSIGNED_BYTE, all.data());
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
+  } else if (from < rows) {
+    glTexSubImage2D(GL_TEXTURE_2D, 0, 0, from, TEXDEF_BYTES / 4, rows - from, GL_RGBA, GL_UNSIGNED_BYTE,
+                    &texDefBytes_[(size_t)from * TEXDEF_BYTES]);
+  }
+  // mod images (16x16 RGBA layers), and the copies' (with none, the white layer init made stays)
+  if (images && !imagePx_.empty()) {
+    glBindTexture(GL_TEXTURE_2D_ARRAY, images_);
+    imageLayers_ = (int)(imagePx_.size() / 256);
+    glTexImage3D(GL_TEXTURE_2D_ARRAY, 0, GL_RGBA8, 16, 16, (GLsizei)imageLayers_, 0, GL_RGBA, GL_UNSIGNED_BYTE, imagePx_.data());
+  }
+}
+
+uint16_t Renderer::paintedTex(const Registry& r, uint16_t tex, uint16_t paint, bool& image) {
+  if (!paint || (int)tex >= baseTex_ || r.paint(paint).none()) return tex;
+  const uint32_t key = (uint32_t)tex | (uint32_t)paint << 16;
+  auto it = painted_.find(key);
+  if (it != painted_.end()) return it->second;
+  const TextureDef& T = r.tex(tex);
+  const bool img = T.pattern == PAT_IMAGE && T.imageLayer >= 0 && T.imageLayer < baseImages_;
+  const size_t id = (size_t)baseTex_ + paintedList_.size();
+  // the texture's row: as many as the GPU's textures are tall; an image layer: 256 at most (a byte of the row)
+  if (id >= (size_t)maxTexDefRows_ || (img && imagePx_.size() / 256 >= 256)) {
+    if (!paintedFull_) logError("colours on blocks: this GPU holds %zu coloured textures; more are drawn without their colour", paintedList_.size());
+    paintedFull_ = true;
+    return tex;
+  }
+  int16_t layer = -1;
+  if (img) {
+    layer = (int16_t)(imagePx_.size() / 256);
+    imagePx_.resize(imagePx_.size() + 256);
+    image = true;
+  }
+  painted_.emplace(key, (uint16_t)id);
+  paintedList_.push_back({tex, paint, layer});
+  texDefBytes_.resize((id + 1) * TEXDEF_BYTES);
+  paintCopy(r, paintedList_.size() - 1);
+  return (uint16_t)id;
+}
+
+void Renderer::paintCopy(const Registry& r, size_t i) {
+  const PaintedTex& c = paintedList_[i];
+  const TextureDef& T = r.tex(c.tex);
+  const Paint& P = r.paint(c.paint);
+  // the texture's average colour in its texels' own (gamma) values, as the registry works its forms against it
+  // (Registry::paintFormOf): Paint, Hue and Saturation need it
+  const vec3 mean(std::sqrt(std::max(0.0f, T.albedo.x)), std::sqrt(std::max(0.0f, T.albedo.y)), std::sqrt(std::max(0.0f, T.albedo.z)));
+  auto colour = [&](uint8_t* px) {
+    const vec3 o = paintReference(P, vec3(px[0], px[1], px[2]) * (1.0f / 255.0f), mean);
+    px[0] = (uint8_t)std::lround(o.x * 255.0f);
+    px[1] = (uint8_t)std::lround(o.y * 255.0f);
+    px[2] = (uint8_t)std::lround(o.z * 255.0f);  // (its alpha kept)
+  };
+  uint8_t* p = &texDefBytes_[((size_t)baseTex_ + i) * TEXDEF_BYTES];
+  packTexDef(T, p);
+  const size_t step = (size_t)baseTex_ + i - c.tex;  // (the pattern's seed: how far its id is from its texture's)
+  p[1] = (uint8_t)(step & 255);
+  p[2] = (uint8_t)(step >> 8);
+  for (int k = 0; k < 4; k++) colour(p + 8 + k * 4);  // the palette: every texel the pattern draws comes from it
+  if (c.layer >= 0) {
+    p[3] = (uint8_t)c.layer;
+    const uint32_t* src = &imagePx_[(size_t)T.imageLayer * 256];
+    uint32_t* dst = &imagePx_[(size_t)c.layer * 256];
+    for (int k = 0; k < 256; k++) {
+      uint8_t b[4];
+      memcpy(b, &src[k], 4);
+      colour(b);
+      memcpy(&dst[k], b, 4);
+    }
+  }
 }
 
 // The average colour of every texture as the world shader draws it: the colour of the light it passes on, and
@@ -867,7 +952,19 @@ void Renderer::measureTextures(Registry& r, const std::string& cachePath) {
 
 void Renderer::syncMaterials(const Registry& r) {
   uint32_t n = r.materialCount();
+  const uint32_t dv = r.derivedVersion();
+  if (dv != paintVersion_) {
+    // the textures' average colours changed: the copies coloured again, under the same ids
+    paintVersion_ = dv;
+    for (size_t i = 0; i < paintedList_.size(); i++) paintCopy(r, i);
+    if (!paintedList_.empty()) {
+      uploadTexDefRows(baseTex_, imagePx_.size() / 256 > (size_t)baseImages_);
+      clearIconCache();
+    }
+  }
   if (n == matUploaded_) return;
+  const size_t copies = paintedList_.size();
+  bool images = false;
   int rows = (int)((n + 1023) / 1024);
   glBindTexture(GL_TEXTURE_2D, matTex_);
   if (rows > matRows_) {
@@ -886,13 +983,16 @@ void Renderer::syncMaterials(const Registry& r) {
       uint32_t id = row * 1024 + i;
       if (id >= n) break;
       const Material& m = r.material(id);
-      buf[i * 4 + 0] = (uint32_t)m.texA | ((uint32_t)m.texB << 16);
+      // the textures drawn: a coloured one's copy
+      const uint32_t a = paintedTex(r, m.texA, m.paintA, images), b = paintedTex(r, m.texB, m.paintB, images);
+      buf[i * 4 + 0] = a | b << 16;
       buf[i * 4 + 1] = (uint32_t)m.mix | ((uint32_t)m.p[0] << 8) | ((uint32_t)m.p[1] << 16) | ((uint32_t)m.p[2] << 24);
       buf[i * 4 + 2] = m.p[3];
     }
     glTexSubImage2D(GL_TEXTURE_2D, 0, 0, (GLint)row, 1024, 1, GL_RGBA_INTEGER, GL_UNSIGNED_INT, buf.data());
   }
   matUploaded_ = n;
+  if (paintedList_.size() > copies) uploadTexDefRows(baseTex_ + (int)copies, images);
 }
 
 void Renderer::setupQuadVAO(GLuint vao, GLuint vbo, size_t offset) {

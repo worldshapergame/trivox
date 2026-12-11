@@ -4,6 +4,17 @@
 
 namespace cmd {
 
+int colourEnd(const std::string& s, int i) {
+  const int n = (int)s.size();
+  if (i < 0 || i >= n || s[(size_t)i] != '#') return -1;
+  int j = i + 1;
+  while (j < n && std::isxdigit((unsigned char)s[(size_t)j])) j++;
+  const int digits = j - i - 1;
+  if (digits != 3 && digits != 6) return -1;
+  if (j < n && (std::isalnum((unsigned char)s[(size_t)j]) || s[(size_t)j] == '_')) return -1;  // ("#c03020ff", "#abcd")
+  return j;
+}
+
 static bool isWordStart(unsigned char c) { return std::isalpha(c) || c == '_' || c >= 0x80; }
 static bool isWordChar(unsigned char c) { return std::isalnum(c) || c == '_' || c >= 0x80; }
 
@@ -126,6 +137,18 @@ std::vector<Token> lex(const std::string& s, int base) {
       continue;
     }
     if (c == '#') {
+      const int ce = colourEnd(s, i);
+      if (ce > 0) {
+        std::string hex = s.substr((size_t)i, (size_t)(ce - i));
+        for (char& ch : hex) ch = (char)std::tolower((unsigned char)ch);
+        if (hex.size() == 4) hex = std::string("#") + hex[1] + hex[1] + hex[2] + hex[2] + hex[3] + hex[3];
+        t.t = T::Colour;
+        t.text = hex;
+        t.num = (double)std::strtoul(hex.c_str() + 1, nullptr, 16);
+        i = ce;
+        push(t, start, i);
+        continue;
+      }
       while (i < n && s[i] != '\n') i++;
       t.t = T::Comment;
       t.text = s.substr((size_t)start + 1, (size_t)(i - start - 1));
@@ -166,7 +189,12 @@ std::vector<Token> lex(const std::string& s, int base) {
           j++;
           continue;
         }
-        if (d == '#') {  // (a comment inside runs to the end of its line)
+        if (d == '#') {  // (a comment inside runs to the end of its line; a colour is a word)
+          const int ce = colourEnd(s, j);
+          if (ce > 0) {
+            j = ce;
+            continue;
+          }
           while (j < n && s[j] != '\n') j++;
           continue;
         }

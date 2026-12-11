@@ -248,7 +248,8 @@ void Game::drawTweak(UI& ui) {
   auto icons = [&](Rect r, const cmd::Suggestion& sg) {
     int tex = sg.tex >= 0 ? sg.tex : tweak.ed.ctx.heldTex >= 0 ? tweak.ed.ctx.heldTex : std::max(0, reg.textureId("stone"));
     int model = sg.model >= 0 ? sg.model : reg.modelFull;
-    ren.drawStateIcon(d, r, reg.simple(model, tex), (float)ui.time * 0.6f, 0.5f);
+    uint16_t paint = sg.rgb >= 0 ? reg.internPaint(Paint::of((uint32_t)sg.rgb)) : 0;  // (a colour: the block in it)
+    ren.drawStateIcon(d, r, reg.simple(model, tex, 0, paint), (float)ui.time * 0.6f, 0.5f);
   };
   // (the editor has the keyboard while it is focused; tapping it gives it the keyboard)
   bool focused = ui.focused() == edId;

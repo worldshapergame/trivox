@@ -170,7 +170,7 @@ float mixShares(const Material& m, float face[3]) {
     if (face) face[0] = face[1] = face[2] = v;
     return v;
   };
-  if (m.texA == m.texB) return all(0.0f);
+  if (m.texA == m.texB && m.paintA == m.paintB) return all(0.0f);  // (one texture in two colours is still a mix)
   const float pr[3] = {m.p[0] / 255.0f, m.p[1] / 255.0f, m.p[2] / 255.0f};
   switch (m.mix) {
     case MIX_NONE: case MIX_LUMA: case MIX_TINT: return all(0.0f);
@@ -238,7 +238,7 @@ int mixSharePercent(const Material& m, float share) {
   // 1 - amount, so B covers more than half exactly when the amount is more than half. The slider decides
   // (0.50 is a tie), although the share itself is further from one half than the amount (most noise values
   // lie near the middle).
-  if (m.mix == MIX_NOISE && m.texA != m.texB) return (int)std::lround(m.p[1] / 255.0f * 100.0f);
+  if (m.mix == MIX_NOISE && (m.texA != m.texB || m.paintA != m.paintB)) return (int)std::lround(m.p[1] / 255.0f * 100.0f);
   return (int)std::lround((share >= 0 ? share : mixShareB(m)) * 100.0f);
 }
 

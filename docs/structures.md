@@ -9,8 +9,8 @@ generation. It comes in stages; this file says what each stage did and holds the
 |---|---|---|
 | 0 | Safety nets: the test land, the baselines, the picture tour | done |
 | | New default settings for phones and computers ([docs/phone-performance.md](phone-performance.md#the-defaults-since-11-december-2026)) | done |
-| | Colour any block: a hue wheel and triangle in the creative menu, blend modes, colours in commands and Lua (the engine's palette) | next |
-| 1 | Blocks bigger than a voxel: real-size models, sweeps, the slope fitter, the layer budget | |
+| | Colour any block: a hue wheel and triangle in the creative menu, blend modes, colours in commands and Lua (the engine's palette; what it costs: [docs/phone-performance.md](phone-performance.md#colours-on-blocks)) | done |
+| 1 | Blocks bigger than a voxel: real-size models, sweeps, the slope fitter, the layer budget | next |
 | 2 | Climbing, sitting, opening; today's houses fixed | |
 | 3 | The builder's core: the spec, the plan, the rasterizer, the commit, the structure registry | |
 | 4 | The inspector, a separate engine running in parallel | |

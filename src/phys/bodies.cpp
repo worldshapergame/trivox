@@ -1681,7 +1681,15 @@ std::shared_ptr<BodyShape> Bodies::readBody(ByteReader& r, vec3& pos, float& vy,
 std::vector<uint8_t> Bodies::save() const {
   ByteWriter w;
   w.u32(0x44425654);  // "TVBD"
-  w.u8(2);            // 2: bodies can be turned
+  // 2: bodies can be turned; 3: their blocks can be coloured (only then, so the games before colours read the rest)
+  bool painted = false;
+  for (auto& bp : bodies_)
+    for (uint32_t s : bp->look->cells) {
+      const BlockState& st = reg_->state(s);
+      for (int i = 0; i < st.n && !painted; i++) painted = st.l[i].painted();
+      if (painted) break;
+    }
+  w.u8(painted ? 3 : 2);
   w.varu(bodies_.size());
   for (auto& bp : bodies_) writeBody(w, *bp);
   return w.buf;
@@ -1693,7 +1701,7 @@ void Bodies::load(const std::vector<uint8_t>& data) {
   ByteReader r(data);
   if (r.u32() != 0x44425654) return;
   int ver = r.u8();
-  if (ver != 1 && ver != 2) return;
+  if (ver < 1 || ver > 3) return;
   size_t n = (size_t)r.varu();
   for (size_t k = 0; k < n && !r.err; k++) {
     vec3 pos;

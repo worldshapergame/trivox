@@ -20,12 +20,16 @@ struct Vocab {
   uint32_t version = 0;
   std::unordered_map<std::string, int> tex, model, mix;  // normalized phrase -> id
   std::vector<Name> texNames, modelNames, mixNames;      // every phrase (suggestions)
+  // colour names (game.colours; "gray" for every "grey"): phrase -> index in Registry::colourNames()
+  std::unordered_map<std::string, int> colour;
+  std::vector<Name> colourNames;
   int maxWords = 1;                                      // the longest name, in words
   void build(const Registry& reg);
   // the longest name of each kind made of words[i..] (normalized words); n: how many words it took
   int matchTex(const std::vector<std::string>& w, size_t i, int& n) const { return match(tex, w, i, n); }
   int matchModel(const std::vector<std::string>& w, size_t i, int& n) const { return match(model, w, i, n); }
   int matchMix(const std::vector<std::string>& w, size_t i, int& n) const { return match(mix, w, i, n); }
+  int matchColour(const std::vector<std::string>& w, size_t i, int& n) const { return match(colour, w, i, n); }
   // one word that is a texture and a model run together ("icecube", "glasspane")
   bool compound(const std::string& w, int& tex, int& model, int* cut = nullptr) const;
   // the closest names of a kind to a mistyped word (edit distance <= 2, or a known prefix)

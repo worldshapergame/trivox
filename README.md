@@ -74,6 +74,23 @@ Every push to `main` is built for all three platforms. The files are on the [Lat
 - **Building with any shape.**
   - Around 60 models: slabs, stairs, slopes, pillars, arches, furniture, plants and more. There are no separate corner models where two models in one cell do the job: an inner stair corner is two stairs in one cell. Worlds saved with the old corner models load them as those pairs.
   - Any texture works on any model, and two textures can be mixed with patterns such as veins, spots, stripes or overlays.
+  - **Any colour on any texture.** In the creative menu, the colour button over the texture list (over each of the two
+    lists with Mixing on, so each texture of a mix has its own colour) opens a colour picker: a hue ring with a
+    triangle inside that turns with the hue (drag on the ring for the hue, in the triangle for lightness and
+    strength), R G B and H S V sliders and a #RRGGBB field that follow each other, how the colour lies on the texture
+    and how much of it (*Amount*), the last 12 colours used and a row of historical pigments.
+    - *Paint* (the default): the block comes out the colour picked and keeps its texture's light and dark. The other
+      modes work as image editors have them: Multiply, Screen, Add, Subtract, Overlay, Soft light, Hard light, Darken,
+      Lighten, Colour, Hue, Saturation, Luminosity, and Replace (the colour itself; the relief still shows).
+    - Coloured blocks are lit as they look: coloured glass colours the light through it, a coloured lamp shines in its
+      colour, light bounced off a coloured wall takes its colour, and reflections and distant terrain show the colours.
+    - Commands take colours too (`marble coloured #c03020`, `vermilion planks`, see [Commands](#commands)), and so do
+      mods. Saves and multiplayer keep them; a world without coloured blocks is still read by older builds. A world
+      holds up to 65,535 different colours: past that, a command takes the nearest one there is and says so.
+    - A coloured block costs the phone nothing more to draw: each texture in each colour is drawn from a coloured copy
+      of the texture, with the same pattern. A phone holds at least 1,893 such copies (most hold thousands more);
+      past that, more are drawn without their colour (see
+      [docs/phone-performance.md](docs/phone-performance.md#colours-on-blocks)).
   - Up to 4 models can share one cell (the "Inside" mode). Tapping one of them breaks just that one.
   - A block stands on the face you place it on, and its front (a stair's low step, a slope's low edge) faces you: on the ground or a ceiling it turns toward where you look from, on a wall it faces out of the wall. Slabs, stairs and slopes placed on a ceiling or the upper half of a side hang upside down.
   - Slabs, layers, panes, walls and pillars grow thicker: tap one with another of its kind in the same texture (on a side it grows from) and it becomes the thicker model. Two slabs make a full block.
@@ -261,6 +278,23 @@ Commands read like plain English, and several can share one line, separated by `
 - **Building:** place, fill (hollow, walls, floor, ceiling, outline, frame, keep), replace, delete, paint. Blocks can
   be mixed (`stone and moss veins 30%`), turned (`facing north`, `turned 30`), resized (`sized 2.5`), offset, layered
   (`lantern inside there`) or varied (`50% stone, 50% andesite`).
+- **Colours:** a colour goes before its texture (`red marble`, `#c03020 planks`, `colour sand stone`) or after it
+  (`marble coloured #c03020`; also `colored`, `painted`, `dyed`, `stained`; a hex colour needs no word:
+  `marble #c03020`), with how it lies on the texture and how much of it: `planks coloured ochre multiply 60%`.
+  - Colours have names: 169 everyday ones (`red`, `light blue`, `olive`, `grey` or `gray`) and 40 historical
+    pigments (`vermilion`, `yellow ochre`, `ultramarine`, `malachite`, `verdigris`, `Egyptian blue`, `Han purple`,
+    `lead white`, `lamp black`, `terracotta`, `celadon`, `imperial yellow`...), or `#rgb` and `#rrggbb`. Texture names
+    come first: `red sand` is the red sand texture, `colour red sand` sand coloured red, and `red sand coloured red`
+    the red sand texture in red.
+  - Each texture of a mix has its own: `stone and blue moss`, `stone coloured red and moss coloured olive veins`,
+    `stone and moss, moss coloured olive`.
+  - `paint` with a colour alone keeps each block's textures and colours them (`paint selection with ochre`,
+    `paint selection with no colour`); `paint` with a texture puts that texture in its colour.
+  - Filters: `replace red marble with blue marble`, `delete uncoloured stone`, `count coloured in selection`, `count
+    red in selection` (any texture in that colour).
+  - `inspect` gives a block's colour back by name where one is exactly it, in hex otherwise.
+  - A `#` followed by a space, or one where no colour can go (`place stone at there #add more later`), still starts a
+    comment.
 - **Areas:** `from A to B`, `selection`, `around me radius 6`, `sphere/cylinder of radius R at A`, `within R of A`,
   `connected glass at there`, `chunk at here`, and `A and B`, `A except B`.
 - **Copying and transforming** work on what you name, or the selection, and the selection goes with it:
@@ -427,6 +461,11 @@ game.on("tick", function(dt) end)                               -- every frame
 local s = game.get(2, 45, 2)          -- the block there (0: air)
 local layers = game.layers(s)         -- what it is: {{model = "full", tex = "lamp_warm", ...}} (and static = true)
 game.set(2, 46, 2, game.state{model = "full", tex = "stone", static = true})  -- static: stays put
+-- colours: by name, "#rrggbb" or 0xRRGGBB; colour_mode ("paint", "multiply", "soft light"...) and colour_amount (0..1);
+-- colour_b and the rest for a mix's second texture. game.layers gives them back the same way ("#c03020", "multiply", 0.6)
+game.set(2, 47, 2, game.state{tex = "marble", colour = "#c03020", colour_mode = "multiply", colour_amount = 0.6})
+game.colours{{"temple red", "#a8322a"}}                  -- a colour name for commands, the picker and inspect
+game.colours({{"woad", "#3b5a8a"}}, {pigment = true})    -- one in the picker's row of pigments
 ```
 
 **Check a build before you paste it.** `trivox --check build.txt` reads a file of commands the way the game does

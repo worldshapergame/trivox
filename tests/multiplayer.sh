@@ -4,11 +4,12 @@
 # over TLS (its own test certificate authority, checked as the public relays' are) and a local MQTT broker, so every
 # note arrives twice and the copy is dropped, as with the public servers.
 # Checks: joining, the host's mod downloaded for the visit (and gone afterwards, with the visitor's own mod back),
-# changed chunks, edits both ways, the world's clock set from either side, a visitor's commands (run by the host:
-# a fill both see; the host teleporting the visitor and giving them a block), a command block (the host's runs and
-# the visitor sees what it does and what it holds; the visitor changes its commands and the host runs them), a
-# definition the host made that the visitor knows and uses, a turned body, chat and leaving; then muting, reporting
-# and blocking: the visitor comes back, is removed when the host blocks them, and is refused when they try again.
+# changed chunks, edits both ways (coloured blocks among them), the world's clock set from either side, a visitor's
+# commands (run by the host: a fill both see; the host teleporting the visitor and giving them a coloured block), a
+# command block (the host's runs and the visitor sees what it does and what it holds; the visitor changes its
+# commands and the host runs them), a definition the host made that the visitor knows and uses, a turned body, chat
+# and leaving; then muting, reporting and blocking: the visitor comes back, is removed when the host blocks them, and
+# is refused when they try again.
 # usage: tests/multiplayer.sh BUILD/trivox WORKDIR      (needs python3, openssl and xvfb-run)
 #        MP_PUBLIC=1 tests/multiplayer.sh ...           the same through the public relays (needs the internet)
 set -u
@@ -33,18 +34,20 @@ waitready 240
 tp 0.5 5 0.5
 wait 30
 lua game.set(0, 13, 6, game.state({model="full", tex="stone_bricks"}))
+lua game.set(1, 13, 6, game.state({model="full", tex="marble", colour="#c03020", colour_mode="multiply", colour_amount=0.6}))
+lua function col(x, y, z, k) local l = game.layers(game.get(x, y, z)); return l and l[1] and l[1][k or "colour"] end
 host $W/code.txt
 netwait players 1 300
 time 0.3 5
-waitfor 120 game.get(2, 13, -6) ~= 0
+waitfor 120 col(2, 13, -6) == "#2c55b0"
 waitfor 120 select(2, game.time()) == 7
 waitfor 120 game.get(11, 14, 11) ~= 0
-cmd /tp @Bob to 3 20 3; give stone bricks to @Bob
+cmd /tp @Bob to 3 20 3; give stone bricks coloured red to @Bob
 waitchat 30 Gave
 cmd /define glasspost \$h { fill from 14 13 -8 to 14 13 -8 + \$h up with glass }
 cmd /place command block at 8 13 -8 running { place glass above self } every 1 s
 waitcblock 120 8 13 -8 planks_oak
-lua game.set(-2, 13, 6, game.state({model="full", tex="planks_oak"}))
+lua game.set(-2, 13, 6, game.state({model="full", tex="planks_oak"})); game.set(-3, 13, 6, game.state({model="full", tex="stone", tex_b="moss", mix="veins", colour_b="olive"}))
 lua game.set(4, 22, 6, game.state({model="full", tex="stone_bricks"})); game.set(5, 22, 6, game.state({model="full", tex="stone_bricks"}))
 turnbodies 45 120
 lua function top(x, z) for y = 40, -40, -1 do if game.get(x, y, z) ~= 0 then return y end end return -99 end
@@ -78,14 +81,16 @@ netwait mods 300
 acceptmods
 netwait playing 300
 waitfor 120 game.get(0, 13, 6) ~= 0
+lua function col(x, y, z, k) local l = game.layers(game.get(x, y, z)); return l and l[1] and l[1][k or "colour"] end
+waitfor 120 col(1, 13, 6) == "#c03020" and col(1, 13, 6, "colour_mode") == "multiply" and math.abs(col(1, 13, 6, "colour_amount") - 0.6) < 0.01
 waitfor 120 select(2, game.time()) == 5
 time 0.3 7
-lua game.set(2, 13, -6, game.state({model="full", tex="glass"}))
+lua game.set(2, 13, -6, game.state({model="full", tex="glass", colour="#2c55b0"}))
 cmd /fill from 10 13 10 to 12 14 12 with glass
 waitchat 60 Filled 18 blocks
 waitfor 120 game.get(11, 14, 11) ~= 0
 waitfor 120 math.abs(game.player().x * 3 - 3.5) < 1.5 and math.abs(game.player().z * 3 - 3.5) < 1.5
-waitfor 60 game.hotbar(game.player().slot) == game.state({model="full", tex="stone_bricks"})
+waitfor 60 game.hotbar(game.player().slot) == game.state({model="full", tex="stone_bricks", colour="red"})
 waitcblock 120 8 13 -8 place glass above self
 waitfor 120 game.get(8, 14, -8) ~= 0
 waitdef 120 glasspost
@@ -94,6 +99,7 @@ waitfor 120 game.get(14, 16, -8) ~= 0
 setcblock 8 13 -8 place planks_oak at 8 15 -8
 waitfor 120 game.get(8, 15, -8) ~= 0
 waitfor 120 game.get(-2, 13, 6) ~= 0
+waitfor 120 col(-3, 13, 6, "colour_b") == "#7a7a2e" and col(-3, 13, 6) == nil
 waitturned 1 120
 lua function top(x, z) for y = 40, -40, -1 do if game.get(x, y, z) ~= 0 then return y end end return -99 end
 lua function crater() local ref, n = top(56, 20), 0; for x = 17, 24 do for z = 17, 24 do if top(x, z) < ref - 1 then n = n + 1 end end end; return n end

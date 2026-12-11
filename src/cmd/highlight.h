@@ -28,6 +28,7 @@ namespace cmd {
 
 TextStyle textBase();                           // what command text looks like where no word was recognised
 Color texColor(const Registry& reg, int tex);   // a texture's colour as text (light enough to read on dark glass)
+Color colourWordColor(uint32_t rgb);             // a colour's own, as text (the same)
 Color areaColor(int n);                         // the n-th area of a line (overline here, outline in the world)
 TextStyle styleOf(const Span& s, const Registry& reg);
 // the runs for drawing sc.src (offset: where sc.src starts in the drawn text)

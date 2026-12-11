@@ -1,6 +1,7 @@
 #pragma once
 // User settings (settings.json in the app's data folder).
 #include <string>
+#include <cstdint>
 #include <vector>
 
 struct Settings {
@@ -57,6 +58,10 @@ struct Settings {
   // players whose chat is hidden, and who may not join this player's games (by name; Play together > Players)
   std::vector<std::string> blocked;
   bool isBlocked(const std::string& name) const;
+  // the colours last put on blocks with the picker, newest first (the creative menu's colour buttons). Not a
+  // setting: "reset" leaves them alone
+  static constexpr size_t kRecentColours = 12;
+  std::vector<uint32_t> recentColours;
   // the version of the Play together rules this player agreed to (0: not yet; app.cpp kRulesVersion). Not a setting:
   // "reset" leaves it alone.
   int rulesAccepted = 0;

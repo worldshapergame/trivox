@@ -1,4 +1,5 @@
 // Trivox commands: areas, what-block tests, and the cells a block fills.
+#include "cmd/cmdutil.h"
 #include "cmd/host.h"
 #include "cmd/lexer.h"
 #include "cmd/vocab.h"
@@ -40,11 +41,22 @@ uint32_t Reader::get(ivec3 p) {
 bool Reader::ready(ivec3 p) { return w_.chunkReady(ivec3(p.x >> CS_BITS, p.y >> CS_BITS, p.z >> CS_BITS)); }
 
 // ------------------------------------------------------------------ what blocks
+// the colour a filter asks of a texture (0xRRGGBB; -1 any, -2 none, -3 some): on a layer's texture A or B
+static bool colourIs(const Registry& reg, uint16_t paint, int colour) {
+  if (colour == -1) return true;
+  if (colour == -2) return paint == 0;
+  if (colour == -3) return paint != 0;
+  return paint != 0 && (int)reg.paint(paint).rgb() == colour;
+}
 bool FilterVal::layerMatches(const Registry& reg, const Layer& l) const {
+  // (the texture matched, in the colour asked for)
+  auto texIs = [&](int tx) {
+    return (l.texA == tx && colourIs(reg, l.paintA, colour)) || (l.mix != MIX_NONE && l.texB == tx && colourIs(reg, l.paintB, colour));
+  };
   switch (t) {
-    case TEX: return l.texA == tex || (l.mix != MIX_NONE && l.texB == tex) || (model >= 0 && l.model == model);
+    case TEX: return texIs(tex) || (colour == -1 && model >= 0 && l.model == model);
     case MODEL: return l.model == model;
-    case BOTH: return l.model == model && (l.texA == tex || (l.mix != MIX_NONE && l.texB == tex));
+    case BOTH: return l.model == model && texIs(tex);
     case NOT: return !kids[0]->layerMatches(reg, l);
     case OR:
       for (auto& k : kids)
@@ -55,6 +67,9 @@ bool FilterVal::layerMatches(const Registry& reg, const Layer& l) const {
       if (prop == "anything") return true;
       if (prop == "turned") return l.xf != 0 || l.rot != 0;
       if (prop == "mixed") return l.mix != MIX_NONE;
+      if (prop == "coloured") return l.painted();
+      if (prop == "uncoloured") return !l.painted();
+      if (prop == "colour") return colourIs(reg, l.paintA, colour) || (l.mix != MIX_NONE && colourIs(reg, l.paintB, colour));
       if (prop == "glowing") return a.glow > 0 || (l.mix != MIX_NONE && reg.tex(l.texB).glow > 0);
       if (prop == "explosive") return a.explosive > 0 || (l.mix != MIX_NONE && reg.tex(l.texB).explosive > 0);
       if (prop == "command") return a.name == "command" || (l.mix != MIX_NONE && reg.tex(l.texB).name == "command");
@@ -97,12 +112,21 @@ bool FilterVal::matches(const Registry& reg, uint32_t s) const {
 }
 std::string FilterVal::describe(const Registry& reg) const {
   auto texName = [&](int id) { return normName(reg.tex(id).name); };
+  auto colourName = [&]() -> std::string {
+    if (colour == -1) return "";
+    if (colour == -2) return "uncoloured ";
+    if (colour == -3) return "coloured ";
+    const std::string n = reg.colourNameOf((uint32_t)colour);
+    return (n.empty() ? hexColour((uint32_t)colour) : n) + " ";
+  };
   auto modelName = [&](int id) { return normName(reg.model(id).name); };
   switch (t) {
-    case TEX: return texName(tex);
+    case TEX: return colourName() + texName(tex);
     case MODEL: return modelName(model);
-    case BOTH: return texName(tex) + " " + modelName(model);
-    case PROP: return prop == "command" ? "command blocks" : prop;
+    case BOTH: return colourName() + texName(tex) + " " + modelName(model);
+    case PROP:
+      if (prop == "colour") return colourName() + "blocks";
+      return prop == "command" ? "command blocks" : prop;
     case NOT: return "not " + kids[0]->describe(reg);
     case OR: {
       std::string s;
@@ -407,8 +431,11 @@ uint32_t BlockVal::stateAt(Registry& reg, ivec3 c, ivec3 lo, ivec3 hi) const {
 namespace {
 std::string layerText(const Registry& reg, const Layer& l) {
   std::string s = normName(reg.tex(l.texA).name);
+  if (l.paintA) s += " coloured " + paintWords(reg, l.paintA);
   if (l.mix != MIX_NONE) {
-    s += " and " + normName(reg.tex(l.texB).name) + " " + Vocab::mixName(l.mix);
+    s += " and " + normName(reg.tex(l.texB).name);
+    if (l.paintB) s += " coloured " + paintWords(reg, l.paintB);
+    s += " " + Vocab::mixName(l.mix);
     int ap = Vocab::mixAmountParam(l.mix);
     if (ap >= 0) s += " " + std::to_string((int)std::lround(l.p[ap] * 100.0 / 255.0)) + "%";
   }

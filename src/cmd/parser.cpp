@@ -47,7 +47,8 @@ bool inList(const std::string& s, std::initializer_list<const char*> l) {
 const std::initializer_list<const char*> kProps = {
     "air", "solid", "solids", "liquid", "liquids", "fluid", "fluids", "gas", "gases", "powder", "powders", "glowing",
     "glow", "lights", "emissive", "transparent", "translucent", "clear", "opaque", "explosive", "explosives", "turned",
-    "transformed", "rotated", "mixed", "layered", "anything", "everything", "blocks", "block", "any", "nonair", "static"};
+    "transformed", "rotated", "mixed", "layered", "anything", "everything", "blocks", "block", "any", "nonair", "static",
+    "coloured", "colored", "painted", "uncoloured", "uncolored", "unpainted"};
 std::string canonicalProp(const std::string& w) {
   if (inList(w, {"solids"})) return "solid";
   if (inList(w, {"liquids", "fluid", "fluids"})) return "liquid";
@@ -58,6 +59,8 @@ std::string canonicalProp(const std::string& w) {
   if (inList(w, {"explosives"})) return "explosive";
   if (inList(w, {"transformed", "rotated"})) return "turned";
   if (inList(w, {"everything", "blocks", "block", "any", "nonair"})) return "anything";
+  if (inList(w, {"colored", "painted"})) return "coloured";
+  if (inList(w, {"uncolored", "unpainted"})) return "uncoloured";
   return w;
 }
 
@@ -352,24 +355,89 @@ struct Parser {
   }
   bool startsArea(size_t k) const { return areaWord(k) || startsPos(k); }
   bool propWord(size_t k) const { return isWord(k) && inList(w[k], kProps); }
+  // A colour at k: "#c03020", a colour's name ("red", "light blue", "egyptian blue"), "colour" or "color" and a name
+  // (a colour even where a texture has that name: "colour sand"), or none ("no colour", "uncoloured"); then how it
+  // lies on the texture ("multiply", "soft light") and how much of it ("60%"). How many tokens it takes (0: none
+  // there). Texture names come first where it is called: "red sand" is the red sand texture.
+  size_t colourAt(size_t k, Paint& out, size_t* nameLen = nullptr) const {
+    out = Paint();
+    if (k >= end) return 0;
+    if (int n = std::max(phrase(k, "no colour"), phrase(k, "no color"))) return (size_t)n;
+    if (wd(k, "uncoloured") || wd(k, "uncolored") || wd(k, "unpainted")) return 1;
+    size_t j = k;
+    if ((wd(j, "colour") || wd(j, "color")) && j + 1 < end && (t[j + 1].t == T::Colour || isWord(j + 1))) j++;
+    uint32_t rgb = 0;
+    if (t[j].t == T::Colour) {
+      rgb = (uint32_t)t[j].num;
+      j++;
+    } else {
+      int nc = 0;
+      const int ci = isWord(j) ? vb.matchColour(w, j, nc) : -1;
+      if (ci < 0 || ci >= (int)reg.colourNames().size() || j + (size_t)nc > end) return 0;
+      rgb = reg.colourNames()[(size_t)ci].rgb;
+      j += (size_t)nc;
+    }
+    if (nameLen) *nameLen = j - k;
+    out = Paint::of(rgb, PAINT_PAINT, 255);
+    if (isWord(j)) {  // how it lies: "multiply", "soft light"
+      int mode = isWord(j + 1) ? paintModeNamed(w[j] + " " + w[j + 1]) : -1, nm = 2;
+      if (mode < 0) {
+        mode = paintModeNamed(w[j]);
+        nm = 1;
+      }
+      if (mode > PAINT_NONE) {
+        out.mode = (uint8_t)mode;
+        j += (size_t)nm;
+      }
+    }
+    if (j < end && t[j].t == T::Number && t[j].unit == "%") {  // how much of it
+      out.amount = (uint8_t)std::clamp((int)std::lround(t[j].num * 2.55), 0, 255);
+      j++;
+    }
+    return j - k;
+  }
+  // the words colourAt took: the colour in itself, its mode, its amount
+  void markColour(size_t k, size_t n, const Paint& pc) {
+    Paint again;
+    size_t nameLen = n;
+    colourAt(k, again, &nameLen);
+    for (size_t j = k; j < k + n && j < end; j++) {
+      if (t[j].t == T::Number) mark(j, Cat::Number);
+      else if (pc.mode == PAINT_NONE) mark(j, Cat::Keyword);  // ("no colour")
+      else if (j >= k + nameLen) mark(j, Cat::Mix);           // (its mode: "soft light")
+      else mark(j, Cat::Colour, O_MADE, 0, (int)pc.rgb());
+    }
+  }
+  // "coloured" and the words like it that lead a colour after its texture ("marble coloured #c03020")
+  bool colouredWord(size_t k) const {
+    return wd(k, "coloured") || wd(k, "colored") || wd(k, "painted") || wd(k, "dyed") || wd(k, "stained");
+  }
+  bool startsColour(size_t k) const {
+    if (k >= end) return false;
+    if (t[k].t == T::Colour) return true;
+    Paint pc;
+    return material(k).n == 0 && colourAt(k, pc) > 0;
+  }
   bool startsFilter(size_t k) const {
     if (k >= end) return false;
     if (t[k].t == T::Var) return true;
     if (!isWord(k)) return false;
     if (inList(w[k], {"not", "non", "no", "nearest", "closest"})) return startsFilter(k + 1);
-    return propWord(k) || phrase(k, "command block") > 0 || phrase(k, "command blocks") > 0 || material(k).n > 0;
+    return propWord(k) || phrase(k, "command block") > 0 || phrase(k, "command blocks") > 0 || material(k).n > 0 ||
+           startsColour(k);
   }
   bool startsBlock(size_t k) const {
     if (k >= end) return false;
     const Token& x = t[k];
     if (x.t == T::Var) return true;
     if (x.t == T::Number) return x.unit == "%";
+    if (x.t == T::Colour) return true;
     if (!isWord(k)) return false;
     if (inList(w[k], {"air", "nothing", "empty", "void", "random", "randomly", "checker", "checkered", "checkerboard",
                       "chequered", "stripes", "striped"}))
       return true;
     if (w[k] == "gradient" && (wd(k + 1, "from") || wd(k + 1, "of"))) return true;
-    return material(k).n > 0;
+    return material(k).n > 0 || startsColour(k);
   }
   bool startsPlayers(size_t k) const {
     if (k >= end) return false;
@@ -1450,7 +1518,31 @@ struct Parser {
     }
     size_t s = i;
     if (isTok(T::Var)) return var();
-    if (is("not") || is("non") || is("no")) {
+    // a colour on what follows ("red marble", "uncoloured stone"), or alone: whatever has it ("red", "coloured")
+    int colour = -1;
+    if (propWord(i) && material(i + 1).n) {  // any colour or none on what follows: "coloured marble", "uncoloured stone"
+      const std::string p = canonicalProp(w[i]);
+      if (p == "coloured" || p == "uncoloured") {
+        mark(i, Cat::Property, O_MATCHED);
+        i++;
+        colour = p == "coloured" ? -3 : -2;
+      }
+    }
+    if (colour == -1 && material(i).n == 0 && !propWord(i)) {
+      Paint pc;
+      if (size_t nc = colourAt(i, pc)) {
+        markColour(i, nc, pc);
+        i += nc;
+        colour = pc.none() ? -2 : (int)pc.rgb();
+        if (material(i).n == 0) {
+          auto f = mk(N::FProp, s);
+          f->s = colour == -2 ? "uncoloured" : "colour";
+          f->colour = colour;
+          return fin(f);
+        }
+      }
+    }
+    if (colour == -1 && (is("not") || is("non") || is("no"))) {
       mark(i, Cat::Logic);
       i++;
       NodeP x = filterTerm();
@@ -1483,6 +1575,17 @@ struct Parser {
         f = mk(N::FModel, s);
         f->b = m.model;
       }
+      // a colour after it: "marble coloured red"
+      if (colour == -1 && m.tex >= 0 && colouredWord(i)) {
+        Paint pc;
+        if (size_t nc = colourAt(i + 1, pc)) {
+          mark(i, Cat::Keyword);
+          markColour(i + 1, nc, pc);
+          i += 1 + nc;
+          colour = pc.none() ? -2 : (int)pc.rgb();
+        }
+      }
+      f->colour = m.tex >= 0 ? colour : -1;
       return fin(f);
     }
     if (propWord(i)) {
@@ -1893,6 +1996,72 @@ struct Parser {
     for (;;) {
       if (done()) break;
       if (filler()) continue;
+      // a colour before its texture ("red marble", "#c03020 planks", "colour sand stone"), or a colour alone
+      // ("paint ... with ochre"): texture names come first ("red sand" is the red sand texture)
+      if (L.texA < 0 && !L.paintSaid[0] && material(i).n == 0) {
+        Paint pc;
+        if (size_t nc = colourAt(i, pc)) {
+          markColour(i, nc, pc);
+          L.paint[0] = pc;
+          L.paintSaid[0] = true;
+          L.paintPos[0] = t[i].pos;
+          i += nc;
+          any = true;
+          continue;
+        }
+      }
+      // a colour after its texture: "marble coloured #c03020", "planks painted ochre multiply 60%" (the second
+      // texture's, after a mix's: "stone and moss coloured olive")
+      if (L.texA >= 0 && colouredWord(i)) {
+        const int slot = L.texB >= 0 ? 1 : 0;
+        Paint pc;
+        size_t nc = L.paintSaid[slot] ? 0 : colourAt(i + 1, pc);
+        if (nc) {
+          mark(i, Cat::Keyword);
+          markColour(i + 1, nc, pc);
+          L.paint[slot] = pc;
+          L.paintSaid[slot] = true;
+          L.paintPos[slot] = t[i + 1].pos;
+          i += 1 + nc;
+          any = true;
+          continue;
+        }
+      }
+      // "marble #c03020": a colour in hex straight after its texture needs no "coloured"
+      if (L.texA >= 0 && isTok(T::Colour) && !L.paintSaid[L.texB >= 0 ? 1 : 0]) {
+        const int slot = L.texB >= 0 ? 1 : 0;
+        Paint pc;
+        if (size_t nc = colourAt(i, pc)) {
+          markColour(i, nc, pc);
+          L.paint[slot] = pc;
+          L.paintSaid[slot] = true;
+          L.paintPos[slot] = t[i].pos;
+          i += nc;
+          any = true;
+          continue;
+        }
+      }
+      // ", moss coloured olive": a colour for one texture of a mix, by its name
+      if (L.texB >= 0 && isSym(",")) {
+        Mat mm = material(i + 1);
+        const size_t kw = i + 1 + (size_t)mm.n;
+        if (mm.tex >= 0 && mm.model < 0 && (mm.tex == L.texA || mm.tex == L.texB) && colouredWord(kw)) {
+          Paint pc;
+          if (size_t nc = colourAt(kw + 1, pc)) {
+            const int slot = mm.tex == L.texB && mm.tex != L.texA ? 1 : 0;
+            mark(i, Cat::Operator);
+            markMat(i + 1, mm, O_MADE);
+            mark(kw, Cat::Keyword);
+            markColour(kw + 1, nc, pc);
+            L.paint[slot] = pc;
+            L.paintSaid[slot] = true;
+            L.paintPos[slot] = t[kw + 1].pos;
+            i = kw + 1 + nc;
+            any = true;
+            continue;
+          }
+        }
+      }
       Mat m = material(i);
       if (m.n) {
         bool took = false;
@@ -1936,9 +2105,19 @@ struct Parser {
         if (!n) n = phrase(i, "mixed with");
         if (!n) n = phrase(i, "blended with");
         if (!n) n = phrase(i, "with") && cmd == nullptr ? 1 : 0;
-        if (n && material(i + (size_t)n).tex >= 0) {
+        // (the second texture's colour may come first: "stone and blue moss")
+        Paint pb;
+        size_t nb = n && material(i + (size_t)n).n == 0 ? colourAt(i + (size_t)n, pb) : 0;
+        if (n && material(i + (size_t)n + nb).tex >= 0) {
           markN(i, n, Cat::Keyword);
           i += (size_t)n;
+          if (nb) {
+            markColour(i, nb, pb);
+            L.paint[1] = pb;
+            L.paintSaid[1] = true;
+            L.paintPos[1] = t[i].pos;
+            i += nb;
+          }
           Mat m2 = material(i);
           L.texB = m2.tex;
           if (m2.model >= 0 && L.model < 0) {
@@ -1997,7 +2176,7 @@ struct Parser {
         int n = is("of") ? 1 : 0;
         if (!n) n = phrase(i, "made of");
         if (!n) n = phrase(i, "out of");
-        if (n && material(i + (size_t)n).tex >= 0) {
+        if (n && (material(i + (size_t)n).tex >= 0 || startsColour(i + (size_t)n))) {
           markN(i, n, Cat::Keyword);
           i += (size_t)n;
           continue;
@@ -2007,7 +2186,7 @@ struct Parser {
       break;
     }
     if (L.texA >= 0 && L.model < 0 && bothModel >= 0) L.model = bothModel;  // a reed is a reed of reed
-    return any && (L.texA >= 0 || L.model >= 0);
+    return any && (L.texA >= 0 || L.model >= 0 || L.colourOnly());
   }
   // facing, upside down, turned, tilted, rolled, mirrored, sized, offset: how the block is placed
   bool modifier(LayerAst& L) {
@@ -2523,7 +2702,56 @@ struct Parser {
       ifBody = false;
       if (e > k) {
         end = e;
+        const Mark m0 = save();
+        const int areas0 = sc.areas;
+        const std::set<std::string> taught0 = sc.taught;
         StmtP st = statement(k, e, thenAfter);
+        if (errorsSince(m0)) {
+          // "place stone #add more later": a # and three or six hex digits where no colour can go starts a comment
+          // to the end of its line, as it did before colours (the last one first; taken only if the line reads then)
+          bool fixed = false;
+          for (size_t c = e; c-- > k && !fixed;) {
+            if (t[c].t != T::Colour) continue;
+            size_t le = c;
+            while (le < t.size() && !(t[le].t == T::Sym && t[le].text == "\n")) le++;
+            std::vector<Token> t0(t.begin() + (long)c, t.begin() + (long)le);
+            std::vector<std::string> w0(w.begin() + (long)c, w.begin() + (long)le);
+            restore(m0);
+            sc.areas = areas0;
+            sc.taught = taught0;
+            t.erase(t.begin() + (long)c, t.begin() + (long)le);
+            w.erase(w.begin() + (long)c, w.begin() + (long)le);
+            size_t e2 = k;
+            while (e2 < t.size() && !separator(e2) && !(wasIfBody && elseAt(e2))) e2++;
+            const bool then2 = e2 < t.size() && t[e2].t == T::Word && w[e2] == "then";
+            end = e2;
+            StmtP st2 = e2 > k ? statement(k, e2, then2) : nullptr;
+            if (!errorsSince(m0)) {
+              Span sp;
+              sp.pos = t0.front().pos;
+              sp.len = t0.back().pos + t0.back().len - sp.pos;
+              sp.cat = Cat::Comment;
+              sc.spans.push_back(sp);
+              st = st2;
+              e = e2;
+              thenAfter = then2;
+              fixed = true;
+              break;
+            }
+            restore(m0);  // (not that one: put it back)
+            sc.areas = areas0;
+            sc.taught = taught0;
+            t.insert(t.begin() + (long)c, t0.begin(), t0.end());
+            w.insert(w.begin() + (long)c, w0.begin(), w0.end());
+            end = e;
+          }
+          if (!fixed) {  // the first reading, with its errors
+            restore(m0);
+            sc.areas = areas0;
+            sc.taught = taught0;
+            st = statement(k, e, thenAfter);
+          }
+        }
         if (st) {
           st->sep = e < t.size() ? (t[e].t == T::Word ? (elseAt(e) ? "else" : "then") : t[e].text) : "";
           all.push_back(st);

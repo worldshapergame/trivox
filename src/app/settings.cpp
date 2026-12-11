@@ -1,4 +1,5 @@
 #include "app/settings.h"
+#include "world/paint.h"
 #include <algorithm>
 #include "core/json.h"
 #include "core/util.h"
@@ -81,6 +82,12 @@ void Settings::load(const std::string& path) {
   const Json& bl = j["blocked"];
   for (size_t i = 0; i < bl.size(); i++)
     if (!bl[i].str().empty()) blocked.push_back(bl[i].str());
+  recentColours.clear();
+  const Json& rc = j["recentColours"];
+  for (size_t i = 0; i < rc.size() && recentColours.size() < kRecentColours; i++) {
+    uint32_t col = 0;
+    if (parseHexColour(rc[i].str(), col)) recentColours.push_back(col);
+  }
 }
 
 bool Settings::isBlocked(const std::string& name) const {
@@ -122,5 +129,8 @@ void Settings::save(const std::string& path) const {
   Json bl = Json::array();
   for (auto& b : blocked) bl.push(b);
   j["blocked"] = bl;
+  Json rc = Json::array();
+  for (uint32_t col : recentColours) rc.push(hexColour(col));
+  j["recentColours"] = rc;
   writeTextFile(path, j.dump());
 }

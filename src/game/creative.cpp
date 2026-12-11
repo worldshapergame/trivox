@@ -1,6 +1,8 @@
 #include "game/creative.h"
 #include "game/game.h"
 #include "gfx/renderer.h"
+#include "app/settings.h"
+#include <algorithm>
 #include <cctype>
 
 namespace {
@@ -15,9 +17,178 @@ std::string searchKey(const std::string& s) {
 uint32_t CreativeMenu::previewState(Registry& reg) const {
   int m = model >= 0 ? model : reg.modelFull;
   int a = texA >= 0 ? texA : std::max(0, reg.texStone);
-  if (!mixing) return reg.simple(m, a);
+  const uint16_t pa = reg.internPaint(shown_[0]);
+  if (!mixing) return reg.simple(m, a, 0, pa);
   int b = texB >= 0 ? texB : a;
-  return reg.mixed(m, a, b, mix, p);
+  return reg.mixed(m, a, b, mix, p, 0, pa, reg.internPaint(shown_[1]));
+}
+
+void CreativeMenu::openPicker(int slot) {
+  picking_ = std::clamp(slot, 0, 1);
+  settings = false;  // (the mixing settings and the picker take the same place)
+  const Paint& pt = paint[picking_];
+  if (!pt.none()) {
+    wheel_.set(pt.rgb());
+    mode_ = pt.mode;
+    amount_ = pt.amount;
+  }
+  swatchName_.clear();
+}
+
+void CreativeMenu::closePicker() {
+  // its colour goes first among the recent ones (once)
+  if (picking_ >= 0 && !paint[picking_].none()) {
+    std::vector<uint32_t>& rc = g_settings.recentColours;
+    const uint32_t c = paint[picking_].rgb();
+    rc.erase(std::remove(rc.begin(), rc.end(), c), rc.end());
+    rc.insert(rc.begin(), c);
+    if (rc.size() > Settings::kRecentColours) rc.resize(Settings::kRecentColours);
+  }
+  picking_ = -1;
+  held_ = false;
+}
+
+// The button over a texture list: the colour on that texture (a swatch, its name or #rrggbb, and how it lies on the
+// texture unless it is Paint), or "No colour". It opens the picker for that texture, and closes it again.
+void CreativeMenu::colourButton(UI& ui, Registry& reg, Rect r, int slot) {
+  auto& d = ui.d;
+  const Paint& pt = paint[slot];
+  const bool on = picking_ == slot;
+  if (ui.button(ui.id("cr_colour", slot), r, "", true, on)) {
+    if (on) closePicker();
+    else {
+      closePicker();
+      openPicker(slot);
+    }
+  }
+  const float line = std::max(1.0f, ui.s * 0.5f), side = r.h - ui.u(6);
+  const Rect sw{r.x + ui.u(4), r.y + ui.u(3), side, side};
+  std::string label;
+  if (pt.none()) {
+    d.rectOutline(sw, line, Color(210, 210, 210, 170));
+    d.line(vec2(sw.x, sw.b()), vec2(sw.r(), sw.y), line, Color(220, 80, 70, 230));  // (crossed out)
+    label = "No colour";
+  } else {
+    d.rect(sw, Color(pt.r, pt.g, pt.b));
+    d.rectOutline(sw, line, Color(0, 0, 0, 210));
+    const std::string name = reg.colourNameOf(pt.rgb());
+    label = name.empty() ? hexColour(pt.rgb()) : name;
+    if (pt.mode != PAINT_PAINT) {
+      std::string m = kPaintModeNames[pt.mode < PAINT_COUNT ? pt.mode : 0];
+      for (char& ch : m) ch = (char)std::tolower((unsigned char)ch);
+      label += " " + m;
+    }
+    if (pt.amount != 255) label += " " + std::to_string((pt.amount * 100 + 127) / 255) + "%";
+  }
+  const float px = ui.textPx(0.75f);
+  d.pushClip(r);
+  d.text(sw.r() + ui.u(4), r.cy() - px * 4, label, px, ui.theme.text);
+  d.popClip();
+}
+
+// The picker, over the lists (the preview stays in sight): which texture, the swatch's name, No colour and Done on
+// top; the ring and triangle with the sliders, the #RRGGBB field, the mode and the amount beside it; the recent
+// colours and the pigments under them. What it shows is the texture's colour at once.
+void CreativeMenu::picker(UI& ui, Registry& reg, Rect sp) {
+  auto& d = ui.d;
+  ui.blocker(sp);
+  d.rect(sp, Color(30, 30, 38, 245));
+  d.rectOutline(sp, std::max(1.0f, ui.s * 0.5f), Color(0, 0, 0, 255));
+  const float pad = ui.u(6), gap = ui.u(3);
+  const Rect in = sp.shrink(pad);
+  bool changed = false;
+
+  // the swatches: recent colours, then the pigments (as many rows as fit, up to three)
+  const auto& names = reg.colourNames();
+  std::vector<int> pigments;
+  for (int i = 0; i < (int)names.size(); i++)
+    if (names[(size_t)i].pigment) pigments.push_back(i);
+  const std::vector<uint32_t>& recent = g_settings.recentColours;
+  const float sw = ui.u(16), sg = ui.u(3);
+  const int perRow = std::max(1, (int)((in.w + sg) / (sw + sg)));
+  const int pigRows = std::min(3, ((int)pigments.size() + perRow - 1) / perRow);
+  const int swRows = (recent.empty() ? 0 : 1) + pigRows;
+  const float bottomH = swRows * (sw + sg);
+  const uint32_t cur = wheel_.rgb();
+  auto swatch = [&](WidgetId wid, Rect r, uint32_t rgb, const std::string& name) {
+    const float line = std::max(1.0f, ui.s * 0.5f);
+    d.rect(r, Color::hex(rgb));
+    d.rectOutline(r, line, rgb == cur ? Color(255, 255, 255) : Color(0, 0, 0, 200));
+    ui.hit(wid, r);
+    Pointer* pp = ui.owned(wid);
+    if (pp && pp->released && r.contains(pp->x, pp->y)) {
+      wheel_.set(rgb);
+      swatchName_ = name;
+      changed = true;
+    }
+  };
+  {
+    float y = in.b() - bottomH + sg;
+    if (!recent.empty()) {
+      for (size_t k = 0; k < recent.size() && (int)k < perRow; k++)
+        swatch(ui.id("cr_recent", (int)k), {in.x + k * (sw + sg), y, sw, sw}, recent[k], reg.colourNameOf(recent[k]));
+      y += sw + sg;
+    }
+    for (int k = 0; k < (int)pigments.size() && k < pigRows * perRow; k++) {
+      const auto& cn = names[(size_t)pigments[(size_t)k]];
+      swatch(ui.id("cr_pigment", k), {in.x + (k % perRow) * (sw + sg), y + (k / perRow) * (sw + sg), sw, sw}, cn.rgb, cn.name);
+    }
+  }
+
+  // the top row
+  const float rowH = ui.u(20);
+  const Rect top{in.x, in.y, in.w, rowH};
+  {
+    const float bw = ui.u(76), dw = ui.u(52);
+    if (ui.button(ui.id("cr_colnone"), {top.r() - dw - gap - bw, top.y, bw, rowH}, "No colour")) {
+      paint[picking_] = Paint();
+      closePicker();
+      return;
+    }
+    if (ui.button(ui.id("cr_coldone"), {top.r() - dw, top.y, dw, rowH}, "Done")) {
+      closePicker();
+      return;
+    }
+    std::string t = mixing ? (picking_ == 0 ? "Colour of texture A" : "Colour of texture B") : "Colour";
+    if (!swatchName_.empty()) t += ": " + swatchName_;
+    const float px = ui.textPx(0.75f);
+    d.pushClip({top.x, top.y, std::max(0.0f, top.w - dw - bw - 2 * gap), rowH});
+    d.text(top.x, top.cy() - px * 4, t, px, ui.theme.text);
+    d.popClip();
+  }
+
+  // the ring and triangle, and beside it the fields
+  const Rect mid{in.x, top.b() + gap, in.w, std::max(ui.u(40), in.b() - bottomH - top.b() - 2 * gap)};
+  const float side = std::min(mid.h, mid.w * 0.45f);
+  const Rect wr{mid.x, mid.y + (mid.h - side) * 0.5f, side, side};
+  const Rect fr{wr.r() + pad, mid.y, mid.r() - wr.r() - pad, mid.h};
+  const int rows = ColourWheel::fieldRows() + 2;
+  const float fRow = std::min(ui.u(20), (fr.h - gap * (rows - 1)) / rows);
+  const WidgetId wid = ui.id("cr_wheel");
+  if (wheel_.wheel(ui, wid, wr)) {
+    changed = true;
+    swatchName_.clear();
+  }
+  if (wheel_.fields(ui, "cr_colf", {fr.x, fr.y, fr.w, fr.h}, fRow, gap)) {
+    changed = true;
+    swatchName_.clear();
+  }
+  float y = fr.y + ColourWheel::fieldRows() * (fRow + gap);
+  std::vector<std::string> modes;
+  for (int i = PAINT_PAINT; i < PAINT_COUNT; i++) modes.push_back(kPaintModeNames[i]);
+  int mi = std::clamp(mode_ - (int)PAINT_PAINT, 0, (int)modes.size() - 1);
+  if (ui.cycle(ui.id("cr_colmode"), {fr.x, y, fr.w, fRow}, "Mode", mi, modes)) changed = true;
+  mode_ = mi + (int)PAINT_PAINT;
+  y += fRow + gap;
+  float am = amount_ * (100.0f / 255.0f);
+  if (ui.slider(ui.id("cr_colamt"), {fr.x, y, fr.w, fRow}, "Amount", am, 0, 100, "%.0f%%")) {
+    amount_ = std::clamp((int)std::lround(am * 2.55f), 0, 255);
+    changed = true;
+  }
+  if (changed) paint[picking_] = Paint::of(wheel_.rgb(), mode_, amount_);
+  // held: a drag on the ring or a slider (the preview takes its colour four times a second meanwhile)
+  held_ = ui.owned(wid) != nullptr || ui.owned(ui.id("cr_colamt")) != nullptr;
+  for (int i = 0; i < 6; i++) held_ = held_ || ui.owned(ui.id("cr_colf", i)) != nullptr;
 }
 
 void CreativeMenu::grid(UI& ui, Renderer& ren, Registry& reg, Rect r, UI::Scroll& sc, const char* idName, const std::vector<int>& items,
@@ -71,8 +242,12 @@ void CreativeMenu::draw(UI& ui, Game& g, Renderer& ren) {
   if (ui.button(ui.id("cr_mix"), {hdr.x, hdr.y, ui.u(80), hh}, "Mixing", true, mixing)) {
     mixing = !mixing;
     if (!mixing) settings = false;
+    if (!mixing && picking_ == 1) closePicker();
   }
-  if (mixing && ui.button(ui.id("cr_mixset"), {hdr.x + ui.u(84), hdr.y, ui.u(110), hh}, "Mix settings", true, settings)) settings = !settings;
+  if (mixing && ui.button(ui.id("cr_mixset"), {hdr.x + ui.u(84), hdr.y, ui.u(110), hh}, "Mix settings", true, settings)) {
+    settings = !settings;
+    if (settings) closePicker();
+  }
   if (ui.button(ui.id("cr_close"), {hdr.r() - hh, hdr.y, hh, hh}, "X")) open = false;
   // search: narrows the texture and model lists to the names containing what is typed
   {
@@ -83,6 +258,11 @@ void CreativeMenu::draw(UI& ui, Game& g, Renderer& ren) {
   // right column: big spinning preview of the exact block that goes into the hotbar
   float pw = std::min(ui.u(96), panel.w * 0.28f);
   Rect prev{panel.r() - pw - ui.u(4), hdr.b() + ui.u(4), pw, pw};
+  for (int k = 0; k < 2; k++)
+    if (shown_[k] != paint[k] && (!held_ || ui.time - shownAt_ >= 0.25)) {
+      shown_[k] = paint[k];
+      shownAt_ = ui.time;
+    }
   uint32_t st = previewState(reg);
   WidgetId pid = ui.id("cr_preview");
   ui.hit(pid, prev);
@@ -137,16 +317,26 @@ void CreativeMenu::draw(UI& ui, Game& g, Renderer& ren) {
     scrollA_.offset = scrollB_.offset = scrollM_.offset = 0;
   }
   float gap = ui.u(4);
+  const float cbH = ui.u(20);  // the colour buttons over the texture lists
+  const float ty = lists.y + cbH + gap, th = lists.h - cbH - gap;
+  // (the model list starts as high as the buttons, but under them while the picker is open: the picker covers it)
+  const float my = picking_ >= 0 ? ty : lists.y, mh = picking_ >= 0 ? th : lists.h;
   if (!mixing) {
     float lw = (lists.w - gap) * 0.5f;
-    grid(ui, ren, reg, {lists.x, lists.y, lw, lists.h}, scrollA_, "cr_tex", texShown, texA, false);
-    grid(ui, ren, reg, {lists.x + lw + gap, lists.y, lw, lists.h}, scrollM_, "cr_models", modelShown, model, true);
+    colourButton(ui, reg, {lists.x, lists.y, lw, cbH}, 0);
+    grid(ui, ren, reg, {lists.x, ty, lw, th}, scrollA_, "cr_tex", texShown, texA, false);
+    grid(ui, ren, reg, {lists.x + lw + gap, my, lw, mh}, scrollM_, "cr_models", modelShown, model, true);
   } else {
     float lw = (lists.w - 2 * gap) / 3.0f;
-    grid(ui, ren, reg, {lists.x, lists.y, lw, lists.h}, scrollA_, "cr_texA", texShown, texA, false);
-    grid(ui, ren, reg, {lists.x + lw + gap, lists.y, lw, lists.h}, scrollB_, "cr_texB", texShown, texB, false);
-    grid(ui, ren, reg, {lists.x + 2 * (lw + gap), lists.y, lw, lists.h}, scrollM_, "cr_models", modelShown, model, true);
+    colourButton(ui, reg, {lists.x, lists.y, lw, cbH}, 0);
+    colourButton(ui, reg, {lists.x + lw + gap, lists.y, lw, cbH}, 1);
+    grid(ui, ren, reg, {lists.x, ty, lw, th}, scrollA_, "cr_texA", texShown, texA, false);
+    grid(ui, ren, reg, {lists.x + lw + gap, ty, lw, th}, scrollB_, "cr_texB", texShown, texB, false);
+    grid(ui, ren, reg, {lists.x + 2 * (lw + gap), my, lw, mh}, scrollM_, "cr_models", modelShown, model, true);
   }
+  // the picker, under the colour buttons (the one open shows as pressed; they switch between A and B)
+  if (picking_ >= 0) picker(ui, reg, {lists.x, ty, lists.w, th});
+  else held_ = false;
 
   // mixing settings: mode + 4 sliders over the lists, preview stays visible on the right
   if (mixing && settings) {

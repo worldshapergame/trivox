@@ -67,11 +67,15 @@ std::string playersText(Exec& ex, const std::vector<int>& ids) {
   return plural((int64_t)ids.size(), "player", "players");
 }
 
-// one layer in words that make it again ("oak planks and moss veins width 30 stairs rot 5")
+// one layer in words that make it again ("oak planks and moss veins width 30 stairs rot 5", "marble coloured
+// vermilion")
 std::string layerWords(const Registry& reg, const Layer& l) {
   std::string s = normName(reg.tex(l.texA).name);
+  if (l.paintA) s += " coloured " + paintWords(reg, l.paintA);
   if (l.mix != MIX_NONE && l.mix < MIX_COUNT) {
-    s += " and " + normName(reg.tex(l.texB).name) + " " + Vocab::mixName(l.mix);
+    s += " and " + normName(reg.tex(l.texB).name);
+    if (l.paintB) s += " coloured " + paintWords(reg, l.paintB);
+    s += " " + Vocab::mixName(l.mix);
     for (int i = 0; i < 4; i++) {
       std::string pn = normName(kMixParamNames[l.mix][i]);
       if (pn.empty() || pn == "-") continue;
@@ -84,6 +88,20 @@ std::string layerWords(const Registry& reg, const Layer& l) {
   return s;
 }
 }  // namespace
+
+std::string paintWords(const Registry& reg, uint16_t paint) {
+  if (!paint) return "no colour";
+  const Paint& p = reg.paint(paint);
+  std::string s = reg.colourNameOf(p.rgb());
+  if (s.empty()) s = hexColour(p.rgb());
+  if (p.mode != PAINT_PAINT && p.mode < PAINT_COUNT) {
+    std::string m = kPaintModeNames[p.mode];
+    for (char& c : m) c = (char)std::tolower((unsigned char)c);
+    s += " " + m;
+  }
+  if (p.amount != 255) s += " " + num1(p.amount / 2.55) + "%";  // (to a tenth: read back, the same amount)
+  return s;
+}
 
 std::string stateWords(const Registry& reg, uint32_t s) {
   if (!s) return "air";
@@ -248,9 +266,30 @@ int runPaint(Exec& ex, const Stmt& st) {
   BlockP blk;
   std::string where;
   if (!targetArea(ex, st, area, f, where) || !ex.block(ex.ph("with"), blk)) return RES_ERR;
-  if (blk->air) return ex.fail("paint with what? (a texture, like oak or stone and moss veins)"), RES_ERR;
+  if (blk->air) return ex.fail("paint with what? (a texture, like oak or stone and moss veins, or a colour)"), RES_ERR;
   Registry* reg = &ex.reg;
   ivec3 lo = area->lo, hi = area->hi;
+  if (blk->colourOnly) {  // a colour alone: each block keeps its textures and takes the colour
+    const uint16_t pa = blk->paintA, pb = blk->paintB;
+    auto fc = [=](ivec3, uint32_t cur, uint32_t& out) {
+      if (!cur) return false;
+      const BlockState& b = reg->state(cur);
+      Layer ls[MAX_LAYERS];
+      bool any = false;
+      for (int i = 0; i < b.n; i++) {
+        ls[i] = b.l[i];
+        if (f && f->t != FilterVal::PROP && !f->layerMatches(*reg, b.l[i])) continue;
+        if (f && f->t == FilterVal::PROP && !f->matches(*reg, cur)) continue;
+        ls[i].paintA = pa;
+        ls[i].paintB = pb;
+        any = true;
+      }
+      if (!any) return false;
+      out = reg->withFixed(reg->internLayers(ls, b.n), b.fixed);
+      return out != cur;
+    };
+    return startArea(ex, area, fc, reporter(ex, "Coloured", " " + (pa ? paintWords(ex.reg, pa) : std::string("with no colour"))));
+  }
   auto fn = [=](ivec3 p, uint32_t cur, uint32_t& out) {
     if (!cur) return false;
     uint32_t ps = blk->stateAt(*reg, p, lo, hi);
@@ -267,6 +306,8 @@ int runPaint(Exec& ex, const Stmt& st) {
       ls[i].texB = m.texB;
       ls[i].mix = m.mix;
       std::memcpy(ls[i].p, m.p, 4);
+      ls[i].paintA = m.paintA;  // (and its colours)
+      ls[i].paintB = m.paintB;
       any = true;
     }
     if (!any) return false;
@@ -1297,7 +1338,8 @@ void addCommands(std::vector<CmdDef>& out) {
     c.phrases = {P("at", K_POS, false, true, "place"), P("inside|into", K_POS, false, false, "place (in what is there)")};
     c.flags = {"force"};
     c.examples = {"place ice under me", "place oak stairs facing north at 10 40 -3", "place lantern inside there",
-                  "place stone and moss veins 30% slab upside down at there + 1 up", "place glass sized 2 turned 30 at ~ ~2 ~"};
+                  "place stone and moss veins 30% slab upside down at there + 1 up", "place glass sized 2 turned 30 at ~ ~2 ~",
+                  "place marble coloured #c03020 at there + 1 up", "place vermilion oak stairs facing north at there + 1 up"};
     c.run = runPlace;
     add(c);
   }
@@ -1356,13 +1398,14 @@ void addCommands(std::vector<CmdDef>& out) {
     c.names = "paint|retexture|color|colour|recolor|recolour";
     c.group = "Build";
     c.effect = O_CREATES;
-    c.help = "gives blocks another texture and keeps their shapes";
+    c.help = "gives blocks another texture (or only a colour: they keep their textures) and keeps their shapes";
     c.object = K_TARGET;
     c.objectRequired = true;
     c.objectHelp = "what blocks or area";
     c.phrases = {P("with|using|to|as", K_BLOCK, true, false, "texture"), P("in|inside", K_AREA, false, true, "area")};
     c.flags = {"force"};
-    c.examples = {"paint stairs with oak", "paint selection with stone and moss veins 30%", "paint there with gold"};
+    c.examples = {"paint stairs with oak", "paint selection with stone and moss veins 30%", "paint there with gold",
+                  "paint selection with ochre multiply 60%", "paint red marble with no colour"};
     c.run = runPaint;
     add(c);
   }

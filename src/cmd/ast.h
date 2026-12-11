@@ -4,6 +4,7 @@
 // Every value is a small tree of Nodes, worked out when the statement runs (so variables and "there" are current).
 // The parser also notes what each word means (Spans: its colour while typing), the errors, and what could be typed at
 // each place (Expects: the suggestions).
+#include "world/paint.h"
 #include <memory>
 #include <set>
 #include <string>
@@ -16,7 +17,8 @@ namespace cmd {
 // what a word is (the colour of its letters)
 enum class Cat : uint8_t {
   None, Verb, Keyword, Flag, Texture, Model, Mix, Number, Unit, Place, Direction, Player, Variable, Definition,
-  Logic, Brace, String, Comment, Operator, Filler, Property, Function, Error
+  Logic, Brace, String, Comment, Operator, Filler, Property, Function, Error,
+  Colour  // a colour (id: 0xRRGGBB, shown in it)
 };
 // marks under or over a word
 enum : uint8_t { D_ERROR = 1, D_ASSUMED = 2, D_GLOW = 4, D_DESTROYS = 8, D_AREA = 16 };
@@ -97,6 +99,8 @@ struct Node {
   std::shared_ptr<BlockAst> blk;
   std::shared_ptr<Script> script;
   int area = -1;        // an area phrase: its number in the line (its overline's colour, its outline's in the world)
+  int colour = -1;      // filters: the colour on the texture (0xRRGGBB); -1 any, -2 none ("uncoloured marble"), -3 some
+                        // ("coloured marble")
   NodeP kid(size_t i) const { return i < kids.size() ? kids[i] : nullptr; }
 };
 
@@ -111,6 +115,12 @@ struct LayerAst {
   struct Op { uint8_t kind; ivec3 axis; bool world; NodeP amount; };  // turn/tilt/roll/mirror/size/offset
   enum : uint8_t { TURN = 0, TILT, ROLL, MIRROR, SIZE, OFFSET };
   std::vector<Op> ops;
+  // the colour on texture A and on B, where one was said ("red marble", "marble coloured #c03020 multiply 60%"; a
+  // Paint of mode none: "no colour"), and where. A layer can be a colour alone ("paint ... with ochre")
+  Paint paint[2];
+  bool paintSaid[2] = {false, false};
+  int paintPos[2] = {-1, -1};
+  bool colourOnly() const { return texA < 0 && model < 0 && (paintSaid[0] || paintSaid[1]); }
 };
 struct BlockAst {
   bool air = false;
