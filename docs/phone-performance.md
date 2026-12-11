@@ -229,8 +229,8 @@ At Shaded and Parallax the world shader lights and reflects physically, in one s
   sky by how much of it the texel sees. A flat texel gets exactly the baked light.
 - **Highlights only where light is.** The sun's highlight is GGX microfacets with Smith's height-correlated
   visibility and Fresnel's reflectance, widened by the sun's disc, and times the sun the texel gets: in a shadow there
-  is none, under stained glass it is tinted. Placed lamps give one too (next point), and so does the brightest
-  moving light (a carried torch, a falling lamp).
+  is none, under stained glass it is tinted. Placed lamps give their own beside it, by day as at night (next point),
+  and so does the brightest moving light (a carried torch, a falling lamp) where it lights a texel more than they do.
 - **Lamps and bounced light from where they are.** The light atlas holds how much light reaches each place, not
   where it comes from. The light's own rays now also say that, per face, from the same samples (path traced or, at
   the Shadows setting, from the shadow rays): the middle of the lamps the samples saw, weighted by their light, and
@@ -239,12 +239,13 @@ At Shaded and Parallax the world shader lights and reflects physically, in one s
   corners.
   - The world shader lets the lamps' share fall again on the texel's own normal, from their middle, as it does the
     sun's: bumps, bevels and the sides of the relief's boxes turn toward a lamp or away from it.
-  - A lamp placed by hand gives a highlight as soon as its light is in. Before, only lamps that moved did (a lamp
-    falling as sand does is a moving light while it falls).
+  - A lamp placed by hand gives a highlight as soon as its light is in, in daylight too: beside the sun's, as a
+    falling lamp's is (a lamp falling as sand does is a moving light while it falls).
   - The sky's and bounced light is turned by its mean direction: a texel tilted toward where most of it comes from
     gets more (on a floor lit through a doorway, bumps are lit on their side toward the door).
-  - The brighter of the sun and the lamps, as they light the face, gives the highlight and shades the relief; the
-    other's would rarely be seen beside it.
+  - The sun and the lamps each give a highlight; the brighter of them, as they light the face, is the one the
+    relief's boxes shade. The lamps' highlight has the colour of the light other than the sun's where they give most
+    of it; where they give less, that light is mostly the sky's (blue by day), so theirs is white there.
   - A lamp taken away takes its highlight with it: a change near a face starts its means over.
   - Distant terrain and turned bodies keep no direction: their light other than the sun's comes from above.
 - **The sky only where it is in view.** The rest of the reflection is the sky as the sky shader draws it, in the
@@ -277,7 +278,8 @@ At Shaded and Parallax the world shader lights and reflects physically, in one s
     quarter of the texel's own tilt: texels are facets of a surface smooth on the whole (waves, polish), so a
     reflection wavers with the waves instead of scattering into noise.
 - **What it does not do**: a face keeps one direction for its lamps, their middle, so two lamps on either side of a
-  face give one highlight, from between them; reflected blocks show their average colour as lit, not their texture;
+  face give one highlight, from between them; nor their colour apart from the rest of the light (see above);
+  reflected blocks show their average colour as lit, not their texture;
   what lies beyond the copy (about 60 blocks across, 30 up and down) is not reflected: there the sky or the light
   around stands in.
 
@@ -314,68 +316,68 @@ Shaded's program (see Parallax above), so their figures there are Shaded's:
 
 | material | before | Flat | Shaded | Parallax | Parallax, Near reflections |
 |---|---|---|---|---|---|
-| dirt | 1237 | 1236 | 1934 | 1934 | 2321 |
-| grass, top | 1426 | 1448 | 2048 | 2048 | 2444 |
-| grass, side | 1424 | 1490 | 2145 | 2145 | 2546 |
-| sand | 1229 | 1293 | 1880 | 1880 | 2288 |
-| stone | 1450 | 1262 | 1930 | 1930 | 2344 |
-| ore | 1240 | 1216 | 1913 | 1913 | 2327 |
-| gravel | 1364 | 1311 | 1901 | 1901 | 2311 |
-| cobblestone | 1655 | 1421 | 2006 | 2006 | 2413 |
-| leaves | 1245 | 1315 | 1886 | 1886 | 2275 |
-| bark | 1251 | 1513 | 2136 | 2136 | 2553 |
-| planks | 1269 | 1363 | 1949 | 2479 | 2875 |
-| bricks | 1153 | 1446 | 2043 | 2551 | 2957 |
-| tiles | 1341 | 1299 | 1888 | 2445 | 2816 |
-| metal | 1138 | 1227 | 1818 | 2506 | 2878 |
-| lamp | 1213 | 1288 | 1895 | 2572 | 2908 |
-| water | 1186 | 1281 | 1921 | 1921 | 2312 |
-| stone and noise blended | 1976 | 1530 | 2173 | 2173 | 2569 |
+| dirt | 1237 | 1236 | 1938 | 1938 | 2326 |
+| grass, top | 1426 | 1448 | 2020 | 2020 | 2443 |
+| grass, side | 1424 | 1490 | 2152 | 2152 | 2579 |
+| sand | 1229 | 1293 | 1867 | 1867 | 2281 |
+| stone | 1450 | 1262 | 1945 | 1945 | 2369 |
+| ore | 1240 | 1216 | 1909 | 1909 | 2309 |
+| gravel | 1364 | 1311 | 1926 | 1926 | 2328 |
+| cobblestone | 1655 | 1421 | 1990 | 1990 | 2423 |
+| leaves | 1245 | 1315 | 1876 | 1876 | 2289 |
+| bark | 1251 | 1513 | 2149 | 2149 | 2537 |
+| planks | 1269 | 1363 | 1937 | 2493 | 2924 |
+| bricks | 1153 | 1446 | 2036 | 2587 | 3018 |
+| tiles | 1341 | 1299 | 1899 | 2470 | 2877 |
+| metal | 1138 | 1227 | 1849 | 2501 | 2941 |
+| lamp | 1213 | 1288 | 1881 | 2569 | 3005 |
+| water | 1186 | 1281 | 1915 | 1915 | 2323 |
+| stone and noise blended | 1976 | 1530 | 2177 | 2177 | 2590 |
 
 Estimated cycles per pixel on Mali, before the remake and after it at Parallax (the default), without and with
 world reflections at Near:
 
 | material | G52 before | G52 Parallax | G52 Parallax, Near | G57 before | G57 Parallax | G57 Parallax, Near |
 |---|---|---|---|---|---|---|
-| dirt | 27.9 | 49.5 | 57.9 | 9.3 | 13.8 | 15.5 |
-| grass, top | 31.2 | 50.5 | 58.8 | 10.9 | 13.9 | 15.6 |
-| grass, side | 31.1 | 53.7 | 62.0 | 10.9 | 14.7 | 16.5 |
-| sand | 27.3 | 47.2 | 55.7 | 9.3 | 12.7 | 14.5 |
-| stone | 33.0 | 50.0 | 58.4 | 12.6 | 14.2 | 16.0 |
-| ore | 29.0 | 50.6 | 58.9 | 9.6 | 31.0 | 31.0 |
-| gravel | 29.7 | 47.9 | 56.2 | 10.9 | 12.7 | 14.4 |
-| cobblestone | 37.5 | 50.1 | 58.5 | 17.8 | 13.3 | 15.0 |
-| leaves | 27.8 | 47.0 | 55.3 | 9.4 | 12.6 | 14.4 |
-| bark | 28.3 | 54.6 | 62.9 | 8.5 | 15.0 | 16.8 |
-| planks | 28.6 | 62.2 | 70.6 | 10.5 | 19.1 | 20.9 |
-| bricks | 26.0 | 63.8 | 72.2 | 8.4 | 19.1 | 20.8 |
-| tiles | 28.4 | 61.5 | 69.9 | 9.0 | 17.8 | 19.6 |
-| metal | 26.1 | 64.0 | 72.5 | 8.5 | 19.0 | 21.0 |
-| lamp | 27.7 | 65.0 | 73.4 | 9.7 | 19.9 | 21.6 |
-| water | 28.2 | 51.0 | 59.2 | 9.4 | 13.6 | 15.4 |
-| stone and noise blended | 44.5 | 56.1 | 64.5 | 17.0 | 15.8 | 17.5 |
+| dirt | 27.9 | 48.4 | 56.8 | 9.3 | 13.5 | 15.3 |
+| grass, top | 31.2 | 49.2 | 57.7 | 10.9 | 13.5 | 15.4 |
+| grass, side | 31.1 | 52.4 | 60.9 | 10.9 | 14.4 | 16.2 |
+| sand | 27.3 | 46.1 | 54.5 | 9.3 | 12.4 | 14.2 |
+| stone | 33.0 | 48.9 | 57.3 | 12.6 | 13.9 | 15.8 |
+| ore | 29.0 | 49.4 | 57.8 | 9.6 | 31.0 | 31.0 |
+| gravel | 29.7 | 46.7 | 55.1 | 10.9 | 12.4 | 14.2 |
+| cobblestone | 37.5 | 48.9 | 57.4 | 17.8 | 13.0 | 14.8 |
+| leaves | 27.8 | 45.7 | 54.2 | 9.4 | 12.4 | 14.3 |
+| bark | 28.3 | 53.4 | 61.8 | 8.5 | 14.9 | 16.8 |
+| planks | 28.6 | 61.7 | 70.2 | 10.5 | 19.0 | 20.9 |
+| bricks | 26.0 | 63.4 | 71.8 | 8.4 | 18.9 | 20.8 |
+| tiles | 28.4 | 61.2 | 69.5 | 9.0 | 17.7 | 19.6 |
+| metal | 26.1 | 63.7 | 72.0 | 8.5 | 18.9 | 20.8 |
+| lamp | 27.7 | 64.5 | 72.9 | 9.7 | 19.8 | 21.6 |
+| water | 28.2 | 49.8 | 58.4 | 9.4 | 13.3 | 15.2 |
+| stone and noise blended | 44.5 | 55.0 | 63.4 | 17.0 | 15.5 | 17.3 |
 
-- **The physically based light costs 570–700 instructions a pixel** on the Adreno (Shaded against Flat), whatever
-  the material: 3–6 cycles on the Mali-G57, 18–22 on the Mali-G52. About 190 of them (4 cycles on the G52, 1 on the
-  G57) are where the lamps' and the bounced light come from (December 2026); the lamps' part, about 120, runs only
+- **The physically based light costs 560–700 instructions a pixel** on the Adreno (Shaded against Flat), whatever
+  the material: 3–6 cycles on the Mali-G57, 17–21 on the Mali-G52. About 150 of them (4 cycles on the G52, 1 on the
+  G57) are where the lamps' and the bounced light come from (December 2026); the lamps' part, about 90, runs only
   on faces that lamps light.
-- **World reflections at Near add 340–420 instructions** (8 cycles on the G52, 2 on the G57). These are counted
+- **World reflections at Near add 390–440 instructions** (8 cycles on the G52, up to 2 on the G57). These are counted
   in full, but only smooth materials (water, glass, ice, polished stone, tiles, metal) run the march. Rough ones
   (soil, stone, grass, leaves, wood, brick) only test one branch and skip it.
 - **The figures count every branch.** A material's figure includes all its variants and branches, because which
   one a pixel takes is only known at run time: the film, the moving lights and the lamps' direction count in full
   though they only run where there is a film, a moving light or a lamp. Bark holds five barks and the cut of joined
   trunks, bricks include roof tiles, and water and sand include their shore.
-- **Parallax adds 510–690 instructions** to the five materials that stand out (13–16 cycles on the Mali-G52, 4–7 on
+- **Parallax adds 550–690 instructions** to the five materials that stand out (14–17 cycles on the Mali-G52, 4–7 on
   the G57): the march that follows the view's ray into the face, and the boxes' shade on the light. The old one step
   along the view added 155–180. A pixel nearer than 26 voxels pays it in full; from 40 voxels on, the march is
   skipped. It adds nothing to the other materials.
 - **Register spills**, each material's part compiled alone:
-  - on the Mali-G52, none for any material at Flat or Shaded; the five that stand out spill 1–2 values at Parallax
-    and 3–4 with reflections (reloaded 9–13 times: the march's state);
+  - on the Mali-G52, none for any material at Flat or Shaded; the five that stand out spill 1–2 values at Parallax,
+    with reflections as without (reloaded 3–11 times: the march's state);
   - on the G57, most materials spill nothing at any depth, reflections included (3 values before). Water, blended
-    stone, and tiles at Shaded spill 1; grass sides 4 (15 cycles, against 35 before the fix described above); the
-    five that stand out 1 at Parallax and 4 with reflections;
+    stone, and tiles at Shaded spill 1; grass sides 4 (14 cycles, against 35 before the fix described above); the
+    five that stand out 1 at Parallax and 3 with reflections;
   - ore spills 6 on the G57 (31 cycles). Its gem's own index of refraction is what tips it over, so it was kept;
   - a phone runs the whole program, whose spills are below.
 
@@ -383,21 +385,22 @@ world reflections at Near:
 
 | | before | Flat | Shaded | Shaded, Near reflections | Parallax | Parallax, Near reflections |
 |---|---|---|---|---|---|---|
-| Adreno 630: instructions | 14,760 | 12,651 | 14,162 | 14,571 | 15,058 | 15,663 |
-| Mali-G52: instructions | 9,938 | 8,773 | 10,906 | 11,170 | 11,558 | 11,822 |
+| Adreno 630: instructions | 14,760 | 12,651 | 14,136 | 14,587 | 15,044 | 15,693 |
+| Mali-G52: instructions | 9,938 | 8,773 | 10,874 | 11,146 | 11,548 | 11,818 |
 | Mali-G52: spills : reloads | 378 : 191 | 44 : 19 | 129 : 139 | 129 : 139 | 117 : 209 | 117 : 209 |
-| Mali-G57: instructions | 11,526 | 10,756 | 13,194 | 13,468 | 13,978 | 14,246 |
-| Mali-G57: spills : reloads | 408 : 184 | 87 : 57 | 135 : 176 | 135 : 176 | 210 : 257 | 211 : 258 |
+| Mali-G57: instructions | 11,526 | 10,756 | 13,156 | 13,441 | 13,953 | 14,236 |
+| Mali-G57: spills : reloads | 408 : 184 | 87 : 57 | 135 : 176 | 135 : 176 | 210 : 257 | 210 : 257 |
 
 At Parallax two programs draw the opaque faces: Parallax's for chunks with a face that stands out within 41 voxels
 of the camera, Shaded's for every other chunk (with Near reflections, the phone default: the "Shaded, Near
 reflections" column).
 
-- **Shaded's program** grew by 212 instructions on the Adreno for the lamps' and the bounced light's direction, and
-  spills as before. With Near reflections it spills fewer registers on the G57 than the one program Parallax had
-  before December 2026 (135 values against 150; on the G52 129 against 110, reloaded 139 times against 142).
+- **Shaded's program** grew by 186 instructions on the Adreno for the lamps' and the bounced light's direction and
+  the lamps' own highlight, and spills as before. With Near reflections it spills fewer registers on the G57 than
+  the one program Parallax had before December 2026 (135 values against 150; on the G52 129 against 110, reloaded
+  139 times against 142).
 - **Parallax's program** is about 1,000 instructions larger than before, for the march, and spills more on the G57
-  (211 values against 150). Only chunks with bricks, tiles, boards or panels near the camera run it.
+  (210 values against 150). Only chunks with bricks, tiles, boards or panels near the camera run it.
 - **Cut-out and see-through faces** (leaves, glass, water) had the parallax code before without using it. Their
   program now has none: on the G57 it spills 234 values with Near reflections, where it spilled 280.
 - The program is smaller than before the remake on the Adreno at every depth but Parallax. Spill counts are for the
@@ -460,6 +463,26 @@ lit by three lamps; the last looks down on open grass:
 - **The choice of program per chunk is worth 1 ms over grass** (58.4 ms with Parallax's program everywhere), and
   in the room views nothing, since every chunk there has bricks or tiles near. Over grass Shaded and Parallax now
   draw with the same program: the 0.7 ms between them is the runs' noise.
+
+The lamps' own highlight beside the sun's (later in December 2026): the same five views, the build from before the
+December work, the one before this change and this one, run in turn three times each (each figure the mean of its
+three runs). The machine was busier than for the table above, so only this table's rows compare with each other:
+
+| | room | grazing | planks | floor | grass |
+|---|---|---|---|---|---|
+| before the December work | 88.3 ms | 63.9 ms | 58.5 ms | 92.8 ms | 58.2 ms |
+| before the lamps' own highlight | 97.0 ms | 69.6 ms | 61.9 ms | 104.9 ms | 61.8 ms |
+| now | 100.1 ms | 71.2 ms | 63.0 ms | 103.7 ms | 63.7 ms |
+
+- **On the software renderer it costs 2–3%** (on the floor one run of the build before took 113 ms, its others 98
+  and 103). That renderer shows added arithmetic in full (see above), and works out a power, such as the late
+  roughness that frees the registers below, in many instructions where a GPU takes two or three.
+- **On the phone compilers it costs nothing on Mali**: every material's cycles and spills, at every setting, are
+  the same as before it or lower (bricks at Parallax with Near reflections: 20.8 cycles on the G57 either way, 71.8
+  on the G52 against 72.2), and Parallax's whole program spills one value less on the G57. Holding the lamps'
+  highlight through the sun's had first made the G57 spill more (bricks 28 cycles); the opaque pass now leaves out
+  what only see-through faces need, which frees the registers it takes. The Adreno counts up to 3% more
+  instructions (the lamp block at Parallax with Near reflections: 3,005 against 2,908).
 
 ## 3D resolution and Auto
 

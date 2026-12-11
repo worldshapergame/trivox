@@ -1620,7 +1620,11 @@ void main(){
       // (where the pixel is, from the eye, is -V x dist below: so that vView, vLocal are not kept through the light
       // as well; Mali spills registers to memory past its limit)
       vec3 nW = bodyTurn(nf), N = bodyTurn(N0), V = -normalize(vView);
+#ifdef WORLD_OPAQUE
+      const float front = 1.0;  // (back faces are culled)
+#else
       float front = dot(nW, V) > 0.0 ? 1.0 : 0.0;  // (a liquid's surface seen from below: its light only)
+#endif
       float NoV = max(dot(N, V), 1e-4);
       // reflectance at normal incidence: a dielectric's from its index of refraction; a metal's is its colour
       float f0 = (gIor - 1.0) / (gIor + 1.0);
@@ -1638,12 +1642,17 @@ void main(){
       vec3 Fv = (Fn * AB.x + (film ? Fn : vec3(1.0)) * AB.y) * front;
       // see-through surfaces (glass, water, ice) let through only what they neither scatter nor reflect: they cover a1
       // of what is behind, and what they scatter (alpha of it) and reflect shows by 1 / a1
+#ifdef WORLD_OPAQUE
+      const float a1 = 1.0, kt = 1.0;  // (drawn in the opaque pass only: nothing shows through. Constants here leave
+                                       // registers free for the light below: Mali spills past its limit)
+#else
       float a1 = 1.0, kt = 1.0;
       if (uPass == 2 && alpha < 1.0) {
         a1 = max(1.0 - (1.0 - alpha) * (1.0 - dot(Fv, vec3(0.3, 0.59, 0.11))), 1e-3);
         kt = alpha;
         alpha = a1;
       }
+#endif
       // Each light in turn adds what falls on the texel times kd (what the surface does not reflect goes in: a
       // dielectric scatters it back in its colour, a metal absorbs it), and its highlight times ks. (Added to the
       // colour as they come, so that little is held at once: Mali spills registers to memory past its limit.)
@@ -1668,12 +1677,12 @@ void main(){
       // and bounced light: by its mean direction, a texel tilted toward where most of it comes from gets more. Lamps:
       // their share of it falls on the texel's own normal from their middle, as the sun's does (lf per unit).
       float fr = mix(1.0, (0.65 + 0.35 * N.y) / (0.65 + 0.35 * nW.y), vis.y) * ao, share = 0.0, lf = 0.0;
-      // The brighter of the sun and the lamps as they light the face gives the highlight (the other's is rarely seen
-      // beside it) and, down in the relief, is shaded by the boxes around: the sun's, or hk of the rest, from hd; hw
-      // how much the light's size widens the lobe (the sun's disc, as the sky draws it; a lamp is about a voxel
-      // across, so the nearer it is the more).
-      float hk = 0.0, hw = 7.5e-4;
-      vec3 hd = uSunDir;
+      // Placed lamps: hk of the rest is their light on a surface square to them, from ld, and hw how much their size
+      // widens the highlight (a lamp is about a voxel across, so the nearer it is the more). They give a highlight of
+      // their own beside the sun's, as moving lights do. Down in the relief, the boxes around shade the brighter of
+      // the sun and the lamps as they light the face (lp: the lamps).
+      float hk = 0.0, hw = 0.0, lp = 0.0;
+      vec3 ld = uSunDir;
       if (dirIdx != 0u) {
         vec4 ldir = texelFetch(uLight, ivec2(int(dirIdx & 1023u), int(dirIdx >> 10u)), 0);
         float da = floor(ldir.a * 255.0 + 0.5);
@@ -1683,31 +1692,31 @@ void main(){
           // from vLocal or vView)
           vec3 lampV = (floor(ldir.rgb * 255.0 + 0.5) - 96.0) * 0.5 + (uChunkOffset - uCamRel) + V * dist;
           float lampD2 = max(dot(lampV, lampV), 1e-3);
-          vec3 lampDir = lampV * inversesqrt(lampD2);
-          float lampC = max(dot(nW, lampDir), 0.0);
-          lf = min((max(dot(N, lampDir), 0.0) + 0.1) / (lampC + 0.1), 3.0) * aoS;
-          if (share * dot(rest, vec3(0.3, 0.59, 0.11)) * aoS > dot(sun, vec3(0.3, 0.59, 0.11)) * cF) {
-            hk = share * aoS / max(lampC, 0.2);
-            hd = lampDir;
-            hw = 0.25 / (0.25 + lampD2);
-          }
+          ld = lampV * inversesqrt(lampD2);
+          float lampC = max(dot(nW, ld), 0.0);
+          lf = min((max(dot(N, ld), 0.0) + 0.1) / (lampC + 0.1), 3.0) * aoS;
+          hk = share * aoS / max(lampC, 0.2);
+          hw = 0.25 / (0.25 + lampD2);
+          if (share * dot(rest, vec3(0.3, 0.59, 0.11)) * aoS > dot(sun, vec3(0.3, 0.59, 0.11)) * cF) lp = 1.0;
         } else if (da > 0.0) {
           vec3 gm = ldir.rgb * 2.0 - 1.0;
           fr = (1.0 + dot(N, gm)) / max(1.0 + dot(nW, gm), 0.1) * ao;
         }
       }
 #if RELIEF >= 2
-      float sh = parShade(pk, hd, nW);  // (down in the relief: the boxes around may shade it)
+      float sh = parShade(pk, lp > 0.0 ? ld : uSunDir, nW);  // (down in the relief: the boxes around may shade it)
 #else
       float sh = 1.0;
 #endif
-      vec3 hl;
-      if (hk > 0.0) { lf *= sh; hl = rest * (hk * sh); } else { cN *= sh; hl = sun * sh; }
+      float shS = mix(sh, 1.0, lp), shL = mix(1.0, sh, lp);
+      cN *= shS;
+      lf *= shL;
       col += kd * (sun * cN + rest * mix(fr, lf, share));
-      if (dot(hl, hl) > 0.0) col += hl * (specular(N, V, hd, NoV, min(1.0, a2 + hw), Fn, sch) * ks);
-      // moving lights: their light on the texel's normal; the brightest also gives a highlight (exact for one light,
-      // the usual case; its size widens it). (The index is masked so that compilers do not unroll the loop eight
-      // times over.)
+      // the sun's highlight (its disc, as the sky draws it, widens it)
+      vec3 hl = sun * shS;
+      if (dot(hl, hl) > 0.0) col += hl * (specular(N, V, uSunDir, NoV, min(1.0, a2 + 7.5e-4), Fn, sch) * ks);
+      // moving lights: their light on the texel's normal (the index is masked so that compilers do not unroll the
+      // loop eight times over)
       float bw = 0.0; int bi = 0;
       for (int i = 0; i < uDynN; i++) {
         int k = i & 7;
@@ -1721,14 +1730,23 @@ void main(){
         float w = dot(E, vec3(0.3, 0.59, 0.11));
         if (w > bw) { bw = w; bi = k; }
       }
-      if (bw > 0.0) {
+      // the second highlight: the placed lamps', or the brightest moving light's where that lights the texel more
+      // (exact for one light, the usual case; its size widens it). The lamps' colour is the rest's where they give
+      // most of it; where they give less, the rest is mostly the sky's (blue by day), so theirs is taken as white.
+      float rl = dot(rest, vec3(0.3, 0.59, 0.11));
+      hl = mix(vec3(rl), rest, share) * (hk * shL);
+      if (bw > rl * share * lf) {
         vec3 v = uDynPos[bi].xyz + V * dist;
         float d2 = dot(v, v), r2 = uDynPos[bi].w * uDynPos[bi].w, fall = 1.0 - d2 / r2;
-        col += uDynCol[bi] * (9.0 / (1.0 + d2) * fall * fall * ks) * specular(N, V, v * inversesqrt(d2), NoV, min(1.0, a2 + 0.01 / (0.01 + d2)), Fn, sch);
+        hl = uDynCol[bi] * (9.0 / (1.0 + d2) * fall * fall);
+        ld = v * inversesqrt(d2);
+        hw = 0.01 / (0.01 + d2);
       }
+      if (dot(hl, hl) > 0.0) col += hl * (specular(N, V, ld, NoV, min(1.0, a2 + hw), Fn, sch) * ks);
 #if REFLECT > 0
       float hz;
-      vec3 env = envLight(N, V, nW, NoV, r, vis.y, L, hz), ke = Fv * (hz * hz / a1);
+      // (r again, from a2 another way than above, so that the compiler does not keep r through the light)
+      vec3 env = envLight(N, V, nW, NoV, pow(a2, 0.25), vis.y, L, hz), ke = Fv * (hz * hz / a1);
       col += ke * env;
       // A smooth surface sees the world itself: its reflected ray followed through the blocks around the camera,
       // to the block it meets (as that block is lit) or out to the open sky, in place of the average above. A
