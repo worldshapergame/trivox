@@ -1,0 +1,16 @@
+16 s [test] waitworld 180
+196 s [test] world settled: 202 chunks
+205 s [test] waitworld 180
+235 s [test] world settled: 202 chunks
+238 s [test] look 30 -18
+238 s [test] framebench wide_1 6
+245 s [bench] wide_1: done after 6.05 s | texel evals 0k rays 0.0M uploaded 0.00 MB | frame avg 262.04 ms p95 
+245 s [test] look 30 -60
+248 s [test] framebench down_1 6
+254 s [bench] down_1: done after 6.02 s | texel evals 0k rays 0.0M uploaded 0.00 MB | frame avg 108.92 ms p95 
+254 s [test] look 120 0
+257 s [test] framebench flat_1 6
+263 s [bench] flat_1: done after 6.19 s | texel evals 0k rays 0.0M uploaded 0.00 MB | frame avg 311.41 ms p95 
+263 s [test] look 225 -14
+266 s [test] framebench lake_1 6
+total 272 s
