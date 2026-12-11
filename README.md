@@ -70,6 +70,7 @@ Every push to `main` is built for all three platforms. The files are on the [Lat
   - Small things are turned, sized and moved about: grass tufts, flowers (sometimes two in a cell), mushrooms with pale stems and red or brown caps (alone or in pairs), pebbles, stones, twigs, fallen leaves and blossom petals, reeds, lily pads, seagrass, moss, crystals and cave cones all come in many turns and sizes, so no two patches look alike. Each kind is a fixed set of copies built from integer turns, so every device makes the same world.
   - Bigger than a voxel: giant mushrooms (a stem up to 5 voxels high under a cap up to 6 across) grow in swamps and forests, and turned, tipped rocks lie half sunk in the ground of plains, mountains and deserts. They are written as pieces, like blocks you place at that size.
   - Nothing generates floating. Every chunk is checked for matter that hangs on nothing. A stone left in a sand bank becomes sand, and tiny crumbs go. Anything bigger falls once the chunks around it have loaded. Roots never cut loose what stood on the ground they replace.
+- **Buildings, being remade.** A structures engine is on its way: any structure (a palace, a tower, a well, a fountain, one inside another) in any architectural style, in blends of styles and in styles that never existed, fitted to the ground, the sun, the climate and what grows around it, and made from commands with the same power as the world generator. It comes in stages; the plan, the test land and the measurements are in [docs/structures.md](docs/structures.md).
 - **Building with any shape.**
   - Around 60 models: slabs, stairs, slopes, pillars, arches, furniture, plants and more. There are no separate corner models where two models in one cell do the job: an inner stair corner is two stairs in one cell. Worlds saved with the old corner models load them as those pairs.
   - Any texture works on any model, and two textures can be mixed with patterns such as veins, spots, stripes or overlays.
@@ -474,6 +475,7 @@ cmake -B build -G Ninja -DCMAKE_BUILD_TYPE=Release
 cmake --build build
 ./build/trivox            # run the game
 ./build/trivox_tests      # unit tests
+TRIVOX_TEST_ONLY=arch ./build/trivox_tests          # one group of them: buildings (the test land, today's builder timed)
 tests/signal_check.sh build/trivox_tests /tmp/sig   # signalling through local relays and brokers (python3, openssl)
 tests/nat_check.sh build/trivox_tests /tmp/nat      # NAT probe and port forwarding against stand-ins (python3)
 tests/multiplayer.sh build/trivox /tmp/mp           # two players on one machine (python3, openssl, xvfb-run)

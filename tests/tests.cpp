@@ -6410,6 +6410,8 @@ static int imgDiff(const char* pa, const char* pb, const char* sheet) {
   return 0;
 }
 
+#include "arch_tests.h"
+
 int main(int argc, char** argv) {
   if (argc >= 4 && std::string(argv[1]) == "--imgdiff") return imgDiff(argv[2], argv[3], argc > 4 ? argv[4] : nullptr);
   if (argc >= 2 && std::string(argv[1]) == "--net") return netCheck(argc, argv);
@@ -6483,6 +6485,8 @@ int main(int argc, char** argv) {
     for (auto& e : sc->expects) std::printf("expect at %d kinds %x words %zu\n", e.pos, e.kinds, e.words.size());
   } else if (c.ok && only && std::string(only) == "commands") {
     testCommands(c, tmp);
+  } else if (c.ok && only && std::string(only) == "arch") {  // (buildings: the test land, today's builder timed)
+    testArchLand(c, tmp);
   } else if (c.ok && only && std::string(only) == "docs") {
     testDocs(c, tmp);
   } else if (c.ok && only && std::string(only) == "worldgen") {
@@ -6528,6 +6532,7 @@ int main(int argc, char** argv) {
     lodTruths(c, false);
     testTransforms(c, tmp);
     testCommands(c, tmp);
+    testArchLand(c, tmp);
     testDocs(c, tmp);
     testSurfaces(c);
     testWorldGrid(c);

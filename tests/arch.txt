@@ -1,0 +1,255 @@
+# Buildings: the structures engine's test land and picture tour (docs/structures.md).
+#   build/trivox --test tests/arch.txt --data DIR --shots DIR        (add --gles for the phone path)
+# A flat world (grass at y 12 whatever the seed), then twelve patches of land 192 blocks apart, 160 across, each made
+# by the command lines under its "# patch NAME X Z" line (X Z: its middle). The unit tests (TRIVOX_TEST_ONLY=arch)
+# read this file, run the same "cmd /..." lines in a world of their own and check that each patch is what its name
+# says, so a line changed here changes both. They run one after the other there, so here each is followed by
+# "waitcmds" (the unit tests check that it is): the game would start the next while one still runs. The lines that
+# make shapes (ramp) go from where you look: north here, and in the unit tests.
+# Then buildings, one under each "# site NAME X Y Z" line: X Y Z is the ground where it stands (the top of the water
+# on water), which the unit tests check, and the "cmd /build" line under it is what they time (the baselines).
+# Each gets a picture from "view X Y Z YAW PITCH DISTANCE": the eye that far from the block, looking at it.
+setting daycycle 0
+setting resauto 0
+setting detail 2
+setting lod 0
+create 42 4
+waitready 180
+fly on
+hud off
+time 0.4
+look 0 -20
+# ---- the land
+# patch flat 0 0
+# patch hill 192 0
+tp 64 16 0
+waitworld 120
+cmd /hill at 192 12 0 radius 40 height 15
+waitcmds 60
+# patch slope 384 0
+tp 128 16 0
+waitworld 120
+cmd /ramp of dirt size 112 36 62 at 384 13 31
+waitcmds 60
+cmd /fill from 328 13 -80 to 439 48 -31 with dirt
+waitcmds 60
+cmd /naturalize from 320 0 -88 to 448 60 40 depth 3
+waitcmds 60
+cmd /smooth from 320 0 -88 to 448 60 40
+waitcmds 60
+# patch cliff 576 0
+tp 192 16 0
+waitworld 120
+cmd /fill from 576 13 -80 to 656 32 80 with stone
+waitcmds 60
+cmd /naturalize from 576 13 -80 to 656 33 80 depth 2
+waitcmds 60
+# patch sand 0 -192
+tp 0 16 -64
+waitworld 120
+cmd /fill from -80 3 -272 to 80 12 -112 with sand
+waitcmds 60
+cmd /hill at 30 12 -192 radius 24 height 8 of sand
+waitcmds 60
+# patch mud 192 -192
+tp 64 16 -64
+waitworld 120
+cmd /fill from 112 5 -272 to 272 12 -112 with mud
+waitcmds 60
+# patch snow 384 -192
+tp 128 16 -64
+waitworld 120
+cmd /cover from 304 0 -272 to 464 40 -112 with snow depth 4
+waitcmds 60
+# patch forest 576 -192
+tp 192 16 -64
+waitworld 120
+cmd /forest from 496 12 -272 to 656 13 -112 oak pine density 80% seed 5
+waitcmds 60
+# patch pond 0 -384
+tp 0 16 -128
+waitworld 120
+cmd /crater at 0 12 -384 radius 36 depth 6
+waitcmds 60
+cmd /flood at 0 12 -384
+waitcmds 60
+# patch lake 192 -384
+tp 64 16 -128
+waitworld 120
+cmd /fill from 152 3 -424 to 232 12 -344 with air
+waitcmds 60
+cmd /fill from 162 -7 -414 to 222 2 -354 with air
+waitcmds 60
+cmd /fill from 172 -17 -404 to 212 -8 -364 with air
+waitcmds 60
+cmd /flood at 192 12 -384
+waitcmds 60
+# patch shore 384 -384
+tp 128 16 -128
+waitworld 120
+cmd /fill from 304 1 -383 to 464 12 -304 with air
+waitcmds 60
+cmd /ramp of sand size 161 12 48 at 384 1 -336
+waitcmds 60
+cmd /smooth from 296 0 -392 to 472 20 -296
+waitcmds 60
+cmd /flood at 384 12 -320 within 100
+waitcmds 60
+# patch river 576 -384
+tp 192 16 -128
+waitworld 120
+cmd /fill from 570 8 -464 to 582 12 -304 with air
+waitcmds 60
+cmd /smooth from 560 0 -470 to 592 20 -298
+waitcmds 60
+cmd /flood at 576 12 -384 within 100
+waitcmds 60
+# ---- today's buildings on it (the old builder: the baselines the new engine is measured against)
+# (cmdstats: the main thread's time on each, in the game: frames it was busy, the average and the longest)
+cmdstats
+# site flat_house -40 12 -40
+cmd /build house at -40 12 -40 facing south seed 3
+waitcmds 60
+cmdstats
+# site flat_tower 40 12 -40
+cmd /build tower at 40 12 -40 facing south seed 3
+waitcmds 60
+cmdstats
+# site flat_ruin -40 12 40
+cmd /build ruin at -40 12 40 facing south seed 3
+waitcmds 60
+cmdstats
+# site flat_well 0 12 0
+cmd /build well at 0 12 0 seed 3
+waitcmds 60
+cmdstats
+# site flat_hut 40 12 40
+cmd /build hut at 40 12 40 facing south seed 3
+waitcmds 60
+cmdstats
+view 0 14 -20 -20 -20 120
+waitworld 120
+lightbench settle 90
+shot arch_flat.png
+view -40 20 -40 -35 -15 60
+lightbench settle 90
+shot arch_flat_house.png
+view 40 24 -40 -35 -15 65
+lightbench settle 90
+shot arch_flat_tower.png
+view -40 16 40 -35 -25 45
+lightbench settle 90
+shot arch_flat_ruin.png
+view 40 18 40 -35 -15 55
+lightbench settle 90
+shot arch_flat_hut.png
+# site hill_house 212 19 0
+tp 64 16 0
+waitworld 120
+cmd /build house at 212 19 0 facing south seed 4
+waitcmds 60
+cmdstats
+view 212 28 0 -35 -20 65
+lightbench settle 90
+shot arch_hill.png
+# site slope_house 384 31 0
+tp 128 16 0
+waitworld 120
+cmd /build house at 384 31 0 facing south seed 5
+waitcmds 60
+cmdstats
+view 384 40 0 -35 -15 65
+lightbench settle 90
+shot arch_slope.png
+# site cliff_tower 592 32 30
+tp 192 16 0
+waitworld 120
+cmd /build tower at 592 32 30 facing west seed 6
+waitcmds 60
+cmdstats
+# site cliff_house 578 32 -30
+cmd /build house at 578 32 -30 facing west seed 7
+waitcmds 60
+cmdstats
+view 584 24 0 70 -12 90
+lightbench settle 90
+shot arch_cliff.png
+# site sand_house 30 20 -192
+tp 0 16 -64
+waitworld 120
+cmd /build desert house at 30 20 -192 facing south seed 8
+waitcmds 60
+cmdstats
+view 30 28 -192 -35 -20 65
+lightbench settle 90
+shot arch_sand.png
+# site mud_hut 192 12 -192
+tp 64 16 -64
+waitworld 120
+cmd /build hut at 192 12 -192 facing south seed 9
+waitcmds 60
+cmdstats
+view 192 20 -192 -35 -20 60
+lightbench settle 90
+shot arch_mud.png
+# site snow_house 384 16 -192
+tp 128 16 -64
+waitworld 120
+cmd /build nordic house at 384 16 -192 facing south seed 10
+waitcmds 60
+cmdstats
+view 384 22 -192 -35 -20 60
+lightbench settle 90
+shot arch_snow.png
+# site forest_house 576 12 -192
+tp 192 16 -64
+waitworld 120
+cmd /build house at 576 12 -192 facing south seed 11
+waitcmds 60
+cmdstats
+view 576 24 -192 -35 -50 75
+lightbench settle 90
+shot arch_forest.png
+# site pond_hut 0 12 -384
+tp 0 16 -128
+waitworld 120
+cmd /build hut at 0 12 -384 facing south seed 12
+waitcmds 60
+cmdstats
+view 0 18 -384 -35 -25 70
+lightbench settle 90
+shot arch_pond.png
+# site lake_house 192 12 -384
+tp 64 16 -128
+waitworld 120
+cmd /build house at 192 12 -384 facing south seed 13
+waitcmds 60
+cmdstats
+view 192 14 -384 -35 -30 90
+lightbench settle 90
+shot arch_lake.png
+# site shore_hut 384 12 -370
+tp 128 16 -128
+waitworld 120
+cmd /build hut at 384 12 -370 facing south seed 14
+waitcmds 60
+cmdstats
+view 384 18 -370 -35 -20 70
+lightbench settle 90
+shot arch_shore.png
+# site river_house 594 12 -384
+tp 192 16 -128
+waitworld 120
+cmd /build house at 594 12 -384 facing west seed 15
+waitcmds 60
+cmdstats
+view 590 18 -384 -60 -20 70
+lightbench settle 90
+shot arch_river.png
+# ---- all of it from above, distant terrain on (it shows the patches out of reach of the chunks)
+setting lod 1
+view 288 12 -192 0 -60 420
+waitworld 300
+lightbench settle 90
+shot arch_land.png
+quit

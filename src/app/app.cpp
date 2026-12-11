@@ -1648,6 +1648,16 @@ void App::testStep() {
     }
     if (c == "look" && game) { game->player.yaw = f(1) * PI / 180; game->player.pitch = f(2) * PI / 180; continue; }
     if (c == "tp" && game) { game->player.pos = vec3(f(1), f(2), f(3)) * 3.0f; game->player.vel = vec3(0, 0, 0); continue; }
+    if (c == "view" && game) {  // view X Y Z YAW PITCH DIST: the eye DIST blocks from block X Y Z, looking at it
+      float yaw = f(4) * PI / 180, pitch = f(5) * PI / 180;
+      vec3 dir(std::cos(pitch) * std::sin(yaw), std::sin(pitch), -std::cos(pitch) * std::cos(yaw));
+      vec3 eye = vec3(f(1) + 0.5f, f(2) + 0.5f, f(3) + 0.5f) - dir * f(6, 40);
+      game->player.pos = eye - vec3(0, game->player.eyeH - game->player.eyeSmooth, 0);
+      game->player.vel = vec3(0, 0, 0);
+      game->player.yaw = yaw;
+      game->player.pitch = pitch;
+      continue;
+    }
     if (c == "tpbiome" && game) {  // to the nearest ground of a biome (by name, spaces as _), from the origin outward
       std::string want = a.size() > 1 ? a[1] : "Plains";
       std::replace(want.begin(), want.end(), '_', ' ');
