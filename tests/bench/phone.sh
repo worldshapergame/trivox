@@ -23,6 +23,9 @@
 # terrain is made once at that size. Before each timed view the light settles everywhere, not only in view (up to
 # a minute): turning to a view brings new light work, which on a software renderer shares the CPU with the drawing
 # (December 2026: 5 of 16 views were timed with it still working, out of view, and varied by up to a fifth).
+# Time stands still at 0.4: a moving sun had distant terrain re-lighting all the time (37 ms a second on a software
+# renderer), so no wait for the world ever settled and each ran to its 3-minute limit (until 11 December 2026 a run
+# took 10 minutes, now about 4½).
 set -e
 BIN=$(realpath "${1:-build/trivox}")
 DIR=${2:-/tmp/trivox_phone_bench}
@@ -81,6 +84,7 @@ setting detail 1
 ${SURFACE:+setting surface $SURFACE}
 time 0.4
 fly on
+cmd /rule time passes off
 cmd /rule liquids flow off
 waitcmds 20
 waitworld 180
@@ -115,10 +119,12 @@ for s in $SCALES; do
   # (Auto starts from 100% and comes down over some seconds, and distant terrain follows it a few seconds later:
   # timed before both have settled, the first views showed tiles made for a larger picture, twice as many, with
   # their replacements being made behind)
-  if [ "$s" = auto ]; then echo "setting res 1"; echo "wait 1"; echo "setting resauto 1"; echo "wait 8"; echo "sleep 30";
+  # (the first, at the size the world was made at, has its world settled already)
+  if [ "$first" = 1 ] && [ "$s" = "$FIRSTRES" ]; then :
+  elif [ "$s" = auto ]; then echo "setting res 1"; echo "wait 1"; echo "setting resauto 1"; echo "wait 8"; echo "sleep 30";
   else echo "setting res $s"; fi
   # (distant terrain follows the resolution: its tiles are there before the frames are timed)
-  echo "wait 2"; echo "waitworld 180"
+  [ "$first" = 1 ] && [ "$s" = "$FIRSTRES" ] || { echo "wait 2"; echo "waitworld 180"; }
   views "$s" "$first"
   first=0
 done
