@@ -1507,10 +1507,23 @@ void App::testStep() {
                    (game->lod.stats().jobs > 0 || game->lod.stats().queued > 0 || game->lod.stats().settling ||
                     game->lod.stats().exactWaiting > 0);
     if (cnt != worldCount_ || !game || !game->ready || game->view.pending() > 0 || lodBusy) {
+      // (what kept it busy, for the line below when the wait runs out)
+      worldWhy_.clear();
+      if (!game || !game->ready) worldWhy_ = " not ready";
+      else {
+        const LodStats& L = game->lod.stats();
+        if (cnt != worldCount_) worldWhy_ += " chunks or distant tiles changing (" + std::to_string(game->view.meshedCount()) + " chunks, " +
+                                             std::to_string(L.tiles) + " tiles)";
+        if (game->view.pending() > 0) worldWhy_ += " " + std::to_string(game->view.pending()) + " meshes pending";
+        if (lodBusy)
+          worldWhy_ += " distant terrain: " + std::to_string(L.jobs) + " jobs, " + std::to_string(L.queued) + " queued, settling " +
+                       std::to_string((int)L.settling) + ", " + std::to_string(L.exactWaiting) + " exact tiles waiting";
+      }
       worldCount_ = cnt;
       worldChanged_ = now;
     }
     if (now - worldChanged_ < 2.0 && now < waitWorld_) return;
+    if (now - worldChanged_ < 2.0) logInfo("[test] world still busy at the wait's limit:%s", worldWhy_.c_str());
     logInfo("[test] world settled: %d chunks", game ? game->view.meshedCount() : -1);
     if (game && game->lod.active()) {
       const LodStats& L = game->lod.stats();

@@ -143,6 +143,7 @@ class App {
   double waitUntil_ = 0;
   double waitWorld_ = 0, worldChanged_ = 0;  // waitworld: until streaming has settled
   int worldCount_ = -1;
+  std::string worldWhy_;  // what last kept the world from settling (logged when a wait runs out)
   // lightbench: measures light work until the view (or everything) is lit at its detail
   struct Bench { bool on = false, all = false; std::string label; uint64_t t0 = 0, last = 0; double timeout = 60, minTime = 0.6;
                  uint64_t evals0 = 0, rays0 = 0, up0 = 0; std::vector<float> frames; double gpuSum = 0; int gpuN = 0; };
