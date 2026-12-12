@@ -158,7 +158,7 @@ class World {
   ChunkStore& store() { return store_; }
   std::vector<std::string> texNameTable, modelNameTable;  // saved id -> name tables (file ids)
   std::vector<int> texRemap, modelRemap;                  // file id -> current id
-  std::vector<int> texToFile, modelToFile;                // current id -> file id
+  std::vector<int> texToFile, modelToFile;                // current id -> file id (models: -1, none)
   std::vector<std::vector<std::pair<int, int>>> modelExpand;  // file id of a retired model -> its layers
   // one saved layer as layers of this game (more than one for a model that layers now build)
   int fileLayers(uint16_t fileModel, const Layer& in, Layer* out, int room) const;

@@ -97,14 +97,51 @@ bool rayShape(uint id, vec3 base, vec3 o, vec3 d, float tMin, out float outT, ou
     if (te < tMin) te = tMin;
     if (te < best) { best = te; bf = fc; }
   }
-  for (uint i = 0u; i < h.z; i++, g += 4u) {
-    float tt;
-    if (rayTri(o, d, base + uintBitsToFloat(shp[g].xyz), base + uintBitsToFloat(shp[g + 1u].xyz), base + uintBitsToFloat(shp[g + 2u].xyz), tt) &&
-        tt >= tMin && tt < best) {
-      best = tt;
-      vec3 n = uintBitsToFloat(shp[g + 3u].xyz);
-      if (dot(n, d) > 0.0) n = -n;
-      bf = faceOf(n);
+  uint nt = h.z & 0x7fffffffu;
+  if ((h.z & 0x80000000u) == 0u) {
+    for (uint i = 0u; i < nt; i++, g += 4u) {
+      float tt;
+      if (rayTri(o, d, base + uintBitsToFloat(shp[g].xyz), base + uintBitsToFloat(shp[g + 1u].xyz), base + uintBitsToFloat(shp[g + 2u].xyz), tt) &&
+          tt >= tMin && tt < best) {
+        best = tt;
+        vec3 n = uintBitsToFloat(shp[g + 3u].xyz);
+        if (dot(n, d) > 0.0) n = -n;
+        bf = faceOf(n);
+      }
+    }
+  } else {
+    // many triangles: a tree of boxes after them (min, right child or first triangle; max, triangles or 0 inside)
+    uint nb = g + nt * 4u;
+    vec3 lo = o - base;
+    vec3 inv = vec3(abs(d.x) < 1e-12 ? 1e30 : 1.0 / d.x, abs(d.y) < 1e-12 ? 1e30 : 1.0 / d.y, abs(d.z) < 1e-12 ? 1e30 : 1.0 / d.z);
+    uint stk[25];
+    int sp = 0;
+    uint ni = 0u;
+    for (int guard = 0; guard < 65536; guard++) {
+      uvec4 na = shp[nb + ni * 2u], nz = shp[nb + ni * 2u + 1u];
+      vec3 ta = (uintBitsToFloat(na.xyz) - lo) * inv, tb = (uintBitsToFloat(nz.xyz) - lo) * inv;
+      vec3 t0 = min(ta, tb), t1 = max(ta, tb);
+      float tn = max(max(t0.x, t0.y), max(t0.z, tMin)), tf = min(min(t1.x, t1.y), min(t1.z, best));
+      if (tn <= tf) {
+        if (nz.w == 0u) {
+          if (sp < 25) stk[sp++] = na.w;
+          ni++;
+          continue;
+        }
+        uint tg = g + na.w * 4u;
+        for (uint k = 0u; k < nz.w; k++, tg += 4u) {
+          float tt;
+          if (rayTri(o, d, base + uintBitsToFloat(shp[tg].xyz), base + uintBitsToFloat(shp[tg + 1u].xyz), base + uintBitsToFloat(shp[tg + 2u].xyz), tt) &&
+              tt >= tMin && tt < best) {
+            best = tt;
+            vec3 n = uintBitsToFloat(shp[tg + 3u].xyz);
+            if (dot(n, d) > 0.0) n = -n;
+            bf = faceOf(n);
+          }
+        }
+      }
+      if (sp == 0) break;
+      ni = stk[--sp];
     }
   }
   if (best > 1e29) return false;
@@ -587,11 +624,42 @@ uint32_t GpuTracer::internShape(const std::vector<float>& boxes, const std::vect
   auto it = byGeo_.find(h);
   if (it != byGeo_.end()) return it->second;
   if (hdr_.size() / 4 >= 65535) return tint ? 0 : 1;
+  // many triangles: in the order of a tree of boxes over them, which follows them (2 vec4s a node: min and the right
+  // child or first triangle, max and the number of triangles or 0 for a node with children; see PolyBvh)
+  const size_t nt = tris.size() / 16;
+  std::vector<float> sorted, nodes;
+  if (nt > PolyBvh::kMinItems) {
+    std::vector<vec3> lo(nt), hi(nt);
+    for (size_t i = 0; i < nt; i++) {
+      const float* f = &tris[i * 16];
+      for (int a = 0; a < 3; a++) {
+        lo[i][a] = std::min(f[a], std::min(f[4 + a], f[8 + a]));
+        hi[i][a] = std::max(f[a], std::max(f[4 + a], f[8 + a]));
+      }
+    }
+    PolyBvh t;
+    t.build(lo, hi);
+    sorted.reserve(tris.size());
+    for (uint32_t i : t.order) sorted.insert(sorted.end(), tris.begin() + (ptrdiff_t)i * 16, tris.begin() + (ptrdiff_t)i * 16 + 16);
+    nodes.reserve(t.nodes.size() * 8);
+    for (const PolyBvh::Node& n : t.nodes) {
+      float v[8] = {n.lo.x, n.lo.y, n.lo.z, 0, n.hi.x, n.hi.y, n.hi.z, 0};
+      std::memcpy(&v[3], &n.first, 4);
+      std::memcpy(&v[7], &n.count, 4);
+      nodes.insert(nodes.end(), v, v + 8);
+    }
+  }
+  // (too big for the buffer: what blocks light is the whole cell)
+  if ((hdr_.size() + 4 + geo_.size() + boxes.size() + tris.size() + nodes.size()) * 4 > maxBlock_) return tint ? 0 : 1;
   uint32_t id = (uint32_t)(hdr_.size() / 4);
   uint32_t off = (uint32_t)(geo_.size() / 4);
-  hdr_.insert(hdr_.end(), {off, (uint32_t)(boxes.size() / 8), (uint32_t)(tris.size() / 16), tint});
+  hdr_.insert(hdr_.end(), {off, (uint32_t)(boxes.size() / 8), (uint32_t)nt | (nodes.empty() ? 0u : 0x80000000u), tint});
   geo_.insert(geo_.end(), boxes.begin(), boxes.end());
-  geo_.insert(geo_.end(), tris.begin(), tris.end());
+  if (nodes.empty()) geo_.insert(geo_.end(), tris.begin(), tris.end());
+  else {
+    geo_.insert(geo_.end(), sorted.begin(), sorted.end());
+    geo_.insert(geo_.end(), nodes.begin(), nodes.end());
+  }
   byGeo_[h] = id;
   shapesDirty_ = true;
   return id;

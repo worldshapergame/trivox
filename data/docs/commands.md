@@ -3501,6 +3501,16 @@ The shapes blocks take. Without one a block is a cube (`full`).
 - `segmental arch`: builds itself: laid as an upside-down U in a wall (a top row, a leg down at each end), it becomes one arch of its kind over the opening, more legs an arcade
 - `arabian arch`: builds itself: laid as an upside-down U in a wall (a top row, a leg down at each end), it becomes one arch of its kind over the opening, more legs an arcade
 - `indian arch`: builds itself: laid as an upside-down U in a wall (a top row, a leg down at each end), it becomes one arch of its kind over the opening, more legs an arcade
+- `tuscan column`
+- `tuscan capital`
+- `doric column`
+- `doric capital`
+- `ionic column`
+- `ionic capital`
+- `corinthian column`
+- `corinthian capital`
+- `composite column`
+- `composite capital`
 - `hollow`
 - `sphere` (also `ball` or `orb`)
 - `dome`

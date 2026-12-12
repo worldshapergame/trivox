@@ -140,11 +140,10 @@ std::vector<std::pair<ivec3, uint32_t>> buildAlong(Registry& reg, const std::fun
     const int b = c - 1;
     if (a - 1 < u0 || b + 1 > u1) continue;  // (no leg at this end of the row yet)
     const int n = b - a + 1;
-    const int id = reg.modelId(F.kind + "_arch_" + std::to_string(n));
+    const int id = reg.modelOrMake(F.kind + "_arch_" + std::to_string(n));  // (made for this span when first needed)
     if (id < 0) {
-      int widest = 0;
-      while (reg.modelId(F.kind + "_arch_" + std::to_string(widest + 1)) >= 0) widest++;
-      if (why) *why = "An opening " + std::to_string(n) + " wide is wider than the widest arch (" + std::to_string(widest) + ")";
+      if (why) *why = "An opening " + std::to_string(n) + " wide is too wide for this arch: it would be over " +
+                      std::to_string(MAX_XFORM_SIZE / 16) + " blocks";
       continue;
     }
     const int hn = std::max(1, (int)std::lround(reg.model(id).cells[1]));
@@ -224,7 +223,7 @@ std::vector<std::pair<ivec3, uint32_t>> buildAlong(Registry& reg, const std::fun
     // an end leg: the arch's end over its outer half (drawn for the left end: turned round at the right one)
     const Span* one = left && !right ? left : right && !left ? right : nullptr;
     if (one) {
-      const int e = reg.modelId(reg.model(one->model).name + "_end");
+      const int e = reg.modelOrMake(reg.model(one->model).name + "_end");
       if (e >= 0) lay(e, one == right ? rotRun : rotBack, c, one->y0, 0, true);
     }
     // the springing each side: this group's arch there, or another group's whose pier is this leg

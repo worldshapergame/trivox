@@ -119,7 +119,6 @@ void World::setNameTables(const std::vector<std::string>& tex, const std::vector
   texRemap.assign(texNameTable.size(), 0);
   modelRemap.assign(modelNameTable.size(), 0);
   texToFile.assign((size_t)reg_.textureCount(), 0);
-  modelToFile.assign((size_t)reg_.modelCount(), 0);
   int fallbackTex = std::max(0, reg_.textureId("stone"));
   for (size_t i = 0; i < texNameTable.size(); i++) {
     int id = reg_.textureId(texNameTable[i]);
@@ -127,8 +126,9 @@ void World::setNameTables(const std::vector<std::string>& tex, const std::vector
     if (id >= 0) texToFile[(size_t)id] = (int)i;
   }
   modelExpand.assign(modelNameTable.size(), {});
+  modelToFile.assign(ModelStore::MAX + 1, -1);  // (models made later have none: their name goes with them, see writeLayer)
   for (size_t i = 0; i < modelNameTable.size(); i++) {
-    int id = reg_.modelId(modelNameTable[i]);
+    int id = reg_.modelOrMake(modelNameTable[i]);  // (a family's member is made again: an arch of its span)
     modelRemap[i] = id < 0 ? reg_.modelFull : id;
     if (id >= 0) modelToFile[(size_t)id] = (int)i;
     std::pair<int, int> parts[4];
@@ -153,7 +153,10 @@ int World::fileLayers(uint16_t m, const Layer& in, Layer* out, int room) const {
   return 1;
 }
 uint16_t World::fileTex(int id) const { return (uint16_t)(id >= 0 && (size_t)id < texToFile.size() ? texToFile[(size_t)id] : id); }
-uint16_t World::fileModel(int id) const { return (uint16_t)(id >= 0 && (size_t)id < modelToFile.size() ? modelToFile[(size_t)id] : id); }
+uint16_t World::fileModel(int id) const {
+  if (modelToFile.empty()) return (uint16_t)id;  // (no name tables: ids as they are)
+  return (uint16_t)(id >= 0 && (size_t)id < modelToFile.size() && modelToFile[(size_t)id] >= 0 ? modelToFile[(size_t)id] : 0xFFFF);
+}
 
 World::ChunkPtr World::chunk(ivec3 c) const {
   std::shared_lock<std::shared_mutex> l(mapMu_);
@@ -281,11 +284,15 @@ bool World::set(int x, int y, int z, uint32_t s, int flags) {
   return true;
 }
 
-// A layer in files and messages: model, textures, orientation (bit 7: a transform follows), mix (bit 7: paints
-// follow) and its settings, then the transform itself if any (its fields, never its session id), then the paints on
+// A layer in files and messages: model (0xFFFF: a model not in the name table, made since, then its name),
+// textures, orientation (bit 7: a transform follows), mix (bit 7: paints follow) and its settings, then the
+// transform itself if any (its fields, never its session id; size's high bits beside the mirror), then the paints on
 // texture A and B if any (colour, mode and amount: 5 bytes each, never their session ids)
 void World::writeLayer(ByteWriter& w, const Layer& L) const {
-  w.u16(fileModel(L.model)); w.u16(fileTex(L.texA)); w.u16(fileTex(L.texB));
+  const uint16_t fm = fileModel(L.model);
+  w.u16(fm);
+  if (fm == 0xFFFF) w.str(reg_.model(L.model).name);
+  w.u16(fileTex(L.texA)); w.u16(fileTex(L.texB));
   w.u8((uint8_t)(L.rot | (L.xf ? 0x80 : 0))); w.u8((uint8_t)(L.mix | (L.painted() ? 0x80 : 0)));
   w.bytes(L.p, 4);
   if (L.xf) {
@@ -303,9 +310,19 @@ void World::writeLayer(ByteWriter& w, const Layer& L) const {
   }
 }
 void World::readLayer(ByteReader& r, Layer& L, uint16_t& fileModelId, bool lenient) const {
-  uint16_t m = r.u16(), ta = r.u16(), tb = r.u16();
+  uint16_t m = r.u16();
+  int made = -1;
+  if (m == 0xFFFF) {
+    made = const_cast<Registry&>(reg_).modelOrMake(r.str());
+    if (made < 0) made = reg_.modelFull;
+  }
+  uint16_t ta = r.u16(), tb = r.u16();
   fileModelId = m;
-  if (lenient) {
+  if (made >= 0) {
+    L.model = (uint16_t)made;
+    L.texA = (uint16_t)(ta < texRemap.size() ? texRemap[ta] : (texRemap.empty() && ta < (uint16_t)reg_.textureCount() ? ta : 0));
+    L.texB = (uint16_t)(tb < texRemap.size() ? texRemap[tb] : (texRemap.empty() && tb < (uint16_t)reg_.textureCount() ? tb : 0));
+  } else if (lenient) {
     L.model = (uint16_t)(m < modelRemap.size() ? modelRemap[m] : (m < (uint16_t)reg_.modelCount() && modelRemap.empty() ? m : reg_.modelFull));
     L.texA = (uint16_t)(ta < texRemap.size() ? texRemap[ta] : (texRemap.empty() && ta < (uint16_t)reg_.textureCount() ? ta : 0));
     L.texB = (uint16_t)(tb < texRemap.size() ? texRemap[tb] : (texRemap.empty() && tb < (uint16_t)reg_.textureCount() ? tb : 0));
@@ -321,7 +338,7 @@ void World::readLayer(ByteReader& r, Layer& L, uint16_t& fileModelId, bool lenie
   if (rot & 0x80) {
     Xform x;
     for (int i = 0; i < 4; i++) x.q[i] = (int16_t)r.u16();
-    x.mirror = r.u8() & 1; x.size = std::max<uint8_t>(1, r.u8());
+    x.mirror = r.u8(); x.size = r.u8(); x.setSz(x.sz());  // (kept in 1..MAX_XFORM_SIZE)
     for (int i = 0; i < 3; i++) x.off[i] = (int8_t)r.u8();
     for (int i = 0; i < 3; i++) x.piece[i] = (int8_t)r.u8();
     L.xf = const_cast<Registry&>(reg_).internXform(x);
@@ -830,6 +847,17 @@ static bool mayHitPolys(const LayerShape& S, vec3 o, vec3 d, vec3 base) {
   const vec3 e(1.0f / 256, 1.0f / 256, 1.0f / 256);
   return rayBox(o, d, base + S.lo / 16.0f - e, base + S.hi / 16.0f + e, te, fc);
 }
+// visit(p) for each polygon of a layer that the ray o + d t, 0 <= t <= limit(), may meet: all of them, or with many
+// only those near it (through the layer's tree, in its 1/16 units: the same t)
+template <class Limit, class Visit>
+static void polysNear(const LayerShape& S, vec3 o, vec3 d, vec3 base, Limit limit, Visit visit) {
+  if (S.bvh.empty()) {
+    if (mayHitPolys(S, o, d, base))
+      for (const ModelPoly& p : S.polys) visit(p);
+    return;
+  }
+  S.bvh.walk((o - base) * 16.0f, d * 16.0f, limit, [&](uint32_t i) { visit(S.polys[i]); });
+}
 
 bool rayCell(const Registry& reg, uint32_t s, vec3 base, vec3 o, vec3 d, bool hitLiquids, float& outT, int& outFace, int& outLayer,
              bool& outBoundary) {
@@ -853,15 +881,14 @@ bool rayCell(const Registry& reg, uint32_t s, vec3 base, vec3 o, vec3 d, bool hi
         boundary = (fc & 1) ? plane <= 0.001f : plane >= 0.999f;
       }
     }
-    if (mayHitPolys(S, o, d, base))
-    for (auto& p : S.polys) {
+    polysNear(S, o, d, base, [&] { return bestT; }, [&](const ModelPoly& p) {
       float tt;
       if (rayPoly(o, d, base, p, tt) && tt < bestT) {
         bestT = tt; bestLayer = li;
         bestFace = polyFace(p.normal, d);
         boundary = false;
       }
-    }
+    });
   }
   if (bestT > 1e29f) return false;
   outT = bestT; outFace = bestFace; outLayer = bestLayer; outBoundary = boundary;
@@ -895,14 +922,13 @@ bool rayCellLight(const Registry& reg, uint32_t s, vec3 base, vec3 o, vec3 d, fl
       if (te < tMin) te = tMin;  // inside (or grazing the start): blocked right away
       if (te < bestT) { bestT = te; bestFace = fc; }
     }
-    if (mayHitPolys(S, o, d, base))
-    for (auto& p : S.polys) {
+    polysNear(S, o, d, base, [&] { return bestT; }, [&](const ModelPoly& p) {
       float tt;
       if (rayPoly(o, d, base, p, tt) && tt >= tMin && tt < bestT) {
         bestT = tt;
         bestFace = polyFace(p.normal, d);
       }
-    }
+    });
   }
   if (bestT > 1e29f) return false;
   outT = bestT;
@@ -923,11 +949,12 @@ bool rayCellTint(const Registry& reg, uint32_t s, vec3 base, vec3 o, vec3 d, flo
       int fc;
       if (rayBox(o, d, base + vec3(b.a[0], b.a[1], b.a[2]) / 16.0f, base + vec3(b.b[0], b.b[1], b.b[2]) / 16.0f, te, fc) && te <= t1) return true;
     }
-    if (mayHitPolys(S, o, d, base))
-    for (auto& p : S.polys) {
+    bool hit = false;
+    polysNear(S, o, d, base, [&] { return hit ? -1.0f : t1; }, [&](const ModelPoly& p) {
       float tt;
-      if (rayPoly(o, d, base, p, tt) && tt >= t0 - 1e-3f && tt <= t1) return true;
-    }
+      if (!hit && rayPoly(o, d, base, p, tt) && tt >= t0 - 1e-3f && tt <= t1) hit = true;
+    });
+    if (hit) return true;
   }
   return false;
 }
@@ -956,12 +983,16 @@ bool pointInCellLight(const Registry& reg, uint32_t s, vec3 base, vec3 p) {
         return true;
     if (S.polys.empty() || !modelHasInside(reg.model(st.l[li].model))) continue;  // (a lone sheet has no inside)
     int crossings = 0;
-    for (auto& pl : S.polys) {
+    auto test = [&](const ModelPoly& pl) {
       vec3 v0 = base + pl.v[0] / 16.0f, v1 = base + pl.v[1] / 16.0f, v2 = base + pl.v[2] / 16.0f;
       float tt;
       if (rayTri(p, dir, v0, v1, v2, tt)) crossings++;
       if (pl.n == 4 && rayTri(p, dir, v0, v2, base + pl.v[3] / 16.0f, tt)) crossings++;
-    }
+    };
+    if (!S.bvh.empty())
+      S.bvh.walk(q * 16.0f, dir * 16.0f, [] { return 1e30f; }, [&](uint32_t i) { test(S.polys[i]); });
+    else
+      for (const ModelPoly& pl : S.polys) test(pl);
     if (crossings & 1) return true;
   }
   return false;
@@ -1054,15 +1085,18 @@ std::vector<uint8_t> World::serializeChunk(const Chunk& c) const {
   }
   ByteWriter w;
   // 2: layers may carry a transform (see writeLayer); 3: blocks may be static (bit 7 of their layer count); 4: layers
-  // may carry paints (bit 7 of their mix). A chunk stays at the lowest of these that holds it, so the games before
-  // static or coloured blocks can still read it
-  bool anyFixed = false, anyPaint = false;
+  // may carry paints (bit 7 of their mix); 5: models by name, transforms over 255/16 voxels. A chunk stays at the
+  // lowest of these that holds it, so the games before static, coloured or bigger blocks can still read it
+  bool anyFixed = false, anyPaint = false, anyBig = false;
   for (uint32_t s : pal) {
     const BlockState& st = reg_.state(s);
     anyFixed |= st.fixed;
-    for (int i = 0; i < st.n; i++) anyPaint |= st.l[i].painted();
+    for (int i = 0; i < st.n; i++) {
+      anyPaint |= st.l[i].painted();
+      anyBig |= fileModel(st.l[i].model) == 0xFFFF || (st.l[i].xf && reg_.xform(st.l[i].xf).sz() > 255);
+    }
   }
-  w.u8(anyPaint ? 4 : anyFixed ? 3 : 2);
+  w.u8(anyBig ? 5 : anyPaint ? 4 : anyFixed ? 3 : 2);
   w.varu(pal.size());
   for (uint32_t s : pal) writeState(w, s);
   if (pal.size() > 1) {
@@ -1077,7 +1111,7 @@ bool World::deserializeChunk(const std::vector<uint8_t>& data, uint32_t* cells) 
   if (!decompressBytes(data.data(), data.size(), raw)) return false;
   ByteReader r(raw);
   uint8_t ver = r.u8();
-  if (ver < 1 || ver > 4) return false;
+  if (ver < 1 || ver > 5) return false;
   size_t np = (size_t)r.varu();
   if (np == 0 || np > CS3) return false;
   std::vector<uint32_t> pal(np);

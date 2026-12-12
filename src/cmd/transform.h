@@ -75,7 +75,7 @@ bool turnBlock(Registry& reg, uint32_t s, const float R[3][3], ivec3 cell, std::
 
 // Scaling a build by n (a whole number >= 2) about the corner o of a cell: the cell c's blocks become the layers
 // they leave in the cells n (c - o) + o ... + n - 1 (and a bigger block's pieces where it reaches). A block that
-// cannot grow that much (it would be over 15.9 blocks) fills those cells with copies of itself. `seen` keeps a
+// cannot grow that much (it would be over MAX_XFORM_SIZE / 16 blocks) fills those cells with copies of itself. `seen` keeps a
 // bigger block that several source cells hold a piece of from being made more than once.
 struct ScaleSeen {
   std::unordered_set<std::string> keys;

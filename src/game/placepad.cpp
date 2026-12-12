@@ -101,8 +101,8 @@ Xform PlacePad::build(const float R[3][3], bool mirror, int size, const int off[
   Xform X;
   for (int i = 0; i < 4; i++) X.q[i] = (int16_t)std::clamp((int)std::lround(v[i] * 32767.0f), -32767, 32767);
   X.mirror = mirror ? 1 : 0;
-  X.size = (uint8_t)std::clamp(size, 1, std::min(maxSize, 255));
-  if (maxSize <= kMaxSize) X.size = (uint8_t)std::max<int>(X.size, PlacePad::kMinSize);
+  X.setSz(std::clamp(size, 1, std::min(maxSize, MAX_XFORM_SIZE)));
+  if (maxSize <= kMaxSize) X.setSz(std::max(X.sz(), PlacePad::kMinSize));
   for (int i = 0; i < 3; i++) X.off[i] = (int8_t)std::clamp(off[i], -std::min(maxOff, 127), std::min(maxOff, 127));
   return X;
 }

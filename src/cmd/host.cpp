@@ -1061,8 +1061,8 @@ bool Exec::layerOf(const LayerAst& L, Layer& l, Xform& xf, bool& hasXf, bool& ra
       case LayerAst::ROLL: pad.turn(ax, (float)v); break;
       case LayerAst::MIRROR: pad.flip(ivec3(std::abs(ax.x), std::abs(ax.y), std::abs(ax.z))); break;
       case LayerAst::SIZE:
-        if (v <= 0 || v > 15.95) return fail("sized: 1/16 to 15.9 blocks"), false;
-        size = std::clamp((int)std::lround(v * 16.0), 1, 255);
+        if (v <= 0 || v > MAX_XFORM_SIZE / 16.0) return fail("sized: 1/16 to " + std::to_string(MAX_XFORM_SIZE / 16) + " blocks"), false;
+        size = std::clamp((int)std::lround(v * 16.0), 1, MAX_XFORM_SIZE);
         break;
       case LayerAst::OFFSET:
         for (int i = 0; i < 3; i++) off[i] += (int)std::lround(v * 16.0) * ax[i];
@@ -1072,7 +1072,7 @@ bool Exec::layerOf(const LayerAst& L, Layer& l, Xform& xf, bool& hasXf, bool& ra
   for (int i = 0; i < 3; i++)
     if (std::abs(off[i]) > 127) return fail("offset: up to 7.9 blocks"), false;
   if (pad.turnIsIdentity() && size == 16 && !off[0] && !off[1] && !off[2]) return true;
-  xf = PlacePad::build(pad.R, pad.mirror, size, off, 255, 127);
+  xf = PlacePad::build(pad.R, pad.mirror, size, off, MAX_XFORM_SIZE, 127);
   hasXf = true;
   return true;
 }

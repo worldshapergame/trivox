@@ -390,8 +390,8 @@ void meshChunk(const Registry& reg, const uint32_t* cells, MeshData& out, const 
                 lightCount++;
               }
             }
-            // a polygon's triangles, all lit by light texel `light`
-            auto emitTris = [&](const ModelPoly& p, uint32_t light) {
+            // a polygon's triangles, each corner lit by its light texel (blended across the triangle, see kTriVS)
+            auto emitTris = [&](const ModelPoly& p, const uint32_t* light) {
               const vec3* v = p.v;
               vec3 nn = p.normal;
               auto mk = [&](int i) {
@@ -402,9 +402,12 @@ void meshChunk(const Registry& reg, const uint32_t* cells, MeshData& out, const 
                 t.z = (int16_t)(z * TRI_UNIT + (int)std::lround(pp.z * (TRI_UNIT / 16)));
                 t.nx = (int8_t)(nn.x * 127); t.ny = (int8_t)(nn.y * 127); t.nz = (int8_t)(nn.z * 127);
                 t.sx = (int8_t)std::lround(sn.x * 127); t.sy = (int8_t)std::lround(sn.y * 127); t.sz = (int8_t)std::lround(sn.z * 127);
-                t.rot = (uint8_t)S.texRot;
+                // (bits 5 to 7: the corner on the cell's far side in x, y, z: its place in the cell is at the end)
+                t.rot = (uint8_t)(S.texRot | (std::lround(pp.x * (TRI_UNIT / 16)) >= TRI_UNIT ? 32 : 0) |
+                                  (std::lround(pp.y * (TRI_UNIT / 16)) >= TRI_UNIT ? 64 : 0) |
+                                  (std::lround(pp.z * (TRI_UNIT / 16)) >= TRI_UNIT ? 128 : 0));
                 t.mat = (mat & 0xffffffu) | ((uint32_t)(alpha == 2 ? 1 : alpha) << 24);
-                t.light = light;
+                t.light = light[i];
                 return t;
               };
               out.tris.push_back(mk(0)); out.tris.push_back(mk(1)); out.tris.push_back(mk(2));
@@ -439,15 +442,24 @@ void meshChunk(const Registry& reg, const uint32_t* cells, MeshData& out, const 
               out.lookup.push_back(((uint64_t)(cell * 8 + f) << 32) | lightCount);
               return lightCount++;
             };
-            // A curved or detailed model has many small polygons: they share light texels, one for those facing
-            // about the same way (26 directions) in each eighth of the cell, lit as the biggest of them (the light
-            // of a third of a metre hardly changes; their own normals shade them). A few polygons get one each.
+            // A curved or detailed model has many small polygons: they share light texels, one for the corners facing
+            // about the same way (26 directions) in each eighth of the cell, lit as the biggest polygon among them
+            // (the light of a third of a metre hardly changes; their own normals shade them). Each corner takes its
+            // group's light, by the surface's own direction there, so the light changes smoothly across a curved
+            // surface (the corners its polygons share have the same) and only at its sharp edges. A few polygons get
+            // one each.
             const bool grouped = S.polys.size() > 12;
-            static thread_local std::vector<int> groupOf, groupBig;
+            static thread_local std::vector<char> polyShown;
+            static thread_local std::vector<int> groupBig;
             static thread_local std::vector<float> groupArea;
             static thread_local std::vector<int32_t> groupLight;
+            auto q3 = [](float c) { return c > 0.38f ? 2 : c < -0.38f ? 0 : 1; };
+            auto groupAt = [&](const ModelPoly& p, int i) {
+              const vec3 n = p.cornerNormal(i), v = p.v[i];
+              return (q3(n.x) * 9 + q3(n.y) * 3 + q3(n.z)) * 8 + (v.x >= 8 ? 1 : 0) + (v.y >= 8 ? 2 : 0) + (v.z >= 8 ? 4 : 0);
+            };
             if (grouped) {
-              groupOf.assign(S.polys.size(), -1);
+              polyShown.assign(S.polys.size(), 0);
               groupBig.assign(27 * 8, -1);
               groupArea.assign(27 * 8, -1.0f);
               groupLight.assign(27 * 8, -1);
@@ -466,25 +478,28 @@ void meshChunk(const Registry& reg, const uint32_t* cells, MeshData& out, const 
                 if (onPlane[f] && (hiddenBy(reg, nbs[f], f, L.texA, alpha, liquid) || sealedBy(reg, nbs[f], s, f, S))) culled = true;
               if (culled) continue;
               if (!grouped) {
-                emitTris(p, lightFor(p));
+                const uint32_t l1 = lightFor(p), l4[4] = {l1, l1, l1, l1};
+                emitTris(p, l4);
                 continue;
               }
-              auto q = [](float c) { return c > 0.38f ? 2 : c < -0.38f ? 0 : 1; };
-              vec3 cen(0, 0, 0);
-              for (int i = 0; i < p.n; i++) cen += v[i];
-              cen = cen / (float)p.n;
-              const int g = (q(p.normal.x) * 9 + q(p.normal.y) * 3 + q(p.normal.z)) * 8 + (cen.x >= 8 ? 1 : 0) +
-                            (cen.y >= 8 ? 2 : 0) + (cen.z >= 8 ? 4 : 0);
+              polyShown[pi2] = 1;
               float a = length(cross(v[1] - v[0], v[2] - v[0])) + (p.n == 4 ? length(cross(v[2] - v[0], v[3] - v[0])) : 0);
-              groupOf[pi2] = g;
-              if (a > groupArea[(size_t)g]) { groupArea[(size_t)g] = a; groupBig[(size_t)g] = (int)pi2; }
+              for (int i = 0; i < p.n; i++) {
+                const int g = groupAt(p, i);
+                if (a > groupArea[(size_t)g]) { groupArea[(size_t)g] = a; groupBig[(size_t)g] = (int)pi2; }
+              }
             }
             if (grouped)
               for (size_t pi2 = 0; pi2 < S.polys.size(); pi2++) {
-                const int g = groupOf[pi2];
-                if (g < 0) continue;
-                if (groupLight[(size_t)g] < 0) groupLight[(size_t)g] = (int32_t)lightFor(S.polys[(size_t)groupBig[(size_t)g]]);
-                emitTris(S.polys[pi2], (uint32_t)groupLight[(size_t)g]);
+                if (!polyShown[pi2]) continue;
+                const ModelPoly& p = S.polys[pi2];
+                uint32_t l4[4] = {0, 0, 0, 0};
+                for (int i = 0; i < p.n; i++) {
+                  const int g = groupAt(p, i);
+                  if (groupLight[(size_t)g] < 0) groupLight[(size_t)g] = (int32_t)lightFor(S.polys[(size_t)groupBig[(size_t)g]]);
+                  l4[i] = (uint32_t)groupLight[(size_t)g];
+                }
+                emitTris(p, l4);
               }
             // where a bigger block was cut and its next piece is missing: closed. A side's caps share one light
             // texel (the cuts of overlapping parts of one model lie on each other and must look the same).
@@ -498,8 +513,8 @@ void meshChunk(const Registry& reg, const uint32_t* cells, MeshData& out, const 
                 float a = length(cross(p.v[1] - p.v[0], p.v[2] - p.v[0])) + (p.n == 4 ? length(cross(p.v[2] - p.v[0], p.v[3] - p.v[0])) : 0);
                 if (a > bigA) { bigA = a; big = i; }
               }
-              uint32_t li2 = lightFor(cp[big]);
-              for (const ModelPoly& p : cp) emitTris(p, li2);
+              const uint32_t li2 = lightFor(cp[big]), l4[4] = {li2, li2, li2, li2};
+              for (const ModelPoly& p : cp) emitTris(p, l4);
             }
           }
         }

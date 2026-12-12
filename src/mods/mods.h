@@ -104,6 +104,7 @@ class LuaHost {
   void worldClosed();  // game.after's timers and game.run's jobs go with the world
   std::vector<std::string> log;  // recent mod log lines
   std::string* capture = nullptr;  // (the `lua` command: where print() goes while it runs)
+  bool maker = false;  // the state that makes families' models (game.family): no commands of its own
 
   // game.run's jobs that ended and game.after's timers: run from tick (on the main thread, never inside game.run)
   struct JobEnd {
@@ -143,6 +144,9 @@ class ModManager {
   int find(const std::string& id) const;
   // run every enabled mod in order into a fresh registry/Lua state
   bool loadAll(Registry& reg, std::string& errors);
+  // makes a model of a family (game.family) by its name, in a Lua state of its own (any thread; see
+  // Registry::modelOrMake, which calls it one at a time); true: it is there
+  bool makeModel(Registry& reg, const std::string& name);
   bool readModFile(const ModInfo& m, const std::string& rel, std::vector<uint8_t>& out) const;
   std::vector<uint8_t> packMod(const ModInfo& m) const;        // zip of the mod (network transfer)
   std::string fingerprint() const;                             // ids+hashes of enabled mods
@@ -160,6 +164,8 @@ class ModManager {
   bool dirty = false;  // content changed: reload needed
 
  private:
+  LuaHost maker_;
+  std::vector<ModInfo> makerMods_;  // (the mods as loaded: the UI may change the list meanwhile)
   bool installTree(const std::string& id, const std::vector<std::pair<std::string, std::vector<uint8_t>>>& files, std::string& msg);
   void computeHash(ModInfo& m) const;
   bool readMeta(ModInfo& m);

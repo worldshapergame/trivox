@@ -360,8 +360,11 @@ static int l_model(lua_State* L) {
       }
       if (big)
         for (int a = 0; a < 3; a++) m.cells[a] = sz[a];
+      // top = true: its top at the top of the block (a capital on a column) rather than standing on its bottom
+      const float lift = optBool(L, 1, "top", false) ? sz[1] - hi.y : 0.0f;
       for (ModelPoly& p : polys)
-        for (int k = 0; k < p.n; k++) p.v[k] = vec3((p.v[k].x + sz[0] * 0.5f) * 16, p.v[k].y * 16, (p.v[k].z + sz[2] * 0.5f) * 16);
+        for (int k = 0; k < p.n; k++)
+          p.v[k] = vec3((p.v[k].x + sz[0] * 0.5f) * 16, (p.v[k].y + lift) * 16, (p.v[k].z + sz[2] * 0.5f) * 16);
       if (m.polys.size() + polys.size() > (size_t)MAX_MODEL_POLYS)
         return luaL_error(L, "model '%s': more than %d polygons", m.name.c_str(), MAX_MODEL_POLYS);
       m.polys.insert(m.polys.end(), polys.begin(), polys.end());
@@ -440,6 +443,24 @@ static int l_model(lua_State* L) {
       return luaL_error(L, "model '%s': arch needs a kind and a part (builder, built, jamb, impost or half)", m.name.c_str());
   }
   lua_pop(L, 1);
+  // column = {order = "doric", part = "builder" | "shaft" | "capital", k = w, n = h, foot = f}: a part of a
+  // self-building column (see arch/columnfit.h); a shaft's k and n: the footprint (k x k) and height of the column it
+  // is for; a capital's foot: where the shaft's top meets it, above its lowest point (1/16 of a block)
+  lua_getfield(L, 1, "column");
+  if (lua_istable(L, -1)) {
+    const int t = lua_gettop(L);
+    m.colOrder = optString(L, t, "order", "");
+    const std::string part = optString(L, t, "part", "");
+    m.colPart = (uint8_t)(part == "builder" ? ColPart::Builder : part == "shaft" ? ColPart::Shaft
+                          : part == "capital" ? ColPart::Capital : ColPart::None);
+    m.colK = (uint8_t)std::clamp((int)optNumber(L, t, "k", 0), 0, 64);
+    m.colN = (uint8_t)std::clamp((int)optNumber(L, t, "n", 0), 0, 64);
+    m.colFoot = (float)std::clamp(optNumber(L, t, "foot", 0), 0.0, 16.0);
+    if (m.colOrder.empty() || m.colPart == (uint8_t)ColPart::None ||
+        (m.colPart == (uint8_t)ColPart::Shaft && (m.colK < 1 || m.colN < 1)))
+      return luaL_error(L, "model '%s': column needs an order and a part (builder, shaft or capital; a shaft its k and n)", m.name.c_str());
+  }
+  lua_pop(L, 1);
   // cells = {w, h, d}: a real-size model, drawn in its real 1/16 units (see ModelDef::cells; a mesh's own size)
   lua_getfield(L, 1, "cells");
   if (lua_istable(L, -1) && !fromFile) {
@@ -453,8 +474,23 @@ static int l_model(lua_State* L) {
     }
   }
   lua_pop(L, 1);
-  lua_pushinteger(L, h->reg->addModel(m));
+  m.generated = h->maker;
+  const int id = h->reg->addModel(m);
+  if (id < 0) return luaL_error(L, "model '%s': too many models", m.name.c_str());
+  lua_pushinteger(L, id);
   return 1;
+}
+// game.family{prefix = "roman_arch_", module = "arches", fn = "make"}: a family of models made when first needed
+// (an arch of any span): a model named prefix.. that is not there is made by module.fn(name), which adds it with
+// game.model (it may add others of the family with it). It runs in a Lua state of its own, on any thread.
+static int l_family(lua_State* L) {
+  LuaHost* h = host(L);
+  luaL_checktype(L, 1, LUA_TTABLE);
+  Registry::ModelFamily f{optString(L, 1, "prefix"), h->currentMod, optString(L, 1, "module"), optString(L, 1, "fn")};
+  if (f.prefix.empty() || f.module.empty() || f.fn.empty()) return luaL_error(L, "family needs a prefix, a module and a fn");
+  if (h->maker) return 0;
+  h->reg->families.push_back(f);
+  return 0;
 }
 
 static int l_pattern(lua_State* L) {
@@ -668,7 +704,7 @@ static int l_layers(lua_State* L) {
       ints("off", {x.off[0], x.off[1], x.off[2]});
       ints("piece", {x.piece[0], x.piece[1], x.piece[2]});
       lua_pushboolean(L, x.mirror & 1); lua_setfield(L, -2, "mirror");
-      lua_pushinteger(L, x.size); lua_setfield(L, -2, "size");
+      lua_pushinteger(L, x.sz()); lua_setfield(L, -2, "size");
       lua_setfield(L, -2, "transform");
     }
     // colours, as game.state reads them ("#c03020", "multiply", 0.6)
@@ -1372,7 +1408,7 @@ static int l_docs(lua_State* L) {
 }
 
 static const luaL_Reg kGameFns[] = {
-    {"texture", l_texture}, {"model", l_model}, {"pattern", l_pattern}, {"reaction", l_reaction}, {"alias", l_alias},
+    {"texture", l_texture}, {"model", l_model}, {"family", l_family}, {"pattern", l_pattern}, {"reaction", l_reaction}, {"alias", l_alias},
     {"colours", l_colours}, {"colors", l_colours},
     {"tex_id", l_texId}, {"model_id", l_modelId}, {"state", l_state}, {"layers", l_layers},
     {"get", l_get}, {"set", l_set}, {"cget", l_cget}, {"cset", l_cset},
@@ -1393,7 +1429,7 @@ void LuaHost::close() {
   jobsEnded.clear();
   timers.clear();
   if (L) {
-    cmd::retireModCommands();  // (their functions go with this Lua state)
+    if (!maker) cmd::retireModCommands();  // (their functions go with this Lua state)
     lua_close(L);
   }
   L = nullptr;
@@ -1429,10 +1465,12 @@ void LuaHost::reset(Registry* r) {
   lua_pushnil(L); lua_setglobal(L, "loadfile");
   lua_pushlightuserdata(L, this);
   lua_setfield(L, LUA_REGISTRYINDEX, "trivox_host");
-  cmd::g_luaCommand = [this](const std::string& code, std::string& out) { return runLuaCommand(*this, L, code, out); };
-  cmd::g_modCommand = [this](const cmd::CmdDef& d, const Json& ctx, const Json& args, std::string& said, std::string& err) {
-    return runModCommand(*this, d, ctx, args, said, err);
-  };
+  if (!maker) {
+    cmd::g_luaCommand = [this](const std::string& code, std::string& out) { return runLuaCommand(*this, L, code, out); };
+    cmd::g_modCommand = [this](const cmd::CmdDef& d, const Json& ctx, const Json& args, std::string& said, std::string& err) {
+      return runModCommand(*this, d, ctx, args, said, err);
+    };
+  }
   lua_newtable(L);
   lua_setfield(L, LUA_REGISTRYINDEX, "trivox_events");
   luaL_newlib(L, kGameFns);
@@ -1983,6 +2021,7 @@ std::string ModManager::fingerprint() const {
 }
 
 bool ModManager::loadAll(Registry& reg, std::string& errors) {
+  maker_.close();  // (its modules belong to the content that goes)
   reg.clearContent();
   reg.resetStates();
   lua.reset(&reg);
@@ -2020,6 +2059,55 @@ bool ModManager::loadAll(Registry& reg, std::string& errors) {
   lua.readFile = nullptr;
   lua.currentMod = "";
   reg.resolveWellKnown();
+  makerMods_.clear();
+  for (auto& m : list)
+    if (m.enabled && m.error.empty()) makerMods_.push_back(m);
+  if (!reg.families.empty()) reg.modelMaker = [this, &reg](const std::string& n) { return makeModel(reg, n); };
   dirty = false;
   return ok;
+}
+
+bool ModManager::makeModel(Registry& reg, const std::string& name) {
+  const Registry::ModelFamily* fam = nullptr;
+  for (const Registry::ModelFamily& f : reg.families)
+    if (name.compare(0, f.prefix.size(), f.prefix) == 0 && (!fam || f.prefix.size() > fam->prefix.size())) fam = &f;
+  if (!fam) return false;
+  const ModInfo* mod = nullptr;
+  for (const ModInfo& m : makerMods_)
+    if (m.id == fam->mod) mod = &m;
+  if (!mod) return false;
+  std::lock_guard<std::recursive_mutex> lk(maker_.mu);
+  if (!maker_.L) {
+    maker_.maker = true;
+    maker_.reset(&reg);
+  }
+  lua_State* L = maker_.L;
+  maker_.currentMod = mod->id;
+  maker_.readFile = [this, mod](const std::string& rel, std::vector<uint8_t>& out) { return readModFile(*mod, rel, out); };
+  const int top = lua_gettop(L);
+  const std::string key = "trivox_family:" + mod->id + "/" + fam->module;  // (each module loaded once)
+  lua_getfield(L, LUA_REGISTRYINDEX, key.c_str());
+  bool ok = true;
+  if (!lua_istable(L, -1)) {
+    lua_pop(L, 1);
+    lua_getglobal(L, "game");
+    lua_getfield(L, -1, "require");
+    lua_remove(L, -2);
+    lua_pushstring(L, fam->module.c_str());
+    ok = lua_pcall(L, 1, 1, 0) == LUA_OK && lua_istable(L, -1);
+    if (ok) {
+      lua_pushvalue(L, -1);
+      lua_setfield(L, LUA_REGISTRYINDEX, key.c_str());
+    }
+  }
+  if (ok) {
+    lua_getfield(L, -1, fam->fn.c_str());
+    lua_pushstring(L, name.c_str());
+    ok = lua_pcall(L, 1, 0, 0) == LUA_OK;
+  }
+  if (!ok) logError("model %s not made: %s", name.c_str(), lua_isstring(L, -1) ? lua_tostring(L, -1) : "its module is no table");
+  lua_settop(L, top);
+  maker_.readFile = nullptr;
+  maker_.currentMod = "";
+  return ok && reg.modelId(name) >= 0;
 }

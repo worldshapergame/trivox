@@ -97,11 +97,24 @@ Every push to `main` is built for all three platforms. The files are on the [Lat
   - **Furniture at real size.** Some models have the size of the real thing: a dining chair is 1.5 × 3 × 1.5 voxels, a
     dining table 4 × 2.5 × 2.5 and a single bed 3 × 1.5 × 6. They are placed at that size, by hand and by commands
     (`place single bed`). The rotation pad still turns them, and its size scales them from their real size. Mods give
-    a model its real size with `cells = {w, h, d}` (see `data/base/models.lua`). The largest is about 16 voxels; bigger
+    a model its real size with `cells = {w, h, d}` (see `data/base/models.lua`). The largest is 64 voxels; bigger
     things are made of several blocks.
   - **Cornices along any slope.** A line or a curve of a cornice or a moulding is laid along the way at any slope or
     bend, as turned copies with no gaps or steps, its back against the wall beside it
     (`line from here to there with stone cornice`). Mods make such a profile with `profile = true`.
+  - **Arches that build themselves.** Roman, Gothic, segmental, Arabian (horseshoe) and Indian (multifoil) arch
+    blocks: lay them as two legs and a row over the top, as an upside-down U or a square's top and sides, and the
+    opening between becomes that arch, of any span. The old one-block arches stay.
+  - **Columns of the five orders.** Tuscan, Doric, Ionic, Corinthian and Composite each have a column block. One alone
+    is the order's base; stacked, the blocks become one column as tall as the stack: its base, a shaft made for that
+    height (tapered by its height and swelling as Vitruvius gives it, with the order's flutes) and the order's capital
+    on top. Columns side by side in a square of any size (2 x 2, 3 x 3, ...), as tall as each other, become one
+    column that much thicker. Breaking a block builds again what is left. Each order's capital is also a block of
+    its own. The bases and capitals are made in Blender (`tools/models/classical.py`).
+  - **Models of any detail.** A model may have any number of polygons (a Composite capital has about 40,000): a tree
+    of boxes over them keeps taps, collisions and light as quick as for a simple one. Mods can make a family of models
+    on demand (`game.family{prefix = ..., module = ..., fn = ...}`: `data/base/columns.lua` makes each column's shaft
+    the first time a column of that size is built).
   - **Roofs at any pitch.** `roof selection pitch 35 with slate` puts a gable over an area (`facing south`: one
     slope). 45° is built of wedges and 26.6° of half wedges; gentle roofs of layers; any other pitch of turned layers
     with blocks under them, with no gaps and nothing sticking through.
@@ -564,6 +577,7 @@ cmake --build build
 ./build/trivox            # run the game
 ./build/trivox_tests      # unit tests
 TRIVOX_TEST_ONLY=arch ./build/trivox_tests          # one group of them: buildings (the test land, today's builder timed)
+TRIVOX_TEST_ONLY=columns ./build/trivox_tests       # the columns, and models of many polygons
 tests/signal_check.sh build/trivox_tests /tmp/sig   # signalling through local relays and brokers (python3, openssl)
 tests/nat_check.sh build/trivox_tests /tmp/nat      # NAT probe and port forwarding against stand-ins (python3)
 tests/multiplayer.sh build/trivox /tmp/mp           # two players on one machine (python3, openssl, xvfb-run)

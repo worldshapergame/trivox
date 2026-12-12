@@ -212,6 +212,9 @@ void Registry::clearContent() {
   models_.clear();
   texByName_.clear();
   modelByName_.clear();
+  notMade_.clear();
+  modelMaker = nullptr;
+  families.clear();
   reactions.clear();
   images.clear();
   customPatterns.clear();
@@ -358,10 +361,14 @@ static void polySolid(const ModelDef& m, std::vector<ModelBox>& out) {
   // solid intervals along the vertical line at (x, z)
   auto intervals = [&](float x, float z) {
     std::vector<float> ys;
-    for (auto& p : m.polys) {
+    auto test = [&](const ModelPoly& p) {
       float y;
       if (polyHeightAt(p, x, z, y)) ys.push_back(y);
-    }
+    };
+    if (!m.bvh.empty())
+      m.bvh.walk(vec3(x, polyMinY - 1, z), vec3(0, 1, 0), [] { return 1e30f; }, [&](uint32_t i) { test(m.polys[i]); });
+    else
+      for (auto& p : m.polys) test(p);
     std::sort(ys.begin(), ys.end());
     std::vector<float> u;  // crossings shared by neighbouring polygons count once
     for (float y : ys)
@@ -410,6 +417,7 @@ static void polySolid(const ModelDef& m, std::vector<ModelBox>& out) {
 void Registry::finalizeModel(ModelDef& m) {
   m.full = m.polys.empty() && m.boxes.size() == 1 && m.boxes[0].a[0] <= 0 && m.boxes[0].a[1] <= 0 && m.boxes[0].a[2] <= 0 &&
            m.boxes[0].b[0] >= 16 && m.boxes[0].b[1] >= 16 && m.boxes[0].b[2] >= 16;
+  buildPolyBvh(m.polys, m.bvh);
   if (!m.exactSolid) {
     m.solid = m.boxes;
     polySolid(m, m.solid);
@@ -451,7 +459,7 @@ static void scaleToCells(ModelDef& m) {
   for (int a = 0; a < 3; a++)
     if (m.cells[a] <= 0) m.cells[a] = 1;
   D = std::min(std::max(D, 1.0f), MAX_MODEL_CELLS);
-  m.natural = (uint8_t)std::clamp((int)std::lround(D * 16), 16, 255);
+  m.natural = (uint16_t)std::clamp((int)std::lround(D * 16), 16, MAX_XFORM_SIZE);
   const float s = 16.0f / m.natural;
   auto map = [&](vec3 p) { return vec3(8 + (p.x - 8 * m.cells[0]) * s, p.y * s, 8 + (p.z - 8 * m.cells[2]) * s); };
   auto mapBoxes = [&](std::vector<ModelBox>& bs) {
@@ -468,14 +476,26 @@ static void scaleToCells(ModelDef& m) {
 }
 
 int Registry::addModel(ModelDef m) {
-  contentVersion_++;
+  if (m.generated) m.hidden = true;
+  else contentVersion_++;  // (a family's member made later adds no name to commands or lists)
   scaleToCells(m);
   finalizeModel(m);
+  std::unique_lock<std::shared_mutex> lk(modelNameMu_);
   auto it = modelByName_.find(m.name);
   if (it != modelByName_.end()) { models_[(size_t)it->second] = m; return it->second; }
-  int id = (int)models_.size();
-  modelByName_[m.name] = id;
-  models_.push_back(std::move(m));
+  const int id = (int)models_.size();
+  const std::string name = m.name;
+  if (!models_.push_back(std::move(m))) return -1;
+  modelByName_[name] = id;
+  return id;
+}
+int Registry::modelOrMake(const std::string& name) {
+  int id = modelId(name);
+  if (id >= 0 || !modelMaker) return id;
+  std::lock_guard<std::mutex> lk(makeMu_);
+  if ((id = modelId(name)) >= 0 || notMade_.count(name)) return id;
+  modelMaker(name);
+  if ((id = modelId(name)) < 0) notMade_.insert(name);
   return id;
 }
 int Registry::thickerModel(int model, int added) const {
@@ -499,7 +519,11 @@ int Registry::thickerModel(int model, int added) const {
   return best;
 }
 int Registry::textureId(const std::string& n) const { auto it = texByName_.find(n); return it == texByName_.end() ? -1 : it->second; }
-int Registry::modelId(const std::string& n) const { auto it = modelByName_.find(n); return it == modelByName_.end() ? -1 : it->second; }
+int Registry::modelId(const std::string& n) const {
+  std::shared_lock<std::shared_mutex> lk(modelNameMu_);
+  auto it = modelByName_.find(n);
+  return it == modelByName_.end() ? -1 : it->second;
+}
 
 float Registry::blastResist(uint32_t s) const {
   if (!s) return 0;
@@ -659,7 +683,7 @@ Affine layerAffine(int rot, const Xform& x) {
     for (int j = 0; j < 3; j++) o[i][j] = (float)O.m[i][j];
   quatToMatrix(x.q, r);
   mul33(o, r, or_);
-  float s = x.size / 16.0f;
+  float s = x.sz() / 16.0f;
   Affine A;
   for (int i = 0; i < 3; i++)
     for (int j = 0; j < 3; j++) A.m[i][j] = or_[i][j] * s * ((j == 0 && (x.mirror & 1)) ? -1.0f : 1.0f);
@@ -676,12 +700,34 @@ bool pointInModel(const ModelDef& m, vec3 p) {
   if (!modelHasInside(m)) return false;  // (a lone sheet has no inside)
   const vec3 dir(0.5377f, 0.8221f, 0.1873f);             // (no polygon edge or face lies along it)
   int crossings = 0;
-  for (const ModelPoly& pl : m.polys) {
+  auto test = [&](const ModelPoly& pl) {
     float t;
     if (rayTri(p, dir, pl.v[0], pl.v[1], pl.v[2], t)) crossings++;
     if (pl.n == 4 && rayTri(p, dir, pl.v[0], pl.v[2], pl.v[3], t)) crossings++;
-  }
+  };
+  if (!m.bvh.empty())
+    m.bvh.walk(p, dir, [] { return 1e30f; }, [&](uint32_t i) { test(m.polys[i]); });
+  else
+    for (const ModelPoly& pl : m.polys) test(pl);
   return crossings & 1;
+}
+
+void buildPolyBvh(const std::vector<ModelPoly>& polys, PolyBvh& out) {
+  if (polys.size() <= PolyBvh::kMinItems) {
+    out.clear();
+    return;
+  }
+  std::vector<vec3> lo(polys.size()), hi(polys.size());
+  for (size_t i = 0; i < polys.size(); i++) {
+    const ModelPoly& p = polys[i];
+    lo[i] = hi[i] = p.v[0];
+    for (int k = 1; k < p.n; k++)
+      for (int a = 0; a < 3; a++) {
+        lo[i][a] = std::min(lo[i][a], p.v[k][a]);
+        hi[i][a] = std::max(hi[i][a], p.v[k][a]);
+      }
+  }
+  out.build(lo, hi);
 }
 
 namespace {
@@ -808,7 +854,7 @@ static void xformShape(const ModelDef& m, int rot, const Xform& x, LayerShape& S
     aligned = nz == 1;
   }
   auto map = [&](vec3 p) { return mulv(A.m, p) + A.t; };
-  float s = x.size / 16.0f;
+  float s = x.sz() / 16.0f;
   // inverse: m^-1 = Mir R^T O^T / s (the linear part is a turn, a mirror and a scale)
   float inv[3][3];
   for (int i = 0; i < 3; i++)
@@ -1109,6 +1155,7 @@ static void finishShape(LayerShape& S) {
   bool solid = false;
   for (uint64_t w : S.occ) solid = solid || w;
   S.empty = S.boxes.empty() && S.polys.empty() && !solid;
+  buildPolyBvh(S.polys, S.bvh);
   if (S.hi.x < S.lo.x) { S.lo = vec3(0, 0, 0); S.hi = vec3(16, 16, 16); }
   // seal: on each side, what lies on it (as corners across the side, to 1/64), compared with the opposite side
   {
@@ -1226,7 +1273,7 @@ PaintForm Registry::paintFormOf(const Material& m, int slot) const {
 Layer Registry::canonical(Layer l) {
   if (!l.xf) return l;
   const Xform& x = xform(l.xf);
-  if (x.mirror || x.size != 16 || x.off[0] || x.off[1] || x.off[2] || x.piece[0] || x.piece[1] || x.piece[2]) return l;
+  if (x.mirror || x.sz() != 16 || x.off[0] || x.off[1] || x.off[2] || x.piece[0] || x.piece[1] || x.piece[2]) return l;
   float r[3][3];
   quatToMatrix(x.q, r);
   int nr = nearestRot(r);
@@ -1267,13 +1314,13 @@ Xform Registry::withNatural(int model, Xform x) const {
   if (model < 0 || model >= (int)models_.size()) return x;
   const ModelDef& m = models_[(size_t)model];
   if (m.natural == 16) return x;
-  const int size = std::clamp((int)std::lround(m.natural * (x.size / 16.0)), 1, 255);
+  const int size = std::clamp((int)std::lround(m.natural * (x.sz() / 16.0)), 1, MAX_XFORM_SIZE);
   for (int a = 0; a < 3; a += 2) {  // (across: x and z; it stands on y)
     const float side = m.cells[a] * size / m.natural;
     const int k = std::max(1, (int)std::ceil(side - 1e-3f));
     if (!(k & 1)) x.off[a] = (int8_t)std::clamp(x.off[a] + 8, -127, 127);
   }
-  x.size = (uint8_t)size;
+  x.setSz(size);
   return x;
 }
 

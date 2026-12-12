@@ -1,8 +1,9 @@
 -- Arches, drawn from the real geometry and the real parts of each kind (sources: docs/structures.md, "Arches").
 -- local Ar = game.require("arches")
 --   Ar.standalone()   the one-block arches with their piers (arch, arch_pointed, arch_segmental, arch_quarter)
---   Ar.builders()     the self-building arches: a builder block per kind (roman_arch, ...), and hidden the arches
---                     it builds (<kind>_arch_<span>), its jambs, imposts and pier halves (see arch/archfit.h)
+--   Ar.builders()     the self-building arches: a builder block per kind (roman_arch, ...), and hidden its jambs,
+--                     imposts and pier halves (see arch/archfit.h); the arches it builds (<kind>_arch_<span>) are
+--                     made when first needed (Ar.make, a family)
 -- Every arch is a flat drawing seen from the front (x across, y up, 1/16 voxel; the springing line at y = 0, the
 -- opening from x = 0 to the span S) made solid front to back. Parts that stand out of a real wall (an impost, a
 -- hood mould, an alfiz, a keystone, the outer fascia of an archivolt) are flush with the block's faces; the wall
@@ -459,29 +460,37 @@ function Ar.standalone()
   local R, box = Ar.draw("roman", 24, {P = 4, d = 4, H = 16})
   model{name = "arch_quarter", shape = solid(R, {box[1], 12, box[3], box[4]})}
 end
-Ar.MAX_SPAN = 12
+-- the arch over an opening n blocks wide and half of each leg (where two arches share a pier, their rings meet over
+-- its middle, as in a real arcade); its end: the next half of the leg, over an end leg (the ring, frame or label stop
+-- going on past the leg's middle; mirrored at the right end). Made when a build first needs them (game.family): any
+-- span whose arch stays within the largest block (64 voxels across and high)
+function Ar.span(kind, n)
+  local S = 16 * n
+  local R2, box2, h = Ar.draw(kind, S, {P = 16})
+  if n + 1 > 64 or h > 64 then return end
+  model{name = kind .. "_arch_" .. n, shape = solid(R2, {-8, S + 8, box2[3], box2[4]}), cells = {n + 1, h, 1},
+    hidden = true, rule = "none", arch = {kind = kind, part = "built", span = n}}
+  local E = {}
+  for _, r in ipairs(R2) do
+    local p = clipBox(r.pts, -16, -8, box2[3], box2[4])
+    if #p >= 3 then E[#E + 1] = {pts = p, k = r.k} end
+  end
+  model{name = kind .. "_arch_" .. n .. "_end", shape = solid(E, {-16, 0, box2[3], box2[4]}), cells = {1, h, 1},
+    hidden = true, rule = "none", arch = {kind = kind, part = "end", span = n}}
+end
+-- (game.family: "<kind>_arch_<n>" or "<kind>_arch_<n>_end")
+function Ar.make(name)
+  local kind, n = name:match("^(%a+)_arch_(%d+)")
+  n = tonumber(n)
+  if kind and K[kind] and n and n >= 1 then Ar.span(kind, n) end
+end
 function Ar.builders()
   for _, kind in ipairs(Ar.kinds) do
     local k = K[kind]
     -- the block you place: the kind's arch one block wide, no piers (it fits the opening), cut at the block's top
     local R, box = Ar.draw(kind, 16, {P = 0, H = 16})
     model{name = kind .. "_arch", shape = solid(R, box), arch = {kind = kind, part = "builder"}}
-    for n = 1, Ar.MAX_SPAN do
-      -- the arch over the opening and half of each leg (where two arches share a pier, their rings meet over its
-      -- middle, as in a real arcade); its end: the next half of the leg, over an end leg (the ring, frame or label
-      -- stop going on past the leg's middle; mirrored at the right end)
-      local S = 16 * n
-      local R2, box2, h = Ar.draw(kind, S, {P = 16})
-      model{name = kind .. "_arch_" .. n, shape = solid(R2, {-8, S + 8, box2[3], box2[4]}), cells = {n + 1, h, 1},
-        hidden = true, rule = "none", arch = {kind = kind, part = "built", span = n}}
-      local E = {}
-      for _, r in ipairs(R2) do
-        local p = clipBox(r.pts, -16, -8, box2[3], box2[4])
-        if #p >= 3 then E[#E + 1] = {pts = p, k = r.k} end
-      end
-      model{name = kind .. "_arch_" .. n .. "_end", shape = solid(E, {-16, 0, box2[3], box2[4]}), cells = {1, h, 1},
-        hidden = true, rule = "none", arch = {kind = kind, part = "end", span = n}}
-    end
+    game.family{prefix = kind .. "_arch_", module = "arches", fn = "make"}
     for sides = 1, 2 do
       local s = sides == 2 and "2" or ""
       model{name = kind .. "_arch_jamb" .. s, shape = jamb(k, sides, false), hidden = true, rule = "none",

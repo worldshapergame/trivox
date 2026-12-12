@@ -1183,6 +1183,23 @@ out vec3 vLocal; out vec2 vCells;
 flat out uint vMat; flat out uint vLight; flat out uint vPack;
 // the triangle's own normal, and the surface's at this corner (a curved surface: blended across the triangle)
 flat out vec3 vFN; out vec3 vSN;
+// The light at this corner, and where it sees the sun and the sky (0..1), blended across the triangle. A curved or
+// detailed model's corners each take the light of those facing about their way in their part of the cell (see the
+// mesher), so its light changes smoothly over the surface rather than from one small triangle to the next.
+out vec3 vTL; out vec2 vTV;
+uniform highp sampler2D uLight;   // (as the fragment shader's: see kWorldFS)
+uniform highp sampler2D uDetail;
+uniform uint uLightBase; uniform uint uLightSub; uniform uint uDetailBase; uniform uint uGreedy;
+uniform float uFlatLight;
+uniform int uLodLight;
+vec3 triCorner(uint idx, bool det, out vec2 sv){
+  ivec2 at = ivec2(int(idx & 1023u), int(idx >> 10u));
+  vec4 l = det ? texelFetch(uDetail, at, 0) : texelFetch(uLight, at, 0);
+  float hi = floor(l.a * 15.9375 + 0.03);  // (alpha: the sun in the high four bits, the sky the low; see lightCorner)
+  sv = vec2(hi, l.a * 255.0 - hi * 16.0);
+  vec3 q = l.rgb * l.rgb;
+  return q * q;
+}
 void main(){
   vec3 pos = aPos / 64.0;  // (TRI_UNIT)
   vLocal = pos; vec3 vp = bodyTurn(pos - uPivot) + uChunkOffset; vCells = vec2(0.0);
@@ -1194,7 +1211,27 @@ void main(){
   if (an.y >= an.x && an.y >= an.z) face = aNorm.y > 0.0 ? 2u : 3u;
   else if (an.x >= an.z) face = aNorm.x > 0.0 ? 0u : 1u;
   else face = aNorm.z > 0.0 ? 4u : 5u;
-  vPack = packFace(1u, 1u, face, 0u, aRot);
+  vPack = packFace(1u, 1u, face, 0u, aRot & 31u);
+  vTL = vec3(0.0); vTV = vec2(1.0);
+  if (uFlatLight <= 0.0 && uLodLight == 0) {
+    // where the corner lies in its cell, on the cell's face grid across the axis its texel's light corners lie on
+    // (as the fragment shader finds it for a face: x faces z,y; y faces x,z; z faces x,y); a corner on the cell's
+    // far side (aRot bits 5 to 7) at its end rather than at the next cell's start
+    vec3 sn = abs(vSN);
+    vec3 cell = floor(pos) - vec3(uvec3(aRot >> 5u, aRot >> 6u, aRot >> 7u) & 1u);
+    vec3 loc = clamp(pos - cell, 0.0, 1.0);
+    vec2 fr = aLight >= uGreedy ? (sn.y >= sn.x && sn.y >= sn.z ? loc.xz : (sn.x >= sn.z ? loc.zy : loc.xy)) : vec2(0.5);
+    uint N = uLightSub, base = N > 1u ? uDetailBase : uLightBase;
+    vec2 g = fr * float(N);
+    uvec2 g0 = min(uvec2(g), uvec2(N - 1u));
+    vec2 w = g - vec2(g0);
+    uint M = N + 1u, c = base + aLight * M * M + g0.y * M + g0.x;
+    bool det = N > 1u;
+    vec2 v0, v1, v2, v3;
+    vec3 l0 = triCorner(c, det, v0), l1 = triCorner(c + 1u, det, v1), l2 = triCorner(c + M, det, v2), l3 = triCorner(c + M + 1u, det, v3);
+    vTL = mix(mix(l0, l1, w.x), mix(l2, l3, w.x), w.y) * 64.0;
+    vTV = mix(mix(v0, v1, w.x), mix(v2, v3, w.x), w.y) * (1.0 / 15.0);
+  }
   gl_Position = uViewProj * vec4(vp, 1.0);
 }
 )";
@@ -1204,6 +1241,7 @@ in vec3 vLocal; in vec2 vCells;
 flat in uint vMat; flat in uint vLight; flat in uint vPack;
 #ifdef TRI_SHADE
 flat in vec3 vFN; in vec3 vSN;  // model triangles: their own normal, and the smooth surface's here (see kTriVS)
+in vec3 vTL; in vec2 vTV;       // ... and their light here, blended from their corners' (see kTriVS)
 #endif
 uniform ivec3 uChunkTexel;   // chunk origin in texels (offset-positive)
 uniform vec3 uChunkOffset;   // mesh origin relative to the anchor (voxels)
@@ -1553,7 +1591,17 @@ void main(){
 #endif
   if (uFlatLight > 0.0) {
     L = vec3(0.55 + 0.45 * max(0.0, dot(nS, normalize(uFlatDir)))) * uFlatLight;
-  } else {
+  }
+#ifdef TRI_SHADE
+  else if (uLodLight == 0) {
+    L = vTL;
+    vis = vTV;
+#if RELIEF >= 1
+    if (uDirBase != 0u) dirIdx = uDirBase + vLight;
+#endif
+  }
+#endif
+  else {
     uint idx = vLight;
     vec2 fr = vec2(0.5);
     if (vGreedy == 1u) {

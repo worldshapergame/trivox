@@ -4,6 +4,7 @@
 #include "cmd/lexer.h"
 #include "core/utf8.h"
 #include "arch/archfit.h"
+#include "arch/columnfit.h"
 #include "build/place.h"
 #include "game/gamecmd.h"
 #include "cmd/host.h"
@@ -859,6 +860,25 @@ void Game::buildArches(ivec3 cell) {
   for (auto& e : sets) world->set(e.first, e.second);
 }
 
+// A column block just placed: its group built into the columns it makes (see arch/columnfit.h), unless one would
+// stand where you are
+void Game::buildColumns(ivec3 cell) {
+  auto sets = columnBuild(reg, [&](ivec3 c) { return world->get(c); }, cell, ColumnChange::Placed);
+  if (sets.empty()) return;
+  AABB pb = player.box();
+  std::vector<AABB> boxes;
+  for (auto& e : sets) {
+    boxes.clear();
+    cellCollision(reg, e.second, e.first.f(), boxes);
+    for (auto& b : boxes)
+      if (b.overlaps(pb)) {
+        toast("Step out of the column to let it build");
+        return;
+      }
+  }
+  for (auto& e : sets) world->set(e.first, e.second);
+}
+
 // Tapping a slab, pane or pillar with one of its family in the same material, on a side it grows from, makes it
 // thicker (two slabs make a full block) instead of placing another beside it.
 bool Game::thicken(const RayHit& wh, uint32_t item) {
@@ -902,8 +922,12 @@ bool Game::breakLayer(ivec3 cell, int layer, bool whole) {
   Layer L = st.l[layer];
   std::vector<std::pair<ivec3, uint32_t>> sets;
   auto without = [&](uint32_t s, int i) { return reg.state(s).n > 1 ? reg.withoutLayer(s, i) : 0u; };
-  sets.push_back({cell, without(cur, layer)});
-  if (L.xf && whole) {
+  if (columnLayer(reg, L))  // (a column's piece: the cell's column goes, and what is left builds again)
+    sets = columnBuild(reg, [&](ivec3 c) { return world->get(c); }, cell,
+                       whole ? ColumnChange::BrokeWhole : ColumnChange::Broke);
+  const bool built = !sets.empty();
+  if (!built) sets.push_back({cell, without(cur, layer)});
+  if (!built && L.xf && whole) {
     Xform x = reg.xform(L.xf);
     ivec3 own = cell - ivec3(x.piece[0], x.piece[1], x.piece[2]);
     ivec3 lo, hi;
@@ -983,6 +1007,8 @@ bool Game::placeAt(vec3 o, vec3 d, uint32_t item, ToolMode m) {
       if (!replaceable(reg, cur) && !archMayReplace(reg, cur, item)) return false;
       if (!placePieces(placement(item, wt, t), false, pad.fixed)) return false;
       buildArches(t);
+      if (const BlockState& ps = reg.state(item); ps.n && reg.model(ps.l[0].model).colPart == (uint8_t)ColPart::Builder)
+        buildColumns(t);
       return true;
     }
     case ToolMode::Break: {

@@ -293,7 +293,7 @@ bool turnBlock(Registry& reg, uint32_t s, const float R[3][3], ivec3 cell, std::
     for (int r = 0; r < 3; r++)
       for (int c = 0; c < 3; c++) N[r][c] = TO[r][0] * Rq[0][c] + TO[r][1] * Rq[1][c] + TO[r][2] * Rq[2][c];
     int off[3] = {x.off[0], x.off[1], x.off[2]};
-    Xform nx = PlacePad::build(N, x.mirror != 0, x.size, off, 255, 127);
+    Xform nx = PlacePad::build(N, x.mir(), x.sz(), off, MAX_XFORM_SIZE, 127);
     Layer base = l;
     base.xf = 0;
     for (const BuildPiece& pc : blockPieces(reg, &base, 1, nx, cell))
@@ -308,7 +308,7 @@ namespace {
 Layer plainIfWhole(Registry& reg, Layer l) {
   if (!l.xf) return l;
   const Xform& x = reg.xform(l.xf);
-  if (x.mirror || x.q[0] || x.q[1] || x.q[2]) return l;
+  if (x.mir() || x.q[0] || x.q[1] || x.q[2]) return l;
   if (!reg.shapeOf(l).cube) return l;
   l.model = (uint16_t)reg.modelFull;
   l.xf = 0;
@@ -332,8 +332,8 @@ void scaleCell(Registry& reg, ivec3 c, uint32_t s, int n, ivec3 o, std::vector<s
       continue;
     }
     Xform x = l.xf ? reg.xform(l.xf) : Xform();
-    int size2 = (int)x.size * n;
-    if (size2 > 255) {  // too big to grow: copies of it
+    int size2 = x.sz() * n;
+    if (size2 > MAX_XFORM_SIZE) {  // too big to grow: copies of it
       copies(l);
       continue;
     }
@@ -358,7 +358,7 @@ void scaleCell(Registry& reg, ivec3 c, uint32_t s, int n, ivec3 o, std::vector<s
     ivec3 c0n(floordiv(u.x + 8, 16), floordiv(u.y + 8, 16), floordiv(u.z + 8, 16));
     ivec3 r = u - c0n * 16;
     Xform nx = xb;
-    nx.size = (uint8_t)size2;
+    nx.setSz(size2);
     for (int a = 0; a < 3; a++) nx.off[a] = (int8_t)(O.m[0][a] * r.x + O.m[1][a] * r.y + O.m[2][a] * r.z);  // O^T r
     Layer base = l;
     base.xf = 0;

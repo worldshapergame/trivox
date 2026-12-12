@@ -945,7 +945,7 @@ static bool profileLayer(Registry& reg, const BlockVal& b, Layer& l, int& size) 
     return false;
   l = b.pieces[0].l[0];
   if ((int)l.model >= reg.modelCount() || !reg.model(l.model).profile) return false;
-  size = l.xf ? reg.xform(l.xf).size : 16;
+  size = l.xf ? reg.xform(l.xf).sz() : 16;
   l.xf = 0;
   l.rot = 0;
   return true;

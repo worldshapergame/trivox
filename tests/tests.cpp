@@ -18,6 +18,7 @@
 #include "arch/slope.h"
 #include "arch/sweep.h"
 #include "arch/archfit.h"
+#include "arch/columnfit.h"
 #include <map>
 #include <tuple>
 #include "world/world.h"
@@ -794,8 +795,18 @@ static void testBigBlocks(Content& c, const std::string& tmp) {
     bounds(ps, lo, hi);
     CHECK(lo == ivec3(-1, 0, -1) && hi == ivec3(1, 5, 1));
     Xform big;
-    big.size = 64;  // (four times the bed is beyond the largest block: it stops at 255/16)
-    CHECK(reg.withNatural(bed, big).size == 255);
+    big.setSz(64);  // (four times the bed: past 16 voxels, the size's high bits go beside the mirror)
+    const int want4 = reg.model(bed).natural * 4;
+    CHECK(want4 > 255 && reg.withNatural(bed, big).sz() == want4 && !reg.withNatural(bed, big).mir());
+    big.setSz(1024);  // (64 times the bed is beyond the largest block: it stops at MAX_XFORM_SIZE)
+    CHECK(reg.withNatural(bed, big).sz() == MAX_XFORM_SIZE);
+    Xform mx;
+    mx.setMir(true);
+    mx.setSz(1000);
+    CHECK(mx.mir() && mx.sz() == 1000);
+    mx.setMir(false);
+    mx.setSz(17);
+    CHECK(!mx.mir() && mx.sz() == 17 && mx.mirror == 0);
   }
   // a turned table: a quarter turn about y makes 2.5 x 2.5 x 4 (the turn stays a turn, the size stays)
   {
@@ -826,6 +837,25 @@ static void testBigBlocks(Content& c, const std::string& tmp) {
       same = same && w.readState(br) == s && !br.err;
     }
     CHECK(same);
+    // a model made after the world's name table (an arch of a span not made before) goes by its name, and a block
+    // over 255/16 voxels (its size's high bits beside the mirror) keeps its size: both read back the same
+    const bool fresh = reg.modelId("segmental_arch_23") < 0;
+    const int arch = reg.modelOrMake("segmental_arch_23");
+    CHECK(arch >= 0 && (!fresh || w.fileModel(arch) == 0xFFFF));
+    if (arch >= 0) {
+      auto as = pieces(arch, Xform());
+      bool sameA = as.size() > 20, big = false;
+      for (auto& p : as) {
+        if (!p.n) continue;  // (a cell the block's box reaches that holds none of it)
+        uint32_t s = reg.internLayers(p.l, p.n);
+        big = big || (p.l[0].xf && reg.xform(p.l[0].xf).sz() > 255);
+        ByteWriter bw;
+        w.writeState(bw, s);
+        ByteReader br(bw.buf);
+        sameA = sameA && w.readState(br) == s && !br.err;
+      }
+      CHECK(sameA && big);
+    }
   }
   // the layer budget: what fits in a cell
   {
@@ -993,9 +1023,15 @@ static void testArches(Content& c) {
     CHECK(b >= 0 && reg.model(b).archPart == (uint8_t)ArchPart::Builder && reg.model(b).archKind == kind && !reg.model(b).hidden);
     CHECK(reg.modelId(kind + "_arch_jamb") >= 0 && reg.modelId(kind + "_arch_jamb2") >= 0 && reg.modelId(kind + "_arch_half") >= 0);
     CHECK((reg.modelId(kind + "_arch_impost") >= 0) == (kind == "roman" || kind == "arabian"));
-    CHECK(reg.modelId(kind + "_arch_13") < 0);
+    // spans are made when first needed, any that stays within the largest block
+    CHECK(reg.modelOrMake(kind + "_arch_70") < 0 && reg.modelOrMake(kind + "_arch_x") < 0);
+    {
+      const int w = reg.modelOrMake(kind + "_arch_30");
+      CHECK(w >= 0 && reg.model(w).generated && reg.model(w).hidden && std::lround(reg.model(w).cells[0]) == 31 &&
+            reg.model(w).natural > 255 && reg.modelId(kind + "_arch_30_end") >= 0 && reg.modelOrMake(kind + "_arch_30") == w);
+    }
     for (int n = 1; n <= 12; n++) {
-      const int id = reg.modelId(kind + "_arch_" + std::to_string(n));
+      const int id = reg.modelOrMake(kind + "_arch_" + std::to_string(n));
       CHECK(id >= 0);
       if (id < 0) continue;
       const ModelDef& m = reg.model(id);
@@ -1254,13 +1290,13 @@ static void testArches(Content& c) {
     int most4 = 0;  // (no cell over the layer budget, none holding two parts in one half)
     for (auto& e : world) most4 = std::max(most4, (int)reg.state(e.second).n);
     CHECK(most4 <= 3);
-    // an opening wider than the widest arch: told why, nothing built
+    // an opening of any span: 13 wide (past the twelve made before) builds its arch, made for it then
     why.clear();
     const int before = built;
     for (int u = 20; u <= 34; u++) place(u, 20);
     place(20, 19);
     place(34, 19);
-    CHECK(built == before && why.find("13") != std::string::npos && why.find("12") != std::string::npos);
+    CHECK(built > before && why.empty() && builtOf(27, 20, "roman_arch_13") && builtOf(34, 19, "roman_arch_13_end"));
     // a top row placed against the side of the block before it: those builders face out of that side (across the
     // wall), and the group's line still decides
     int across = -1;
@@ -1285,6 +1321,343 @@ static void testArches(Content& c) {
 // The slope fitter: each pitch fitted its own way (layers, wedges, half wedges, turned layers), the roof's top where
 // the plane is (measured on its solid, 1/16 voxel at a time), no holes through it, nothing left out, every turned
 // layer of a plane turned the same; a gable's two planes meet at the ridge, nothing sticking up there
+// Models of any number of polygons: the tree of boxes over them (world/polybvh.h) finds exactly what testing every
+// polygon finds, for points (inside or not) and for rays, in the model and in a cell of the world
+static void testPolyTrees(Content& c) {
+  constexpr float kPi = 3.14159265f;
+  Registry& reg = c.reg;
+  const int stone = reg.textureId("stone");
+  CHECK(stone >= 0);
+  if (stone < 0) return;
+  // a ball of radius 6 (1/16 voxel) in the cube's middle: 128 round, 64 from pole to pole (triangles at the poles)
+  const int SEG = 128, RINGS = 64;
+  const vec3 mid(8, 8, 8);
+  const float R = 6;
+  auto at = [&](int i, int j) {
+    const float th = kPi * j / RINGS, ph = 2 * kPi * i / SEG;
+    return mid + vec3(R * std::sin(th) * std::cos(ph), R * std::cos(th), R * std::sin(th) * std::sin(ph));
+  };
+  ModelDef ball;
+  ball.name = "test_ball_8192";
+  ball.generated = true;
+  for (int j = 0; j < RINGS; j++)
+    for (int i = 0; i < SEG; i++) {
+      const vec3 q[4] = {at(i, j), at(i + 1, j), at(i + 1, j + 1), at(i, j + 1)};
+      ModelPoly p;
+      p.n = 0;
+      for (int k = 0; k < 4; k++)
+        if (!(j == 0 && k == 1) && !(j == RINGS - 1 && k == 3)) p.v[p.n++] = q[k];
+      vec3 n = normalize(cross(p.v[1] - p.v[0], p.v[2] - p.v[0]));
+      vec3 cen(0, 0, 0);
+      for (int k = 0; k < p.n; k++) cen += p.v[k];
+      if (dot(n, cen / (float)p.n - mid) < 0) {
+        std::reverse(p.v, p.v + p.n);
+        n = -n;
+      }
+      p.normal = n;
+      ball.polys.push_back(p);
+    }
+  const int id = reg.addModel(ball);
+  CHECK(id >= 0);
+  if (id < 0) return;
+  const ModelDef& m = reg.model(id);
+  CHECK(m.polys.size() == (size_t)(SEG * RINGS) && !m.bvh.empty());
+  // (the volume counts every 1/16 cell the solid reaches into: a little more than the ball's)
+  const float vBall = 4 * kPi / 3 * std::pow(R / 16, 3.0f);
+  CHECK(m.volume > vBall && m.volume < 1.4f * vBall);
+  uint32_t rng = 12345;
+  auto rnd = [&] {
+    rng ^= rng << 13;
+    rng ^= rng >> 17;
+    rng ^= rng << 5;
+    return (float)(rng & 0xffffff) / 16777216.0f;
+  };
+  // points: the tree and every polygon agree; away from the surface, so does the ball itself
+  {
+    ModelDef flat = m;
+    flat.bvh.clear();
+    int same = 0, far = 0, right = 0;
+    for (int i = 0; i < 2000; i++) {
+      const vec3 p(16 * rnd(), 16 * rnd(), 16 * rnd());
+      const bool a = pointInModel(m, p), b = pointInModel(flat, p);
+      same += a == b;
+      const float r = length(p - mid);
+      if (r < 0.98f * R || r > 1.01f * R) far++, right += a == (r < R);
+    }
+    CHECK(same == 2000 && right == far && far > 1500);
+    CHECK(pointInModel(m, mid) && pointInModel(m, mid + vec3(5.5f, 0, 0)) && !pointInModel(m, mid + vec3(6.2f, 0, 0)) &&
+          !pointInModel(m, vec3(1, 1, 1)));
+  }
+  // in a cell: the same with the tree and without it (taken off the cell's shape for the comparison)
+  Layer l;
+  l.model = (uint16_t)id;
+  l.texA = l.texB = (uint16_t)stone;
+  const uint32_t s = reg.internLayers(&l, 1);
+  const BlockState& st = reg.state(s);
+  CHECK(st.n == 1 && st.shp[0] && !st.shp[0]->bvh.empty() && st.shp[0]->polys.size() == (size_t)(SEG * RINGS));
+  if (st.n != 1 || !st.shp[0] || st.shp[0]->bvh.empty()) return;
+  LayerShape& S = const_cast<LayerShape&>(*st.shp[0]);
+  const vec3 base(3, -2, 5);
+  struct Hit {
+    bool hit = false;
+    float t = 0;
+    int face = 0;
+  };
+  std::vector<vec3> os, ds, ps;
+  for (int i = 0; i < 2000; i++) {
+    os.push_back(base + vec3(3 * rnd() - 1, 3 * rnd() - 1, 3 * rnd() - 1));
+    ds.push_back(normalize(base + vec3(0.2f + 0.6f * rnd(), 0.2f + 0.6f * rnd(), 0.2f + 0.6f * rnd()) - os.back()));
+    ps.push_back(base + vec3(rnd(), rnd(), rnd()));
+  }
+  auto cast = [&](std::vector<Hit>& hits, std::vector<char>& ins) {
+    hits.assign(os.size(), Hit());
+    ins.assign(ps.size(), 0);
+    for (size_t i = 0; i < os.size(); i++) hits[i].hit = rayCellLight(reg, s, base, os[i], ds[i], 0, hits[i].t, hits[i].face);
+    for (size_t i = 0; i < ps.size(); i++) ins[i] = pointInCellLight(reg, s, base, ps[i]);
+  };
+  std::vector<Hit> withTree, without;
+  std::vector<char> inTree, inAll;
+  cast(withTree, inTree);
+  PolyBvh kept;
+  std::swap(kept, S.bvh);
+  cast(without, inAll);
+  std::swap(kept, S.bvh);
+  int agree = 0, hits = 0, onBall = 0, outside = 0;
+  for (size_t i = 0; i < os.size(); i++) {
+    const Hit &a = withTree[i], &b = without[i];
+    agree += a.hit == b.hit && (!a.hit || (std::fabs(a.t - b.t) < 1e-4f && a.face == b.face));
+    hits += a.hit;
+    // from outside the ball: where the ray meets the ball (a little further: the polygons lie inside it)
+    const vec3 oc = (os[i] - base) * 16.0f - mid;
+    const float bq = dot(oc, ds[i]), cq = dot(oc, oc) - R * R, disc = bq * bq - cq;
+    if (cq > 0 && disc > 0.5f && a.hit) {
+      outside++;
+      const float tb = (-bq - std::sqrt(disc)) / 16;
+      onBall += a.t >= tb - 1e-3f && a.t < tb + 0.02f;
+    }
+  }
+  CHECK(agree == (int)os.size() && hits > 500 && outside > 300 && onBall == outside);
+  int inSame = 0, inAny = 0;
+  for (size_t i = 0; i < ps.size(); i++) inSame += inTree[i] == inAll[i], inAny += inTree[i];
+  CHECK(inSame == (int)ps.size() && inAny > 50);
+  if (agree != (int)os.size() || onBall != outside || inSame != (int)ps.size())
+    std::printf("  poly trees: %d of %zu rays agree (%d hits), %d of %d on the ball, %d of %zu points\n", agree, os.size(),
+                hits, onBall, outside, inSame, ps.size());
+}
+
+// The self-building columns (arch/columnfit.h, data/base/columns.lua): each order's blocks; shafts made for any size
+// that fits; columns built as blocks are placed (one, stacked, side by side in a square), each with its order's own
+// shaft (its radius, flutes and taper), base and capital; broken in the middle, or whole; the Ionic's capital facing
+// the way it was placed after a break
+static void testColumns(Content& c) {
+  constexpr float kPi = 3.14159265f;
+  Registry& reg = c.reg;
+  const int stone = reg.textureId("stone");
+  CHECK(stone >= 0);
+  if (stone < 0) return;
+  const char* orders[] = {"tuscan", "doric", "ionic", "corinthian", "composite"};
+  for (const char* oc : orders) {
+    const std::string o = oc;
+    const int b = reg.modelId(o + "_column"), cap = reg.modelId(o + "_capital"), cc = reg.modelId(o + "_column_capital");
+    CHECK(b >= 0 && cap >= 0 && cc >= 0);
+    if (b < 0 || cap < 0 || cc < 0) continue;
+    CHECK(reg.model(b).colPart == (uint8_t)ColPart::Builder && reg.model(b).colOrder == o && !reg.model(b).hidden);
+    CHECK(reg.model(cap).colPart == (uint8_t)ColPart::None && !reg.model(cap).hidden);
+    CHECK(reg.model(cc).colPart == (uint8_t)ColPart::Capital && reg.model(cc).colOrder == o && reg.model(cc).hidden);
+    const int sh = reg.modelOrMake(o + "_column_shaft_1_6");
+    CHECK(sh >= 0 && reg.model(sh).generated && reg.model(sh).colPart == (uint8_t)ColPart::Shaft &&
+          reg.model(sh).colOrder == o && reg.model(sh).colK == 1 && reg.model(sh).colN == 6);
+    CHECK(reg.modelOrMake(o + "_column_shaft_0_6") < 0 && reg.modelOrMake(o + "_column_shaft_1_65") < 0 &&
+          reg.modelOrMake(o + "_column_shaft_1_1") < 0);
+  }
+  // the abacus: the Tuscan's as wide as the column's foot (IV.7.3), the Doric's two modules and a sixth (IV.3.4: 13/24
+  // of the thickness from the axis), the cymatium crowning it 0.7 of a 24th further
+  auto halfWidth = [&](const std::string& name) {
+    float w = 0;
+    const int id = reg.modelId(name);
+    if (id < 0) return w;
+    for (const ModelPoly& p : reg.model(id).polys)
+      for (int i = 0; i < p.n; i++) w = std::max(w, std::fabs(p.v[i].x - 8));
+    return w;
+  };
+  const float D = 16 / 1.5f;
+  CHECK(std::fabs(halfWidth("tuscan_capital") - D / 2) < 0.05f);
+  CHECK(std::fabs(halfWidth("doric_capital") - 13.7f * D / 24) < 0.05f);
+
+  std::map<std::tuple<int, int, int>, uint32_t> world;
+  auto get = [&](ivec3 p) {
+    auto it = world.find({p.x, p.y, p.z});
+    return it == world.end() ? 0u : it->second;
+  };
+  auto apply = [&](const std::vector<std::pair<ivec3, uint32_t>>& ch) {
+    for (auto& e : ch) world[{e.first.x, e.first.y, e.first.z}] = e.second;
+  };
+  auto builderOf = [&](const std::string& o, int rot) {
+    Layer bl;
+    bl.model = (uint16_t)std::max(0, reg.modelId(o + "_column"));
+    bl.texA = bl.texB = (uint16_t)stone;
+    bl.rot = (uint8_t)rot;
+    return reg.internLayers(&bl, 1);
+  };
+  auto place = [&](ivec3 p, uint32_t s) {
+    world[{p.x, p.y, p.z}] = s;
+    apply(columnBuild(reg, get, p, ColumnChange::Placed));
+  };
+  auto layerOf = [&](ivec3 p, ColPart part) -> const Layer* {
+    const uint32_t s = get(p);
+    if (!s) return nullptr;
+    const BlockState& st = reg.state(s);
+    for (int i = 0; i < st.n; i++)
+      if (reg.model(st.l[i].model).colPart == (uint8_t)part) return &st.l[i];
+    return nullptr;
+  };
+  // the shaft alone (its layer of a cell, without the base or the capital beside it)
+  std::map<uint32_t, uint32_t> shaftOnly;
+  auto inShaft = [&](vec3 p) {
+    const ivec3 cl((int)std::floor(p.x), (int)std::floor(p.y), (int)std::floor(p.z));
+    const uint32_t s = get(cl);
+    if (!s) return false;
+    auto it = shaftOnly.find(s);
+    if (it == shaftOnly.end()) {
+      const BlockState& st = reg.state(s);
+      Layer keep[MAX_LAYERS];
+      int n = 0;
+      for (int i = 0; i < st.n; i++)
+        if (reg.model(st.l[i].model).colPart == (uint8_t)ColPart::Shaft) keep[n++] = st.l[i];
+      it = shaftOnly.emplace(s, n ? reg.internLayers(keep, n) : 0u).first;
+    }
+    return it->second && pointInCellLight(reg, it->second, cl.f(), p);
+  };
+  // the shaft's outline at height y round the axis (ax, az): its furthest reach over many directions (its arrises or
+  // fillets: the circle the flutes are cut into)
+  auto reach = [&](float ax, float az, float y, float most) {
+    float best = 0;
+    for (int i = 0; i < 240; i++) {
+      const float a = 2 * kPi * (i + 0.5f) / 240, cx = std::cos(a), cz = std::sin(a);
+      float lo = 0, hi = most;
+      for (int k = 0; k < 16; k++) {
+        const float r = (lo + hi) / 2;
+        (inShaft(vec3(ax + r * cx, y, az + r * cz)) ? lo : hi) = r;
+      }
+      best = std::max(best, lo);
+    }
+    return best;
+  };
+
+  // one column of each order, six blocks high (2 m: 6.76 Roman feet), built as its blocks are stacked
+  for (int oi = 0; oi < 5; oi++) {
+    const std::string o = orders[oi];
+    const int x = 10 * oi;
+    const uint32_t builder = builderOf(o, 0);
+    for (int y = 0; y < 6; y++) place(ivec3(x, y, 0), builder);
+    const int sh = reg.modelId(o + "_column_shaft_1_6");
+    const Layer* ls = layerOf(ivec3(x, 3, 0), ColPart::Shaft);
+    CHECK(ls && ls->model == sh && ls->xf);
+    CHECK(layerOf(ivec3(x, 0, 0), ColPart::Builder) && layerOf(ivec3(x, 5, 0), ColPart::Capital) &&
+          !layerOf(ivec3(x, 4, 0), ColPart::Capital) && !layerOf(ivec3(x, 3, 0), ColPart::Builder));
+    const float R = (o == "ionic" ? 16 / 1.375f : 16 / 1.5f) / 32;  // (the foot's radius, in blocks)
+    const float ax = x + 0.5f, az = 0.5f;
+    // a straight shaft for its lower third: as thick as the column, its flutes (none on the Tuscan)
+    const float r0 = reach(ax, az, 1.5f, 1.5f * R);
+    CHECK(std::fabs(r0 / R - 1) < 0.02f);
+    const float at = o == "doric" ? 0.985f : 0.95f;
+    std::vector<char> ring(1440);
+    for (size_t i = 0; i < ring.size(); i++) {
+      const float a = 2 * kPi * (i + 0.5f) / ring.size();
+      ring[i] = inShaft(vec3(ax + at * R * std::cos(a), 1.5f, az + at * R * std::sin(a)));
+    }
+    int runs = 0, inside = 0;
+    for (size_t i = 0; i < ring.size(); i++) {
+      runs += ring[i] && !ring[(i + ring.size() - 1) % ring.size()];
+      inside += ring[i];
+    }
+    const int flutes = o == "tuscan" ? 0 : o == "doric" ? 20 : 24;
+    CHECK(runs == flutes && (flutes || inside == (int)ring.size()));
+    // tapered to its top (5/6 of its foot up to 15 feet, III.3.12; the Tuscan's 3/4, IV.7.2): the narrowest under its
+    // capital, where the apophyge turns out to the fillet
+    float rt = 1e9f;
+    for (float y = 3; y < 6; y += 1.0f / 16) {
+      const float r = reach(ax, az, y, 1.2f * R);
+      if (r > 0.1f * R) rt = std::min(rt, r);  // (above the shaft's top: the capital, left out here)
+    }
+    const float taper = o == "tuscan" ? 0.75f : 5.0f / 6;
+    CHECK(std::fabs(rt / r0 - taper) < 0.025f);
+    // the base: the Tuscan's plinth round (IV.7.3), the others square
+    const bool corner = pointInCellLight(reg, get(ivec3(x, 0, 0)), vec3((float)x, 0, 0), vec3(x + 0.03f, 0.03f, 0.03f));
+    CHECK(corner == (o != "tuscan"));
+    if (std::fabs(r0 / R - 1) >= 0.02f || runs != flutes || std::fabs(rt / r0 - taper) >= 0.025f || corner == (o == "tuscan"))
+      std::printf("  %s column: foot %.4f of %.4f, %d flutes, top %.4f of the foot, plinth corner %d\n", o.c_str(), r0, R,
+                  runs, rt / r0, (int)corner);
+  }
+
+  // the Doric (x 10) broken at its fourth block: what is left below and above becomes two columns, each with its
+  // base, a shaft made for its height and its capital
+  {
+    const int x = 10;
+    apply(columnBuild(reg, get, ivec3(x, 3, 0), ColumnChange::Broke));
+    const Layer* lo = layerOf(ivec3(x, 1, 0), ColPart::Shaft);
+    const Layer* hi = layerOf(ivec3(x, 4, 0), ColPart::Shaft);
+    CHECK(get(ivec3(x, 3, 0)) == 0);
+    CHECK(lo && reg.model(lo->model).name == "doric_column_shaft_1_3" && hi && reg.model(hi->model).name == "doric_column_shaft_1_2");
+    CHECK(layerOf(ivec3(x, 0, 0), ColPart::Builder) && layerOf(ivec3(x, 2, 0), ColPart::Capital) &&
+          layerOf(ivec3(x, 4, 0), ColPart::Builder) && layerOf(ivec3(x, 5, 0), ColPart::Capital));
+  }
+  // a square of 3 x 3 Doric columns nine high: one column three times as thick, a shaft made for it
+  {
+    const uint32_t builder = builderOf("doric", 0);
+    const int x0 = 60;
+    for (int y = 0; y < 9; y++)
+      for (int z = 0; z < 3; z++)
+        for (int x = 0; x < 3; x++) place(ivec3(x0 + x, y, z), builder);
+    const Layer* ls = layerOf(ivec3(x0 + 1, 4, 1), ColPart::Shaft);
+    CHECK(ls && reg.model(ls->model).name == "doric_column_shaft_3_9" && reg.model(ls->model).colK == 3);
+    const float r = reach(x0 + 1.5f, 1.5f, 2, 1.3f);  // (three times a third of a block)
+    CHECK(std::fabs(r - 1) < 0.02f);
+    CHECK(layerOf(ivec3(x0 + 1, 8, 1), ColPart::Capital) && !layerOf(ivec3(x0 + 1, 5, 1), ColPart::Capital) &&
+          layerOf(ivec3(x0 + 1, 0, 1), ColPart::Builder));
+    if (std::fabs(r - 1) >= 0.02f) std::printf("  3 x 3 Doric: radius %.4f\n", r);
+    // taken out whole: every cell of it empties
+    apply(columnBuild(reg, get, ivec3(x0 + 1, 4, 1), ColumnChange::BrokeWhole));
+    int left = 0;
+    for (int y = 0; y < 9; y++)
+      for (int z = 0; z < 3; z++)
+        for (int x = 0; x < 3; x++) left += get(ivec3(x0 + x, y, z)) != 0;
+    CHECK(left == 0);
+  }
+  // a square of four, one a block shorter: four columns; the block it lacks makes them one twice as thick
+  {
+    const uint32_t builder = builderOf("doric", 0);
+    for (int z = 0; z < 2; z++)
+      for (int x = 0; x < 2; x++)
+        for (int y = 0; y < (x == 1 && z == 1 ? 5 : 6); y++) place(ivec3(100 + x, y, z), builder);
+    bool thin = true;
+    for (int z = 0; z < 2; z++)
+      for (int x = 0; x < 2; x++) {
+        const Layer* l = layerOf(ivec3(100 + x, 2, z), ColPart::Shaft);
+        thin = thin && l && reg.model(l->model).colK == 1;
+      }
+    CHECK(thin);
+    place(ivec3(101, 5, 1), builder);
+    const Layer* l = layerOf(ivec3(100, 2, 0), ColPart::Shaft);
+    CHECK(l && reg.model(l->model).name == "doric_column_shaft_2_6");
+  }
+  // the Ionic's capital faces the way its blocks were placed, and still does when the column is built again after
+  // a break
+  {
+    int rot = -1;
+    for (int r = 0; r < 24 && rot < 0; r++)
+      if (rotateDir(r, ivec3(1, 0, 0)) == ivec3(0, 0, 1) && rotateDir(r, ivec3(0, 1, 0)) == ivec3(0, 1, 0)) rot = r;
+    CHECK(rot > 0);
+    const uint32_t builder = builderOf("ionic", std::max(rot, 0));
+    for (int y = 0; y < 5; y++) place(ivec3(80, y, 0), builder);
+    const Layer* cap = layerOf(ivec3(80, 4, 0), ColPart::Capital);
+    CHECK(cap && cap->rot == rot);
+    apply(columnBuild(reg, get, ivec3(80, 0, 0), ColumnChange::Broke));
+    cap = layerOf(ivec3(80, 4, 0), ColPart::Capital);
+    CHECK(get(ivec3(80, 0, 0)) == 0 && layerOf(ivec3(80, 1, 0), ColPart::Builder) && cap && cap->rot == rot);
+  }
+}
+
 static void testSlopes(Content& c) {
   constexpr float kPi = 3.14159265f;
   Registry& reg = c.reg;
@@ -8010,6 +8383,9 @@ int main(int argc, char** argv) {
     testSlopes(c);
   } else if (c.ok && only && std::string(only) == "arches") {  // (the self-building arches: shapes, building)
     testArches(c);
+  } else if (c.ok && only && std::string(only) == "columns") {  // (models of many polygons; the self-building columns)
+    testPolyTrees(c);
+    testColumns(c);
   } else if (c.ok && only && std::string(only) == "docs") {
     testDocs(c, tmp);
   } else if (c.ok && only && std::string(only) == "worldgen") {
@@ -8058,6 +8434,8 @@ int main(int argc, char** argv) {
     testBigBlocks(c, tmp);
     testSweeps(c);
     testArches(c);
+    testPolyTrees(c);
+    testColumns(c);
     testSlopes(c);
     testCommands(c, tmp);
     testArchLand(c, tmp);

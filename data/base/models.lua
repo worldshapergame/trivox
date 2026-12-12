@@ -190,6 +190,9 @@ do
   Ar.standalone()
   Ar.builders()
 end
+-- columns of the five orders that build themselves (a block per order: its base; stacked, a column of the order
+-- as tall and as thick as the blocks), and each order's capital (columns.lua, the meshes from classical.py)
+game.require("columns").builders()
 M("hollow", {{0, 0, 0, 16, 2, 16}, {0, 14, 0, 16, 16, 16}, {0, 2, 0, 2, 14, 16}, {14, 2, 0, 16, 14, 16},
   {2, 2, 0, 14, 14, 2}, {2, 2, 14, 14, 14, 16}}, {rule = "none", category = 2})
 

@@ -15,7 +15,7 @@
 #include "world/registry.h"
 
 // What placing the builder now in `cell` changes: the cells and their new states (empty: nothing to build). `why`
-// gets a reason when a group was not built (an opening wider than the widest arch).
+// gets a reason when a group was not built (an opening too wide for an arch within the largest block).
 std::vector<std::pair<ivec3, uint32_t>> archBuild(Registry& reg, const std::function<uint32_t(ivec3)>& get, ivec3 cell,
                                                   std::string* why = nullptr);
 // Whether a builder (item) may be placed in a cell holding only the room an arch of its kind and material took

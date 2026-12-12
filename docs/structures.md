@@ -151,7 +151,7 @@ A model can have the size of the real thing: `game.model{cells = {w, h, d}, ...}
   cells, so the block fills whole cells from the one it is placed in.
 - From there it is any sized block: stored in pieces, one per cell it reaches (`blockPieces`), broken whole by
   holding, colliding with its real shape, lit, saved and shared in multiplayer as the block turn itself.
-- **The limit** is a block turn's largest size, 255/16 voxels (about 16); `game.model` refuses bigger.
+- **The limit** is a block turn's largest size, 1024/16 voxels (64); `game.model` refuses bigger.
   Bigger things are made of several blocks.
 - `inspect` gives the size relative to the real one ("sized 2" is twice the real size).
 
@@ -165,6 +165,37 @@ see through (glass, leaves, water: a lantern in a glass case).
 - Placing inside by hand, `place ... inside`, a big block's pieces reaching into cells that hold something, and bodies
   taking a layer all ask it first. A piece that does not fit is left out (the pieces left close themselves).
 - `withLayer` does not test it, and says so: world generation grows leaves around thin wood on purpose.
+
+### Columns
+
+`data/base/columns.lua` and `src/arch/columnfit.h`. Each order has one column block (`<order>_column`), and its capital
+as a block of its own (`<order>_capital`). Building is done where blocks are placed or broken (`columnBuild`):
+
+- **A stack** of column blocks of one order and material becomes one column as tall as the stack: the base at its foot,
+  a shaft (`<order>_column_shaft_<k>_<n>`, made by `game.family` the first time that size is needed) and the capital
+  with its top at the stack's top. One block alone is the base. A stack too short for base, capital and a shaft as long
+  as the column is thick stays bases.
+- **A square** of stacks k x k (any k up to 16) on the same foot and as tall as each other becomes one column k times
+  as thick: the base and capital as one block of that size, the shaft made for it. The widest square is taken first.
+- **The shaft** (Vitruvius III.3.12-13, IV.3.9, IV.7.2; Vignola's entasis): its top 5/6 of its foot up to 15 feet,
+  less tapered as it gets taller (the Tuscan always 3/4); straight for its lower third, then narrowing on Vignola's
+  curve; the apophyge and fillet at its top. Doric 20 flutes meeting in sharp arrises, Ionic, Corinthian and Composite
+  24 with fillets, the Tuscan plain.
+- **Breaking** one block builds again what is left (two columns, each with its capital, where a column breaks in
+  the middle); holding breaks the whole column. The capital keeps the way it faced (the Ionic's volutes).
+- Tests: `TRIVOX_TEST_ONLY=columns` (each order's radius, flute count, taper and plinth, the abacus widths, merging,
+  breaking, facing). Pictures: `work/tours/columns5.txt` style tours (all five orders, 1 x 1 and 3 x 3).
+
+### Models of any detail
+
+A model's polygons have no practical limit (`MAX_MODEL_POLYS` only guards against broken files). Above 16 polygons the
+model, each turned or resized shape of it and the GPU light tracer's copy get a tree of boxes over them
+(`src/world/polybvh.h`, median split, at most 24 deep), so a ray, a tap, a point test or a light sample meets only
+the polygons near it. The tests check that the tree finds exactly what testing every polygon finds.
+
+The light of a model's many small polygons is shared: one light texel for the corners facing about the same way (26
+directions) in each eighth of the cell. Each triangle corner takes its own group's light, blended across the triangle
+in the vertex shader, so a curved surface's light changes smoothly instead of in patches from one triangle to the next.
 
 ### Sweeps
 

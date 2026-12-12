@@ -52,7 +52,7 @@ std::vector<SweepCopy> sweepCopies(const std::vector<vec3>& pts, int size) {
   std::vector<SweepCopy> out;
   Way w(pts);
   if (w.p.empty()) return out;
-  size = std::clamp(size, 1, 255);
+  size = std::clamp(size, 1, MAX_XFORM_SIZE);
   const float L = size / 16.0f;  // a copy's length (and its cross-section's)
   // the chain covers the cells of its ends: half a voxel past each
   const float t0 = -0.5f, t1 = w.total() + 0.5f;
@@ -85,7 +85,7 @@ std::vector<SweepCopy> sweepCopies(const std::vector<vec3>& pts, int size) {
     off[0] = (int)std::lround((c.x - cp.cell.x) * 16 - 8);
     off[1] = (int)std::lround((c.y - cp.cell.y) * 16 - 8 * s);
     off[2] = (int)std::lround((c.z - cp.cell.z) * 16 - 8);
-    cp.x = PlacePad::build(R, false, size, off, 255, 127);
+    cp.x = PlacePad::build(R, false, size, off, MAX_XFORM_SIZE, 127);
     out.push_back(cp);
     if (last) break;
     // on a bend the next copy comes sooner: its outer corners (up to 0.71 L from the middle line) swing out by the turn

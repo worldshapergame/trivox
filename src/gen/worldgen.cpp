@@ -254,7 +254,7 @@ bool partsAt(Registry& reg, const std::vector<Part>& parts, int ox, int oz, std:
   for (const Part& p : parts) {
     Xform x;
     turnQ(p.yaw, 0, x.q);
-    x.size = (uint8_t)std::clamp(p.size, 1, 255);
+    x.setSz(p.size);
     x.mirror = p.mirror ? 1 : 0;
     // the offset is in the frame of the orientation: the move wanted along the cell's x and z taken back to it
     // (its transpose), and offY away from the face it stands on
@@ -282,7 +282,7 @@ void partsSlack(Registry& reg, const std::vector<Part>& parts, int& x0, int& x1,
   for (const Part& p : parts) {
     Xform x;
     turnQ(p.yaw, 0, x.q);
-    x.size = (uint8_t)std::clamp(p.size, 1, 255);
+    x.setSz(p.size);
     x.mirror = p.mirror ? 1 : 0;
     x.off[1] = (int8_t)p.offY;
     vec3 mn, mx;

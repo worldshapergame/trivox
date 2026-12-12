@@ -492,8 +492,8 @@ int runInspect(Exec& ex, const Stmt& st) {
         std::string w;
         auto say = [&](const std::string& s) { w += (w.empty() ? "" : ", ") + s; };
         if (x.q[0] || x.q[1] || x.q[2]) say("turned");
-        if (x.size != nat) say("sized " + num1(x.size / (double)nat));
-        if (x.mirror) say("mirrored");
+        if (x.sz() != nat) say("sized " + num1(x.sz() / (double)nat));
+        if (x.mir()) say("mirrored");
         if (x.piece[0] || x.piece[1] || x.piece[2]) say("a piece of a bigger block");
         if (!w.empty()) l += " (" + w + ")";
       }

@@ -10,8 +10,12 @@
 #include <array>
 #include <cstring>
 #include <memory>
+#include <shared_mutex>
+#include <functional>
+#include <unordered_set>
 #include "core/math.h"
 #include "world/paint.h"
+#include "world/polybvh.h"
 
 constexpr int TEX_SIZE = 16;  // texels per voxel edge (pixel-art resolution of procedural textures)
 
@@ -121,6 +125,7 @@ struct ModelDef {
   std::string name;
   std::vector<ModelBox> boxes;
   std::vector<ModelPoly> polys;   // sloped / diagonal faces
+  PolyBvh bvh;                    // a tree over polys when there are many (see PolyBvh; empty: test them all)
   std::vector<ModelBox> collision;// explicit (mod given) or derived from the exact model shape (0..16)
   std::vector<ModelBox> solid;    // the model's exact solid (boxes + polygon volume on the 1/16 grid)
   // the mod gave the solid itself (`solid = {...}`, in its real units): kept as it is rather than sampled from the
@@ -147,7 +152,7 @@ struct ModelDef {
   // across and standing on the bottom, and every placement gives it back its size as a block turn (withNatural):
   // natural is its longest side in 1/16 voxel.
   float cells[3] = {0, 0, 0};
-  uint8_t natural = 16;
+  uint16_t natural = 16;
   // a profile (`profile = true`): a moulding drawn along x, its cross-section in y and z; lines and curves of it sweep
   // it along the way (see arch/sweep.h)
   bool profile = false;
@@ -157,21 +162,40 @@ struct ModelDef {
   uint8_t archPart = 0;
   uint8_t archSpan = 0;
   uint8_t archSides = 0;
+  // a part of a self-building column (see arch/columnfit.h): its order ("tuscan", ...), what part (ColPart), and for a
+  // shaft the footprint (k x k cells) and the height (n cells) of the column it is made for
+  std::string colOrder;
+  uint8_t colPart = 0;
+  uint8_t colK = 0, colN = 0;
+  float colFoot = 0;  // (a capital: where the shaft's top meets it, above its lowest point: the Ionic volutes hang lower)
+  // made the first time something needs it (a member of a family of sizes, see Registry::modelOrMake): hidden, and
+  // kept out of the world's name table (files and messages carry its name)
+  bool generated = false;
 };
 // (End: a built arch's end, over the outer half of an end leg)
 enum class ArchPart : uint8_t { None = 0, Builder, Built, Jamb, Impost, Half, End };
 // whether a model's polygons enclose a solid (not a lone sheet): more than a fiftieth of a voxel of it at its real
 // size (a real-size model is kept shrunk into the cell: its own volume there is far less)
-// One of the pieces a self-building arch becomes (not its builder)
+// (Builder: the block you place, the column's base; Shaft: the shaft of a built column with its foot and top;
+// Capital: the column's capital above its necking)
+enum class ColPart : uint8_t { None = 0, Builder, Shaft, Capital };
+// One of the pieces a self-building arch or column becomes (not its builder)
 inline bool archPiece(const ModelDef& m) {
-  return m.archPart != (uint8_t)ArchPart::None && m.archPart != (uint8_t)ArchPart::Builder;
+  return (m.archPart != (uint8_t)ArchPart::None && m.archPart != (uint8_t)ArchPart::Builder) ||
+         (m.colPart != (uint8_t)ColPart::None && m.colPart != (uint8_t)ColPart::Builder);
 }
 inline bool modelHasInside(const ModelDef& m) {
   const float s = m.natural / 16.0f;
   return !m.polys.empty() && m.volume * s * s * s >= 0.02f;
 }
-constexpr float MAX_MODEL_CELLS = 255 / 16.0f;  // the longest side of a real-size model (a block turn's largest size)
-constexpr int MAX_MODEL_POLYS = 4096;            // polygons in one model (a mesh with more is refused)
+// a block turn's largest size, in 1/16 voxel (64 voxels: a block's pieces are counted in int8)
+constexpr int MAX_XFORM_SIZE = 64 * 16;
+constexpr float MAX_MODEL_CELLS = MAX_XFORM_SIZE / 16.0f;  // the longest side of a real-size model
+// polygons in one model: no real limit (rays meet a many-sided model through its PolyBvh), only a guard against a
+// broken file eating all memory
+constexpr int MAX_MODEL_POLYS = 1 << 22;
+// a tree over polygons (in their own units) when there are enough of them to need one; else `out` is left empty
+void buildPolyBvh(const std::vector<ModelPoly>& polys, PolyBvh& out);
 
 // Smooth corners: each corner of each polygon gets the surface's direction there, the average of the normals of the
 // polygons that meet at that point (weighted by their angle at it) and lie within `crease` degrees of its own
@@ -197,10 +221,19 @@ void reliefModel(const std::vector<ReliefRegion>& regions, const float box[4], s
 // All integers, so every machine derives exactly the same geometry from it.
 struct Xform {
   int16_t q[4] = {0, 0, 0, 32767};  // turn as a unit quaternion (x, y, z, w) * 32767, in the frame of rot
-  uint8_t mirror = 0;               // 1: the model's x is mirrored before it is turned
-  uint8_t size = 16;                // size in 1/16 voxel (16: one voxel); grows from the face it stands on
+  uint8_t mirror = 0;               // bit 0: the model's x is mirrored before it is turned; bits 1-7: size's high bits
+  uint8_t size = 16;                // size's low 8 bits (see sz)
   int8_t off[3] = {0, 0, 0};        // offset in 1/16 voxel, in the frame of rot (y: away from the face it stands on)
   int8_t piece[3] = {0, 0, 0};      // which cell of the block this layer holds, from the block's own (world axes)
+  // size in 1/16 voxel (16: one voxel, up to MAX_XFORM_SIZE); grows from the face it stands on
+  int sz() const { return size | (mirror >> 1) << 8; }
+  void setSz(int s) {
+    s = s < 1 ? 1 : s > MAX_XFORM_SIZE ? MAX_XFORM_SIZE : s;
+    size = (uint8_t)(s & 255);
+    mirror = (uint8_t)((mirror & 1) | (s >> 8) << 1);
+  }
+  bool mir() const { return mirror & 1; }
+  void setMir(bool m) { mirror = (uint8_t)((mirror & ~1) | (m ? 1 : 0)); }
   bool operator==(const Xform& o) const { return !memcmp(this, &o, sizeof(Xform)); }
   bool identity() const { return *this == Xform(); }
   bool sameBlock(const Xform& o) const {  // equal apart from the piece
@@ -240,6 +273,7 @@ struct ShapeBox {
 struct LayerShape {
   std::vector<ShapeBox> boxes;      // axis aligned
   std::vector<ModelPoly> polys;     // anything else (3 or 4 corners, normal of unit length)
+  PolyBvh bvh;                      // a tree over polys when there are many (empty: test them all)
   // turned pieces of a bigger block: the block's cut through each side of the cell where it goes on into the next
   // one, facing out. Drawn only when the next cell no longer holds the block's next piece (broken off, or never
   // placed), so a block missing pieces stays closed. (Axis-aligned pieces mark the same sides as ShapeBox::open.)
@@ -383,6 +417,43 @@ struct ModelDef;
 // solid its polygons make (an odd number of them along a ray from the point)
 bool pointInModel(const ModelDef& m, vec3 p);  // unit rotation matrix (entries that are nearly 0 or 1 snapped)
 
+// The models, in pages that never move: a model made while the game runs (Registry::modelOrMake, on any thread)
+// is added while other threads read the others. One writer at a time (the registry's name lock).
+class ModelStore {
+ public:
+  static constexpr int BITS = 8, PAGE = 1 << BITS, MAX = 65535;  // (ids are u16; 0xFFFF marks a name in files)
+  size_t size() const { return n_.load(std::memory_order_acquire); }
+  bool empty() const { return size() == 0; }
+  ModelDef& operator[](size_t i) { return pages_[i >> BITS][i & (PAGE - 1)]; }
+  const ModelDef& operator[](size_t i) const { return pages_[i >> BITS][i & (PAGE - 1)]; }
+  bool push_back(ModelDef m) {
+    const size_t i = n_.load(std::memory_order_relaxed);
+    if (i >= (size_t)MAX) return false;
+    if (!pages_[i >> BITS]) pages_[i >> BITS].reset(new ModelDef[PAGE]);
+    pages_[i >> BITS][i & (PAGE - 1)] = std::move(m);
+    n_.store(i + 1, std::memory_order_release);
+    return true;
+  }
+  void clear() {
+    for (auto& p : pages_) p.reset();
+    n_.store(0, std::memory_order_release);
+  }
+  template <class S, class M> struct It {
+    S* s; size_t i;
+    M& operator*() const { return (*s)[i]; }
+    It& operator++() { i++; return *this; }
+    bool operator!=(const It& o) const { return i != o.i; }
+  };
+  It<ModelStore, ModelDef> begin() { return {this, 0}; }
+  It<ModelStore, ModelDef> end() { return {this, size()}; }
+  It<const ModelStore, const ModelDef> begin() const { return {this, 0}; }
+  It<const ModelStore, const ModelDef> end() const { return {this, size()}; }
+
+ private:
+  std::unique_ptr<ModelDef[]> pages_[(MAX + PAGE) / PAGE];
+  std::atomic<size_t> n_{0};
+};
+
 class Registry {
  public:
   Registry();
@@ -392,6 +463,14 @@ class Registry {
   void finalizeModel(ModelDef& m);
   int textureId(const std::string& name) const;
   int modelId(const std::string& name) const;
+  // A model by name, made now if it is not there yet and a family (game.family) makes it: the member of a family of
+  // sizes a build needs (an arch of any span). Any thread; one model is made at a time. -1: no such model.
+  int modelOrMake(const std::string& name);
+  // what makes a family's model by its name (set by the mods; true: it added the model)
+  std::function<bool(const std::string& name)> modelMaker;
+  // the families (game.family): names starting with the prefix are made by fn(name) of a Lua module of the mod
+  struct ModelFamily { std::string prefix, mod, module, fn; };
+  std::vector<ModelFamily> families;
   const TextureDef& tex(int id) const { return textures_[(size_t)id]; }
   const ModelDef& model(int id) const { return models_[(size_t)id]; }
   int textureCount() const { return (int)textures_.size(); }
@@ -402,7 +481,7 @@ class Registry {
   // content changes (mods loaded again): what is derived from names (the command vocabulary) is built again
   uint32_t contentVersion() const { return contentVersion_; }
   void contentChanged() { contentVersion_++; }  // (names added: game.alias)
-  std::vector<ModelDef>& modelsMut() { return models_; }
+  ModelStore& modelsMut() { return models_; }
   void clearContent();
   // colour names (game.colours): what commands, the colour picker and inspect call colours. Pigments are historical
   // ones, which the picker shows in a row of their own, in the order they came. Names are kept lower case, words
@@ -513,9 +592,12 @@ class Registry {
   void deriveMaterial(Material& m) const;
   void finishTexture(TextureDef& t) const;
   std::vector<TextureDef> textures_;
-  std::vector<ModelDef> models_;
+  ModelStore models_;
   uint32_t contentVersion_ = 1;
   std::unordered_map<std::string, int> texByName_, modelByName_;
+  mutable std::shared_mutex modelNameMu_;  // modelByName_ and adding models
+  std::mutex makeMu_;                      // one model made at a time
+  std::unordered_set<std::string> notMade_;  // names no family made (not tried again)
 
   static constexpr int PAGE_BITS = 12, PAGE = 1 << PAGE_BITS, MAX_PAGES = 4096;
   std::unique_ptr<BlockState[]> pages_[MAX_PAGES];
