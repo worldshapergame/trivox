@@ -3,18 +3,18 @@
 -- game's log, talks in the chat, waits and wakes itself on events, and keeps going until it calls finish or a player
 -- types .stop. One AI per world, on the host: visitors' lines are sent to it, its words go to everyone.
 --
--- Kept with the world (mods/ folder): ai-state.json (the talk it sees, its summary of older talk, its notes and wake
--- rules) and ai-history.jsonl (everything said and done, for recall).
+-- Kept with the world (mods/ folder): ai-state.json (the talk it sees, its digest of older talk, its notes and wake
+-- rules) and ai-history.jsonl (everything said and done, for recall, and how long each step took).
 
 local PROMPT = game.read("prompt.md") or ""
 
 local S = {}  -- the AI's state (a new one for each world)
 local function fresh()
   S = {
-    status = "idle",   -- idle, thinking, acting, waiting, summarising
+    status = "idle",   -- idle, starting, thinking, acting, waiting
     doing = "",        -- what it is doing (shown on the screen)
     messages = {},     -- the talk the model sees (after the summary)
-    summary = "",      -- what the talk before was about
+    summary = "",      -- the digest of the talk before
     notes = "",        -- its notebook
     wakes = {},        -- wake rules: {id, match, kinds, pattern, once, note}
     nextWake = 1,
@@ -190,7 +190,8 @@ local function systemText()
         w.once and " once" or "", w.effort and (" effort " .. w.effort) or "", w.note ~= "" and (" - " .. w.note) or "")
     end
   end
-  if S.summary ~= "" then s = s .. "\n\n# What happened before (your summary of older talk; recall finds the exact words)\n" .. S.summary end
+  if S.summary ~= "" then s = s .. "\n\n# What happened before (a digest of older talk: requests, the lines you ran and what they changed; " ..
+    "recall finds the exact words)\n" .. S.summary end
   return s
 end
 
@@ -237,7 +238,46 @@ local function failed(why)
   game.note("ai error", why)
 end
 
--- older talk becomes a summary, so the newest part and the summary fit the model's memory
+-- older talk leaves the model's memory as a digest the game writes at once (no model call: a written summary kept
+-- everyone waiting a minute or more): each request, the lines it ran with what they changed, what it said, how it
+-- ended. The digest keeps its newest part when it grows; recall still finds every word.
+local DIGEST_MAX = 6000
+local function digestOf(msgs, last)
+  local out = {}
+  local function add(s) out[#out + 1] = s end
+  local function short(s, n)
+    s = tostring(s or ""):gsub("%s+", " ")
+    return #s > n and (s:sub(1, n) .. "...") or s
+  end
+  for i = 1, last do
+    local m = msgs[i]
+    if m.role == "user" then
+      local n = 0
+      for line in (m.content or ""):gmatch("[^\n]+") do
+        if not line:match("^%(") and n < 6 then add("- " .. short(line, 300)) n = n + 1 end
+      end
+    elseif m.role == "assistant" then
+      for _, tc in ipairs(m.tool_calls or {}) do
+        local f = tc["function"] or {}
+        local a = type(f.arguments) == "table" and f.arguments or {}
+        if f.name == "run" then add("  ran: " .. short(a.commands or a.command or a.line, 300))
+        elseif f.name == "lua" then add("  lua: " .. short(a.code, 160))
+        elseif f.name == "say" then add("  said: " .. short(a.text, 200))
+        elseif f.name == "finish" and a.summary then add("  done: " .. short(a.summary, 200))
+        end
+      end
+    elseif m.role == "tool" and m.tool_name == "run" then
+      local c = m.content or ""
+      if c:find("COULD NOT READ") or c:find("FAILED") then add("    (failed)")
+      else
+        local changed = c:match("%(done: ([^)]*)%)")
+        if changed then add("    (" .. changed .. ")") end
+      end
+    end
+  end
+  return table.concat(out, "\n")
+end
+
 local function summarise(after)
   local msgs = S.messages
   local keepFrom = #msgs + 1
@@ -251,47 +291,21 @@ local function summarise(after)
   while keepFrom <= #msgs and msgs[keepFrom].role == "tool" do keepFrom = keepFrom + 1 end  -- (with their call)
   if keepFrom <= 2 then keepFrom = math.min(#msgs, 3) end
   while keepFrom > 1 and msgs[keepFrom] and msgs[keepFrom].role == "tool" do keepFrom = keepFrom - 1 end
-  local old = {}
-  for i = 1, keepFrom - 1 do
-    local m = msgs[i]
-    local c = m.content or ""
-    if m.role == "tool" and #c > 700 then c = c:sub(1, 700) .. " ..." end
-    local who = m.role == "assistant" and "AI" or m.role == "tool" and ("RESULT of " .. (m.tool_name or "")) or "GAME/PLAYERS"
-    old[#old + 1] = who .. ": " .. c
-    for _, tc in ipairs(m.tool_calls or {}) do
-      local f = tc["function"] or {}
-      old[#old + 1] = "AI used " .. (f.name or "?") .. " " .. game.json(f.arguments or {})
-    end
+  if keepFrom <= 1 then return after() end
+  local d = digestOf(msgs, keepFrom - 1)
+  local all = (S.summary ~= "" and (S.summary .. "\n") or "") .. d
+  if #all > DIGEST_MAX then  -- (the oldest lines go; recall has them)
+    local cut = all:find("\n", #all - DIGEST_MAX + 1, true)
+    all = "(older: ask recall)\n" .. all:sub((cut or (#all - DIGEST_MAX)) + 1)
   end
-  if #old == 0 then return after() end
-  setState("summarising", "older talk")
-  local gen = S.gen
-  local text = "Earlier summary:\n" .. (S.summary ~= "" and S.summary or "(none)") .. "\n\nThe talk after it:\n" ..
-    table.concat(old, "\n")
-  S.req = game.ai.request{path = "/api/chat", timeout = 3600, body = {
-    model = model(), stream = false, think = false, keep_alive = KEEP, options = {num_ctx = ctxSize()},
-    messages = {
-      {role = "system", content = "You keep the memory of an AI helper that plays a voxel building game for its " ..
-        "players. Write one new summary that merges the earlier summary with the talk after it: what players asked, " ..
-        "what was done and where (exact coordinates, zone, mark and behaviour names), what is still to do, promises, " ..
-        "what players like, problems met and how they were solved. Keep facts and numbers exact. Plain notes, at " ..
-        "most 700 words. Write only the summary."},
-      {role = "user", content = text}}},
-    on_done = function(res)
-      if gen ~= S.gen then return end
-      S.req = nil
-      local out = res.ok and res.json and res.json.message and res.json.message.content
-      if not out or out == "" then return failed("could not summarise older talk: " .. (res.error or "no answer")) end
-      out = out:gsub("<think>.-</think>", ""):gsub("^%s+", "")
-      S.summary = out
-      local rest = {}
-      for i = keepFrom, #msgs do rest[#rest + 1] = msgs[i] end
-      S.messages = rest
-      S.tokens = 0
-      remember("summary", out)
-      save()
-      after()
-    end}
+  S.summary = all
+  local rest = {}
+  for i = keepFrom, #msgs do rest[#rest + 1] = msgs[i] end
+  S.messages = rest
+  S.tokens = 0
+  remember("summary", d)
+  save()
+  after()
 end
 
 local function flushInbox()
@@ -348,7 +362,14 @@ local function onLine(line)
     end
     for _, c in ipairs(m.tool_calls or {}) do S.calls[#S.calls + 1] = c end
   end
-  if j.done then S.tokens = (j.prompt_eval_count or 0) + (j.eval_count or 0) end
+  if j.done then
+    S.tokens = (j.prompt_eval_count or 0) + (j.eval_count or 0)
+    -- (where a step's time goes: loading the model, reading the talk, writing)
+    local function s(ns) return (tonumber(ns) or 0) / 1e9 end
+    remember("speed", string.format("%s: load %.1f s, read %d tokens in %.1f s, wrote %d in %.1f s, %.1f s in all",
+      effort(), s(j.load_duration), j.prompt_eval_count or 0, s(j.prompt_eval_duration), j.eval_count or 0,
+      s(j.eval_duration), s(j.total_duration)))
+  end
 end
 
 local function onDone(res, gen)
@@ -430,7 +451,7 @@ send = function()
 end
 
 startTurn = function()
-  if not S.world or S.req or S.toolsRunning or S.status == "summarising" or S.status == "starting" then return end
+  if not S.world or S.req or S.toolsRunning or S.status == "starting" then return end
   local e = S.nextEffort or (S.status == "waiting" and S.waitEffort) or nil
   if e then S.effort = e end
   S.nextEffort, S.waitEffort = nil, nil
@@ -456,7 +477,9 @@ startTurn = function()
     end}
     return
   end
-  if math.max(S.tokens, chars() / 3.5) > ctxSize() * 0.6 then return summarise(startTurn) end
+  -- (once per turn, then the request: when its fixed text alone fills the memory, checking again after the digest
+  -- made digests forever)
+  if math.max(S.tokens, chars() / 3.5) > ctxSize() * 0.6 then return summarise(send) end
   send()
 end
 
@@ -754,7 +777,7 @@ tool("recall", "Searches everything ever said and done with you in this world (o
       for _, w in ipairs(words) do ok = ok and low:find(w, 1, true) ~= nil end
       if ok then
         local j = game.unjson(line)
-        if type(j) == "table" then
+        if type(j) == "table" and j.kind ~= "speed" then  -- (its own timings are no memory)
           local t = tostring(j.text or "")
           if #t > 600 then t = t:sub(1, 600) .. " ..." end
           hits[#hits + 1] = string.format("[day %s %02d:%02d %s] %s", tostring(j.day), (j.t or 0) // 60, (j.t or 0) % 60, tostring(j.kind), t)

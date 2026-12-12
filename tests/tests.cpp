@@ -6730,6 +6730,8 @@ static void testWorldCommands(Content& c, World& w, TestCmdEnv& env, cmd::Comman
     CHECK(readTextFile(pathJoin(pathJoin(env.dir, "mods"), "ai-state.json"), state) && state.find("Built it.") != std::string::npos);
     CHECK(readTextFile(pathJoin(pathJoin(env.dir, "mods"), "ai-history.jsonl"), history) &&
           history.find("build two by two of stone") != std::string::npos);
+    // with how long each step took (where the time goes: loading, reading, writing)
+    CHECK(history.find("\"kind\":\"speed\"") != std::string::npos && history.find("read 900 tokens") != std::string::npos);
     // a visitor's line goes to the host's AI; the host hears it from the visitor
     hosting = false;
     CHECK(!c.mods.lua.chat("Bob", ".status"));
@@ -6795,6 +6797,8 @@ static void testWorldCommands(Content& c, World& w, TestCmdEnv& env, cmd::Comman
       std::vector<std::pair<std::string, std::string>> lives;
       g_modHooks.chatLive = [&](const std::string& t, const std::string& x) { lives.push_back({t, x}); };
       settings["ai server"] = "http://127.0.0.1:1";
+      // (a small memory: the older talk becomes a digest at once, before the request; no model call for it)
+      settings["ai context"] = "4096";
       shown.clear();
       sent.clear();
       CHECK(!c.mods.lua.chat("Tester", ".build a sandwich"));
@@ -6817,7 +6821,13 @@ static void testWorldCommands(Content& c, World& w, TestCmdEnv& env, cmd::Comman
         CHECK(chats2[1].find("you called no tool, so nothing happened") != std::string::npos);
         CHECK(chats2[2].find("said. If the job is not done yet") != std::string::npos);
         CHECK(chats2[2].find("(not finished: you ran no command since Tester asked \\\"build a sandwich\\\"") != std::string::npos);
+        const std::string sys = Json::parse(chats2[0])["messages"][0]["content"].str();
+        CHECK(sys.find("# What happened before (a digest of older talk") != std::string::npos);
+        CHECK(sys.find("- Tester (to you): build two by two of stone") != std::string::npos);
+        CHECK(sys.find("  ran: fill from 60 " + Y40 + " 60 to 61 " + Y40 + " 61 with stoen\n    (failed)") != std::string::npos);
+        for (auto& c2 : chats2) CHECK(Json::parse(c2)["stream"].boolean(false));  // (no request wrote a summary)
       }
+      settings.erase("ai context");
     }
     c.mods.lua.worldClosed();
     g_modHooks = saved;

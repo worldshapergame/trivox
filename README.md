@@ -554,8 +554,9 @@ with the error, and it fixes the line and goes on. Everything it changes for one
   instead of promising. A wake rule can say how hard to think when it wakes, so it reacts at once to what it
   watches. `.think deep` (or any level) fixes one for it.
 - **Memory:** it keeps its talk, its notes and its wake rules with the world, so it remembers after you close the
-  game. When the talk grows past what the model holds, it writes a summary of the older part; everything said stays
-  in `mods/ai-history.jsonl`, where it can look things up.
+  game. When the talk grows past what the model holds, the game turns the older part into a digest at once (each
+  request, the lines it ran and what they changed, what it said; no waiting for the model to write a summary);
+  everything said stays in `mods/ai-history.jsonl`, where it can look things up, with how long each step took.
 - **Playing together:** the AI runs on the host's computer, one for the world. Visitors' dot lines go to it, and what
   it says reaches everyone.
 - It is a built-in mod (**AI helper** in the Mods screen), so it can be turned off; its code is
