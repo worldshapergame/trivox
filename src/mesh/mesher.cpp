@@ -397,6 +397,7 @@ void meshChunk(const Registry& reg, const uint32_t* cells, MeshData& out, const 
               auto mk = [&](int i) {
                 const vec3 pp = v[i], sn = p.cornerNormal(i);
                 TriVert t{};
+                t.pad = p.shade;
                 t.x = (int16_t)(x * TRI_UNIT + (int)std::lround(pp.x * (TRI_UNIT / 16)));
                 t.y = (int16_t)(y * TRI_UNIT + (int)std::lround(pp.y * (TRI_UNIT / 16)));
                 t.z = (int16_t)(z * TRI_UNIT + (int)std::lround(pp.z * (TRI_UNIT / 16)));
@@ -443,15 +444,17 @@ void meshChunk(const Registry& reg, const uint32_t* cells, MeshData& out, const 
               return lightCount++;
             };
             // A curved or detailed model has many small polygons: they share light texels, one for the corners facing
-            // about the same way (26 directions) in each eighth of the cell, lit as the biggest polygon among them
-            // (the light of a third of a metre hardly changes; their own normals shade them). Each corner takes its
-            // group's light, by the surface's own direction there, so the light changes smoothly across a curved
-            // surface (the corners its polygons share have the same) and only at its sharp edges. A few polygons get
+            // about the same way (26 directions) in each eighth of the cell, lit as the biggest polygon among them,
+            // of flat ones the outermost (the light of a third of a metre hardly changes; their own normals shade
+            // them; a deep groove's floor would give the face round it the groove's shadow in patches). Each corner
+            // takes its group's light, by the surface's own direction there, so the light changes smoothly across a
+            // curved surface (the corners its polygons share have the same) and only at its sharp edges. A few get
             // one each.
             const bool grouped = S.polys.size() > 12;
             static thread_local std::vector<char> polyShown;
+            static thread_local std::vector<float> polyArea, polyOut;
             static thread_local std::vector<int> groupBig;
-            static thread_local std::vector<float> groupArea;
+            static thread_local std::vector<float> groupArea, groupOut;
             static thread_local std::vector<int32_t> groupLight;
             auto q3 = [](float c) { return c > 0.38f ? 2 : c < -0.38f ? 0 : 1; };
             auto groupAt = [&](const ModelPoly& p, int i) {
@@ -460,8 +463,11 @@ void meshChunk(const Registry& reg, const uint32_t* cells, MeshData& out, const 
             };
             if (grouped) {
               polyShown.assign(S.polys.size(), 0);
+              polyArea.assign(S.polys.size(), 0.0f);
+              polyOut.assign(S.polys.size(), 0.0f);
               groupBig.assign(27 * 8, -1);
               groupArea.assign(27 * 8, -1.0f);
+              groupOut.assign(27 * 8, -1e30f);
               groupLight.assign(27 * 8, -1);
             }
             for (size_t pi2 = 0; pi2 < S.polys.size(); pi2++) {
@@ -483,12 +489,30 @@ void meshChunk(const Registry& reg, const uint32_t* cells, MeshData& out, const 
                 continue;
               }
               polyShown[pi2] = 1;
-              float a = length(cross(v[1] - v[0], v[2] - v[0])) + (p.n == 4 ? length(cross(v[2] - v[0], v[3] - v[0])) : 0);
-              for (int i = 0; i < p.n; i++) {
-                const int g = groupAt(p, i);
-                if (a > groupArea[(size_t)g]) { groupArea[(size_t)g] = a; groupBig[(size_t)g] = (int)pi2; }
-              }
+              polyArea[pi2] = length(cross(v[1] - v[0], v[2] - v[0])) + (p.n == 4 ? length(cross(v[2] - v[0], v[3] - v[0])) : 0);
+              vec3 cen(0, 0, 0);
+              for (int i = 0; i < p.n; i++) cen += v[i];
+              polyOut[pi2] = dot(cen / (float)p.n, p.normal);  // (how far out its plane is, its own way)
+              if (!p.smooth)
+                for (int i = 0; i < p.n; i++) {
+                  const int g = groupAt(p, i);
+                  groupOut[(size_t)g] = std::max(groupOut[(size_t)g], polyOut[pi2]);
+                }
             }
+            // (each group's light: the biggest of its polygons, a flat one only within 1/16 voxel of the group's
+            // outermost flat one; a curved surface's keep their own shadowed hollows)
+            if (grouped)
+              for (size_t pi2 = 0; pi2 < S.polys.size(); pi2++) {
+                if (!polyShown[pi2]) continue;
+                const ModelPoly& p = S.polys[pi2];
+                for (int i = 0; i < p.n; i++) {
+                  const int g = groupAt(p, i);
+                  if ((p.smooth || polyOut[pi2] >= groupOut[(size_t)g] - 1.0f) && polyArea[pi2] > groupArea[(size_t)g]) {
+                    groupArea[(size_t)g] = polyArea[pi2];
+                    groupBig[(size_t)g] = (int)pi2;
+                  }
+                }
+              }
             if (grouped)
               for (size_t pi2 = 0; pi2 < S.polys.size(); pi2++) {
                 if (!polyShown[pi2]) continue;

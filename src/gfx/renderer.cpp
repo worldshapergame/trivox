@@ -1019,6 +1019,8 @@ void Renderer::setupTriVAO(GLuint vao, GLuint vbo) {
   glVertexAttribIPointer(4, 1, GL_UNSIGNED_INT, sizeof(TriVert), (void*)16);
   glEnableVertexAttribArray(5);
   glVertexAttribPointer(5, 3, GL_BYTE, GL_TRUE, sizeof(TriVert), (void*)20);
+  glEnableVertexAttribArray(6);
+  glVertexAttribPointer(6, 1, GL_UNSIGNED_BYTE, GL_TRUE, sizeof(TriVert), (void*)23);  // (pad: the polygon's shade)
   glBindVertexArray(0);
 }
 

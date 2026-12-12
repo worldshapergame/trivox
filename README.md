@@ -104,7 +104,9 @@ Every push to `main` is built for all three platforms. The files are on the [Lat
     (`line from here to there with stone cornice`). Mods make such a profile with `profile = true`.
   - **Arches that build themselves.** Roman, Gothic, segmental, Arabian (horseshoe) and Indian (multifoil) arch
     blocks: lay them as two legs and a row over the top, as an upside-down U or a square's top and sides, and the
-    opening between becomes that arch, of any span. The old one-block arches stay.
+    opening between becomes that arch, of any span. Each wedge stone (voussoir) stands out of the wall with its
+    edges chamfered and its joints cut in and darker, so the stones read from near and far. The old one-block
+    arches stay.
   - **Columns of the five orders.** Tuscan, Doric, Ionic, Corinthian and Composite each have a column block. One alone
     is the order's base; stacked, the blocks become one column as tall as the stack: its base, a shaft made for that
     height (tapered by its height and swelling as Vitruvius gives it, with the order's flutes) and the order's capital

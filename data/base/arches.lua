@@ -28,15 +28,20 @@ local function exitCircle(o, d, c, r)
 end
 
 -- ---------------------------------------------------------------- drawing to polygons
-local function clipBox(p, x0, x1, y0, y1)
+-- (bev: each edge's chamfer, from corner i to the next: an edge cut short keeps it, the box's own edges have none;
+-- gives the outline and its edges' chamfers)
+local function clipBox(p, x0, x1, y0, y1, bev)
+  local w = {}
+  for i = 1, #p do w[i] = bev and bev[i] or 0 end
   local function clip(q, inside, cut)
-    local o = {}
+    local o, ow = {}, {}
     for i = 1, #q do
       local a, b = q[i], q[i % #q + 1]
       local ia, ib = inside(a), inside(b)
-      if ia then o[#o + 1] = a end
-      if ia ~= ib then o[#o + 1] = cut(a, b) end
+      if ia then o[#o + 1] = a; ow[#ow + 1] = w[i] end
+      if ia ~= ib then o[#o + 1] = cut(a, b); ow[#ow + 1] = ia and 0 or w[i] end
     end
+    w = ow
     return o
   end
   local function atX(x) return function(a, b) return {x, a[2] + (b[2] - a[2]) * (x - a[1]) / (b[1] - a[1])} end end
@@ -45,7 +50,7 @@ local function clipBox(p, x0, x1, y0, y1)
   p = clip(p, function(a) return a[1] <= x1 end, atX(x1))
   p = clip(p, function(a) return a[2] >= y0 end, atY(y0))
   p = clip(p, function(a) return a[2] <= y1 end, atY(y1))
-  return p
+  return p, w
 end
 -- the regions (convex, each set back k on both faces) inside box {x0, x1, y0, y1} as a solid 16 deep, x and y from
 -- the box's corner: a model's `relief` (the engine draws it: between two regions only the step between their faces,
@@ -55,6 +60,7 @@ local function solid(regions, box)
   for i, r in ipairs(regions) do
     local t = {r.k}
     for _, c in ipairs(r.pts) do t[#t + 1] = c[1]; t[#t + 1] = c[2] end
+    t.bev = r.bev
     rs[i] = t
   end
   return {box = {box[1], box[2], box[3], box[4]}, regions = rs}
@@ -151,10 +157,13 @@ end
 --     (an archivolt's fasciae, a Gothic arch's orders); alt = {k1, k2}: whole voussoirs set back by turns instead
 --   g, kg: the joints as grooves g wide, set back kg; ends: the springing joints too (a segmental arch's skewbacks)
 --   key, keyTop, kKey: voussoir `key` is the keystone, up to keyTop, set back kKey
+--   c: each voussoir's face chamfered c round its edges (not where a fascia steps back), so the stones read
+-- (the joints' grooves drawn darker, JOINT_DARK, as the mortar and shadow in a real joint are)
 -- Gives the regions and the ring's outline from the left foot over the top to the right foot.
+local JOINT_DARK = 0.45
 local function ring(J, opt, R)
   local N = #J - 1
-  local g = opt.g or 0
+  local g, c = opt.g or 0, opt.c or 0
   for _, j in ipairs(J) do
     j.d = unit(j.e[1] - j.p[1], j.e[2] - j.p[2])
     j.t = {j.d[2], -j.d[1]}  -- (along the ring, toward the next joint)
@@ -178,7 +187,7 @@ local function ring(J, opt, R)
       local pl, pr, el, er = off(j.p, j.t, gl), off(j.p, j.t, gr), off(j.e, j.t, gl), off(j.e, j.t, gr)
       for _, b in ipairs(bands) do
         R[#R + 1] = {pts = {lerp(pl, el, b[1]), lerp(pr, er, b[1]), lerp(pr, er, b[2]), lerp(pl, el, b[2])},
-          k = opt.kg}
+          k = opt.kg, dark = JOINT_DARK}
       end
       env[#env + 1] = el
       env[#env + 1] = er
@@ -193,16 +202,16 @@ local function ring(J, opt, R)
       local a1, b1 = off(b.p, b.t, sr), off(b.e, b.t, sr)
       if opt.key == i then
         local k0, k1 = keyAt(b0, a.d), keyAt(b1, b.d)
-        R[#R + 1] = {pts = {a0, a1, b1, b0}, k = opt.kKey}
-        R[#R + 1] = {pts = {b0, b1, k1, k0}, k = opt.kKey}
+        R[#R + 1] = {pts = {a0, a1, b1, b0}, k = opt.kKey, bev = {c, c, 0, c}}
+        R[#R + 1] = {pts = {b0, b1, k1, k0}, k = opt.kKey, bev = {0, c, c, c}}
         env[#env + 1] = k0
         env[#env + 1] = k1
       elseif opt.alt then
-        R[#R + 1] = {pts = {a0, a1, b1, b0}, k = opt.alt[(i - 1) % 2 + 1]}
+        R[#R + 1] = {pts = {a0, a1, b1, b0}, k = opt.alt[(i - 1) % 2 + 1], bev = {c, c, c, c}}
       else
         for _, bd in ipairs(bands) do
           R[#R + 1] = {pts = {lerp(a0, b0, bd[1]), lerp(a1, b1, bd[1]), lerp(a1, b1, bd[2]), lerp(a0, b0, bd[2])},
-            k = bd[3]}
+            k = bd[3], bev = {bd[1] == 0 and c or 0, c, bd[2] == 1 and c or 0, c}}
         end
       end
     end
@@ -216,6 +225,13 @@ local function under(env, J)
   l[#l + 1] = J[#J].p
   l[#l + 1] = J[1].p
   return l
+end
+-- the joints between the voussoirs of a ring d deep, its wall set back f: each stone's face chamfered c round its
+-- edges (V-jointed, as rusticated voussoirs are, so each stone reads at a distance; never past the wall's face),
+-- the joint between two chamfers a groove g wide going kg deep, all growing with the ring
+local function jointCut(d, f)
+  local c = min(0.15 * d, max(0.75, d / 10), f)
+  return min(0.15 * d, max(0.75, d / 20)), c + max(1.5, min(2, d / 16)), c
 end
 -- the angles of N voussoirs from a0 to a1, the middle one (the keystone) w times as wide
 local function angles(a0, a1, N, w)
@@ -238,7 +254,7 @@ end
 local K = {}
 -- Roman: a semicircle (rise half the span) of wedge-shaped voussoirs with a keystone at the crown, an archivolt of
 -- two fasciae on its face, springing from imposts on the piers
-K.roman = {f = 0.75, jr = 0.75, impost = true}
+K.roman = {f = 2.5, jr = 0.75, impost = true}
 function K.roman.draw(S, d, R)
   local c, r = {S / 2, 0}, S / 2
   local N = odd(pi * (r + d / 2) / (0.75 * d), 5)
@@ -246,8 +262,9 @@ function K.roman.draw(S, d, R)
   local J = {}
   for i, a in ipairs(A) do J[i] = {p = polar(c, r, a), e = polar(c, r + d, a)} end
   local keyTop = r + d * 1.25
-  local env = ring(J, {bands = {{0, 0.45, 0.4}, {0.45, 1, 0}}, g = 0.5, kg = 1, key = (N + 1) / 2, keyTop = keyTop,
-    kKey = 0}, R)
+  local g, kg, ch = jointCut(d, K.roman.f)
+  local env = ring(J, {bands = {{0, 0.45, 1}, {0.45, 1, 0}}, g = g, kg = kg + 1, c = ch, key = (N + 1) / 2,
+    keyTop = keyTop, kKey = 0}, R)
   return {under(env, J)}, keyTop
 end
 -- Gothic: the equilateral pointed arch: two arcs whose radius is the span, each centred on the other springing
@@ -268,7 +285,8 @@ function K.gothic.draw(S, d, R)
     local a = 60 - 60 * i / M
     J[#J + 1] = {p = polar(CR, rho, a), e = polar(CR, rho + d, a)}
   end
-  local env = ring(J, {bands = {{0, 0.5, 2.25}, {0.5, 1, 1.5}}, g = 0.4, kg = 2.6}, R)
+  local g, kg, ch = jointCut(d, 3)
+  local env = ring(J, {bands = {{0, 0.5, 2.25}, {0.5, 1, 1.5}}, g = g, kg = 2.25 + kg, c = ch}, R)
   -- the hood mould: a band over the extrados (each corner out along its joint), its ends on label stops
   local w = max(2, 0.3 * d + 0.5)
   local obst = {under(env, J)}
@@ -296,7 +314,7 @@ function K.gothic.draw(S, d, R)
 end
 -- Segmental: an arc less than a half circle, rise a quarter of the span (brick and stone practice: 0.15 to 0.5),
 -- springing from inclined skewbacks, with a keystone; the ring flush with the wall's face, the wall a little behind
-K.segmental = {f = 0.4, jr = 0}
+K.segmental = {f = 2, jr = 0}
 function K.segmental.draw(S, d, R)
   local h = S / 4
   local Rr = (S * S / 4 + h * h) / (2 * h)
@@ -307,7 +325,8 @@ function K.segmental.draw(S, d, R)
   local J = {}
   for i, a in ipairs(A) do J[i] = {p = polar(c, Rr, a), e = polar(c, Rr + d, a)} end
   local keyTop = h + d * 1.25
-  local env = ring(J, {bands = {{0, 1, 0}}, g = 0.5, kg = 0.9, ends = true, key = (N + 1) / 2, keyTop = keyTop,
+  local g, kg, ch = jointCut(d, K.segmental.f)
+  local env = ring(J, {bands = {{0, 1, 0}}, g = g, kg = kg, c = ch, ends = true, key = (N + 1) / 2, keyTop = keyTop,
     kKey = 0}, R)
   return {under(env, J)}, keyTop
 end
@@ -315,7 +334,7 @@ end
 -- springing (the springing points 0.943 of the radius either side, the rise 4/3 of it), the voussoirs set along the
 -- impost line (their joints meet at its middle, not at the centre), alternating, the extrados stilted above the
 -- intrados, and an alfiz (a rectangular frame) round it from the impost up
-K.arabian = {f = 0.75, jr = 0.75, impost = true}
+K.arabian = {f = 2.5, jr = 0.75, impost = true}
 function K.arabian.draw(S, d, R)
   local r = S / (4 * sqrt(2) / 3)
   local c = {S / 2, r / 3}
@@ -329,7 +348,8 @@ function K.arabian.draw(S, d, R)
     if i == 0 then p = {0, 0} elseif i == N then p = {S, 0} end
     J[#J + 1] = {p = p, e = exitCircle(o, unit(p[1] - o[1], p[2] - o[2]), ce, re)}
   end
-  local env = ring(J, {alt = {0, 0.5}}, R)
+  local g, kg, ch = jointCut(d, 1.5)
+  local env = ring(J, {alt = {0, 1}, c = ch, g = g, kg = kg + 1}, R)
   local w = max(1.5, 0.3 * d)
   local xl, xr, yt = S / 2 - re, S / 2 + re, ce[2] + re
   local bands = {rect(xl - w, 0, xl, yt, 0), rect(xr, 0, xr + w, yt, 0), rect(xl - w, yt, xr + w, yt + w, 0)}
@@ -472,8 +492,8 @@ function Ar.span(kind, n)
     hidden = true, rule = "none", arch = {kind = kind, part = "built", span = n}}
   local E = {}
   for _, r in ipairs(R2) do
-    local p = clipBox(r.pts, -16, -8, box2[3], box2[4])
-    if #p >= 3 then E[#E + 1] = {pts = p, k = r.k} end
+    local p, bev = clipBox(r.pts, -16, -8, box2[3], box2[4], r.bev)
+    if #p >= 3 then E[#E + 1] = {pts = p, k = r.k, bev = bev} end
   end
   model{name = kind .. "_arch_" .. n .. "_end", shape = solid(E, {-16, 0, box2[3], box2[4]}), cells = {1, h, 1},
     hidden = true, rule = "none", arch = {kind = kind, part = "end", span = n}}

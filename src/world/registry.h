@@ -117,6 +117,7 @@ struct ModelPoly {                       // convex polygon (3 or 4 verts) in 0..
   // that many flat polygons look like one smooth surface; only when smooth (else every corner has the normal)
   vec3 vn[4];
   bool smooth = false;
+  uint8_t shade = 0;  // how much darker its colour is drawn (0..255: none to black), as mortar in a joint
   vec3 cornerNormal(int i) const { return smooth ? vn[i] : normal; }
 };
 enum class PlaceRule : uint8_t { None = 0, Upright, Attach, Random4 };
@@ -220,7 +221,10 @@ bool parseObjMesh(const std::string& text, std::vector<ModelPoly>& out, bool& no
 // little more). Where two regions meet only the step between their faces is drawn. Gives its polygons
 // (counter-clockwise, facing out) and its solid exactly on the 1/16 grid (for each column 1 wide, the spans the
 // regions cover at its middle; see ModelDef::exactSolid), both inside box {x0, x1, y0, y1} and from its corner.
-struct ReliefRegion { float k = 0; std::vector<vec2> pts; };
+// bev: for each edge (from corner i to the next) its chamfer: the face's edge cut back that wide and deep at 45
+// degrees, on both faces (all the chamfered edges of a region one width, the largest given; 0: a sharp edge).
+// dark: its colour drawn that much darker (0..1), with the sides of the step down into it (mortar in a joint)
+struct ReliefRegion { float k = 0; std::vector<vec2> pts; std::vector<float> bev; float dark = 0; };
 void reliefModel(const std::vector<ReliefRegion>& regions, const float box[4], std::vector<ModelPoly>& polys,
                  std::vector<ModelBox>& solid);
 

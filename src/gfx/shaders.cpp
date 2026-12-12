@@ -1175,6 +1175,7 @@ layout(location=2) in highp uint aRot;
 layout(location=3) in highp uint aMat;
 layout(location=4) in highp uint aLight;
 layout(location=5) in vec3 aSmooth;
+layout(location=6) in float aShade;  // how much darker (0..1: a model polygon's shade, as mortar in a joint)
 uniform mat4 uViewProj;
 uniform vec3 uChunkOffset;
 uniform vec4 uBodyQ;
@@ -1187,6 +1188,7 @@ flat out vec3 vFN; out vec3 vSN;
 // detailed model's corners each take the light of those facing about their way in their part of the cell (see the
 // mesher), so its light changes smoothly over the surface rather than from one small triangle to the next.
 out vec3 vTL; out vec2 vTV;
+out float vShade;
 uniform highp sampler2D uLight;   // (as the fragment shader's: see kWorldFS)
 uniform highp sampler2D uDetail;
 uniform uint uLightBase; uniform uint uLightSub; uniform uint uDetailBase; uniform uint uGreedy;
@@ -1203,7 +1205,7 @@ vec3 triCorner(uint idx, bool det, out vec2 sv){
 void main(){
   vec3 pos = aPos / 64.0;  // (TRI_UNIT)
   vLocal = pos; vec3 vp = bodyTurn(pos - uPivot) + uChunkOffset; vCells = vec2(0.0);
-  vMat = aMat & 16777215u; vLight = aLight;
+  vMat = aMat & 16777215u; vLight = aLight; vShade = 1.0 - aShade;
   vFN = aNorm; vSN = dot(aSmooth, aSmooth) > 0.25 ? aSmooth : aNorm;
   // the axis the normal is closest to
   vec3 an = abs(aNorm);
@@ -1242,6 +1244,7 @@ flat in uint vMat; flat in uint vLight; flat in uint vPack;
 #ifdef TRI_SHADE
 flat in vec3 vFN; in vec3 vSN;  // model triangles: their own normal, and the smooth surface's here (see kTriVS)
 in vec3 vTL; in vec2 vTV;       // ... and their light here, blended from their corners' (see kTriVS)
+in float vShade;                // ... and how dark their colour is drawn (1: as it is)
 #endif
 uniform ivec3 uChunkTexel;   // chunk origin in texels (offset-positive)
 uniform vec3 uChunkOffset;   // mesh origin relative to the anchor (voxels)
@@ -1570,6 +1573,9 @@ void main(){
   vec3 wp = vec3(wt - uvec3(OFS)) / 16.0;
   vec3 emis;
   vec4 c = materialColor(mrow, modelTexel(lt + uChunkTexel - ivec3(int(OFS)), rc), mn, wt, vN, vLocal, wp, emis);
+#ifdef TRI_SHADE
+  c.rgb *= vShade;
+#endif
 #if RELIEF >= 2
   if (pk != 0u) gHeight = min(gHeight, float((pk >> 21u) & 15u) * (1.0 / 15.0));  // down in a joint, on a box's side or on its floor
 #endif

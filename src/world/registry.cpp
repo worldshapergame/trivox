@@ -787,10 +787,11 @@ void gridBoxes(std::vector<uint8_t>& g, std::vector<ModelBox>& out) {
       }
 }
 // splits a convex polygon into quads and triangles (a fan); vn: its corners' normals (a smooth surface), or none
-void addFan(const vec3* v, int n, vec3 normal, std::vector<ModelPoly>& out, const vec3* vn = nullptr) {
+void addFan(const vec3* v, int n, vec3 normal, std::vector<ModelPoly>& out, const vec3* vn = nullptr, uint8_t shade = 0) {
   for (int i = 1; i + 1 < n;) {
     ModelPoly p;
     p.normal = normal;
+    p.shade = shade;
     p.v[0] = v[0]; p.v[1] = v[i]; p.v[2] = v[i + 1];
     const int c[4] = {0, i, i + 1, i + 2};
     if (i + 2 < n) { p.v[3] = v[i + 2]; p.n = 4; i += 2; }
@@ -823,6 +824,7 @@ static void plainShape(const ModelDef& m, int rot, LayerShape& S) {
     };
     q.normal = turn(p.normal);
     q.smooth = p.smooth;
+    q.shade = p.shade;
     if (p.smooth)
       for (int i = 0; i < p.n; i++) q.vn[i] = turn(p.vn[i]);
     S.polys.push_back(q);
@@ -874,7 +876,7 @@ static void xformShape(const ModelDef& m, int rot, const Xform& x, LayerShape& S
   }
 
   // surfaces: the polygons, and the faces of boxes that do not stay axis aligned
-  auto addPoly = [&](const vec3* src, int n, vec3 nrm, const vec3* srcN = nullptr) {
+  auto addPoly = [&](const vec3* src, int n, vec3 nrm, const vec3* srcN = nullptr, uint8_t shade = 0) {
     vec3 a[16], b[16], an[16], bn[16];
     int k = n;
     for (int i = 0; i < n; i++) a[i] = map(src[i]);
@@ -905,7 +907,7 @@ static void xformShape(const ModelDef& m, int rot, const Xform& x, LayerShape& S
     for (int i = 1; i + 1 < k; i++) area += cross(a[i] - a[0], a[i + 1] - a[0]);
     if (length(area) < 1e-3f) return;
     for (int i = 0; i < k; i++) a[i] = a[i] - P;
-    addFan(a, k, wn, S.polys, srcN ? an : nullptr);
+    addFan(a, k, wn, S.polys, srcN ? an : nullptr, shade);
   };
   for (const ModelBox& b : m.boxes) {
     vec3 c0(b.a[0], b.a[1], b.a[2]), c1(b.b[0], b.b[1], b.b[2]);
@@ -943,7 +945,7 @@ static void xformShape(const ModelDef& m, int rot, const Xform& x, LayerShape& S
       addPoly(q, 4, nrm);
     }
   }
-  for (const ModelPoly& p : m.polys) addPoly(p.v, p.n, p.normal, p.smooth ? p.vn : nullptr);
+  for (const ModelPoly& p : m.polys) addPoly(p.v, p.n, p.normal, p.smooth ? p.vn : nullptr, p.shade);
 
   // caps: where the solid crosses a side of this cell. Every box is convex, and so is what a model's polygons
   // enclose, so each part's cut through the side's plane is the convex hull of where its edges cross it, then

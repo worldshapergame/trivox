@@ -288,8 +288,9 @@ static int l_model(lua_State* L) {
     }
   }
   lua_pop(L, 1);
-  // relief = {box = {x0, x1, y0, y1}, regions = {{k, x1, y1, x2, y2, ...}, ...}}: a flat drawing seen from the front
-  // made solid 16 deep, each region a convex outline set back k from both faces (see reliefModel): its polygons, and
+  // relief = {box = {x0, x1, y0, y1}, regions = {{k, x1, y1, x2, y2, ...[, bev = {w, ...}][, dark = d]}, ...}}: a
+  // flat drawing seen from the front made solid 16 deep, each region a convex outline set back k from both faces,
+  // its edges chamfered w, drawn d darker (see reliefModel): its polygons, and
   // its solid exactly (unless the solid is given)
   bool fromRelief = false;
   lua_getfield(L, 1, "relief");
@@ -310,9 +311,15 @@ static int l_model(lua_State* L) {
         lua_rawgeti(L, -1, i);
         v.clear();
         readPoints(L, lua_gettop(L), v);
+        ReliefRegion g;
+        if (lua_istable(L, -1)) {  // (bev = {w1, w2, ...}: each edge's chamfer)
+          lua_getfield(L, -1, "bev");
+          if (lua_istable(L, -1)) readPoints(L, lua_gettop(L), g.bev);
+          lua_pop(L, 1);
+          g.dark = (float)optNumber(L, lua_gettop(L), "dark", 0);
+        }
         lua_pop(L, 1);
         if (v.size() < 7 || !(v.size() & 1)) continue;  // (k and three corners at least)
-        ReliefRegion g;
         g.k = v[0];
         for (size_t k = 1; k + 1 < v.size(); k += 2) g.pts.push_back(vec2(v[k], v[k + 1]));
         regs.push_back(std::move(g));
