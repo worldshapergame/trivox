@@ -664,7 +664,8 @@ bool Renderer::recompileWorld() {
   GLuint q = glCompileProgram("world_quads", worldQuadVS().c_str(), fs.c_str());
   GLuint o = glCompileProgram("world_opaque", worldQuadVS().c_str(), fso.c_str());
   GLuint os = relief_ >= 2 ? glCompileProgram("world_opaque_shaded", worldQuadVS().c_str(), worldFS(true, r1, texDebug_, rf).c_str()) : 0;
-  GLuint t = glCompileProgram("world_tris", worldTriVS().c_str(), fst.c_str());
+  // (model triangles: their own normals, flat and smooth, light them rather than their face's axis)
+  GLuint t = glCompileProgram("world_tris", worldTriVS().c_str(), ("#define TRI_SHADE 1\n" + fst).c_str());
   // distant terrain: nearly all of it flat (its opaque faces: without discard, so early depth tests work, but for
   // the few coarse tiles that reach in among the chunks); what glows, and water, by the world shader
   GLuint lq = glCompileProgram("lod_quads", lodVS().c_str(), fs1.c_str());
@@ -1016,6 +1017,8 @@ void Renderer::setupTriVAO(GLuint vao, GLuint vbo) {
   glVertexAttribIPointer(3, 1, GL_UNSIGNED_INT, sizeof(TriVert), (void*)12);
   glEnableVertexAttribArray(4);
   glVertexAttribIPointer(4, 1, GL_UNSIGNED_INT, sizeof(TriVert), (void*)16);
+  glEnableVertexAttribArray(5);
+  glVertexAttribPointer(5, 3, GL_BYTE, GL_TRUE, sizeof(TriVert), (void*)20);
   glBindVertexArray(0);
 }
 

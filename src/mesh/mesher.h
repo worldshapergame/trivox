@@ -17,8 +17,8 @@ struct TriVert {
   uint8_t rot;
   uint32_t mat;      // material id | alpha<<24
   uint32_t light;    // local light index
-  uint16_t pad;
-  uint16_t pad2;
+  int8_t sx, sy, sz; // the surface's own direction here * 127 (a curved surface: blended across the triangle)
+  uint8_t pad;
 };
 static_assert(sizeof(TriVert) == 24, "TriVert size");
 

@@ -56,8 +56,20 @@ std::vector<SweepCopy> sweepCopies(const std::vector<vec3>& pts, int size) {
   const float L = size / 16.0f;  // a copy's length (and its cross-section's)
   // the chain covers the cells of its ends: half a voxel past each
   const float t0 = -0.5f, t1 = w.total() + 0.5f;
-  // overlap: a sixteenth (the offsets' steps), and the turns' and offsets' rounding at a copy's far corners
-  const float ov = 1.0f / 16 + 0.03f * L;
+  // overlap: a sixteenth (the offsets' steps), and the turns' and offsets' rounding at a copy's far corners. A
+  // straight level way along x or z through points on sixteenths has nothing to round (quarter turns, whole
+  // offsets): its copies go end to end, so a run's details (a cornice's dentils) repeat evenly, one copy per stretch
+  bool exact = w.p.size() >= 2;
+  {
+    const vec3 d = w.p.size() >= 2 ? normalize(w.p.back() - w.p.front()) : vec3(0, 0, 0);
+    exact = exact && std::fabs(d.y) < 1e-6f && (std::fabs(d.x) < 1e-6f || std::fabs(d.z) < 1e-6f);
+    for (size_t k = 0; exact && k < w.p.size(); k++) {
+      if (k > 0 && dot(normalize(w.p[k] - w.p[k - 1]), d) < 1 - 1e-6f) exact = false;
+      for (int a = 0; a < 3; a++)
+        if (std::fabs(w.p[k][a] * 16 - std::round(w.p[k][a] * 16)) > 1e-3f) exact = false;
+    }
+  }
+  const float ov = exact ? 0.0f : 1.0f / 16 + 0.03f * L;
   float t = t0 + L * 0.5f;
   for (int guard = 0; guard < 100000; guard++) {
     const bool last = t + L * 0.5f >= t1;

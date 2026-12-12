@@ -1,0 +1,199 @@
+# Self-building arches (data/base/arches.lua, src/arch/archfit.cpp): each kind's builders laid in plaster as an
+# upside-down U over openings 1 to 5 blocks wide, then an arcade of three openings 2 wide, the last builder of each
+# placed as a player places it (`place`: the rest are laid with game.set, and placing the last builds the group).
+# Also a Roman arch in a wall running north-south, and the one-block arches. For each kind arch_<kind>.png (all
+# of them), arch_<kind>_5.png (the widest, close), arch_<kind>_12.png (1 and 2 wide), arch_<kind>_side.png (the
+# widest from an angle: the parts standing out of the wall) and arch_<kind>_arcade.png.
+#   build/trivox --test tests/arches.txt --data DIR --shots DIR        (add --gles for the phone path)
+setting daycycle 0
+setting resauto 0
+setting detail 2
+setting distance 5
+setting lodkm 4
+setting loddetail 2
+setting quality 2
+create 42 4
+waitready 180
+fly on
+hud off
+time 0.4
+lua function U(kind, x0, z, n, L) local s = game.state{model = kind .. "_arch", tex = "plaster"}; for y = 13, 12 + L do game.set(x0, y, z, s); game.set(x0 + n + 1, y, z, s) end; for x = x0, x0 + n do game.set(x, 13 + L, z, s) end end
+lua function A(kind, x0, z, k, n, L) local s = game.state{model = kind .. "_arch", tex = "plaster"}; for i = 0, k do for y = 13, 12 + L do game.set(x0 + i * (n + 1), y, z, s) end end; for x = x0, x0 + k * (n + 1) - 1 do game.set(x, 13 + L, z, s) end end
+lua function UZ(kind, x, z0, n, L) local s = game.state{model = kind .. "_arch", tex = "plaster"}; for y = 13, 12 + L do game.set(x, y, z0, s); game.set(x, y, z0 + n + 1, s) end; for z = z0, z0 + n do game.set(x, 13 + L, z, s) end end
+# ---- roman
+tp 7.67 7 0
+waitworld 120
+item 0 roman_arch plaster
+slot 0
+lua U("roman", 0, -20, 1, 4); U("roman", 5, -20, 2, 5); U("roman", 11, -20, 3, 6); U("roman", 18, -20, 4, 7); U("roman", 26, -20, 5, 8); A("roman", 36, -20, 3, 2, 5)
+place 2 17 -20
+place 8 18 -20
+place 15 19 -20
+place 23 20 -20
+place 32 21 -20
+place 45 18 -20
+# ---- gothic
+tp 29.00 7 0
+waitworld 120
+item 0 gothic_arch plaster
+slot 0
+lua U("gothic", 64, -20, 1, 4); U("gothic", 69, -20, 2, 5); U("gothic", 75, -20, 3, 6); U("gothic", 82, -20, 4, 7); U("gothic", 90, -20, 5, 8); A("gothic", 100, -20, 3, 2, 5)
+place 66 17 -20
+place 72 18 -20
+place 79 19 -20
+place 87 20 -20
+place 96 21 -20
+place 109 18 -20
+# ---- segmental
+tp 50.33 7 0
+waitworld 120
+item 0 segmental_arch plaster
+slot 0
+lua U("segmental", 128, -20, 1, 4); U("segmental", 133, -20, 2, 5); U("segmental", 139, -20, 3, 6); U("segmental", 146, -20, 4, 7); U("segmental", 154, -20, 5, 8); A("segmental", 164, -20, 3, 2, 5)
+place 130 17 -20
+place 136 18 -20
+place 143 19 -20
+place 151 20 -20
+place 160 21 -20
+place 173 18 -20
+# ---- arabian
+tp 71.67 7 0
+waitworld 120
+item 0 arabian_arch plaster
+slot 0
+lua U("arabian", 192, -20, 1, 4); U("arabian", 197, -20, 2, 5); U("arabian", 203, -20, 3, 6); U("arabian", 210, -20, 4, 7); U("arabian", 218, -20, 5, 8); A("arabian", 228, -20, 3, 2, 5)
+place 194 17 -20
+place 200 18 -20
+place 207 19 -20
+place 215 20 -20
+place 224 21 -20
+place 237 18 -20
+# ---- indian
+tp 93.00 7 0
+waitworld 120
+item 0 indian_arch plaster
+slot 0
+lua U("indian", 256, -20, 1, 4); U("indian", 261, -20, 2, 5); U("indian", 267, -20, 3, 6); U("indian", 274, -20, 4, 7); U("indian", 282, -20, 5, 8); A("indian", 292, -20, 3, 2, 5)
+place 258 17 -20
+place 264 18 -20
+place 271 19 -20
+place 279 20 -20
+place 288 21 -20
+place 301 18 -20
+# ---- a Roman arch in a wall running north-south, and the one-block arches
+tp -5 7 -8
+waitworld 120
+item 0 roman_arch plaster
+lua UZ("roman", -16, -26, 3, 6)
+place -16 19 -22
+lua for i, m in ipairs({"arch", "arch_pointed", "arch_segmental", "arch_quarter"}) do game.set(-40 + i * 3, 13, -20, game.state{model = m, tex = "plaster"}) end
+# ---- the pictures
+view 23 17 -20 0 -5 34
+waitworld 120
+lightbench settle 90
+shot arch_roman.png
+view 29 18 -20 0 0 13
+waitworld 120
+lightbench settle 90
+shot arch_roman_5.png
+view 5 16 -20 0 0 10
+waitworld 120
+lightbench settle 90
+shot arch_roman_12.png
+view 29 18 -20 35 -10 15
+waitworld 120
+lightbench settle 90
+shot arch_roman_side.png
+view 40 16 -20 0 0 12
+waitworld 120
+lightbench settle 90
+shot arch_roman_arcade.png
+view 87 17 -20 0 -5 34
+waitworld 120
+lightbench settle 90
+shot arch_gothic.png
+view 93 18 -20 0 0 13
+waitworld 120
+lightbench settle 90
+shot arch_gothic_5.png
+view 69 16 -20 0 0 10
+waitworld 120
+lightbench settle 90
+shot arch_gothic_12.png
+view 93 18 -20 35 -10 15
+waitworld 120
+lightbench settle 90
+shot arch_gothic_side.png
+view 104 16 -20 0 0 12
+waitworld 120
+lightbench settle 90
+shot arch_gothic_arcade.png
+view 151 17 -20 0 -5 34
+waitworld 120
+lightbench settle 90
+shot arch_segmental.png
+view 157 18 -20 0 0 13
+waitworld 120
+lightbench settle 90
+shot arch_segmental_5.png
+view 133 16 -20 0 0 10
+waitworld 120
+lightbench settle 90
+shot arch_segmental_12.png
+view 157 18 -20 35 -10 15
+waitworld 120
+lightbench settle 90
+shot arch_segmental_side.png
+view 168 16 -20 0 0 12
+waitworld 120
+lightbench settle 90
+shot arch_segmental_arcade.png
+view 215 17 -20 0 -5 34
+waitworld 120
+lightbench settle 90
+shot arch_arabian.png
+view 221 18 -20 0 0 13
+waitworld 120
+lightbench settle 90
+shot arch_arabian_5.png
+view 197 16 -20 0 0 10
+waitworld 120
+lightbench settle 90
+shot arch_arabian_12.png
+view 221 18 -20 35 -10 15
+waitworld 120
+lightbench settle 90
+shot arch_arabian_side.png
+view 232 16 -20 0 0 12
+waitworld 120
+lightbench settle 90
+shot arch_arabian_arcade.png
+view 279 17 -20 0 -5 34
+waitworld 120
+lightbench settle 90
+shot arch_indian.png
+view 285 18 -20 0 0 13
+waitworld 120
+lightbench settle 90
+shot arch_indian_5.png
+view 261 16 -20 0 0 10
+waitworld 120
+lightbench settle 90
+shot arch_indian_12.png
+view 285 18 -20 35 -10 15
+waitworld 120
+lightbench settle 90
+shot arch_indian_side.png
+view 296 16 -20 0 0 12
+waitworld 120
+lightbench settle 90
+shot arch_indian_arcade.png
+view -16 17 -24 90 -5 14
+waitworld 120
+lightbench settle 90
+shot arch_roman_ns.png
+view -34 13 -20 0 -10 9
+waitworld 120
+lightbench settle 90
+shot arch_blocks.png
+quit

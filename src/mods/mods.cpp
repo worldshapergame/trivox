@@ -265,6 +265,8 @@ static int l_model(lua_State* L) {
   if (m.name.empty()) return luaL_error(L, "model needs a name");
   readBoxes(L, 1, "boxes", m.boxes);
   readBoxes(L, 1, "collision", m.collision);
+  readBoxes(L, 1, "solid", m.solid);  // (the solid, exact: see ModelDef::exactSolid)
+  m.exactSolid = !m.solid.empty();
   lua_getfield(L, 1, "polys");
   if (lua_istable(L, -1)) {
     int n = (int)luaL_len(L, -1);
@@ -278,13 +280,101 @@ static int l_model(lua_State* L) {
       ModelPoly p;
       p.n = nv;
       for (int k = 0; k < nv; k++) p.v[k] = vec3(v[k * 3], v[k * 3 + 1], v[k * 3 + 2]);
-      p.normal = normalize(cross(p.v[1] - p.v[0], p.v[2] - p.v[0]));
+      vec3 c = cross(p.v[1] - p.v[0], p.v[2] - p.v[0]);
+      if (nv == 4 && length(c) < 1e-6f) c = cross(p.v[2] - p.v[0], p.v[3] - p.v[0]);
+      if (length(c) < 1e-6f) continue;  // (no area)
+      p.normal = normalize(c);
       m.polys.push_back(p);
     }
   }
   lua_pop(L, 1);
-  // orient polygon normals outward (away from the centroid of all polygon vertices)
-  if (!m.polys.empty()) {
+  // relief = {box = {x0, x1, y0, y1}, regions = {{k, x1, y1, x2, y2, ...}, ...}}: a flat drawing seen from the front
+  // made solid 16 deep, each region a convex outline set back k from both faces (see reliefModel): its polygons, and
+  // its solid exactly (unless the solid is given)
+  bool fromRelief = false;
+  lua_getfield(L, 1, "relief");
+  if (lua_istable(L, -1)) {
+    const int t = lua_gettop(L);
+    std::vector<float> bx;
+    lua_getfield(L, t, "box");
+    if (lua_istable(L, -1)) readPoints(L, lua_gettop(L), bx);
+    lua_pop(L, 1);
+    if (bx.size() != 4) return luaL_error(L, "model '%s': relief needs box = {x0, x1, y0, y1}", m.name.c_str());
+    std::vector<ReliefRegion> regs;
+    lua_getfield(L, t, "regions");
+    if (lua_istable(L, -1)) {
+      const int n = (int)luaL_len(L, -1);
+      regs.reserve((size_t)n);
+      std::vector<float> v;
+      for (int i = 1; i <= n; i++) {
+        lua_rawgeti(L, -1, i);
+        v.clear();
+        readPoints(L, lua_gettop(L), v);
+        lua_pop(L, 1);
+        if (v.size() < 7 || !(v.size() & 1)) continue;  // (k and three corners at least)
+        ReliefRegion g;
+        g.k = v[0];
+        for (size_t k = 1; k + 1 < v.size(); k += 2) g.pts.push_back(vec2(v[k], v[k + 1]));
+        regs.push_back(std::move(g));
+      }
+    }
+    lua_pop(L, 1);
+    std::vector<ModelBox> sol;
+    reliefModel(regs, bx.data(), m.polys, sol);
+    if (!m.exactSolid) m.solid = sol, m.exactSolid = !sol.empty();
+    fromRelief = true;
+  }
+  lua_pop(L, 1);
+  // mesh = "file.obj": a mesh made in a 3D program (Blender...), in voxels, standing on y 0 and centred on x 0, z 0
+  // (scale = how many voxels one of its units is; the front faces +z). Its counter-clockwise faces face out, and
+  // the normals it gives at their corners shade it (smooth or sharp, as it was made).
+  bool fromFile = false;
+  {
+    std::string mesh = optString(L, 1, "mesh", "");
+    if (!mesh.empty()) {
+      std::vector<uint8_t> bytes;
+      if (!h->readFile || !h->readFile(mesh, bytes)) return luaL_error(L, "model '%s': mesh '%s' not found", m.name.c_str(), mesh.c_str());
+      std::vector<ModelPoly> polys;
+      bool normals = false;
+      std::string err;
+      if (!parseObjMesh(std::string(bytes.begin(), bytes.end()), polys, normals, err))
+        return luaL_error(L, "model '%s': mesh '%s': %s", m.name.c_str(), mesh.c_str(), err.c_str());
+      const float sc = (float)optNumber(L, 1, "scale", 1.0);
+      vec3 lo(1e9f, 1e9f, 1e9f), hi(-1e9f, -1e9f, -1e9f);
+      for (ModelPoly& p : polys)
+        for (int k = 0; k < p.n; k++) {
+          p.v[k] = p.v[k] * sc;
+          for (int a = 0; a < 3; a++) { lo[a] = std::min(lo[a], p.v[k][a]); hi[a] = std::max(hi[a], p.v[k][a]); }
+        }
+      if (sc < 0)
+        for (ModelPoly& p : polys) { p.normal = -p.normal; for (int k = 0; k < p.n; k++) p.vn[k] = -p.vn[k]; }
+      // its size in voxels (as wide as twice its furthest side from the middle): one voxel, or a real-size model
+      const float eps = 1.0f / 64;
+      float sz[3] = {2 * std::max(-lo.x, hi.x), std::max(hi.y, 0.0f), 2 * std::max(-lo.z, hi.z)};
+      bool big = sz[0] > 1 + eps || sz[1] > 1 + eps || sz[2] > 1 + eps;
+      for (int a = 0; a < 3; a++) {
+        sz[a] = big ? std::max(1.0f, std::ceil(sz[a] * 16 - 1e-3f) / 16) : 1.0f;
+        if (sz[a] > MAX_MODEL_CELLS)
+          return luaL_error(L, "model '%s': mesh '%s' is %.2f voxels across (at most %.2f)", m.name.c_str(), mesh.c_str(),
+                            (double)sz[a], (double)MAX_MODEL_CELLS);
+      }
+      if (big)
+        for (int a = 0; a < 3; a++) m.cells[a] = sz[a];
+      for (ModelPoly& p : polys)
+        for (int k = 0; k < p.n; k++) p.v[k] = vec3((p.v[k].x + sz[0] * 0.5f) * 16, p.v[k].y * 16, (p.v[k].z + sz[2] * 0.5f) * 16);
+      if (m.polys.size() + polys.size() > (size_t)MAX_MODEL_POLYS)
+        return luaL_error(L, "model '%s': more than %d polygons", m.name.c_str(), MAX_MODEL_POLYS);
+      m.polys.insert(m.polys.end(), polys.begin(), polys.end());
+      fromFile = true;
+      if (!normals) smoothPolys(m.polys, 35);  // (a file without normals: smooth up to 35 degrees)
+    }
+  }
+  if (m.polys.size() > (size_t)MAX_MODEL_POLYS) return luaL_error(L, "model '%s': more than %d polygons", m.name.c_str(), MAX_MODEL_POLYS);
+  // ccw = true: the polygons' corners go counter-clockwise seen from outside, and that is which way they face (any
+  // shape, hollow ones too). Otherwise each faces away from the middle of all their corners (right for shapes with
+  // no hollows: wedges, spikes, plants).
+  const bool ccw = fromFile || fromRelief || optBool(L, 1, "ccw", false);
+  if (!m.polys.empty() && !ccw) {
     vec3 c(0, 0, 0);
     int cnt = 0;
     for (auto& p : m.polys) for (int k = 0; k < p.n; k++) { c += p.v[k]; cnt++; }
@@ -295,6 +385,19 @@ static int l_model(lua_State* L) {
       for (int k = 0; k < p.n; k++) pc += p.v[k];
       pc = pc / (float)p.n;
       if (dot(p.normal, pc - c) < -0.01f) p.normal = -p.normal;
+    }
+  }
+  // smooth = degrees: a curved surface. Each corner gets the surface's direction there from the polygons meeting at
+  // it, so that many flat polygons shade as one smooth surface; edges sharper than this many degrees stay sharp.
+  {
+    lua_getfield(L, 1, "smooth");
+    const bool given = !lua_isnil(L, -1);
+    const float crease = lua_isboolean(L, -1) ? (lua_toboolean(L, -1) ? 35.0f : 0.0f) : (float)lua_tonumber(L, -1);
+    lua_pop(L, 1);
+    if (given) {
+      if (crease > 0) smoothPolys(m.polys, crease);
+      else
+        for (ModelPoly& p : m.polys) p.smooth = false;
     }
   }
   std::string r = optString(L, 1, "rule", "upright");
@@ -321,9 +424,25 @@ static int l_model(lua_State* L) {
   }
   readStrings(L, 1, "aliases", m.aliases);
   m.profile = optBool(L, 1, "profile", false);
-  // cells = {w, h, d}: a real-size model, drawn in its real 1/16 units (see ModelDef::cells)
-  lua_getfield(L, 1, "cells");
+  // arch = {kind = "roman", part = "builder" | "built" | "end" | "jamb" | "impost" | "half", span = n, sides = 1 | 2}: a part
+  // of a self-building arch (see arch/archfit.h)
+  lua_getfield(L, 1, "arch");
   if (lua_istable(L, -1)) {
+    const int t = lua_gettop(L);
+    m.archKind = optString(L, t, "kind", "");
+    const std::string part = optString(L, t, "part", "");
+    m.archPart = (uint8_t)(part == "builder" ? ArchPart::Builder : part == "built" ? ArchPart::Built
+                           : part == "jamb" ? ArchPart::Jamb : part == "impost" ? ArchPart::Impost
+                           : part == "half" ? ArchPart::Half : part == "end" ? ArchPart::End : ArchPart::None);
+    m.archSpan = (uint8_t)std::clamp((int)optNumber(L, t, "span", 0), 0, 255);
+    m.archSides = (uint8_t)std::clamp((int)optNumber(L, t, "sides", 0), 0, 2);
+    if (m.archKind.empty() || m.archPart == (uint8_t)ArchPart::None)
+      return luaL_error(L, "model '%s': arch needs a kind and a part (builder, built, jamb, impost or half)", m.name.c_str());
+  }
+  lua_pop(L, 1);
+  // cells = {w, h, d}: a real-size model, drawn in its real 1/16 units (see ModelDef::cells; a mesh's own size)
+  lua_getfield(L, 1, "cells");
+  if (lua_istable(L, -1) && !fromFile) {
     for (int k = 0; k < 3; k++) {
       lua_rawgeti(L, -1, k + 1);
       m.cells[k] = (float)lua_tonumber(L, -1);

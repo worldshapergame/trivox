@@ -146,7 +146,7 @@ std::string referenceMarkdown(const Registry& reg, bool withMods) {
   o += "The shapes blocks take. Without one a block is a cube (`full`).\n\n";
   for (int i = 0; i < reg.modelCount(); i++) {
     const ModelDef& m = reg.model(i);
-    if (m.name.empty()) continue;
+    if (m.name.empty() || archPiece(m)) continue;  // (the pieces a self-building arch becomes: its builder stands for them)
     o += "- `" + normName(m.name) + "`";
     std::vector<std::string> al;
     for (auto& a : m.aliases) al.push_back(normName(a));
@@ -154,6 +154,9 @@ std::string referenceMarkdown(const Registry& reg, bool withMods) {
     std::vector<std::string> tr;
     if (!m.family.empty()) tr.push_back("of the " + normName(m.family) + " family (thicken and thin step through it)");
     if (m.flip) tr.push_back("turns upside down on ceilings");
+    if (m.archPart == (uint8_t)ArchPart::Builder)
+      tr.push_back("builds itself: laid as an upside-down U in a wall (a top row, a leg down at each end), it becomes "
+                   "one arch of its kind over the opening, more legs an arcade");
     if (m.hidden) tr.push_back("not in the creative menu");
     for (size_t k = 0; k < tr.size(); k++) o += (k ? ", " : ": ") + tr[k];
     o += "\n";

@@ -821,6 +821,15 @@ static bool rayPoly(vec3 o, vec3 d, vec3 base, const ModelPoly& p, float& t) {
   if (rayTri(o, d, v0, v1, v2, t)) return true;
   return p.n == 4 && rayTri(o, d, v0, v2, base + p.v[3] / 16.0f, t);
 }
+// whether a ray can meet a layer's polygons at all: a curved model has many, and most rays pass beside it (only the
+// box around them is tested then)
+static bool mayHitPolys(const LayerShape& S, vec3 o, vec3 d, vec3 base) {
+  if (S.polys.size() <= 6) return !S.polys.empty();
+  float te;
+  int fc;
+  const vec3 e(1.0f / 256, 1.0f / 256, 1.0f / 256);
+  return rayBox(o, d, base + S.lo / 16.0f - e, base + S.hi / 16.0f + e, te, fc);
+}
 
 bool rayCell(const Registry& reg, uint32_t s, vec3 base, vec3 o, vec3 d, bool hitLiquids, float& outT, int& outFace, int& outLayer,
              bool& outBoundary) {
@@ -844,6 +853,7 @@ bool rayCell(const Registry& reg, uint32_t s, vec3 base, vec3 o, vec3 d, bool hi
         boundary = (fc & 1) ? plane <= 0.001f : plane >= 0.999f;
       }
     }
+    if (mayHitPolys(S, o, d, base))
     for (auto& p : S.polys) {
       float tt;
       if (rayPoly(o, d, base, p, tt) && tt < bestT) {
@@ -885,6 +895,7 @@ bool rayCellLight(const Registry& reg, uint32_t s, vec3 base, vec3 o, vec3 d, fl
       if (te < tMin) te = tMin;  // inside (or grazing the start): blocked right away
       if (te < bestT) { bestT = te; bestFace = fc; }
     }
+    if (mayHitPolys(S, o, d, base))
     for (auto& p : S.polys) {
       float tt;
       if (rayPoly(o, d, base, p, tt) && tt >= tMin && tt < bestT) {
@@ -912,6 +923,7 @@ bool rayCellTint(const Registry& reg, uint32_t s, vec3 base, vec3 o, vec3 d, flo
       int fc;
       if (rayBox(o, d, base + vec3(b.a[0], b.a[1], b.a[2]) / 16.0f, base + vec3(b.b[0], b.b[1], b.b[2]) / 16.0f, te, fc) && te <= t1) return true;
     }
+    if (mayHitPolys(S, o, d, base))
     for (auto& p : S.polys) {
       float tt;
       if (rayPoly(o, d, base, p, tt) && tt >= t0 - 1e-3f && tt <= t1) return true;
@@ -942,7 +954,7 @@ bool pointInCellLight(const Registry& reg, uint32_t s, vec3 base, vec3 p) {
     for (auto& b : S.boxes)
       if (q.x * 16 > b.a[0] && q.x * 16 < b.b[0] && q.y * 16 > b.a[1] && q.y * 16 < b.b[1] && q.z * 16 > b.a[2] && q.z * 16 < b.b[2])
         return true;
-    if (S.polys.empty() || reg.model(st.l[li].model).volume < 0.02f) continue;  // (a lone sheet has no inside)
+    if (S.polys.empty() || !modelHasInside(reg.model(st.l[li].model))) continue;  // (a lone sheet has no inside)
     int crossings = 0;
     for (auto& pl : S.polys) {
       vec3 v0 = base + pl.v[0] / 16.0f, v1 = base + pl.v[1] / 16.0f, v2 = base + pl.v[2] / 16.0f;

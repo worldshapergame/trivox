@@ -109,6 +109,11 @@ struct ModelPoly {                       // convex polygon (3 or 4 verts) in 0..
   int n = 4;
   vec3 v[4];
   vec3 normal;
+  // a curved surface's own direction at each corner (unit length), which the drawing blends across the polygon so
+  // that many flat polygons look like one smooth surface; only when smooth (else every corner has the normal)
+  vec3 vn[4];
+  bool smooth = false;
+  vec3 cornerNormal(int i) const { return smooth ? vn[i] : normal; }
 };
 enum class PlaceRule : uint8_t { None = 0, Upright, Attach, Random4 };
 
@@ -118,7 +123,12 @@ struct ModelDef {
   std::vector<ModelPoly> polys;   // sloped / diagonal faces
   std::vector<ModelBox> collision;// explicit (mod given) or derived from the exact model shape (0..16)
   std::vector<ModelBox> solid;    // the model's exact solid (boxes + polygon volume on the 1/16 grid)
-  std::vector<ModelBox> rotCollision[24];  // collision boxes per orientation (min/max sorted, 0..16)
+  // the mod gave the solid itself (`solid = {...}`, in its real units): kept as it is rather than sampled from the
+  // polygons on the cube's 1/16 grid (a real-size model shrunk into the cube would come out as coarse as its scale)
+  bool exactSolid = false;
+  // collision boxes per orientation (min/max sorted, 0..16); none for a real-size model, always placed as a block turn
+  // (its collisions come from its pieces' shapes)
+  std::vector<ModelBox> rotCollision[24];
   PlaceRule rule = PlaceRule::Upright;
   bool flip = false;              // upright models flip upside down when placed on ceilings / upper half
   bool collide = true;
@@ -141,8 +151,45 @@ struct ModelDef {
   // a profile (`profile = true`): a moulding drawn along x, its cross-section in y and z; lines and curves of it sweep
   // it along the way (see arch/sweep.h)
   bool profile = false;
+  // a part of a self-building arch (see arch/archfit.h): its kind ("roman", ...), what part (ArchPart), the span in
+  // voxels of a built arch, and the sides a jamb or impost faces the opening on (1: +x, 2: both)
+  std::string archKind;
+  uint8_t archPart = 0;
+  uint8_t archSpan = 0;
+  uint8_t archSides = 0;
 };
+// (End: a built arch's end, over the outer half of an end leg)
+enum class ArchPart : uint8_t { None = 0, Builder, Built, Jamb, Impost, Half, End };
+// whether a model's polygons enclose a solid (not a lone sheet): more than a fiftieth of a voxel of it at its real
+// size (a real-size model is kept shrunk into the cell: its own volume there is far less)
+// One of the pieces a self-building arch becomes (not its builder)
+inline bool archPiece(const ModelDef& m) {
+  return m.archPart != (uint8_t)ArchPart::None && m.archPart != (uint8_t)ArchPart::Builder;
+}
+inline bool modelHasInside(const ModelDef& m) {
+  const float s = m.natural / 16.0f;
+  return !m.polys.empty() && m.volume * s * s * s >= 0.02f;
+}
 constexpr float MAX_MODEL_CELLS = 255 / 16.0f;  // the longest side of a real-size model (a block turn's largest size)
+constexpr int MAX_MODEL_POLYS = 4096;            // polygons in one model (a mesh with more is refused)
+
+// Smooth corners: each corner of each polygon gets the surface's direction there, the average of the normals of the
+// polygons that meet at that point (weighted by their angle at it) and lie within `crease` degrees of its own
+// polygon's. Edges sharper than that stay sharp. Polygons whose corners all come out as their own normal stay flat.
+void smoothPolys(std::vector<ModelPoly>& polys, float creaseDeg);
+// A mesh made in a 3D program, as an OBJ file's text: its faces as convex polygons of 3 or 4 corners (a bigger or
+// bent face is cut into triangles), in the file's own units, and the normals it gives at their corners (then
+// `normals` is true; corners without one get their polygon's). Counter-clockwise faces face out. False and why when
+// it has no faces or a line it cannot read.
+bool parseObjMesh(const std::string& text, std::vector<ModelPoly>& out, bool& normals, std::string& err);
+// A flat drawing seen from the front (x across, y up, 1/16 units) made solid 16 deep, in relief: each region a convex
+// outline (either way round) set back k from both faces (a part standing out of a wall: k 0, the wall behind it a
+// little more). Where two regions meet only the step between their faces is drawn. Gives its polygons
+// (counter-clockwise, facing out) and its solid exactly on the 1/16 grid (for each column 1 wide, the spans the
+// regions cover at its middle; see ModelDef::exactSolid), both inside box {x0, x1, y0, y1} and from its corner.
+struct ReliefRegion { float k = 0; std::vector<vec2> pts; };
+void reliefModel(const std::vector<ReliefRegion>& regions, const float box[4], std::vector<ModelPoly>& polys,
+                 std::vector<ModelBox>& solid);
 
 // A layer's free transform, on top of its orientation (rot): any turn, a mirror, a size and an offset. Blocks
 // bigger than a voxel (or moved partly out of it) are kept as pieces, one layer per cell they reach, each drawing
@@ -200,6 +247,9 @@ struct LayerShape {
   std::vector<ModelBox> collision;  // sorted min/max
   uint16_t contact[6] = {0, 0, 0, 0, 0, 0};  // see BlockState::contact
   uint8_t cover = 0;                // bit f: face f of the cell fully covered
+  // bit f: what lies on side f of the cell (polygons, box faces) is exactly what lies on the opposite side, so where
+  // the same shape is next to it on that side the two meet face to face and neither is seen (a stacked column)
+  uint8_t seal = 0;
   bool cube = false;                // exactly the whole cell (one box, nothing else)
   bool empty = true;                // nothing of the block in this cell
   int texRot = 0;                   // the orientation textures follow (the nearest of the 24)

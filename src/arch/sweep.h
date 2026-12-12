@@ -2,7 +2,7 @@
 // Sweeps: a profile block (a cornice, a moulding: a model drawn along its x, its cross-section in y and z, and made
 // with `profile = true`) chained along a line or a path. Each copy is the block turned and sized as a block turn (see
 // Xform), its middle line (the model's y 8, z 8) on the way, its x along it; copies overlap a little, more on a
-// bend, so the chain shows no gaps. Its front (+z) faces right of the way (walking from its start), its top (+y)
+// bend, so the chain shows no gaps (a straight level run along x or z: end to end, nothing to hide). Its front (+z) faces right of the way (walking from its start), its top (+y)
 // stays as near up as the way lets it. Turns go in 1/256 steps of a full turn (yaw and pitch), so the turned copies
 // stay a bounded set.
 #include <vector>

@@ -1174,16 +1174,20 @@ layout(location=1) in vec3 aNorm;
 layout(location=2) in highp uint aRot;
 layout(location=3) in highp uint aMat;
 layout(location=4) in highp uint aLight;
+layout(location=5) in vec3 aSmooth;
 uniform mat4 uViewProj;
 uniform vec3 uChunkOffset;
 uniform vec4 uBodyQ;
 uniform vec3 uPivot;
 out vec3 vLocal; out vec2 vCells;
 flat out uint vMat; flat out uint vLight; flat out uint vPack;
+// the triangle's own normal, and the surface's at this corner (a curved surface: blended across the triangle)
+flat out vec3 vFN; out vec3 vSN;
 void main(){
   vec3 pos = aPos / 64.0;  // (TRI_UNIT)
   vLocal = pos; vec3 vp = bodyTurn(pos - uPivot) + uChunkOffset; vCells = vec2(0.0);
   vMat = aMat & 16777215u; vLight = aLight;
+  vFN = aNorm; vSN = dot(aSmooth, aSmooth) > 0.25 ? aSmooth : aNorm;
   // the axis the normal is closest to
   vec3 an = abs(aNorm);
   uint face;
@@ -1198,6 +1202,9 @@ void main(){
 static const char* kWorldFS = R"(
 in vec3 vLocal; in vec2 vCells;
 flat in uint vMat; flat in uint vLight; flat in uint vPack;
+#ifdef TRI_SHADE
+flat in vec3 vFN; in vec3 vSN;  // model triangles: their own normal, and the smooth surface's here (see kTriVS)
+#endif
 uniform ivec3 uChunkTexel;   // chunk origin in texels (offset-positive)
 uniform vec3 uChunkOffset;   // mesh origin relative to the anchor (voxels)
 uniform vec3 uCamRel;        // the camera relative to the anchor (uViewProj moves by it)
@@ -1532,13 +1539,20 @@ void main(){
   if (uPass == 1 && c.a < 0.5) discard;
 #endif
   if (uPass == 0) c.a = 1.0;
+  // what the light falls on: the face's axis for block faces; a model triangle's own normal (nG, as its light texel
+  // was traced with) and the smooth surface's (nS: a curved surface made of many flat triangles shades as one)
+#ifdef TRI_SHADE
+  vec3 nG = normalize(vFN), nS = normalize(vSN);
+#else
+  vec3 nG = nf, nS = nf;
+#endif
   vec3 L;
   vec2 vis = vec2(1.0);  // where the texel sees the sun and the sky (0..1)
 #if RELIEF >= 1
   uint dirIdx = 0u;  // the face's texel of where its light comes from besides the sun (see dirTexel in lighting.cpp)
 #endif
   if (uFlatLight > 0.0) {
-    L = vec3(0.55 + 0.45 * max(0.0, dot(normalize(nf), normalize(uFlatDir)))) * uFlatLight;
+    L = vec3(0.55 + 0.45 * max(0.0, dot(nS, normalize(uFlatDir)))) * uFlatLight;
   } else {
     uint idx = vLight;
     vec2 fr = vec2(0.5);
@@ -1580,7 +1594,7 @@ void main(){
   }
 #if RELIEF == 0
   if (uDynN > 0 && uFlatLight <= 0.0) {
-    vec3 n = bodyTurn(nf);
+    vec3 n = bodyTurn(nS);
     for (int i = 0; i < 8; i++) {
       if (i >= uDynN) break;
       vec3 v = uDynPos[i].xyz - vView;
@@ -1616,7 +1630,7 @@ void main(){
     // what was lost (the texture's own slope spread)
     float far = smoothstep(0.4, 1.6, tpp);
     vec2 tl = gSlope * (gDepth * (1.0 - far));
-    vec3 N0 = normalize(nf - tl.x * tu - tl.y * tv);
+    vec3 N0 = normalize(nS - tl.x * tu - tl.y * tv);
 #if RELIEF >= 2
     // a box's side that the view's ray met (see parMarch): square to the face
     uint pside = pk & 7u;
@@ -1629,7 +1643,7 @@ void main(){
     } else {
       // (where the pixel is, from the eye, is -V x dist below: so that vView, vLocal are not kept through the light
       // as well; Mali spills registers to memory past its limit)
-      vec3 nW = bodyTurn(nf), N = bodyTurn(N0), V = -normalize(vView);
+      vec3 nW = bodyTurn(nG), N = bodyTurn(N0), V = -normalize(vView);
 #ifdef WORLD_OPAQUE
       const float front = 1.0;  // (back faces are culled)
 #else

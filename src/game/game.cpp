@@ -3,6 +3,7 @@
 #include "cmd/parser.h"
 #include "cmd/lexer.h"
 #include "core/utf8.h"
+#include "arch/archfit.h"
 #include "build/place.h"
 #include "game/gamecmd.h"
 #include "cmd/host.h"
@@ -835,6 +836,29 @@ bool Game::placePieces(const std::vector<Piece>& ps, bool inside, bool fixed) {
   return any;
 }
 
+// A builder of a self-building arch just placed: its group built into the arch it makes (see arch/archfit.h), unless
+// that would close on you
+void Game::buildArches(ivec3 cell) {
+  std::string why;
+  auto sets = archBuild(reg, [&](ivec3 c) { return world->get(c); }, cell, &why);
+  if (sets.empty()) {
+    if (!why.empty()) toast(why);
+    return;
+  }
+  AABB pb = player.box();
+  std::vector<AABB> boxes;
+  for (auto& e : sets) {
+    boxes.clear();
+    cellCollision(reg, e.second, e.first.f(), boxes);
+    for (auto& b : boxes)
+      if (b.overlaps(pb)) {
+        toast("Step out of the arch to let it build");
+        return;
+      }
+  }
+  for (auto& e : sets) world->set(e.first, e.second);
+}
+
 // Tapping a slab, pane or pillar with one of its family in the same material, on a side it grows from, makes it
 // thicker (two slabs make a full block) instead of placing another beside it.
 bool Game::thicken(const RayHit& wh, uint32_t item) {
@@ -956,8 +980,10 @@ bool Game::placeAt(vec3 o, vec3 d, uint32_t item, ToolMode m) {
       RayHit wt = wh;
       if (intoPlant) wt.face = 2;  // orient as if placed on the ground the plant stands on
       uint32_t cur = world->get(t);
-      if (!replaceable(reg, cur)) return false;
-      return placePieces(placement(item, wt, t), false, pad.fixed);
+      if (!replaceable(reg, cur) && !archMayReplace(reg, cur, item)) return false;
+      if (!placePieces(placement(item, wt, t), false, pad.fixed)) return false;
+      buildArches(t);
+      return true;
     }
     case ToolMode::Break: {
       if (onBody) return bodies.breakCell(bh);

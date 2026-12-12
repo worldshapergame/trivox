@@ -410,8 +410,10 @@ static void polySolid(const ModelDef& m, std::vector<ModelBox>& out) {
 void Registry::finalizeModel(ModelDef& m) {
   m.full = m.polys.empty() && m.boxes.size() == 1 && m.boxes[0].a[0] <= 0 && m.boxes[0].a[1] <= 0 && m.boxes[0].a[2] <= 0 &&
            m.boxes[0].b[0] >= 16 && m.boxes[0].b[1] >= 16 && m.boxes[0].b[2] >= 16;
-  m.solid = m.boxes;
-  polySolid(m, m.solid);
+  if (!m.exactSolid) {
+    m.solid = m.boxes;
+    polySolid(m, m.solid);
+  }
   // volume: count the 1/16 cells covered by the solid (overlapping boxes counted once)
   {
     static thread_local std::vector<uint8_t> grid;
@@ -428,6 +430,7 @@ void Registry::finalizeModel(ModelDef& m) {
   if (!m.collide) m.collision.clear();
   for (int r = 0; r < 24; r++) {
     m.rotCollision[r].clear();
+    if (m.natural != 16) continue;
     for (auto& b : m.collision) {
       vec3 p0 = rotatePoint16(r, vec3(b.a[0], b.a[1], b.a[2])), p1 = rotatePoint16(r, vec3(b.b[0], b.b[1], b.b[2]));
       m.rotCollision[r].push_back({{std::min(p0.x, p1.x), std::min(p0.y, p1.y), std::min(p0.z, p1.z)},
@@ -459,6 +462,7 @@ static void scaleToCells(ModelDef& m) {
   };
   mapBoxes(m.boxes);
   mapBoxes(m.collision);
+  mapBoxes(m.solid);
   for (ModelPoly& p : m.polys)
     for (int i = 0; i < p.n; i++) p.v[i] = map(p.v[i]);  // (a uniform scale: normals stay)
 }
@@ -669,7 +673,7 @@ bool rayTri(vec3 o, vec3 d, vec3 a, vec3 b, vec3 c, float& t);  // (world.cpp)
 bool pointInModel(const ModelDef& m, vec3 p) {
   for (const ModelBox& b : m.boxes)
     if (p.x > b.a[0] && p.x < b.b[0] && p.y > b.a[1] && p.y < b.b[1] && p.z > b.a[2] && p.z < b.b[2]) return true;
-  if (m.polys.empty() || m.volume < 0.02f) return false;  // (a lone sheet has no inside)
+  if (!modelHasInside(m)) return false;  // (a lone sheet has no inside)
   const vec3 dir(0.5377f, 0.8221f, 0.1873f);             // (no polygon edge or face lies along it)
   int crossings = 0;
   for (const ModelPoly& pl : m.polys) {
@@ -681,17 +685,24 @@ bool pointInModel(const ModelDef& m, vec3 p) {
 }
 
 namespace {
-// keeps the part of a convex polygon with p[axis] >= plane (above) or <= plane
-int clipPlane(const vec3* in, int n, vec3* out, int axis, float plane, bool above) {
+// keeps the part of a convex polygon with p[axis] >= plane (above) or <= plane; its corners' normals (nin, nout:
+// both or neither) are blended along a cut edge as the corners are
+int clipPlane(const vec3* in, int n, vec3* out, int axis, float plane, bool above, const vec3* nin = nullptr,
+              vec3* nout = nullptr) {
   int k = 0;
   for (int i = 0; i < n; i++) {
     vec3 a = in[i], b = in[(i + 1) % n];
     float da = above ? a[axis] - plane : plane - a[axis];
     float db = above ? b[axis] - plane : plane - b[axis];
-    if (da >= 0) out[k++] = a;
+    if (da >= 0) {
+      if (nin) nout[k] = nin[i];
+      out[k++] = a;
+    }
     if ((da >= 0) != (db >= 0)) {
-      vec3 p = a + (b - a) * (da / (da - db));
+      float f = da / (da - db);
+      vec3 p = a + (b - a) * f;
       p[axis] = plane;
+      if (nin) nout[k] = normalize(nin[i] + (nin[(i + 1) % n] - nin[i]) * f);
       out[k++] = p;
     }
   }
@@ -729,14 +740,19 @@ void gridBoxes(std::vector<uint8_t>& g, std::vector<ModelBox>& out) {
         out.push_back({{(float)x, (float)y, (float)z}, {(float)x1, (float)y1, (float)z1}});
       }
 }
-// splits a convex polygon into quads and triangles (a fan)
-void addFan(const vec3* v, int n, vec3 normal, std::vector<ModelPoly>& out) {
+// splits a convex polygon into quads and triangles (a fan); vn: its corners' normals (a smooth surface), or none
+void addFan(const vec3* v, int n, vec3 normal, std::vector<ModelPoly>& out, const vec3* vn = nullptr) {
   for (int i = 1; i + 1 < n;) {
     ModelPoly p;
     p.normal = normal;
     p.v[0] = v[0]; p.v[1] = v[i]; p.v[2] = v[i + 1];
+    const int c[4] = {0, i, i + 1, i + 2};
     if (i + 2 < n) { p.v[3] = v[i + 2]; p.n = 4; i += 2; }
     else { p.n = 3; i += 1; }
+    if (vn) {
+      p.smooth = true;
+      for (int k = 0; k < p.n; k++) p.vn[k] = vn[c[k]];
+    }
     out.push_back(p);
   }
 }
@@ -755,12 +771,23 @@ static void plainShape(const ModelDef& m, int rot, LayerShape& S) {
     ModelPoly q;
     q.n = p.n;
     for (int i = 0; i < p.n; i++) q.v[i] = rotatePoint16(rot, p.v[i]);
-    q.normal = vec3(O.m[0][0] * p.normal.x + O.m[0][1] * p.normal.y + O.m[0][2] * p.normal.z,
-                    O.m[1][0] * p.normal.x + O.m[1][1] * p.normal.y + O.m[1][2] * p.normal.z,
-                    O.m[2][0] * p.normal.x + O.m[2][1] * p.normal.y + O.m[2][2] * p.normal.z);
+    auto turn = [&](vec3 n) {
+      return vec3(O.m[0][0] * n.x + O.m[0][1] * n.y + O.m[0][2] * n.z, O.m[1][0] * n.x + O.m[1][1] * n.y + O.m[1][2] * n.z,
+                  O.m[2][0] * n.x + O.m[2][1] * n.y + O.m[2][2] * n.z);
+    };
+    q.normal = turn(p.normal);
+    q.smooth = p.smooth;
+    if (p.smooth)
+      for (int i = 0; i < p.n; i++) q.vn[i] = turn(p.vn[i]);
     S.polys.push_back(q);
   }
   S.collision = m.rotCollision[rot];
+  if (m.natural != 16)  // (a real-size model without its block turn: its boxes turned here)
+    for (auto& b : m.collision) {
+      vec3 p0 = rotatePoint16(rot, vec3(b.a[0], b.a[1], b.a[2])), p1 = rotatePoint16(rot, vec3(b.b[0], b.b[1], b.b[2]));
+      S.collision.push_back({{std::min(p0.x, p1.x), std::min(p0.y, p1.y), std::min(p0.z, p1.z)},
+                             {std::max(p0.x, p1.x), std::max(p0.y, p1.y), std::max(p0.z, p1.z)}});
+    }
   S.cover = boxCover(S.boxes);
   surfaceContacts(S.boxes, S.polys, S.contact);
   S.cube = m.full;
@@ -801,10 +828,12 @@ static void xformShape(const ModelDef& m, int rot, const Xform& x, LayerShape& S
   }
 
   // surfaces: the polygons, and the faces of boxes that do not stay axis aligned
-  auto addPoly = [&](const vec3* src, int n, vec3 nrm) {
-    vec3 a[16], b[16];
+  auto addPoly = [&](const vec3* src, int n, vec3 nrm, const vec3* srcN = nullptr) {
+    vec3 a[16], b[16], an[16], bn[16];
     int k = n;
     for (int i = 0; i < n; i++) a[i] = map(src[i]);
+    if (srcN)
+      for (int i = 0; i < n; i++) an[i] = normalize(mulv(L, srcN[i]));
     vec3 wn = normalize(mulv(L, nrm));
     // a polygon lying in a plane between cells belongs to the cell on its solid side
     const int order[3] = {1, 2, 0};
@@ -822,15 +851,15 @@ static void xformShape(const ModelDef& m, int rot, const Xform& x, LayerShape& S
     for (int oi = 0; oi < 3 && k >= 3; oi++) {
       int ax = order[oi];
       if (onPlane[ax]) continue;
-      k = clipPlane(a, k, b, ax, P[ax], true);
-      k = clipPlane(b, k, a, ax, P[ax] + 16, false);
+      k = clipPlane(a, k, b, ax, P[ax], true, srcN ? an : nullptr, bn);
+      k = clipPlane(b, k, a, ax, P[ax] + 16, false, srcN ? bn : nullptr, an);
     }
     if (k < 3) return;
     vec3 area(0, 0, 0);
     for (int i = 1; i + 1 < k; i++) area += cross(a[i] - a[0], a[i + 1] - a[0]);
     if (length(area) < 1e-3f) return;
     for (int i = 0; i < k; i++) a[i] = a[i] - P;
-    addFan(a, k, wn, S.polys);
+    addFan(a, k, wn, S.polys, srcN ? an : nullptr);
   };
   for (const ModelBox& b : m.boxes) {
     vec3 c0(b.a[0], b.a[1], b.a[2]), c1(b.b[0], b.b[1], b.b[2]);
@@ -868,7 +897,7 @@ static void xformShape(const ModelDef& m, int rot, const Xform& x, LayerShape& S
       addPoly(q, 4, nrm);
     }
   }
-  for (const ModelPoly& p : m.polys) addPoly(p.v, p.n, p.normal);
+  for (const ModelPoly& p : m.polys) addPoly(p.v, p.n, p.normal, p.smooth ? p.vn : nullptr);
 
   // caps: where the solid crosses a side of this cell. Every box is convex, and so is what a model's polygons
   // enclose, so each part's cut through the side's plane is the convex hull of where its edges cross it, then
@@ -884,9 +913,10 @@ static void xformShape(const ModelDef& m, int rot, const Xform& x, LayerShape& S
     // the polygons' corners make one part only when they bound something convex: every corner on or behind every
     // polygon's plane (wedges, spikes). Sheets (plants) and hollow shapes get no caps rather than wrong ones.
     bool convex = !m.polys.empty();
-    for (const ModelPoly& p : m.polys)
-      for (const ModelPoly& o : m.polys)
-        for (int i = 0; i < o.n && convex; i++) convex = dot(p.normal, o.v[i] - p.v[0]) <= 0.01f;
+    for (size_t pi = 0; pi < m.polys.size() && convex; pi++)
+      for (size_t oi = 0; oi < m.polys.size() && convex; oi++)
+        for (int i = 0; i < m.polys[oi].n && convex; i++)
+          convex = dot(m.polys[pi].normal, m.polys[oi].v[i] - m.polys[pi].v[0]) <= 0.01f;
     if (convex) {
       std::vector<vec3> c;
       for (const ModelPoly& p : m.polys)
@@ -968,19 +998,37 @@ static void xformShape(const ModelDef& m, int rot, const Xform& x, LayerShape& S
   S.occ.assign(64, 0);
   std::vector<uint8_t> grid(4096, 0);
   int filled = 0;
-  for (int y = 0; y < 16; y++)
-    for (int z = 0; z < 16; z++)
-      for (int xx = 0; xx < 16; xx++) {
-        vec3 pm = unmap(vec3(xx + 0.5f, y + 0.5f, z + 0.5f) + P);
-        bool in = false;
-        for (const ModelBox& b : m.solid)
-          if (insideBox(b, pm, 0)) { in = true; break; }
-        if (!in) continue;
-        int i = (y * 16 + z) * 16 + xx;
+  if (aligned) {  // each box stays a box: the 1/16 cells whose middles it holds
+    for (const ModelBox& b : m.solid) {
+      vec3 p0 = map(vec3(b.a[0], b.a[1], b.a[2])) - P, p1 = map(vec3(b.b[0], b.b[1], b.b[2])) - P;
+      int lo[3], hi[3];
+      for (int a = 0; a < 3; a++) {
+        lo[a] = std::max(0, (int)std::floor(std::min(p0[a], p1[a]) - 0.5f) + 1);
+        hi[a] = std::min(15, (int)std::ceil(std::max(p0[a], p1[a]) - 0.5f) - 1);
+      }
+      for (int y = lo[1]; y <= hi[1]; y++)
+        for (int z = lo[2]; z <= hi[2]; z++)
+          for (int xx = lo[0]; xx <= hi[0]; xx++) grid[(size_t)((y * 16 + z) * 16 + xx)] = 1;
+    }
+    for (int i = 0; i < 4096; i++)
+      if (grid[(size_t)i]) {
         S.occ[(size_t)(i >> 6)] |= 1ull << (i & 63);
-        grid[(size_t)i] = 1;
         filled++;
       }
+  } else
+    for (int y = 0; y < 16; y++)
+      for (int z = 0; z < 16; z++)
+        for (int xx = 0; xx < 16; xx++) {
+          vec3 pm = unmap(vec3(xx + 0.5f, y + 0.5f, z + 0.5f) + P);
+          bool in = false;
+          for (const ModelBox& b : m.solid)
+            if (insideBox(b, pm, 0)) { in = true; break; }
+          if (!in) continue;
+          int i = (y * 16 + z) * 16 + xx;
+          S.occ[(size_t)(i >> 6)] |= 1ull << (i & 63);
+          grid[(size_t)i] = 1;
+          filled++;
+        }
   S.volume = filled / 4096.0f;
   // collisions: exact boxes while the shape stays axis aligned, else the sampled solid
   if (m.collide) {
@@ -1062,6 +1110,48 @@ static void finishShape(LayerShape& S) {
   for (uint64_t w : S.occ) solid = solid || w;
   S.empty = S.boxes.empty() && S.polys.empty() && !solid;
   if (S.hi.x < S.lo.x) { S.lo = vec3(0, 0, 0); S.hi = vec3(16, 16, 16); }
+  // seal: on each side, what lies on it (as corners across the side, to 1/64), compared with the opposite side
+  {
+    std::vector<std::vector<int>> on[6];
+    for (const ModelPoly& p : S.polys)
+      for (int f = 0; f < 6; f++) {
+        const int ax = f >> 1;
+        const float k = (f & 1) ? 0.0f : 16.0f;
+        bool all = true;
+        for (int i = 0; i < p.n && all; i++) all = std::fabs(p.v[i][ax] - k) < 1e-3f;
+        if (!all) continue;
+        std::vector<int> c;
+        for (int i = 0; i < p.n; i++)
+          for (int a = 0; a < 3; a++)
+            if (a != ax) c.push_back((int)std::lround(p.v[i][a] * 4));
+        // (corners as a set of pairs, in order)
+        std::vector<std::pair<int, int>> pr;
+        for (size_t i = 0; i + 1 < c.size(); i += 2) pr.push_back({c[i], c[i + 1]});
+        std::sort(pr.begin(), pr.end());
+        c.clear();
+        for (auto& q : pr) { c.push_back(q.first); c.push_back(q.second); }
+        on[f].push_back(c);
+      }
+    for (const ShapeBox& b : S.boxes)
+      for (int f = 0; f < 6; f++) {
+        const int ax = f >> 1;
+        const bool pos = (f & 1) == 0;
+        if (pos ? b.b[ax] < 16 - 1e-3f : b.a[ax] > 1e-3f) continue;
+        if ((b.open >> f) & 1) continue;
+        std::vector<int> c{-1};  // (a box's face, told from a polygon)
+        for (int a = 0; a < 3; a++)
+          if (a != ax) { c.push_back((int)std::lround(b.a[a] * 4)); c.push_back((int)std::lround(b.b[a] * 4)); }
+        on[f].push_back(c);
+      }
+    for (int ax = 0; ax < 3; ax++) {
+      auto& A = on[ax * 2];
+      auto& B = on[ax * 2 + 1];
+      if (A.empty() || A.size() != B.size()) continue;
+      std::sort(A.begin(), A.end());
+      std::sort(B.begin(), B.end());
+      if (A == B) S.seal |= (uint8_t)(3u << (ax * 2));
+    }
+  }
 }
 
 const LayerShape& Registry::shapeOf(const Layer& l) {
@@ -1114,11 +1204,11 @@ uint16_t Registry::internPaint(const Paint& p) {
   // full: the nearest there, in the same mode if any is (by colour, then by amount)
   paintsFull_.store(true, std::memory_order_relaxed);
   uint32_t best = 0;
-  long bestD = -1;
+  int64_t bestD = -1;  // (64 bits: long is 32 on Windows)
   for (uint32_t i = 1; i <= kMaxPaints; i++) {
     const Paint& q = paints_[i];
-    long dr = (long)q.r - p.r, dg = (long)q.g - p.g, db = (long)q.b - p.b, da = (long)q.amount - p.amount;
-    long d = (q.mode == p.mode ? 0 : 1L << 40) + (dr * dr + dg * dg + db * db) * 4 + da * da;
+    int64_t dr = (int64_t)q.r - p.r, dg = (int64_t)q.g - p.g, db = (int64_t)q.b - p.b, da = (int64_t)q.amount - p.amount;
+    int64_t d = (q.mode == p.mode ? 0 : (int64_t)1 << 40) + (dr * dr + dg * dg + db * db) * 4 + da * da;
     if (bestD < 0 || d < bestD) { bestD = d; best = i; }
   }
   return (uint16_t)best;

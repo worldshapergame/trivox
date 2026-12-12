@@ -17,6 +17,9 @@
 #include "build/place.h"
 #include "arch/slope.h"
 #include "arch/sweep.h"
+#include "arch/archfit.h"
+#include <map>
+#include <tuple>
 #include "world/world.h"
 #include "world/mixshare.h"
 #include "gen/worldgen.h"
@@ -183,7 +186,9 @@ static void testContent(Content& c, const std::string& tmp) {
   c.mods.init(pathJoin(tmp, "mods"));
   c.mods.scan();
   std::string errors;
+  const double t0 = now();
   c.ok = c.mods.loadAll(c.reg, errors);
+  std::printf("  content loaded in %.0f ms (%d models)\n", (now() - t0) * 1000, c.reg.modelCount());
   c.reg.resolveWellKnown();
   if (!errors.empty()) std::printf("mod errors: %s\n", errors.c_str());
   CHECK(c.ok);
@@ -868,8 +873,9 @@ static void testSweeps(Content& c) {
   Layer l;
   l.model = (uint16_t)cornice;
   l.texA = l.texB = (uint16_t)stone;
-  // inside the cornice's cross-section (model y, z in 1/16), at least 1.5 from its outline
-  const float cross[][2] = {{1.5f, 2.5f}, {4.5f, 3}, {4.5f, 6}, {7.5f, 5}, {7.5f, 9}, {11, 4}, {11, 12.5f}, {12.5f, 8}, {8, 2}};
+  // inside the cornice's cross-section (model y, z in 1/16), at least 1.5 from its outline (none in the bed mould
+  // and the dentil band behind the dentils: 2 deep)
+  const float cross[][2] = {{6.5f, 1.5f}, {6, 2.5f}, {6, 3.5f}, {10, 3}, {11, 7}, {11, 9}, {14, 2}, {14, 9}, {8, 2}};
   // the way's points with no piece's solid there, sampled every 1/32 voxel along it (up: as near up as the way lets)
   auto gaps = [&](const std::vector<vec3>& way, int& nPieces, int& dropped) {
     std::vector<SweepCopy> copies = sweepCopies(way, 16);
@@ -931,10 +937,12 @@ static void testSweeps(Content& c) {
     }
     CHECK(same && steps);
   }
-  // the other way round and level along z: the same, turned
+  // the other way round and level along z: the same, turned; straight and level, its copies end to end (one in each
+  // of its 31 cells, so a cornice's dentils repeat evenly)
   {
     std::vector<vec3> way = {vec3(5.5f, 40.5f, 30.5f), vec3(5.5f, 40.5f, 0.5f)};
     CHECK(gaps(way, n, dropped) == 0 && dropped == 0);
+    CHECK(n == 31 && sweepCopies(way, 16).size() == 31);
   }
   // a quarter circle of radius 6 (a polyline of 24 sides), level: copies come closer together on the bend
   {
@@ -951,6 +959,326 @@ static void testSweeps(Content& c) {
     bool ok = !copies.empty();
     for (const SweepCopy& cp : copies) ok = ok && cp.x.size == size;
     CHECK(ok);
+  }
+}
+
+// The self-building arches (data/base/arches.lua, arch/archfit.h). Each kind's arch, at every span, has its real
+// shape: the intrados where the kind's geometry puts it (a Roman arch rises half its span, an equilateral Gothic arch
+// 0.866 of it, a segmental arch a quarter, the Cordoba horseshoe 0.707 with its opening 1.06 of the span at the
+// centre's height, the multifoil its crown lobe), and the parts a real one has are where they belong (the keystone
+// over the extrados, the archivolt's two fasciae, the Gothic orders, hood mould and label stops, the alternating
+// voussoirs and the alfiz, the frame, the impost over a jamb), standing out of the wall or set back as they should.
+// Then builders laid as a ∩ build the arch over the opening, the legs becoming jambs with an impost under the
+// springing; a builder in the middle makes it two arches sharing a pier.
+static int archOdd(float x, int lo) {
+  int n = std::max(lo, (int)std::floor(x + 0.5f));
+  return n % 2 ? n : n + 1;
+}
+static void testArches(Content& c) {
+  constexpr float kPi = 3.14159265f;
+  Registry& reg = c.reg;
+  const int stone = reg.textureId("stone");
+  CHECK(stone >= 0);
+  if (stone < 0) return;
+  const char* kinds[] = {"roman", "gothic", "segmental", "arabian", "indian"};
+  size_t most = 0, total = 0;
+  std::string mostName;
+  auto polar = [](float cx, float cy, float r, float deg, float& x, float& y) {
+    x = cx + r * std::cos(deg * kPi / 180);
+    y = cy + r * std::sin(deg * kPi / 180);
+  };
+  for (const char* kc : kinds) {
+    const std::string kind = kc;
+    const int b = reg.modelId(kind + "_arch");
+    CHECK(b >= 0 && reg.model(b).archPart == (uint8_t)ArchPart::Builder && reg.model(b).archKind == kind && !reg.model(b).hidden);
+    CHECK(reg.modelId(kind + "_arch_jamb") >= 0 && reg.modelId(kind + "_arch_jamb2") >= 0 && reg.modelId(kind + "_arch_half") >= 0);
+    CHECK((reg.modelId(kind + "_arch_impost") >= 0) == (kind == "roman" || kind == "arabian"));
+    CHECK(reg.modelId(kind + "_arch_13") < 0);
+    for (int n = 1; n <= 12; n++) {
+      const int id = reg.modelId(kind + "_arch_" + std::to_string(n));
+      CHECK(id >= 0);
+      if (id < 0) continue;
+      const ModelDef& m = reg.model(id);
+      CHECK(m.archPart == (uint8_t)ArchPart::Built && m.archKind == kind && m.archSpan == n && m.hidden &&
+            std::lround(m.cells[0]) == n + 1 && m.cells[2] == 1);
+      const int eid = reg.modelId(m.name + "_end");
+      CHECK(eid >= 0);
+      if (eid < 0) continue;
+      const ModelDef& me = reg.model(eid);
+      CHECK(me.archPart == (uint8_t)ArchPart::End && me.archSpan == n && me.cells[0] == 1 && me.cells[1] == m.cells[1]);
+      total += m.polys.size() + me.polys.size();
+      if (m.polys.size() > most) most = m.polys.size(), mostName = m.name;
+      // the drawing's own frame: 1/16 voxel, the opening from x = 0 to S on the springing line y = 0, z through the
+      // wall (its faces at 0 and 16); the arch half a leg (8) past the opening each side, H high, its end the next
+      // half of the leg (to -16)
+      const float S = 16.0f * n, W = m.cells[0], s = 16.0f / m.natural, d = std::max(5.0f, S / 12), H = 16 * m.cells[1];
+      const float se = 16.0f / me.natural;
+      auto in = [&](float x, float y, float z) {
+        if (x < -8) return pointInModel(me, vec3(8 + (x + 8) * se, y * se, 8 + (z - 8) * se));
+        return pointInModel(m, vec3(8 + (x + 8 - 8 * W) * s, y * s, 8 + (z - 8) * s));
+      };
+      std::vector<std::string> bad;
+      auto note = [&](bool ok, const char* what, float x, float y) {
+        if (!ok) bad.push_back(std::string(what) + " at " + std::to_string(x) + "," + std::to_string(y));
+      };
+      // the intrados: open just under it, solid just over it (at the wall's middle, where every part is)
+      auto edge = [&](float x, float y) { note(!in(x, y - 0.5f, 8) && in(x, y + 0.5f, 8), "intrados", x, y); };
+      // a part standing out to the wall's face (k = 0), or set back from it (solid at the middle only)
+      auto face = [&](float x, float y, bool out, const char* what) {
+        note(in(x, y, 0.25f) == out && in(x, y, 15.75f) == out && in(x, y, 8), what, x, y);
+      };
+      // the springing: open beside it, solid over the leg's half
+      note(!in(1, 0.25f, 8) && !in(S - 1, 0.25f, 8) && in(-1, 0.25f, 8) && in(S + 1, 0.25f, 8), "springing", 0, 0);
+      if (kind == "roman") {
+        const float r = S / 2;
+        for (float t : {0.1f, 0.25f, 0.5f, 0.75f, 0.9f}) edge(t * S, std::sqrt(r * r - (t * S - r) * (t * S - r)));
+        const int N = archOdd(kPi * (r + d / 2) / (0.75f * d), 5);
+        float x, y;
+        face(r, r + 1.1f * d, true, "keystone");  // (it rises a quarter of the ring's depth over the extrados)
+        polar(r, 0, r + 0.2f * d, 180 - 90.0f / (N + 0.5f), x, y);
+        face(x, y, false, "inner fascia");
+        polar(r, 0, r + 0.75f * d, 180 - 90.0f / (N + 0.5f), x, y);
+        face(x, y, true, "outer fascia");
+        face(-4, H - 1, false, "wall");
+      } else if (kind == "gothic") {
+        for (float t : {0.1f, 0.25f, 0.4f}) {
+          const float y = std::sqrt(S * S - (t * S - S) * (t * S - S));
+          edge(t * S, y);
+          edge(S - t * S, y);
+        }
+        edge(S / 2, std::sqrt(0.75f) * S);  // (the apex: 0.866 of the span)
+        const int M = std::max(3, (int)std::floor((S + d / 2) * kPi / 3 / (0.75f * d) + 0.5f));
+        float x, y;
+        polar(S, 0, S + 0.25f * d, 180 - 30.0f / M, x, y);  // the inner order, set back furthest
+        note(!in(x, y, 2.0f) && in(x, y, 2.5f), "inner order", x, y);
+        polar(S, 0, S + 0.75f * d, 180 - 30.0f / M, x, y);  // the outer order
+        note(!in(x, y, 1.2f) && in(x, y, 1.7f), "outer order", x, y);
+        const float w = std::max(2.0f, 0.3f * d + 0.5f), ye = std::sqrt((S + d) * (S + d) - S * S / 4);
+        face(S / 2, ye + w / 2, true, "hood mould");
+        if (d + 0.5f < 16) face(-d - 0.5f, 0.5f, true, "label stop");
+        face(-4, H - 1, false, "wall");
+      } else if (kind == "segmental") {
+        const float h = S / 4, R = (S * S / 4 + h * h) / (2 * h), cy = h - R;
+        for (float t : {0.1f, 0.25f, 0.5f, 0.75f, 0.9f})
+          edge(t * S, cy + std::sqrt(R * R - (t * S - S / 2) * (t * S - S / 2)));
+        CHECK(std::fabs(h - S / 4) < 1e-4f);
+        face(S / 2, h + 1.1f * d, true, "keystone");
+        const float phi = std::asin(S / 2 / R) * 180 / kPi;
+        const int N = archOdd((R + d / 2) * (2 * phi * kPi / 180) / (0.75f * d), 5);
+        float x, y;
+        polar(S / 2, cy, R + 0.5f * d, 90 + phi - phi / (N + 0.5f), x, y);
+        face(x, y, true, "voussoir");
+        face(-4, H - 1, false, "wall");
+      } else if (kind == "arabian") {
+        const float r = S / (4 * std::sqrt(2.0f) / 3), cy = r / 3;
+        CHECK(std::fabs(cy + r - 0.70711f * S) < 1e-3f * S && std::fabs(2 * r - 1.06066f * S) < 1e-3f * S);
+        for (float t : {0.2f, 0.35f, 0.5f, 0.65f, 0.8f})
+          edge(t * S, cy + std::sqrt(r * r - (t * S - S / 2) * (t * S - S / 2)));
+        // the horseshoe: wider at the centre's height than at the springing
+        note(!in(S / 2 - r + 0.5f, cy, 8) && !in(S / 2 + r - 0.5f, cy, 8), "horseshoe open", S / 2 - r, cy);
+        note(in(S / 2 - r - 0.5f, cy, 8), "horseshoe ring", S / 2 - r, cy);
+        // the voussoirs by turns flush and set back, their joints from the middle of the impost line
+        const float a0 = 180 + std::asin(1.0f / 3) * 180 / kPi;
+        const int N = archOdd((r + d / 2) * ((2 * a0 - 180) * kPi / 180) / (0.75f * d), 7);
+        for (int i = 1; i <= 2; i++) {
+          float px, py;
+          polar(S / 2, cy, r, a0 - (2 * a0 - 180) * (i - 0.5f) / N, px, py);
+          const float l = std::sqrt((px - S / 2) * (px - S / 2) + py * py);
+          const float x = px + (px - S / 2) / l * 0.35f * d, y = py + py / l * 0.35f * d;
+          if (x > -16) face(x, y, i == 1, i == 1 ? "voussoir 1" : "voussoir 2");
+        }
+        const float re = r + d, yt = cy + d / 2 + re, w = std::max(1.5f, 0.3f * d), xl = S / 2 - re;
+        face(S / 2, yt + w / 2, true, "alfiz top");
+        if (xl - w > -16) face(xl - w / 2, yt / 2, true, "alfiz side");
+        face(std::max(xl, -16.0f) + 0.6f, yt - 0.6f, false, "spandrel");
+      } else {  // indian
+        const float rho = 2 * S / 3, ay = std::sqrt(rho * rho - (rho - S / 2) * (rho - S / 2));
+        const float aL = std::atan2(ay, S / 2 - rho), side = rho * (kPi - aL), foil = 2 * side / 9;
+        const float crown = rho * std::sin(4 * foil / rho) + 0.35f * foil;  // (the crown lobe over its chord)
+        edge(S / 2, crown);
+        const float de = d + 0.35f * foil, w = std::max(1.5f, 0.25f * d);
+        const float ye = std::sqrt((rho + de) * (rho + de) - (rho - S / 2) * (rho - S / 2));
+        note(!in(S / 2, crown + 0.3f * d, 0.25f) && in(S / 2, crown + 0.3f * d, 8), "ring set back", S / 2, crown);
+        face(S / 2, ye + w / 2, true, "frame top");
+        if (-de - w > -16) face(-de - w / 2, ye / 2, true, "frame side");
+        face(std::max(-de, -16.0f) + 0.6f, ye - 0.6f, false, "spandrel");
+        // the cusps: where two lobes meet, the soffit comes down to the pointed curve under them
+        for (int f = 1; f <= 3; f++) {
+          const float a = kPi - f * foil / rho;
+          const float x = rho + rho * std::cos(a), y = rho * std::sin(a);
+          note(in(x + 0.4f * std::cos(a), y + 0.4f * std::sin(a), 8) && !in(x - 0.6f * std::cos(a), y - 0.6f * std::sin(a), 8),
+               "cusp", x, y);
+        }
+      }
+      if (!bad.empty()) {
+        std::printf("  %s:", m.name.c_str());
+        for (auto& e : bad) std::printf(" [%s]", e.c_str());
+        std::printf("\n");
+      }
+      CHECK(bad.empty());
+    }
+  }
+  size_t bytes = 0, boxBytes = 0;  // (what the arches' models keep in memory)
+  for (int i = 0; i < reg.modelCount(); i++) {
+    const ModelDef& m = reg.model(i);
+    if (!m.archPart) continue;
+    bytes += m.polys.capacity() * sizeof(ModelPoly);
+    boxBytes += (m.solid.capacity() + m.collision.capacity() + m.boxes.capacity()) * sizeof(ModelBox);
+    for (auto& rc : m.rotCollision) boxBytes += rc.capacity() * sizeof(ModelBox);
+  }
+  std::printf("  arches: %zu polygons in all, the most %zu (%s); %.1f MB of polygons, %.1f MB of boxes\n", total, most,
+              mostName.c_str(), bytes / 1048576.0, boxBytes / 1048576.0);
+  CHECK(most < (size_t)MAX_MODEL_POLYS);
+  // the impost: the jamb's face toward the opening set back, the impost over it standing out to it
+  {
+    const int im = reg.modelId("roman_arch_impost");
+    CHECK(im >= 0);
+    if (im >= 0) {
+      const ModelDef& m = reg.model(im);
+      CHECK(!pointInModel(m, vec3(15.5f, 6, 8)) && pointInModel(m, vec3(14.5f, 6, 8)) && pointInModel(m, vec3(15.5f, 14, 8)));
+      CHECK(!pointInModel(m, vec3(8, 6, 0.25f)) && pointInModel(m, vec3(8, 14, 0.25f)));
+    }
+  }
+
+  // building them: builders laid in a wall along x (then along z), each placed as the game does it
+  for (int axis : {0, 2}) {
+    std::map<std::tuple<int, int, int>, uint32_t> world;
+    auto get = [&](ivec3 p) {
+      auto it = world.find({p.x, p.y, p.z});
+      return it == world.end() ? 0u : it->second;
+    };
+    auto at = [&](int u, int y) { return axis == 0 ? ivec3(u, y, 0) : ivec3(0, y, u); };
+    auto pt = [&](float u, float y) { return axis == 0 ? vec3(u, y, 0.5f) : vec3(0.5f, y, u); };
+    auto solid = [&](float u, float y) {
+      vec3 p = pt(u, y);
+      ivec3 cl((int)std::floor(p.x), (int)std::floor(p.y), (int)std::floor(p.z));
+      return pointInCellLight(reg, get(cl), cl.f(), p);
+    };
+    const ivec3 dir = axis == 0 ? ivec3(1, 0, 0) : ivec3(0, 0, 1);
+    int rot = -1;
+    for (int r = 0; r < 24 && rot < 0; r++)
+      if (rotateDir(r, ivec3(1, 0, 0)) == dir && rotateDir(r, ivec3(0, 1, 0)) == ivec3(0, 1, 0)) rot = r;
+    Layer bl;
+    bl.model = (uint16_t)std::max(0, reg.modelId("roman_arch"));
+    bl.texA = bl.texB = (uint16_t)stone;
+    bl.rot = (uint8_t)rot;
+    const uint32_t builder = reg.internLayers(&bl, 1);
+    std::string why;
+    int built = 0;
+    auto place = [&](int u, int y) {
+      world[{at(u, y).x, at(u, y).y, at(u, y).z}] = builder;
+      auto ch = archBuild(reg, get, at(u, y), &why);
+      for (auto& e : ch) world[{e.first.x, e.first.y, e.first.z}] = e.second;
+      built += !ch.empty();
+    };
+    auto part = [&](int u, int y, ArchPart p, int sides) {  // the cell holds that part
+      const BlockState& st = reg.state(get(at(u, y)));
+      for (int i = 0; i < st.n; i++) {
+        const ModelDef& m = reg.model(st.l[i].model);
+        if (m.archPart == (uint8_t)p && (!sides || m.archSides == sides)) return true;
+      }
+      return false;
+    };
+    auto builtOf = [&](int u, int y, const std::string& name) {  // the cell holds a piece of that arch
+      const BlockState& st = reg.state(get(at(u, y)));
+      for (int i = 0; i < st.n; i++)
+        if (reg.model(st.l[i].model).name == name && st.l[i].xf) return true;
+      return false;
+    };
+    // a lone builder stays one; so do the legs and a top row not yet reaching the second leg
+    place(0, 0);
+    CHECK(built == 0 && get(at(0, 0)) == builder);
+    for (int y = 1; y <= 4; y++) place(0, y);
+    for (int y = 0; y <= 4; y++) place(6, y);
+    for (int u = 0; u <= 5; u++) place(u, 5);
+    CHECK(built == 0);
+    // ... the last one builds the arch over the five between (S = 80: rise 40, four rows: 2 to 5)
+    place(6, 5);
+    CHECK(built == 1 && why.empty());
+    bool tops = true, noBuilders = true;
+    for (int u = 0; u <= 6; u++) tops = tops && builtOf(u, 5, "roman_arch_5");
+    for (auto& e : world) {
+      const BlockState& st = reg.state(e.second);
+      for (int i = 0; i < st.n; i++) noBuilders = noBuilders && reg.model(st.l[i].model).archPart != (uint8_t)ArchPart::Builder;
+    }
+    CHECK(tops && noBuilders);
+    CHECK(builtOf(0, 2, "roman_arch_5") && builtOf(6, 2, "roman_arch_5") && !builtOf(0, 1, "roman_arch_5"));
+    CHECK(part(0, 1, ArchPart::Impost, 1) && part(6, 1, ArchPart::Impost, 1) && part(0, 0, ArchPart::Jamb, 1) &&
+          part(6, 0, ArchPart::Jamb, 1));
+    CHECK(builtOf(0, 3, "roman_arch_5_end") && builtOf(6, 3, "roman_arch_5_end") && !part(0, 3, ArchPart::Half, 0));
+    bool open = true;
+    for (int u = 1; u <= 5; u++)
+      for (int y = 0; y <= 1; y++) open = open && get(at(u, y)) == 0;
+    CHECK(open);
+    // its shape where it was built: the opening from u = 1 to 6, the springing at y = 2, the crown at 4.5
+    CHECK(!solid(3.5f, 4.4f) && solid(3.5f, 4.6f));
+    CHECK(!solid(1.06f, 2.1f) && solid(0.94f, 2.1f) && solid(0.25f, 2.1f) && !solid(5.94f, 2.1f) && solid(6.06f, 2.1f) &&
+          solid(6.75f, 2.1f));
+    const float r = 2.5f, y1 = 2 + std::sqrt(r * r - 1.0f);  // (1 from the opening's middle)
+    CHECK(!solid(2.5f, y1 - 0.08f) && solid(2.5f, y1 + 0.08f) && !solid(4.5f, y1 - 0.08f) && solid(4.5f, y1 + 0.08f));
+    // the impost stands out over the jamb into the opening's side
+    CHECK(solid(0.98f, 1.9f) && !solid(0.98f, 1.3f) && solid(6.02f, 1.9f) && !solid(6.02f, 1.3f));
+    // where a builder may go: into the room the arch took (to add a leg), not its top row or piers
+    CHECK(archMayReplace(reg, get(at(3, 4)), builder) && !archMayReplace(reg, get(at(3, 5)), builder) &&
+          !archMayReplace(reg, get(at(0, 3)), builder) && !archMayReplace(reg, get(at(0, 1)), builder));
+    // a leg in the middle: two arches of 2 (rise 1: one row up from 4), the middle pier theirs both
+    place(3, 4);
+    CHECK(built == 2);
+    CHECK(builtOf(1, 5, "roman_arch_2") && builtOf(2, 5, "roman_arch_2") && builtOf(4, 5, "roman_arch_2") &&
+          builtOf(5, 5, "roman_arch_2") && !builtOf(3, 5, "roman_arch_5"));
+    CHECK(get(at(3, 3)) == 0 && get(at(2, 3)) == 0 && get(at(1, 2)) == 0);
+    CHECK(!solid(2.0f, 4.9f) && solid(2.0f, 5.1f) && !solid(5.0f, 4.9f) && solid(5.0f, 5.1f) && solid(3.5f, 4.5f));
+    CHECK(part(0, 3, ArchPart::Impost, 1) && part(0, 2, ArchPart::Jamb, 1) && builtOf(0, 4, "roman_arch_2_end") &&
+          !builtOf(0, 2, "roman_arch_5_end"));
+    // ... carried down to the ground: two-sided jambs, a two-sided impost under the springing
+    for (int y = 3; y >= 0; y--) place(3, y);
+    CHECK(built == 6);
+    CHECK(part(3, 3, ArchPart::Impost, 2) && part(3, 2, ArchPart::Jamb, 2) && part(3, 0, ArchPart::Jamb, 2));
+    CHECK(!part(3, 4, ArchPart::Half, 0) && builtOf(3, 4, "roman_arch_2"));
+    // something else in the way stays: a stone in the room of a new arch
+    Layer st;
+    st.model = (uint16_t)reg.modelFull;
+    st.texA = st.texB = (uint16_t)stone;
+    const uint32_t stoneBlock = reg.internLayers(&st, 1);
+    for (int y = 0; y <= 6; y++) place(10, y);
+    world[{at(8, 5).x, at(8, 5).y, at(8, 5).z}] = stoneBlock;
+    for (int u = 6; u <= 9; u++) place(u, 6);
+    CHECK(built == 7);
+    CHECK(get(at(8, 5)) == stoneBlock && builtOf(8, 6, "roman_arch_3") && builtOf(7, 5, "roman_arch_3"));
+    // ... and the arch of the lower group sharing that leg (u = 6) stays whole, the new one's piece beside its own
+    CHECK(builtOf(4, 5, "roman_arch_2") && builtOf(6, 5, "roman_arch_2") && builtOf(6, 4, "roman_arch_2") &&
+          builtOf(6, 5, "roman_arch_3") && builtOf(6, 6, "roman_arch_3") && builtOf(6, 6, "roman_arch_3_end") &&
+          !builtOf(6, 5, "roman_arch_3_end") && !builtOf(6, 5, "roman_arch_2_end") && builtOf(6, 4, "roman_arch_2_end"));
+    // ... the leg now has an opening each side: two-sided jambs, the impost under the lower springing kept
+    CHECK(part(6, 3, ArchPart::Impost, 2) && part(6, 2, ArchPart::Jamb, 2) && part(6, 0, ArchPart::Jamb, 2));
+    int most4 = 0;  // (no cell over the layer budget, none holding two parts in one half)
+    for (auto& e : world) most4 = std::max(most4, (int)reg.state(e.second).n);
+    CHECK(most4 <= 3);
+    // an opening wider than the widest arch: told why, nothing built
+    why.clear();
+    const int before = built;
+    for (int u = 20; u <= 34; u++) place(u, 20);
+    place(20, 19);
+    place(34, 19);
+    CHECK(built == before && why.find("13") != std::string::npos && why.find("12") != std::string::npos);
+    // a top row placed against the side of the block before it: those builders face out of that side (across the
+    // wall), and the group's line still decides
+    int across = -1;
+    const ivec3 cdir = axis == 0 ? ivec3(0, 0, 1) : ivec3(1, 0, 0);
+    for (int r = 0; r < 24 && across < 0; r++)
+      if (rotateDir(r, ivec3(1, 0, 0)) == cdir && rotateDir(r, ivec3(0, 1, 0)) == ivec3(0, 1, 0)) across = r;
+    Layer al = bl;
+    al.rot = (uint8_t)across;
+    const uint32_t turned = reg.internLayers(&al, 1);
+    const int b0 = built;
+    for (int y = 40; y <= 42; y++) place(40, y), place(44, y);
+    for (int u = 40; u <= 44; u++) {
+      world[{at(u, 43).x, at(u, 43).y, at(u, 43).z}] = turned;
+      auto ch = archBuild(reg, get, at(u, 43), &why);
+      for (auto& e : ch) world[{e.first.x, e.first.y, e.first.z}] = e.second;
+      built += !ch.empty();
+    }
+    CHECK(built == b0 + 1 && builtOf(42, 43, "roman_arch_3") && part(40, 40, ArchPart::Jamb, 1));
   }
 }
 
@@ -1331,13 +1659,13 @@ struct StateSigs {
 // biome alone (ground, plants and trees) and for one structure of each kind. A change to the generator that is meant
 // changes them here, in the same commit; any other difference is a mistake.
 static void testWorldgenGolden(Content& c) {
-  static const uint64_t kDefault = 0x53494c4c9bfbac56ull;
+  static const uint64_t kDefault = 0xf30c6a73272cb938ull;
   static const uint64_t kBiome[kLandBiomeCount] = {
-      0x220001dc190742a7ull, 0xe885d3bb12e84929ull, 0x972893c70890c9d9ull, 0xff951b8606daf833ull,
-      0xd7b61a008ce982c3ull, 0xf6dde416db85c187ull, 0xa8047ec4c3bae8d0ull, 0xda06dee2c3721f7cull,
-      0x36b0e3e361f53700ull, 0x0718e36c5d5f52baull, 0x3bb4a5ae2a2702a1ull, 0x70a0e80976a15b2full};
+      0x029fd53ef56f532bull, 0xe6978082aabe7847ull, 0x5cf8fce03dca3899ull, 0x7484d699eb03a41bull,
+      0x8c24fcb95580501dull, 0x5c122d61d4cf0debull, 0x787105105dc9e83aull, 0x0d0038342ec8a51cull,
+      0x997221ac3ba66166ull, 0x3ebdfd2c74c80b32ull, 0x26261b1e4592d67dull, 0x55f479b21d8123b1ull};
   static const uint64_t kStructure[5] = {  // house, tower, ruin, well, stilt hut
-      0x6403b0cb55e07f65ull, 0x0a20aa86f8e14843ull, 0x5ae3e45f135b71a6ull, 0x1ffa9fa298db7ba1ull, 0xe9e3312f00146db4ull};
+      0xa386be6bac18bafbull, 0x0a20aa86f8e14843ull, 0x5ae3e45f135b71a6ull, 0x1ffa9fa298db7ba1ull, 0x61e8404e29fa2104ull};
   static const char* kStructNames[5] = {"house", "tower", "ruin", "well", "stilt hut"};
   StateSigs sigs(c.reg);
   std::vector<uint32_t> cells(CS3);
@@ -7058,7 +7386,8 @@ static void testDocs(Content& c, const std::string& tmp) {
   }
   for (int i = 0; i < reg.textureCount(); i++)
     if (reg.tex(i).name != "air") has(normName(reg.tex(i).name));
-  for (int i = 0; i < reg.modelCount(); i++) has(normName(reg.model(i).name));
+  for (int i = 0; i < reg.modelCount(); i++)
+    if (!archPiece(reg.model(i))) has(normName(reg.model(i).name));
   for (int m = 1; m < MIX_COUNT; m++) has(Vocab::mixName(m));
   CHECK(missing == 0);
   // every line of commands parses (with the names the docs define on the way)
@@ -7679,6 +8008,8 @@ int main(int argc, char** argv) {
     testBigBlocks(c, tmp);
     testSweeps(c);
     testSlopes(c);
+  } else if (c.ok && only && std::string(only) == "arches") {  // (the self-building arches: shapes, building)
+    testArches(c);
   } else if (c.ok && only && std::string(only) == "docs") {
     testDocs(c, tmp);
   } else if (c.ok && only && std::string(only) == "worldgen") {
@@ -7726,6 +8057,7 @@ int main(int argc, char** argv) {
     testTransforms(c, tmp);
     testBigBlocks(c, tmp);
     testSweeps(c);
+    testArches(c);
     testSlopes(c);
     testCommands(c, tmp);
     testArchLand(c, tmp);

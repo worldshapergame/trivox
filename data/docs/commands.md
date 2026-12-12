@@ -3461,16 +3461,23 @@ The shapes blocks take. Without one a block is a cube (`full`).
 - `wedge half top`: turns upside down on ceilings
 - `stairs` (also `stair` or `staircase`): turns upside down on ceilings
 - `spike`
+- `round edge`: turns upside down on ceilings
+- `cove`: turns upside down on ceilings
+- `round corner`: turns upside down on ceilings
 - `pillar 2` (also `rod` or `stick`): of the pillar family (thicken and thin step through it)
 - `pillar 4` (also `post`, `pole` or `thin pillar`): of the pillar family (thicken and thin step through it), not in the creative menu
 - `pillar 8` (also `pillar` or `thick pillar`): of the pillar family (thicken and thin step through it)
 - `pillar 12`: of the pillar family (thicken and thin step through it), not in the creative menu
+- `column 4`: of the column family (thicken and thin step through it)
+- `column 8`: of the column family (thicken and thin step through it)
+- `column 12`: of the column family (thicken and thin step through it), not in the creative menu
 - `stub 4`: of the stub family (thicken and thin step through it)
 - `stub 8`: of the stub family (thicken and thin step through it)
 - `stub 12`: of the stub family (thicken and thin step through it), not in the creative menu
 - `beam`
 - `cornice`
 - `moulding`
+- `skirting`
 - `wall`: of the pane family (thicken and thin step through it)
 - `thin wall` (also `thin wall`): of the pane family (thicken and thin step through it), not in the creative menu
 - `pane`: of the pane family (thicken and thin step through it)
@@ -3483,11 +3490,21 @@ The shapes blocks take. Without one a block is a cube (`full`).
 - `frame`
 - `ladder`
 - `chain`
+- `baluster`
+- `corbel`
 - `arch`
+- `arch pointed`
+- `arch segmental`
+- `arch quarter`
+- `roman arch`: builds itself: laid as an upside-down U in a wall (a top row, a leg down at each end), it becomes one arch of its kind over the opening, more legs an arcade
+- `gothic arch`: builds itself: laid as an upside-down U in a wall (a top row, a leg down at each end), it becomes one arch of its kind over the opening, more legs an arcade
+- `segmental arch`: builds itself: laid as an upside-down U in a wall (a top row, a leg down at each end), it becomes one arch of its kind over the opening, more legs an arcade
+- `arabian arch`: builds itself: laid as an upside-down U in a wall (a top row, a leg down at each end), it becomes one arch of its kind over the opening, more legs an arcade
+- `indian arch`: builds itself: laid as an upside-down U in a wall (a top row, a leg down at each end), it becomes one arch of its kind over the opening, more legs an arcade
 - `hollow`
 - `sphere` (also `ball` or `orb`)
 - `dome`
-- `cylinder`
+- `cylinder`: of the column family (thicken and thin step through it)
 - `cone`
 - `pyramid`
 - `barrel`
@@ -3515,6 +3532,8 @@ The shapes blocks take. Without one a block is a cube (`full`).
 - `shelf`
 - `crate`: not in the creative menu
 - `bed`
+- `urn`
+- `ball finial`
 - `dining chair`
 - `dining table`
 - `single bed`

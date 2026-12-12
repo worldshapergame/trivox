@@ -1674,6 +1674,18 @@ void App::testStep() {
     }
     if (c == "look" && game) { game->player.yaw = f(1) * PI / 180; game->player.pitch = f(2) * PI / 180; continue; }
     if (c == "tp" && game) { game->player.pos = vec3(f(1), f(2), f(3)) * 3.0f; game->player.vel = vec3(0, 0, 0); continue; }
+    if (c == "place" && game) {  // place X Y Z: the held item placed in that cell as a player would, on its first
+      // block of below, the four sides and above (so an arch's builders build it); the player kept out of the way
+      const ivec3 t((int)f(1), (int)f(2), (int)f(3));
+      static const ivec3 kFrom[6] = {ivec3(0, -1, 0), ivec3(-1, 0, 0), ivec3(1, 0, 0), ivec3(0, 0, -1), ivec3(0, 0, 1), ivec3(0, 1, 0)};
+      for (ivec3 d : kFrom)
+        if (game->world->get(t + d)) {
+          game->placeAt(vec3(t.x + 0.5f, t.y + 0.5f, t.z + 0.5f), vec3((float)d.x, (float)d.y, (float)d.z),
+                        game->hotbar[game->selected], ToolMode::Place);
+          break;
+        }
+      continue;
+    }
     if (c == "view" && game) {  // view X Y Z YAW PITCH DIST: the eye DIST blocks from block X Y Z, looking at it
       float yaw = f(4) * PI / 180, pitch = f(5) * PI / 180;
       vec3 dir(std::cos(pitch) * std::sin(yaw), std::sin(pitch), -std::cos(pitch) * std::cos(yaw));
