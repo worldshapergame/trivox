@@ -626,9 +626,6 @@ read picture tower
 pixel 80 45 of picture tower
 ```
 
-A chat line that starts with `.` goes to the AI helper, when the game can reach one (Mods screen: AI helper). It uses
-all of these commands to see, build and keep watch, and keeps going until the job is done or someone types `.stop`.
-
 ## Colours and keys
 
 Every word is coloured by what it is, the same everywhere commands appear (the chat, command blocks, these lessons).

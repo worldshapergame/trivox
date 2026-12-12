@@ -3,9 +3,6 @@
 // Mods can register textures, models, custom GLSL texture patterns and reactions, hook events
 // (tick, place, break, chat, HUD drawing, pointer input, chunk generation, network messages),
 // change settings and worldgen parameters, and read/write the world.
-#include <atomic>
-#include <map>
-#include <memory>
 #include <string>
 #include <vector>
 #include <mutex>
@@ -35,8 +32,6 @@ struct ModHooks {
   std::function<bool(ivec3&)> playerThere;  // the block the player looks at (false: the sky)
   // a faint block under the chat lines (game.chat_live): a title line, then the last lines of text; both empty: none
   std::function<void(const std::string& title, const std::string& text)> chatLive;
-  // starts the player's AI program (Ollama) on this computer for 127.0.0.1:port (false: why not)
-  std::function<bool(int port, std::string& why)> startAi;
   std::function<void(vec3)> teleport;
   std::function<bool()> playerFlying;
   std::function<void(bool)> setFlying;
@@ -46,7 +41,7 @@ struct ModHooks {
   std::function<void(float, float, const std::string&, float, uint32_t)> drawText;
   std::function<void(float, float, float, float, uint32_t)> drawRect;
   std::function<vec2(const std::string&, float)> textSize;  // (how wide and tall game.text would draw it)
-  // a line in this screen's chat only (kind: -1 plain, 0 info, 1 done, 2 error, 3 warning, 5 the AI helper)
+  // a line in this screen's chat only (kind: -1 plain, 0 info, 1 done, 2 error, 3 warning)
   std::function<void(const std::string&, int)> show;
   std::function<std::string(const std::string&)> getSetting;
   std::function<void(const std::string&, const std::string&)> setSetting;
@@ -126,18 +121,6 @@ class LuaHost {
   std::vector<Timer> timers;
   double clock = 0;  // seconds of tick so far
   uint32_t generation = 0;  // (a new Lua state: what the old one waited for is dropped)
-
-  // game.ai: requests to the player's own AI server (setting "ai server"), each on a thread of its own; the lines of
-  // the answer as they arrive and the whole answer reach Lua from tick
-  struct AiMail;
-  std::shared_ptr<AiMail> aiMail;
-  struct AiPending {
-    int doneRef = -1, lineRef = -1;
-    std::shared_ptr<std::atomic<bool>> cancel;
-  };
-  std::map<int, AiPending> aiPending;
-  int aiNext = 1;
-  void aiStopAll();  // (a new Lua state, the world closing: what was asked is dropped)
 
  private:
   int eventsRef_ = -1;

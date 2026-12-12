@@ -1,7 +1,6 @@
 #include "app/app.h"
 #include "audio/audio.h"
 #include <climits>
-#include "net/localai.h"
 #include "net/netgame.h"
 #include "net/netcheck.h"
 #include "net/portmap.h"
@@ -223,14 +222,12 @@ bool App::init(int argc, char** argv) {
   worldsDir = pathJoin(dataDir, "worlds");
   makeDirs(worldsDir);
   g_settings.load(pathJoin(dataDir, "settings.json"));
-  // game.setting(name [, value]): what mods keep, saved at once (the AI's server, its model)
+  // game.setting(name [, value]): what mods keep, saved at once
   g_modHooks.getSetting = [](const std::string& k) {
     if (k == "player name") return g_settings.playerName;  // (read only: the name players see)
     auto it = g_settings.modSettings.find(k);
     return it == g_settings.modSettings.end() ? std::string() : it->second;
   };
-  // the AI helper starts Ollama on this PC when nobody answers at its address (it ends with the game)
-  g_modHooks.startAi = [](int port, std::string& why) { return localAiStart(port, why); };
   g_modHooks.setSetting = [this](const std::string& k, const std::string& v) {
     if (k == "player name") return;
     if (v.empty()) g_settings.modSettings.erase(k);
@@ -319,7 +316,6 @@ void App::quit() {
   PortMapper::get().shutdown();  // give the router its ports back
   g_settings.save(pathJoin(dataDir, "settings.json"));
   g_jobs.stop();
-  localAiStop();  // (only the Ollama the game started)
   if (gl) SDL_GL_DestroyContext(gl);
   if (window) SDL_DestroyWindow(window);
   g_audio.shutdown();
@@ -1092,20 +1088,16 @@ void App::drawMods() {
     std::string sub = !m.error.empty() ? m.error : (m.description.empty() ? m.id : m.description);
     {
       // as much as fits left of the buttons
-      float avail = row.w - ui.u(m.builtin ? (m.id == "base" ? 10 : 50) : 130);
+      float avail = row.w - ui.u(m.builtin ? 10 : 130);
       while (!sub.empty() && ui.d.textWidth(sub, ui.textPx(0.5f)) > avail) sub.pop_back();
       ui.label(row.x + ui.u(5), row.y + ui.u(18), sub, m.error.empty() ? ui.theme.textDim : Color(255, 120, 100), 0.5f);
     }
-    if (m.builtin && m.id == "base") continue;  // (the game itself: always on)
+    if (m.builtin) continue;
     float bx = row.r() - ui.u(4);
     auto btn = [&](const char* label, float w, int k) {
       bx -= w + ui.u(3);
       return ui.button(ui.id(label, (int)i * 8 + k), {bx, row.y + ui.u(5), w, rowH - ui.u(10)}, label);
     };
-    if (m.builtin) {  // (the AI helper: on or off, never deleted)
-      if (btn(m.enabled ? "On" : "Off", ui.u(34), 3)) { mods.setEnabled((int)i, !m.enabled); contentDirty_ = true; }
-      continue;
-    }
     if (btn("Del", ui.u(34), 0)) { mods.remove(m.id); contentDirty_ = true; break; }
     if (btn("v", ui.u(20), 1)) { mods.move((int)i, 1); contentDirty_ = true; }
     if (btn("^", ui.u(20), 2)) { mods.move((int)i, -1); contentDirty_ = true; }

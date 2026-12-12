@@ -6,12 +6,10 @@
 #include "world/chunk.h"
 #include "core/util.h"
 #include "core/json.h"
-#include "net/http.h"
 #include <algorithm>
 #include <cctype>
 #include <cstdio>
 #include <map>
-#include <thread>
 #include <cmath>
 extern "C" {
 #include "lua.h"
@@ -648,15 +646,15 @@ static int l_hotbar(lua_State* L) {
 }
 static int l_chat(lua_State* L) { if (g_modHooks.chat) g_modHooks.chat(luaL_checkstring(L, 1)); return 0; }
 // game.show(text [, kind]): a line in this screen's chat only, not said by anyone (kind: "info", "done", "error",
-// "warning", "ai")
+// "warning")
 static int l_show(lua_State* L) {
   std::string k = luaL_optstring(L, 2, "");
-  int kind = k == "info" ? 0 : k == "done" ? 1 : k == "error" ? 2 : k == "warning" ? 3 : k == "ai" ? 5 : -1;
+  int kind = k == "info" ? 0 : k == "done" ? 1 : k == "error" ? 2 : k == "warning" ? 3 : -1;
   if (g_modHooks.show) g_modHooks.show(luaL_checkstring(L, 1), kind);
   return 0;
 }
 // game.chat_live([title [, text]]): a faint block under this screen's chat that is not a chat line: the title, then
-// the last lines of text (what is happening now, such as the AI's thinking as it comes). Each call replaces it; no
+// the last lines of text (what is happening now, such as a long job's progress). Each call replaces it; no
 // arguments remove it.
 static int l_chatLive(lua_State* L) {
   if (g_modHooks.chatLive) g_modHooks.chatLive(luaL_optstring(L, 1, ""), luaL_optstring(L, 2, ""));
@@ -1030,196 +1028,7 @@ static bool runModCommand(LuaHost& h, const cmd::CmdDef& d, const Json& ctx, con
 }
 
 
-// ====================================================================== the local AI, JSON, a world's files
-struct LuaHost::AiMail {
-  std::mutex mu;
-  struct Ev {
-    int id = 0;
-    bool done = false;
-    std::string text;  // a line of the answer (done: all of it)
-    int status = 0;
-    std::string error;
-  };
-  std::vector<Ev> evs;
-};
-
-static std::string aiServer() {
-  std::string s = g_modHooks.getSetting ? g_modHooks.getSetting("ai server") : "";
-  while (!s.empty() && (s.back() == '/' || s.back() == ' ')) s.pop_back();
-  return s.empty() ? "http://127.0.0.1:11434" : s;
-}
-
-// game.ai.request{path = "/api/chat", body = {...} or "text", method = "POST", timeout = 1800,
-//   on_line = function(line) end, on_done = function(res) end} -> id. res: ok, status, body, json (the body read as
-// JSON, when it is), error. The server is the one the player chose (game.ai.server()), never a mod's.
-static int l_aiRequest(lua_State* L) {
-  LuaHost* h = host(L);
-  luaL_checktype(L, 1, LUA_TTABLE);
-  HttpRequest rq;
-  std::string path = optString(L, 1, "path", "/");
-  if (path.empty() || path[0] != '/') path = "/" + path;
-  rq.url = aiServer() + path;
-  lua_getfield(L, 1, "body");
-  if (lua_type(L, -1) == LUA_TSTRING) {
-    size_t n = 0;
-    const char* s = lua_tolstring(L, -1, &n);
-    rq.body.assign(s, n);
-  } else if (lua_istable(L, -1)) {
-    rq.body = toJson(L, -1).dump(0);
-  }
-  lua_pop(L, 1);
-  rq.method = optString(L, 1, "method", rq.body.empty() ? "GET" : "POST");
-  rq.timeoutMs = (int)std::clamp(optNumber(L, 1, "timeout", 1800), 1.0, 86400.0) * 1000;
-  LuaHost::AiPending p;
-  if (lua_getfield(L, 1, "on_done") == LUA_TFUNCTION) p.doneRef = luaL_ref(L, LUA_REGISTRYINDEX);
-  else lua_pop(L, 1);
-  if (lua_getfield(L, 1, "on_line") == LUA_TFUNCTION) p.lineRef = luaL_ref(L, LUA_REGISTRYINDEX);
-  else lua_pop(L, 1);
-  p.cancel = std::make_shared<std::atomic<bool>>(false);
-  if (!h->aiMail) h->aiMail = std::make_shared<LuaHost::AiMail>();
-  const int id = h->aiNext++;
-  h->aiPending[id] = p;
-  std::shared_ptr<LuaHost::AiMail> mail = h->aiMail;
-  std::shared_ptr<std::atomic<bool>> cancel = p.cancel;
-  const bool lines = p.lineRef >= 0;
-  std::thread([rq, mail, cancel, id, lines]() {
-    std::string part;
-    auto onBody = [&](const char* d, size_t n) {
-      if (lines) {
-        part.append(d, n);
-        std::vector<std::string> got;
-        for (size_t nl; (nl = part.find('\n')) != std::string::npos;) {
-          got.push_back(part.substr(0, nl));
-          part.erase(0, nl + 1);
-        }
-        if (!got.empty()) {
-          std::lock_guard<std::mutex> lk(mail->mu);
-          for (auto& g : got) mail->evs.push_back({id, false, std::move(g), 0, ""});
-        }
-      }
-      return !cancel->load();
-    };
-    HttpResponse r = httpFetch(rq, cancel.get(), onBody);
-    std::lock_guard<std::mutex> lk(mail->mu);
-    if (lines && !part.empty()) mail->evs.push_back({id, false, part, 0, ""});
-    mail->evs.push_back({id, true, std::move(r.body), r.status, r.error});
-  }).detach();
-  lua_pushinteger(L, id);
-  return 1;
-}
-static void aiForget(lua_State* L, LuaHost& h, int id) {
-  auto it = h.aiPending.find(id);
-  if (it == h.aiPending.end()) return;
-  it->second.cancel->store(true);
-  if (L) {
-    if (it->second.doneRef >= 0) luaL_unref(L, LUA_REGISTRYINDEX, it->second.doneRef);
-    if (it->second.lineRef >= 0) luaL_unref(L, LUA_REGISTRYINDEX, it->second.lineRef);
-  }
-  h.aiPending.erase(it);
-}
-// game.ai.cancel(id): stops waiting for it (on_done is not called)
-static int l_aiCancel(lua_State* L) {
-  aiForget(L, *host(L), (int)luaL_checkinteger(L, 1));
-  return 0;
-}
-// game.ai.server(): the address of the player's AI server (setting "ai server"; Ollama's on this computer by default)
-static int l_aiServer(lua_State* L) {
-  lua_pushstring(L, aiServer().c_str());
-  return 1;
-}
-// game.ai.start() -> true, or false and why: when the AI server is this computer's and nobody answers there, starts
-// Ollama (hidden; it ends when the game closes). It answers within seconds: try again until it does.
-static int l_aiStart(lua_State* L) {
-  std::string host, path, why;
-  int port = 0;
-  bool ok = false;
-  if (!httpParseUrl(aiServer(), host, port, path)) why = "the AI server's address is not http://HOST:PORT";
-  else if (host != "127.0.0.1" && host != "localhost" && host != "::1" && host != "[::1]")
-    why = "the AI server is another computer (" + host + "): start Ollama there";
-  else if (!g_modHooks.startAi) why = "this game cannot start programs";
-  else ok = g_modHooks.startAi(port, why);
-  lua_pushboolean(L, ok);
-  if (ok) return 1;
-  lua_pushstring(L, why.c_str());
-  return 2;
-}
-// game.ai.waiting(): how many requests have no answer yet
-static int l_aiWaiting(lua_State* L) {
-  lua_pushinteger(L, (lua_Integer)host(L)->aiPending.size());
-  return 1;
-}
-static const luaL_Reg kAiFns[] = {
-    {"request", l_aiRequest}, {"cancel", l_aiCancel}, {"server", l_aiServer}, {"waiting", l_aiWaiting},
-    {"start", l_aiStart}, {nullptr, nullptr}};
-
-void LuaHost::aiStopAll() {
-  for (auto& e : aiPending) e.second.cancel->store(true);
-  if (L)
-    for (auto& e : aiPending) {
-      if (e.second.doneRef >= 0) luaL_unref(L, LUA_REGISTRYINDEX, e.second.doneRef);
-      if (e.second.lineRef >= 0) luaL_unref(L, LUA_REGISTRYINDEX, e.second.lineRef);
-    }
-  aiPending.clear();
-  aiMail.reset();  // (answers still coming go to the old mailbox, which no one reads)
-}
-
-// the answers that came: each line to on_line, then the whole to on_done (main thread, from tick)
-static void aiDeliver(LuaHost& h) {
-  if (!h.aiMail || !h.L) return;
-  std::vector<LuaHost::AiMail::Ev> evs;
-  {
-    std::lock_guard<std::mutex> lk(h.aiMail->mu);
-    evs.swap(h.aiMail->evs);
-  }
-  lua_State* L = h.L;
-  for (auto& e : evs) {
-    auto it = h.aiPending.find(e.id);
-    if (it == h.aiPending.end()) continue;  // (cancelled)
-    LuaHost::AiPending p = it->second;
-    if (e.done) h.aiPending.erase(it);
-    int ref = e.done ? p.doneRef : p.lineRef;
-    if (ref < 0) continue;
-    lua_rawgeti(L, LUA_REGISTRYINDEX, ref);
-    if (!e.done) {
-      lua_pushlstring(L, e.text.data(), e.text.size());
-    } else {
-      luaL_unref(L, LUA_REGISTRYINDEX, ref);
-      if (p.lineRef >= 0) luaL_unref(L, LUA_REGISTRYINDEX, p.lineRef);
-      lua_createtable(L, 0, 5);
-      const bool ok = e.error.empty() && e.status >= 200 && e.status < 300;
-      lua_pushboolean(L, ok);
-      lua_setfield(L, -2, "ok");
-      lua_pushinteger(L, e.status);
-      lua_setfield(L, -2, "status");
-      lua_pushlstring(L, e.text.data(), e.text.size());
-      lua_setfield(L, -2, "body");
-      std::string err = e.error;
-      if (err.empty() && !ok) err = "the server answered " + std::to_string(e.status);
-      if (!err.empty()) {
-        lua_pushstring(L, err.c_str());
-        lua_setfield(L, -2, "error");
-      }
-      bool parsed = false;
-      size_t k = e.text.find_first_not_of(" \t\r\n");
-      if (k != std::string::npos && (e.text[k] == '{' || e.text[k] == '[')) {
-        Json j = Json::parse(e.text, &parsed);
-        if (parsed) {
-          pushJson(L, j);
-          lua_setfield(L, -2, "json");
-        }
-      }
-    }
-    if (lua_pcall(L, 1, 0, 0) != LUA_OK) {
-      std::string m = lua_tostring(L, -1) ? lua_tostring(L, -1) : "?";
-      logError("mod game.ai: %s", m.c_str());
-      h.log.push_back("error in game.ai: " + m);
-      if (h.log.size() > 100) h.log.erase(h.log.begin());
-      lua_pop(L, 1);
-    }
-    if (!h.L) return;
-  }
-}
-
+// ====================================================================== JSON, a world's files
 // game.json(value [, pretty]) -> text; game.unjson(text) -> value (nil and why when it is not JSON)
 static int l_json(lua_State* L) {
   std::string s = toJson(L, 1).dump(lua_toboolean(L, 2) ? 2 : 0);
@@ -1319,7 +1128,7 @@ static std::string base64(const uint8_t* d, size_t n) {
   }
   return s;
 }
-// game.base64(bytes): bytes as base64 text (images for an AI that sees)
+// game.base64(bytes): bytes as base64 text
 static int l_base64(lua_State* L) {
   size_t n = 0;
   const char* d = luaL_checklstring(L, 1, &n);
@@ -1464,7 +1273,6 @@ void LuaHost::close() {
   generation++;  // (jobs still running and timers belong to the state that goes)
   jobsEnded.clear();
   timers.clear();
-  aiStopAll();
   if (L) {
     cmd::retireModCommands();  // (their functions go with this Lua state)
     lua_close(L);
@@ -1484,7 +1292,6 @@ void LuaHost::worldClosed() {
   }
   jobsEnded.clear();
   timers.clear();
-  aiStopAll();  // (its answers would come to the next world)
 }
 
 void LuaHost::reset(Registry* r) {
@@ -1510,8 +1317,6 @@ void LuaHost::reset(Registry* r) {
   lua_newtable(L);
   lua_setfield(L, LUA_REGISTRYINDEX, "trivox_events");
   luaL_newlib(L, kGameFns);
-  luaL_newlib(L, kAiFns);
-  lua_setfield(L, -2, "ai");
   // constants
   lua_createtable(L, MIX_COUNT, 0);
   for (int i = 0; i < MIX_COUNT; i++) { lua_pushstring(L, kMixNames[i]); lua_rawseti(L, -2, i); }
@@ -1622,7 +1427,6 @@ void LuaHost::tick(float dt) {
       luaL_unref(L, LUA_REGISTRYINDEX, e.jobRef);
     }
   }
-  aiDeliver(*this);  // (game.ai's answers)
   // game.after's timers that are due
   if (!timers.empty()) {
     std::vector<Timer> due;
@@ -1689,7 +1493,6 @@ void LuaHost::worldReady() { fire(*this, "world_ready", [&](lua_State*) { return
 
 // ====================================================================== ModManager
 static const char* kBaseId = "base";
-static const char* kAiId = "ai";  // the built-in AI helper (data/ai): "." in the chat talks to it
 
 void ModManager::init(const std::string& dir) {
   modsDir = dir;
@@ -1769,17 +1572,8 @@ void ModManager::scan() {
   readMeta(base);
   computeHash(base);
   found.push_back(base);
-  ModInfo ai;
-  ai.id = kAiId;
-  ai.name = "AI helper";
-  ai.builtin = true;
-  ai.author = "Trivox";
-  readMeta(ai);
-  computeHash(ai);
-  if (enabled.count(kAiId)) ai.enabled = enabled[kAiId];  // (it can be turned off in the Mods screen)
-  found.push_back(ai);
   for (auto& d : listDir(modsDir, true)) {
-    if (d == kBaseId || d == kAiId) continue;  // (the built-in ones' names)
+    if (d == kBaseId) continue;
     ModInfo m;
     m.id = d;
     m.name = d;
@@ -1863,7 +1657,6 @@ static std::string sanitizeId(std::string s) {
 bool ModManager::installTree(const std::string& idIn, const std::vector<std::pair<std::string, std::vector<uint8_t>>>& files, std::string& msg) {
   std::string id = sanitizeId(idIn);
   if (id == kBaseId) id = "base_mod";
-  if (id == kAiId) id = "ai_mod";
   std::string dir = pathJoin(modsDir, id);
   removeTree(dir);
   makeDirs(dir);

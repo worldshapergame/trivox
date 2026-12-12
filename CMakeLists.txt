@@ -153,7 +153,7 @@ endif()
 
 if(TRIVOX_TESTS AND NOT ANDROID AND NOT CMAKE_CROSSCOMPILING)
   enable_testing()
-  add_executable(trivox_tests tests/tests.cpp tests/fake_http.cpp)
+  add_executable(trivox_tests tests/tests.cpp)
   target_link_libraries(trivox_tests PRIVATE engine)
   # (where tests/arch.txt is: the unit tests run the test land's command lines from it)
   target_compile_definitions(trivox_tests PRIVATE TRIVOX_SOURCE_DIR="${CMAKE_SOURCE_DIR}")

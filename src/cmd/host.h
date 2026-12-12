@@ -443,7 +443,7 @@ struct Definition {
 };
 
 // Names the world keeps for places (commands_world.cpp): a zone is an area of any shape (zone castle is ...; inside
-// another zone: part of castle), a mark one cell (mark gate at there). Nothing draws them: scripts and the AI find
+// another zone: part of castle), a mark one cell (mark gate at there). Nothing draws them: scripts and mods find
 // things by them (fill zone tower with glass, tp me to mark gate).
 struct Zone {
   std::string name, parent, about;

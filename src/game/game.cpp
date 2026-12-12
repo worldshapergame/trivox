@@ -440,11 +440,10 @@ void Game::stop() {
   lighting.clear();
   world->onChange = nullptr;
   world.reset();
-  {  // (the app's own hooks outlive the world: settings, starting the AI)
+  {  // (the app's own hooks outlive the world: the settings mods keep)
     ModHooks keep;
     keep.getSetting = std::move(g_modHooks.getSetting);
     keep.setSetting = std::move(g_modHooks.setSetting);
-    keep.startAi = std::move(g_modHooks.startAi);
     g_modHooks = std::move(keep);
   }
   if (g_mods) g_mods->lua.worldClosed();
@@ -2448,7 +2447,7 @@ void Game::drawHUD(UI& ui) {
       if (pieces.empty()) pieces.push_back({0, 0});
     };
     for (size_t i = chat.size(); i-- > 0 && (int)lines.size() < maxLines;) {
-      if (!chatOpen && sessionTime - chat[i].time > (chat[i].kind == 2 ? 15 : chat[i].kind == 5 ? 30 : 10)) continue;
+      if (!chatOpen && sessionTime - chat[i].time > (chat[i].kind == 2 ? 15 : 10)) continue;
       Color c = ui.theme.text;
       switch (chat[i].kind) {
         case 0: c = Color(196, 200, 212); break;   // what a command found out
@@ -2456,7 +2455,6 @@ void Game::drawHUD(UI& ui) {
         case 2: c = Color(255, 118, 104); break;   // error
         case 3: c = Color(255, 204, 96); break;    // warning
         case 4: c = Color(150, 156, 172); break;   // a command as typed
-        case 5: c = Color(150, 214, 255); break;   // the AI helper
         default: break;
       }
       const std::string& t = chat[i].text;
@@ -2488,7 +2486,7 @@ void Game::drawHUD(UI& ui) {
       }
       y += lineH;
     }
-    // what is happening now (game.chat_live: the AI's state, then the last lines of its thinking as it comes), faint
+    // what is happening now (game.chat_live: a mod's title, then the last lines of its text as it comes), faint
     // under the lines; it is no chat line and goes when it is over
     if (!liveTitle_.empty() || !liveText_.empty()) {
       auto faint = [&](const std::string& part, Color c, int shade) {

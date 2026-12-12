@@ -1023,7 +1023,7 @@ int runThereDistance(Exec& ex, const Stmt& st) {
 int runLua(Exec& ex, const Stmt& st) {
   std::string code = st.object ? st.object->s : std::string();  // (as written: $ is Lua's own)
   if (code.size() >= 2 && code.front() == '{' && code.back() == '}') code = code.substr(1, code.size() - 2);
-  if (ex.ctx().hasSelf) return ex.fail("lua runs from the host's chat, a mod or the AI, not from command blocks"), RES_ERR;
+  if (ex.ctx().hasSelf) return ex.fail("lua runs from the host's chat or a mod, not from command blocks"), RES_ERR;
   if (ex.ctx().player > 0) return ex.fail("only the host runs Lua"), RES_ERR;
   if (!g_luaCommand) return ex.fail("Lua is not running here"), RES_ERR;
   std::string out;

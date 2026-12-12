@@ -66,8 +66,7 @@ struct Settings {
   // the version of the Play together rules this player agreed to (0: not yet; app.cpp kRulesVersion). Not a setting:
   // "reset" leaves it alone.
   int rulesAccepted = 0;
-  // what mods keep (game.setting(name, value)): the local AI's server and model ("ai server", "ai model"...). Not
-  // reset with a tab.
+  // what mods keep (game.setting(name, value)). Not reset with a tab.
   std::map<std::string, std::string> modSettings;
   void load(const std::string& path);
   // back to the defaults: one settings tab (0 graphics, 1 controls, 2 other)

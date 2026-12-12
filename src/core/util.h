@@ -14,7 +14,7 @@ void logInfo(const char* fmt, ...);
 void logError(const char* fmt, ...);
 // The game's log as it happens: what logInfo and logError print, chat, the commands run and what they said, what
 // players do (blocks broken and placed, who came and went, who went into which zone) and the behaviours that ran.
-// The last 20,000 lines stay in memory for mods (game.log) and the AI, which can wake on any of them. Any thread.
+// The last 20,000 lines stay in memory for mods (game.events). Any thread.
 struct LogEntry {
   uint64_t seq = 0;  // 1, 2, 3... in order
   double t = 0;      // nowSeconds()

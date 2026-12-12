@@ -51,15 +51,6 @@ the email yourself. Reports are used only to deal with the problem reported.
 Mods are made by players, not by Trivox's makers. A mod you add, or one a host's game uses (downloaded for that
 visit and deleted when you leave), runs inside the game. Join only people you trust.
 
-## The AI helper
-
-A chat line that starts with a dot (`.build a tower`) goes to an AI model that **you** run, by default Ollama on the
-same computer (address `http://127.0.0.1:11434`). The game sends it your line, the chat it has heard, what its
-commands found out and the pictures it takes, and nothing goes anywhere else. If you give it another address
-(`.server ...`), these go to that computer instead. In a shared game the AI runs on the host's computer: a visitor's
-dot lines go to the host's game, encrypted like the rest of the chat. What it was told and did is kept with the
-world (`mods/ai-state.json` and `mods/ai-history.jsonl` in the world's folder), on that device only.
-
 ## Children
 
 Trivox is not directed at children under 13 and does not knowingly collect personal data from anyone.
