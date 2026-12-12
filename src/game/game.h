@@ -303,6 +303,7 @@ class Game {
   float exposure = 1.0f, exposureTarget = 1.0f, exposureAvg = 1.0f;
  private:
   bool keyUpTap_ = false, keyDownTap_ = false;
+  bool grabTap_ = false;  // F or the Climb button: take hold of the ladder the player touches
   bool arrowUp_ = false, arrowDown_ = false, arrowUpPrev_ = false, arrowDownPrev_ = false;
   vec2 stick_;
   bool chatFocused_ = false;

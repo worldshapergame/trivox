@@ -413,6 +413,12 @@ static int l_model(lua_State* L) {
   std::string r = optString(L, 1, "rule", "upright");
   m.rule = r == "none" ? PlaceRule::None : r == "attach" ? PlaceRule::Attach : r == "random4" ? PlaceRule::Random4 : PlaceRule::Upright;
   m.flip = optBool(L, 1, "flip", false);
+  {
+    const std::string u = optString(L, 1, "use", "");
+    m.use = u == "climb" ? Use::Climb : u == "sit" ? Use::Sit : u == "open" ? Use::Open : u == "toggle" ? Use::Toggle : Use::None;
+    if (!u.empty() && m.use == Use::None)
+      return luaL_error(L, "model '%s': use is \"climb\", \"sit\", \"open\" or \"toggle\"", m.name.c_str());
+  }
   m.collide = optBool(L, 1, "collide", true);
   m.category = (int)optNumber(L, 1, "category", 0);
   m.hidden = optBool(L, 1, "hidden", false);

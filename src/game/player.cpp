@@ -29,6 +29,49 @@ float Player::sweep(int axis, float amount, const AABB& b) const {
   return amount;
 }
 
+bool Player::ladderNear(World& w, float reach, Ladder& l) const {
+  const AABB b = box();
+  const AABB a{b.mn - vec3(reach, 0.05f, reach), b.mx + vec3(reach, 0, reach)};
+  Registry& reg = w.reg();
+  bool any = false;
+  vec3 lo(1e9f, 1e9f, 1e9f), hi(-1e9f, -1e9f, -1e9f);
+  for (int y = (int)std::floor(a.mn.y); y <= (int)std::floor(a.mx.y); y++)
+    for (int z = (int)std::floor(a.mn.z); z <= (int)std::floor(a.mx.z); z++)
+      for (int x = (int)std::floor(a.mn.x); x <= (int)std::floor(a.mx.x); x++) {
+        const uint32_t s = w.get(x, y, z);
+        if (!s) continue;
+        const BlockState& st = reg.state(s);
+        for (int i = 0; i < st.n; i++) {
+          if (reg.model(st.l[i].model).use != Use::Climb) continue;
+          const LayerShape* sh = st.shp[i];
+          if (!sh || sh->empty) continue;
+          const vec3 c((float)x, (float)y, (float)z), mn = c + sh->lo / 16.0f, mx = c + sh->hi / 16.0f;
+          if (mx.x < a.mn.x || mn.x > a.mx.x || mx.y < a.mn.y || mn.y > a.mx.y || mx.z < a.mn.z || mn.z > a.mx.z) continue;
+          any = true;
+          for (int k = 0; k < 3; k++) { lo[k] = std::min(lo[k], mn[k]); hi[k] = std::max(hi[k], mx[k]); }
+          const Orientation& o = orientation(st.l[i].rot % 24);
+          l.out = ivec3(o.m[0][1], o.m[1][1], o.m[2][1]);
+        }
+      }
+  if (!any) return false;
+  l.lo = lo;
+  l.hi = hi;
+  return true;
+}
+
+bool Player::standing(World& w, Bodies* bodies) const {
+  const AABB b = box();
+  const AABB under{b.mn - vec3(0, 0.05f, 0), vec3(b.mx.x, b.mn.y, b.mx.z)};
+  std::vector<AABB> tmp;
+  w.collisionBoxes(under, tmp);
+  if (bodies) bodies->collisionBoxes(under, tmp, true);
+  for (const AABB& o : tmp)
+    if (o.mx.x > b.mn.x + 1e-4f && o.mn.x < b.mx.x - 1e-4f && o.mx.z > b.mn.z + 1e-4f && o.mn.z < b.mx.z - 1e-4f &&
+        o.mx.y <= b.mn.y + 1e-3f && o.mx.y > b.mn.y - 0.05f)
+      return true;
+  return false;
+}
+
 bool Player::fits(World& w, Bodies* bodies, vec3 p, float h) const {
   AABB b = box(p, h);
   std::vector<AABB> tmp;
@@ -56,9 +99,45 @@ void Player::update(float dt, const PlayerInput& in, World& w, Bodies* bodies) {
   }
   if (!in.down) holdDownIgnored_ = false;
   bool down = in.down && !holdDownIgnored_;
+  vec3 fwd(std::sin(yaw), 0, -std::cos(yaw)), right(std::cos(yaw), 0, std::sin(yaw));
+  // a ladder: taken hold of with the up arrow, by walking into it or with grab, and held whenever off the ground
+  // beside it; on the ground, the down arrow or a step away from it lets go (the down arrow then crouches)
+  Ladder lad;
+  nearLadder = !flying && ladderNear(w, LADDER_REACH, lad);
+  if (!flying && (nearLadder || atTop_)) onGround = standing(w, bodies);
+  if (!nearLadder && atTop_ && !onGround && !flying && ladderNear(w, LADDER_HOLD, lad) && pos.y >= lad.hi.y - 0.05f)
+    nearLadder = true;  // (at its top, stepping off it across to the floor)
+  const float ladTop = lad.hi.y;
+  atTop_ = nearLadder && std::fabs(pos.y - ladTop) < 0.05f;
+  const vec3 ladMid = (lad.lo + lad.hi) * 0.5f;
+  // standing on its top: the down arrow climbs down it, from in front of it (along the way out of its wall)
+  if (nearLadder && onGround && down && lad.out.y == 0 && pos.y >= ladTop - 0.01f && pos.x + HALF_W > lad.lo.x &&
+      pos.x - HALF_W < lad.hi.x && pos.z + HALF_W > lad.lo.z && pos.z - HALF_W < lad.hi.z) {
+    vec3 p = pos;
+    if (lad.out.x) p.x = (lad.out.x > 0 ? lad.hi.x : lad.lo.x) + lad.out.x * (HALF_W + 0.002f);
+    else p.z = (lad.out.z > 0 ? lad.hi.z : lad.lo.z) + lad.out.z * (HALF_W + 0.002f);
+    if (fits(w, bodies, p, height())) {
+      pos = p;
+      onGround = false;
+      holding_ = true;
+    }
+  }
+  bool into = false, away = false;
+  if (nearLadder) {
+    const vec3 wishDir = right * in.move.x + fwd * in.move.y;
+    const float tx = ladMid.x - pos.x, tz = ladMid.z - pos.z, tl = std::sqrt(tx * tx + tz * tz);
+    const float wl = std::sqrt(wishDir.x * wishDir.x + wishDir.z * wishDir.z), d = wishDir.x * tx + wishDir.z * tz;
+    into = tl > 1e-3f && wl > 0.2f && d > 0.5f * tl * wl;  // (within 60 degrees of it)
+    away = wl > 0.2f && d < 0;
+  }
+  if (!nearLadder) holding_ = false;
+  else if (in.grab) holding_ = true;
+  if (onGround && (down || away)) holding_ = false;
+  climbing = nearLadder && (holding_ || in.up || into || !onGround);
   // crouch (hold, or toggle in settings); cannot stand up under a low ceiling
   bool wantCrouch = false;
-  if (!flying) {
+  if (climbing) {
+  } else if (!flying) {
     if (crouchToggle) {
       if (in.downTapped) crouchLatched_ = !crouchLatched_;
       wantCrouch = crouchLatched_;
@@ -79,16 +158,18 @@ void Player::update(float dt, const PlayerInput& in, World& w, Bodies* bodies) {
   }
 
   inLiquid = w.isLiquidAt(pos + vec3(0, 1.5f, 0));
-  vec3 fwd(std::sin(yaw), 0, -std::cos(yaw)), right(std::cos(yaw), 0, std::sin(yaw));
-  float speed = flying ? FLY : crouching ? CROUCH : (inLiquid ? SWIM : WALK);
+  float speed = flying ? FLY : (crouching || climbing) ? CROUCH : (inLiquid ? SWIM : WALK);
   vec3 wish = (right * in.move.x + fwd * in.move.y) * speed;
-  float accel = (onGround || flying) ? 16.0f : 5.0f;
+  float accel = (onGround || flying || climbing) ? 16.0f : 5.0f;
   float k = std::min(1.0f, accel * dt);
   vel.x += (wish.x - vel.x) * k;
   vel.z += (wish.z - vel.z) * k;
   if (flying) {
     float vy = (in.up ? FLY_V : 0) - (down ? FLY_V : 0);
     vel.y += (vy - vel.y) * std::min(1.0f, 12 * dt);
+  } else if (climbing) {
+    vel.y = (in.up || into) ? CLIMB_V : down ? -CLIMB_V : 0.0f;
+    if (vel.y > 0 && pos.y + vel.y * dt > ladTop) vel.y = std::max(0.0f, (ladTop - pos.y) / dt);
   } else if (inLiquid) {
     vel.y -= 20 * dt;
     vel.y *= 1 - std::min(1.0f, 2 * dt);
@@ -137,7 +218,7 @@ void Player::update(float dt, const PlayerInput& in, World& w, Bodies* bodies) {
     float a = sweep(axis, amt, b);
     if (std::fabs(a) < std::fabs(amt) - 1e-5f) {
       bool stepped = false;
-      if (onGround) {
+      if (onGround || climbing) {
         float rise = sweep(1, 1.01f, b);
         if (rise > 1.0f) {
           AABB up{b.mn + vec3(0, rise, 0), b.mx + vec3(0, rise, 0)};

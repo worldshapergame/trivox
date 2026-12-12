@@ -1116,6 +1116,7 @@ void Game::keyDown(int key, bool repeat) {
     case SDLK_SPACE: if (!repeat) keyUpTap_ = true; keyUp_ = true; break;
     case SDLK_LSHIFT: case SDLK_RSHIFT: if (!repeat) keyDownTap_ = true; keyDown_ = true; break;
     case SDLK_E: if (!repeat) creative->toggle(); break;
+    case SDLK_F: if (!repeat) grabTap_ = true; break;
     case SDLK_Q: if (!repeat) mode = (ToolMode)(((int)mode + 1) % kToolModes); break;
     case SDLK_I:  // the panel of the block under the crosshair (a command block's commands, or what any block is)
       if (!repeat && ready) {
@@ -1884,12 +1885,13 @@ void Game::frame(float dt, UI& ui) {
     in.down = arrowDown_ || keyDown_;
     in.upTapped = (arrowUp_ && !arrowUpPrev_) || keyUpTap_;
     in.downTapped = (arrowDown_ && !arrowDownPrev_) || keyDownTap_;
+    in.grab = grabTap_;
     player.crouchToggle = g_settings.crouchToggle;
     player.update(dt, in, *world, &bodies);
   }
   arrowUpPrev_ = arrowUp_;
   arrowDownPrev_ = arrowDown_;
-  keyUpTap_ = keyDownTap_ = false;
+  keyUpTap_ = keyDownTap_ = grabTap_ = false;
 
   // camera
   cam.pos = player.eye();
@@ -2177,6 +2179,13 @@ void Game::drawHUD(UI& ui) {
       holdRing(d, vec2(cx, cy), ui.u(11), t * 1.5f, (float)((sessionTime - lmbDownAt_ - 0.12) / (kBreakHold - 0.12)));
     if (rmbPendingCmd_ && sessionTime - rmbDownAt_ > 0.12)  // holding on a command block: its panel opens
       holdRing(d, vec2(cx, cy), ui.u(11), t * 1.5f, (float)((sessionTime - rmbDownAt_ - 0.12) / (kBreakHold - 0.12)));
+    if (player.nearLadder && !player.climbing && !player.flying) {  // (what F does here)
+      const char* tag = "F  Climb";
+      float px = ui.textPx(0.75f), tw = d.textWidth(tag, px);
+      Rect r{cx - tw * 0.5f - ui.u(3), cy + ui.u(14), tw + ui.u(6), ui.u(11)};
+      d.rect(r, Color(0, 0, 0, 120));
+      d.text(std::round(r.x + ui.u(3)), std::round(r.cy() - 4 * px), tag, px, Color(255, 255, 255));
+    }
   }
   if (touchHud && holdRingK_ >= 0) holdRing(d, holdRingAt_ - vec2(0, ui.u(28)), ui.u(13), std::max(2.0f, ui.s * 1.2f), holdRingK_);
   // ---------------------------------------------------------- joystick (bottom-left)
@@ -2219,8 +2228,13 @@ void Game::drawHUD(UI& ui) {
       vec2 a(r.cx(), pointsUp ? r.y + m : r.b() - m), b(r.x + m, pointsUp ? r.b() - m : r.y + m), c(r.r() - m, pointsUp ? r.b() - m : r.y + m);
       d.triangle(a, b, c, Color(255, 255, 255, pressed ? 240 : 170));
     };
-    arrowBtn(up, true, arrowUp_, player.flying);
+    arrowBtn(up, true, arrowUp_, player.flying || player.climbing);
     arrowBtn(dn, false, arrowDown_, player.crouching);
+    // touching a ladder: Climb takes hold of it (the arrows then move along it, as they do held)
+    if (player.nearLadder && !player.climbing && !player.flying) {
+      Rect cb{up.x - ui.u(8) - ui.u(66), up.y + (bw - ui.u(30)) * 0.5f, ui.u(66), ui.u(30)};
+      if (ui.button(ui.id("climb_btn"), cb, "Climb")) grabTap_ = true;
+    }
   }
 
   // ---------------------------------------------------------- mode button + dropdown (right, above arrows)

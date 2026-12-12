@@ -313,17 +313,52 @@ shows it best:
 - Pictures: [tests/big.txt](../tests/big.txt): the old furniture and the real-size, by day and by a lamp at night;
   cornices along a wall, raking and level, and a curve of one standing free; roofs at 10, 26.6, 30, 45 and 60°.
 
+## Stage 2: blocks you use
+
+Stage 2 comes in parts; this section grows with each.
+
+### Ladders you climb
+
+A model says what it does when used: `use = "climb" | "sit" | "open" | "toggle"` in `game.model` (`ModelDef::use`).
+The base game's `ladder` is real size and climbable: 50 cm wide (1.5 voxels), stiles 4 x 6 cm, round rungs 3 cm thick
+and 33 cm apart (one a voxel, 31 cm above its foot). It stands against a wall as any attached block does, and colliding
+with it is its box (the player cannot pass through it).
+
+- **Taking hold** (`Player::update`, `ladderNear`): within 0.3 voxel of a ladder, the up arrow (Space), walking into
+  it (within 60 degrees of it) or the hold button (F; the Climb button on a phone, shown beside a ladder) takes hold.
+  Off the ground beside a ladder, the player always holds it: walking off a floor into the hole a ladder goes through
+  does not fall.
+- **On it** there is no gravity: the up and down arrows move along it at 2 m/s, and nothing else moves the player up
+  or down. The feet go no higher than its top. At its top the hands keep hold within 1.2 voxels, so a step to the floor
+  beside it (the far side of a 3 x 3 hole is 3 voxels from its wall) gets off without falling.
+- **Letting go:** on the ground, the down arrow or a step away lets go (the down arrow then crouches). Flying passes a
+  ladder by.
+- **Going down from the top:** standing on its top, the down arrow first moves the player out in front of it (the way
+  out of its wall), holding it.
+- **Where the world puts them** (`ladderUp` in `src/gen/structures.cpp`): in a house of two storeys against the -X wall
+  at the far end, through a 3 x 3 hole in the floor above (the player is 0.6 m wide); in a tower against the wall
+  opposite the door, through a 3 x 3 opening in every floor and the platform, with a niche in the wall; up a stilt
+  hut's stilts, from the ground (or the water) to the door's sill. No window or arrow slit is left behind a ladder.
+- Fixed with them: the chimney is built on the gable end where it belongs (x and z were swapped on houses whose ridge
+  runs north-south), never on the door's wall, and a fireplace only under a chimney. A bed no longer stands in a door
+  in the -X wall.
+- **Checks** (`testClimb`, `TRIVOX_TEST_ONLY=climb`): a wall, an upper floor with a 3 x 3 hole and a ladder in it:
+  walking into it climbs it and it stops the player as a wall; the up arrow stops at its top; a step back stands on the
+  floor; at 20 frames a second, walking onto its top and a step back off it stands on the floor (not down the hole,
+  which the picture tour first showed); walking back over the hole is held, not a fall; the down arrow reaches its foot, lets go and crouches; the
+  hold button holds without moving; flying ignores it. Then a generated house of two storeys, a tower and a stilt
+  hut: each has exactly one ladder, climbed to its top with the up arrow and stepped off onto the floor (into the
+  stilt hut's door).
+
 ## What today's builder gets wrong
 
 Read from `src/gen/structures.cpp`, and seen in the tour's pictures. Stage 2 fixes the first part for the world's
 houses; the new engine does none of it.
 
-- **Ladders are decoration.** The player cannot climb, and every ladder hole is 1 × 1 block where the player is 1.8
-  wide: upper floors, tower tops and stilt huts can only be reached by flying.
+- ~~**Ladders are decoration.**~~ Fixed in Stage 2: ladders are real size and climbed, through 3 x 3 holes.
 - **Chairs** are a stool and a back panel, 2 blocks tall; tables and beds are as small. **Doors** are empty gaps of
   3 × 7, and no block in the game can be used (opened, sat on, switched).
-- **The chimney is misplaced** on houses whose ridge runs north–south (x and z swapped), and **a fireplace is built
-  without a chimney** (a condition that is always true).
+- ~~**The chimney is misplaced**~~ and ~~**a fireplace is built without a chimney**~~: fixed in Stage 2.
 - **The basement is sealed:** there is no way down.
 - **The steps from the door go down to the lowest ground under the house,** not to the ground in front of the door.
 - **What it writes reaches only 4 blocks past the walls,** so cuts and fills on a slope can end in a step.

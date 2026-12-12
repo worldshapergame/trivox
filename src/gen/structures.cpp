@@ -2,7 +2,8 @@
 // Every structure is a deterministic plan per region cell; each chunk builds the part that overlaps it.
 // Realism rules: foundations reach below the lowest ground under the footprint (footings, basements,
 // stilts driven into the ground), floors/ceilings per storey, gable roofs made of slope models, windows,
-// doors, chimneys, ladders between storeys, furniture and lights inside.
+// doors, chimneys, ladders between storeys (real size, through 3 x 3 holes the player passes), furniture and lights
+// inside.
 #include "gen/worldgen.h"
 #include "world/chunk.h"
 #include "core/util.h"
@@ -224,6 +225,34 @@ void WorldGen::buildStructure(const StructPlan& P, int bx, int by, int bz, uint3
     box(x0, y0, z0, x0, y1, z1, s); box(x1, y0, z0, x1, y1, z1, s);
   };
   auto st = [&](int model, int tex, int rot = 0) { return reg.simple(model, tex, rot); };
+  // A ladder at its real size (1.5 voxels wide: see models.lua), its blocks stacked from y0 to y1 (inclusive, so its
+  // top is at y1 + 1) in the column (x, z), its middle across over the column's, lying on the column's side away from
+  // `face` (the DIRS face pointing from the wall into the room). Each block's pieces go into the cells it reaches: into
+  // air, or as a layer of what is there where it fits (a plant).
+  auto ladderUp = [&](int x, int z, int face, int y0, int y1) {
+    if (S.mLadder < 0) return;
+    Layer base = reg.state(st(S.mLadder, S.tPlanksOak, orientationFrom(face, 2))).l[0];
+    Xform x0;
+    x0.setSz(reg.model(S.mLadder).natural);
+    Layer whole = base;
+    whole.xf = reg.internXform(x0);
+    ivec3 lo, hi;
+    reg.blockCells(whole, lo, hi);
+    for (int y = y0; y <= y1; y++)
+      for (int py = lo.y; py <= hi.y; py++)
+        for (int pz = lo.z; pz <= hi.z; pz++)
+          for (int px = lo.x; px <= hi.x; px++) {
+            if (!inChunk(x + px, y + py, z + pz)) continue;
+            Xform xp = x0;
+            xp.piece[0] = (int8_t)px; xp.piece[1] = (int8_t)py; xp.piece[2] = (int8_t)pz;
+            Layer P = base;
+            P.xf = reg.internXform(xp);
+            if (reg.shapeOf(P).empty) continue;
+            uint32_t& cell = out[cidx(x + px - bx, y + py - by, z + pz - bz)];
+            if (!cell) cell = reg.internLayers(&P, 1);
+            else if (reg.fits(cell, P)) cell = reg.withLayer(cell, P);
+          }
+  };
   auto mixed = [&](int ta, int tb, int mode, uint8_t a, uint8_t b2, uint8_t c, uint8_t d) {
     uint8_t p[4] = {a, b2, c, d};
     return reg.mixed(full, ta, tb, mode, p);
@@ -279,6 +308,9 @@ void WorldGen::buildStructure(const StructPlan& P, int bx, int by, int bz, uint3
     uint32_t brick = mixed(S.tStoneBricks, S.tMossyCobble, MIX_NOISE, 60, 70, 60, (uint8_t)(P.seed & 255));
     uint32_t tile = st(full, S.tStoneBricks);
     auto inDisc = [&](int x, int z, float rr) { float dx = x - cxm, dz = z - czm; return dx * dx + dz * dz <= rr * rr; };
+    // the ladder's side: opposite the door (no slit behind it)
+    const float ladAng = std::atan2(P.doorSide == 2 ? -1.0f : P.doorSide == 3 ? 1.0f : 0.0f,
+                                    P.doorSide == 0 ? -1.0f : P.doorSide == 1 ? 1.0f : 0.0f);
     for (int z = Z0 - 1; z <= Z1 + 1; z++)
       for (int x = X0 - 1; x <= X1 + 1; x++) {
         float dx = (float)(x - cxm), dz = (float)(z - czm);
@@ -294,7 +326,8 @@ void WorldGen::buildStructure(const StructPlan& P, int bx, int by, int bz, uint3
           int lvl = (y - F) % H;
           if (wallCell) {
             float ang = std::atan2(dz, dx);
-            bool slit = (lvl >= 3 && lvl <= 5) && (std::fabs(std::fmod(ang + 2 * PI + 0.25f, PI / 2)) < 0.5f);
+            bool slit = (lvl >= 3 && lvl <= 5) && (std::fabs(std::fmod(ang + 2 * PI + 0.25f, PI / 2)) < 0.5f) &&
+                        std::fabs(std::remainder(ang - ladAng, 2 * PI)) > 0.5f;
             put(x, y, z, slit ? 0 : brick);
           } else {
             put(x, y, z, lvl == H - 1 ? floorS : 0);
@@ -314,11 +347,26 @@ void WorldGen::buildStructure(const StructPlan& P, int bx, int by, int bz, uint3
     for (int i = R - 1; i <= R; i++)
       for (int w = -1; w <= 1; w++)
         for (int y = F; y < F + 7; y++) put(cxm + ddx * i + (ddz != 0 ? w : 0), y, czm + ddz * i + (ddx != 0 ? w : 0), 0);
-    // ladder inside along the wall opposite the door, holes in each floor
-    int lx = cxm - ddx * (R - 2), lz = czm - ddz * (R - 2);
-    int upFace = ddx > 0 ? 0 : ddx < 0 ? 1 : ddz > 0 ? 4 : 5;
-    uint32_t ladder = st(S.mLadder, S.tPlanksOak, orientationFrom(upFace, 2));
-    for (int y = F; y < F + height; y++) put(lx, y, lz, ladder);
+    // a ladder against the wall opposite the door, from the ground floor to the top, through a 3 x 3 hole in each
+    // floor and the platform (the player is 0.6 m wide); the wall's inner face beside it is cut back to a flat niche
+    // as wide as the hole, and no merlon stands over it
+    {
+      const int face = ddx > 0 ? 0 : ddx < 0 ? 1 : ddz > 0 ? 4 : 5;
+      auto cellAt = [&](int a, int across, int& x, int& z) {  // a: out from the middle toward the ladder's wall
+        x = cxm - ddx * a + (ddz != 0 ? across : 0);
+        z = czm - ddz * a + (ddx != 0 ? across : 0);
+      };
+      for (int a = R - 3; a <= R - 1; a++)
+        for (int across = -1; across <= 1; across++) {
+          int x, z;
+          cellAt(a, across, x, z);
+          for (int y = F; y <= F + height; y++)
+            if (a == R - 1 || (y - F) % H == H - 1 || y == F + height - 1) put(x, y, z, 0);
+        }
+      int lx, lz;
+      cellAt(R - 1, 0, lx, lz);
+      ladderUp(lx, lz, face, F, F + height - 1);
+    }
     // lights: one lantern per floor and a beacon on top
     for (int s = 0; s < P.stories; s++) put(cxm, F + s * H + H - 2, czm, lampHang);
     put(cxm, F + height, czm, st(full, S.tLampWarm));
@@ -385,6 +433,9 @@ void WorldGen::buildStructure(const StructPlan& P, int bx, int by, int bz, uint3
           // windows between posts
           int seg = along % 6;
           bool window = !corner && !isPost(along, len) && seg >= 2 && seg <= 4 && lvl >= 3 && lvl <= 5 && len > 6;
+          // none behind the ladder up to the next storey (the -X wall's far end: the cells along d-4 to d-2)
+          if (window && x == X0 && !edgeZ && s + 1 < floors && along - seg + 4 >= P.d - 4 && along - seg + 2 <= P.d - 2)
+            window = false;
           if (window && !ruin) sState = edgeZ ? glassX : glassZ;
           if (window && ruin) sState = 0;
           put(x, y, z, sState);
@@ -420,10 +471,11 @@ void WorldGen::buildStructure(const StructPlan& P, int bx, int by, int bz, uint3
         if (sy <= P.groundMin) break;
       }
     } else {
-      // ladder from the door down to the ground
-      int upFace = side == 0 ? 0 : side == 1 ? 1 : side == 2 ? 4 : 5;
-      uint32_t ladder = st(S.mLadder, S.tPlanksOak, orientationFrom(upFace, 2));
-      for (int y = P.footY + 3; y < F - 1; y++) put(dx + ox, y, dz + oz, ladder);
+      // a ladder from the ground (or the water) up to the door's sill, against the floor's edge under the door
+      const int face = side == 0 ? 0 : side == 1 ? 1 : side == 2 ? 4 : 5;
+      const int lx = dx + ox, lz = dz + oz;
+      const int y0 = std::max((int)std::floor(column(lx, lz).height) + 1, seaY_);
+      ladderUp(lx, lz, face, std::min(y0, F - 1), F - 1);
     }
   }
   if (ruin) {
@@ -445,6 +497,7 @@ void WorldGen::buildStructure(const StructPlan& P, int bx, int by, int bz, uint3
   }
 
   // roof
+  bool chimney = false;
   if (P.style == 2) {
     box(X0, roofBase, Z0, X1, roofBase, Z1, wall);
     for (int x = X0; x <= X1; x++) for (int z = Z0; z <= Z1; z++) {
@@ -479,13 +532,13 @@ void WorldGen::buildStructure(const StructPlan& P, int bx, int by, int bz, uint3
         at(g1, y, c, wall);
       }
     }
-    // chimney on one gable end
-    if (r.nextf() < 0.65f) {
-      int chA = P.ridgeX ? X1 + 1 : (Z0 + Z1) / 2, chB = P.ridgeX ? (Z0 + Z1) / 2 + 1 : Z1 + 1;
-      int top = roofBase + span / 2 + 3;
-      uint32_t cb = st(full, S.tStoneBricks);
-      int cx = P.ridgeX ? chA : chB, cz = P.ridgeX ? chB : chA;
-      box(cx, P.footY, cz, cx, top, cz, cb);
+    // chimney on the +X or +Z gable end, by the ridge (not on the door's wall: it would stand in front of the door
+    // and its fireplace inside it)
+    if (r.nextf() < 0.65f && P.doorSide != (P.ridgeX ? 0 : 2)) {
+      const int top = roofBase + span / 2 + 3;
+      const int cx = P.ridgeX ? X1 + 1 : cxm + 1, cz = P.ridgeX ? czm + 1 : Z1 + 1;
+      box(cx, P.footY, cz, cx, top, cz, st(full, S.tStoneBricks));
+      chimney = true;
     }
   }
 
@@ -507,22 +560,25 @@ void WorldGen::buildStructure(const StructPlan& P, int bx, int by, int bz, uint3
     put(x, F, czm - 2, stool); put(x, F + 1, czm - 2, st(S.mBackPanel, S.tPlanksOak, orientationFrom(2, 4)));
     put(x, F, czm + 2, stool); put(x, F + 1, czm + 2, st(S.mBackPanel, S.tPlanksOak, orientationFrom(2, 5)));
   }
-  // bed against the -Z wall, upstairs if there is one
+  // bed in the -X -Z corner, upstairs if there is one: along the -X wall, or along the -Z wall when the door is in
+  // the -X wall (it would stand in the doorway)
   int bedY = F + (floors > 1 ? H : 0);
-  for (int x = fx0; x <= fx0 + 2; x++)
-    for (int z = fz0; z <= std::min(fz0 + 5, fz1 - 1); z++) {
+  const bool bedAlongX = bedY == F && P.doorSide == 1;
+  for (int a = 0; a <= 2; a++)
+    for (int l = 0; l <= std::min(5, (bedAlongX ? fx1 : fz1) - 1 - (bedAlongX ? fx0 : fz0)); l++) {
+      const int x = bedAlongX ? fx0 + l : fx0 + a, z = bedAlongX ? fz0 + a : fz0 + l;
       put(x, bedY, z, st(full, S.tPlanksDark));
-      put(x, bedY + 1, z, z <= fz0 + 1 ? st(S.mLayer12, S.tWoolWhite) : st(S.mSlab, S.tWoolRed));
+      put(x, bedY + 1, z, l <= 1 ? st(S.mLayer12, S.tWoolWhite) : st(S.mSlab, S.tWoolRed));
     }
   // shelf against the +X wall
   for (int z = fz0; z <= fz0 + 2; z++)
     for (int y = F; y < F + 6; y++) put(fx1, y, z, st(S.mShelf, S.tPlanksOak, orientationFrom(2, 0)));
   // ceiling lights
   for (int s = 0; s < floors; s++) put(cxm, F + s * H + H - 2, czm, lampHang);
-  // fireplace on the chimney side
-  if (getc(X1 + 1, F + 3, czm + 1) != 0 || getc(cxm + 1, F + 3, Z1 + 1) != 0 || true) {
+  // a fireplace inside the chimney's wall, under it (only with a chimney)
+  if (chimney) {
     uint32_t br = st(full, S.tBricks), ember = st(full, S.tEmber);
-    int hx = P.ridgeX ? fx1 : cxm, hz = P.ridgeX ? czm + 1 : fz1;
+    int hx = P.ridgeX ? fx1 : cxm + 1, hz = P.ridgeX ? czm + 1 : fz1;
     if (P.ridgeX ? (hz > fz0 + 3 && hz < fz1) : (hx > fx0 + 3 && hx < fx1)) {
       int ax = P.ridgeX ? 0 : 1, az = P.ridgeX ? 1 : 0;
       put(hx, F, hz, ember);
@@ -531,10 +587,11 @@ void WorldGen::buildStructure(const StructPlan& P, int bx, int by, int bz, uint3
       for (int y = F + 2; y < F + H - 1; y++) put(hx, y, hz, br);
     }
   }
-  // ladders + holes between storeys (against the -X wall, at the far end)
+  // ladders between storeys, against the -X wall at the far end, through a 3 x 3 hole in the floor above (the
+  // player is 0.6 m wide): up to the upper floor's top, where a step back off it stands on the floor
   for (int s = 0; s + 1 < floors; s++) {
     int yb = F + s * H;
-    uint32_t ladder = st(S.mLadder, S.tPlanksOak, orientationFrom(0, 2));
-    for (int y = yb; y < yb + H; y++) put(fx0, y, fz1, ladder);
+    box(fx0, yb + H - 1, fz1 - 2, fx0 + 2, yb + H - 1, fz1, 0);
+    ladderUp(fx0, fz1 - 1, 0, yb, yb + H - 1);
   }
 }

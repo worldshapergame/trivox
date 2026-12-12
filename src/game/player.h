@@ -11,6 +11,7 @@ struct PlayerInput {
   bool down = false;    // down arrow held
   bool upTapped = false;
   bool downTapped = false;
+  bool grab = false;    // take hold of the ladder the player touches (F, the Climb button)
 };
 
 class Player {
@@ -20,11 +21,17 @@ class Player {
   static constexpr float CROUCH_H = 3.0f;      // 1 m
   static constexpr float STAND_EYE = 5.4f;     // 1.8 m
   static constexpr float CROUCH_EYE = 2.5f;
+  static constexpr float CLIMB_V = 6.0f;       // up or down a ladder: 2 m/s
   vec3 pos{0, 0, 0};    // feet centre
   vec3 vel{0, 0, 0};
   float yaw = 0, pitch = 0;
   bool flying = false, crouching = false, onGround = false, inLiquid = false;
   bool crouchToggle = false;  // setting: down arrow toggles crouch instead of hold
+  // a ladder (a block whose model's use is "climb"): nearLadder, the player touches one; climbing, holds it. Holding,
+  // there is no gravity: the up and down arrows, or walking into it, move along it, and the feet go no higher than
+  // its top, where a step to the floor beside it gets off. Off the ground beside a ladder, the player holds it;
+  // standing on its top, the down arrow climbs down it (the player first moved out in front of it).
+  bool nearLadder = false, climbing = false;
   float eyeSmooth = 0;  // visual offset smoothing step-ups
   float eyeH = STAND_EYE;  // eye height, easing between standing and crouching
   double time = 0;
@@ -37,6 +44,15 @@ class Player {
 
   void update(float dt, const PlayerInput& in, World& w, Bodies* bodies);
   bool fits(World& w, Bodies* bodies, vec3 p, float h) const;
+  // The ladder the player's box touches (within `reach` across): false if none. What of it the box touches: its box
+  // (voxels; top = hi.y), and the way out of the wall it lies on (its model's +y). LADDER_REACH takes hold of one;
+  // at its top the hands keep hold within LADDER_HOLD, while a step goes to the floor beside it (a hole's far side
+  // is 3 voxels from its wall).
+  struct Ladder { vec3 lo{0, 0, 0}, hi{0, 0, 0}; ivec3 out{0, 0, 0}; };
+  bool ladderNear(World& w, float reach, Ladder& l) const;
+  // whether something under the feet holds the player up now (onGround is as it was before the last move across)
+  bool standing(World& w, Bodies* bodies) const;
+  static constexpr float LADDER_REACH = 0.3f, LADDER_HOLD = 1.2f;
 
  private:
   void gather(World& w, Bodies* bodies, const AABB& area);
@@ -45,4 +61,6 @@ class Player {
   double lastUpTap_ = -10;
   bool holdDownIgnored_ = false;  // crouch held from before flying started (see update)
   bool crouchLatched_ = false;
+  bool holding_ = false;  // took hold of a ladder (grab): held standing at its foot too, until stepping away
+  bool atTop_ = false;    // at a ladder's top (on it, or holding it there): a step off it keeps hold within LADDER_HOLD
 };

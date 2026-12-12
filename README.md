@@ -270,6 +270,7 @@ switches to the touch controls, and clicking the mouse switches back.
 | Move | joystick, bottom left | WASD |
 | Jump / fly up | ▲ (double-tap to toggle flying: you then pass through everything) | Space (double-tap to fly) |
 | Crouch (1 m, the view glides down) / fly down | ▼ | Shift |
+| Climb a ladder | walk into it or ▲; ▼ goes down; the Climb button (shown beside a ladder) holds on | walk into it or Space; Shift goes down; F holds on |
 | Look | drag anywhere | move the mouse |
 | Break | Break mode, tap the block; hold still on a bigger block to break all of it (a ring fills) | left click; hold on a bigger block to break all of it, keep holding to keep breaking |
 | Place | Place mode, tap where it goes | right click (hold to keep placing) |

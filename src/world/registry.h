@@ -121,6 +121,9 @@ struct ModelPoly {                       // convex polygon (3 or 4 verts) in 0..
   vec3 cornerNormal(int i) const { return smooth ? vn[i] : normal; }
 };
 enum class PlaceRule : uint8_t { None = 0, Upright, Attach, Random4 };
+// What a player does with a block of the model (`use = "climb"`, ...): climb it (a ladder: see Player), sit on it,
+// open and close it, switch it on and off
+enum class Use : uint8_t { None = 0, Climb, Sit, Open, Toggle };
 
 struct ModelDef {
   std::string name;
@@ -136,6 +139,7 @@ struct ModelDef {
   // (its collisions come from its pieces' shapes)
   std::vector<ModelBox> rotCollision[24];
   PlaceRule rule = PlaceRule::Upright;
+  Use use = Use::None;
   bool flip = false;              // upright models flip upside down when placed on ceilings / upper half
   bool collide = true;
   bool full = false;              // exactly one 0..16 box and no polys
