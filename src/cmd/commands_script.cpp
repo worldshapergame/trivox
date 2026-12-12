@@ -126,6 +126,7 @@ Json CommandHost::stateJson() const {
     if (!v.isNull()) g[e.first] = v;
   }
   j["globals"] = g;
+  worldNamesJson(*this, j);
   return j;
 }
 
@@ -134,6 +135,7 @@ void CommandHost::clearState() {
   for (auto& e : std::map<std::string, bool>(rules_)) setRule(e.first, !e.second);  // (back to the default)
   rules_.clear();
   globals_.clear();
+  worldNamesClear(*this);
   if (onDefsChanged) onDefsChanged();
 }
 
@@ -153,6 +155,7 @@ void CommandHost::loadState(const Json& j) {
     Val v;
     if (jsonVal(e.second, v)) globals_[e.first] = v;
   }
+  worldNamesLoad(*this, j);
   if (onDefsChanged) onDefsChanged();
 }
 

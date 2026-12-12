@@ -12,6 +12,17 @@
 
 void logInfo(const char* fmt, ...);
 void logError(const char* fmt, ...);
+// The game's log as it happens: what logInfo and logError print, chat, the commands run and what they said, what
+// players do (blocks broken and placed, who came and went, who went into which zone) and the behaviours that ran.
+// The last 20,000 lines stay in memory for mods (game.log) and the AI, which can wake on any of them. Any thread.
+struct LogEntry {
+  uint64_t seq = 0;  // 1, 2, 3... in order
+  double t = 0;      // nowSeconds()
+  std::string kind, text;
+};
+void eventLog(const std::string& kind, const std::string& text);
+// the lines after number `since` (at most max of them, the oldest first); the number of the last line there is
+uint64_t eventLogSince(uint64_t since, std::vector<LogEntry>& out, size_t max = 1000);
 double nowSeconds();
 // The processor time the calling thread has had (seconds): what a piece of work took of a core, without the time other
 // threads had it meanwhile. Where the system does not tell, the time passed (nowSeconds).

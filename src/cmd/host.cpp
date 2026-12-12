@@ -31,12 +31,12 @@ bool numKind(N k) {
 }
 bool posKind(N k) {
   return k == N::Coords || k == N::Named || k == N::PlayerPos || k == N::Offset || k == N::Side || k == N::AreaPoint ||
-         k == N::FilterPos || k == N::PosList;
+         k == N::FilterPos || k == N::PosList || k == N::MarkPos;
 }
 bool areaKind(N k) {
   return k == N::Box || k == N::Sel || k == N::Sphere || k == N::Cube || k == N::Cyl || k == N::Chunk || k == N::Column ||
          k == N::Connected || k == N::Structure || k == N::Matching || k == N::Union || k == N::Except ||
-         k == N::ExceptFilter || k == N::Intersect || k == N::PosArea;
+         k == N::ExceptFilter || k == N::Intersect || k == N::PosArea || k == N::Zone;
 }
 bool filterKind(N k) { return k == N::FTex || k == N::FModel || k == N::FBoth || k == N::FProp || k == N::FNot || k == N::FOr; }
 bool playersKind(N k) {
@@ -85,8 +85,10 @@ int Exec::fail(const NodeP& at, const std::string& msg) {
 }
 void Teller::operator()(const std::string& s, int kind) const {
   if (!host) return;
+  eventLog(kind == 2 ? "command error" : kind == 3 ? "command warning" : "command said", s);
+  if (said && said->size() < 2000) said->push_back(kind == 2 ? "error: " + s : kind == 3 ? "warning: " + s : s);
   if (hasSelf) host->blockLog(self, s, kind);
-  if (player >= 0) host->env.output(player, s, kind);
+  if (player >= 0 && !quiet) host->env.output(player, s, kind);
 }
 static Teller tellerOf(CommandHost* h, const Ctx& c) {
   Teller t;
@@ -94,6 +96,8 @@ static Teller tellerOf(CommandHost* h, const Ctx& c) {
   t.hasSelf = c.hasSelf;
   t.self = c.self;
   t.player = c.hasSelf ? c.reportTo : c.player;
+  t.said = c.said;
+  t.quiet = c.quiet;
   return t;
 }
 Teller Exec::teller() { return tellerOf(&host, ctx()); }
@@ -172,9 +176,10 @@ bool Exec::there(Anchor& out, bool quiet) {
     return true;
   }
   RayHit h = world.raycast(p.eye, normalize(p.look), 512.0f);
-  if (!h.hit) {
-    if (!quiet) fail("you are not looking at a block (there is what is under the crosshair)");
-    return false;
+  if (!h.hit) {  // the sky: the cell `there distance` along the look
+    (void)quiet;
+    out = Anchor::at(floorv(p.eye + normalize(p.look) * (float)session().thereDistance));
+    return true;
   }
   out = Anchor::at(h.cell);
   out.face = h.face;
@@ -518,6 +523,14 @@ bool Exec::pos(const NodeP& n, std::vector<Anchor>& out) {
       }
       if (n->s == "there") {
         Anchor a;
+        if (n->kid(0)) {  // there 10 away
+          double d;
+          PlayerInfo p;
+          if (!blocks(n->kid(0), d)) return false;
+          if (!runner(p)) return fail("there 10 away needs someone looking"), false;
+          out.push_back(Anchor::at(floorv(p.eye + normalize(p.look) * (float)d)));
+          return true;
+        }
         if (!there(a)) return false;
         out.push_back(a);
         return true;
@@ -530,6 +543,22 @@ bool Exec::pos(const NodeP& n, std::vector<Anchor>& out) {
       if (n->s == "spawn") { out.push_back(Anchor::at(floorv(env.spawn()))); return true; }
       if (n->s == "origin") { out.push_back(Anchor::at(ivec3(0, 0, 0))); return true; }
       return fail("unknown place " + n->s), false;
+    }
+    case N::MarkPos: {
+      auto it = host.marks.find(normName(n->s));
+      if (it == host.marks.end()) return fail("no mark is called `" + n->s + "` (marks lists them)"), false;
+      out.push_back(Anchor::at(it->second.cell));
+      return true;
+    }
+    case N::Zone: {  // (a zone as a place: its middle, and all of it)
+      auto it = host.zones.find(normName(n->s));
+      if (it == host.zones.end() || !it->second.area) return fail("no zone is called `" + n->s + "` (zones lists them)"), false;
+      const Region& r = *it->second.area;
+      Anchor a = Anchor::at(ivec3((r.lo.x + r.hi.x) >> 1, (r.lo.y + r.hi.y) >> 1, (r.lo.z + r.hi.z) >> 1));
+      a.lo = r.lo;
+      a.hi = r.hi;
+      out.push_back(a);
+      return true;
     }
     case N::PlayerPos: {
       std::vector<int> ids;
@@ -717,6 +746,12 @@ bool Exec::area(const NodeP& n, RegionP& out) {
       Session& s = session();
       if (!s.hasSel()) return fail("nothing is selected (select from ... to ..., or pos1 and pos2)"), false;
       out = boxRegion(s.a, s.b);
+      return true;
+    }
+    case N::Zone: {
+      auto it = host.zones.find(normName(n->s));
+      if (it == host.zones.end() || !it->second.area) return fail("no zone is called `" + n->s + "` (zones lists them)"), false;
+      out = it->second.area;
       return true;
     }
     case N::Sphere: case N::Cube: case N::Cyl: {
@@ -1273,13 +1308,22 @@ bool Exec::players(const NodeP& n, std::vector<int>& out) {
   }
 }
 
-// ---- text: $variables in it are filled in
+// ---- text: $variables in it are filled in (players by their names)
+static std::string shownIn(Exec& ex, const Val& v) {
+  if (v.t != Val::PLAYERS || v.players.empty() || v.players.size() > 8) return v.show(ex.reg);
+  std::vector<PlayerInfo> ps = ex.env.players();
+  std::string s;
+  for (int id : v.players)
+    for (auto& p : ps)
+      if (p.id == id) s += (s.empty() ? "" : ", ") + p.name;
+  return s.empty() ? v.show(ex.reg) : s;
+}
 bool Exec::text(const NodeP& n, std::string& out) {
   if (!n) return fail("what text?"), false;
   if (n->k != N::Str && n->k != N::Word) {
     Val v;
     if (!any(n, v)) return false;
-    out = v.show(reg);
+    out = shownIn(*this, v);
     return true;
   }
   const std::string& s = n->s;
@@ -1290,7 +1334,7 @@ bool Exec::text(const NodeP& n, std::string& out) {
       while (j < s.size() && (std::isalnum((unsigned char)s[j]) || s[j] == '_')) j++;
       std::string name = normName(s.substr(i + 1, j - i - 1));
       Val* v = var(name);
-      out += v ? v->show(reg) : "$" + name;
+      out += v ? shownIn(*this, *v) : "$" + name;
       i = j - 1;
       continue;
     }
@@ -1557,6 +1601,12 @@ CommandHost::RunResult CommandHost::run(const std::string& line, const Ctx& ctx,
     res.ok = false;
     res.error = "not allowed here";
     return res;
+  }
+  {
+    std::string who = ctx.hasSelf ? "command block at " + fmtPos(ctx.self) : "player " + std::to_string(ctx.player);
+    for (auto& p : env.players())
+      if (!ctx.hasSelf && p.id == ctx.player) who = p.name;
+    eventLog("command", who + ": " + line);
   }
   ParseOpts o;
   o.chat = chat;
@@ -2199,6 +2249,7 @@ void CommandHost::update(double budgetMs) {
   for (auto& r : later_) runs_.push_back(r);
   later_.clear();
   blockTriggers();
+  watch();
   drainRuns();
   while (!ops_.empty()) {
     EditOp& op = *ops_.front();

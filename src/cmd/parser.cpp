@@ -328,7 +328,7 @@ struct Parser {
     return inList(w[k], {"here", "there", "that", "it", "me", "myself", "player", "you", "self", "this", "spawn", "origin",
                          "under", "below", "beneath", "underneath", "above", "over", "atop", "on", "beside", "next",
                          "behind", "top", "bottom", "center", "centre", "middle", "corner", "nearest", "closest",
-                         "all", "every", "each"}) ||
+                         "all", "every", "each", "mark", "zone"}) ||
            phrase(k, "in front of") > 0;
   }
   bool startsPos(size_t k) const {
@@ -348,7 +348,7 @@ struct Parser {
   bool areaWord(size_t k) const {
     if (!isWord(k)) return false;
     if (inList(w[k], {"from", "between", "selection", "sel", "selected", "around", "within", "in", "inside", "chunk",
-                      "column", "connected", "structure", "building"}))
+                      "column", "connected", "structure", "building", "zone"}))
       return true;
     if (inList(w[k], {"all", "every", "each"}) && startsFilter(k + 1)) return true;
     return shapeWordAt(k);
@@ -1135,9 +1135,39 @@ struct Parser {
     };
     if (x == "here") return named("here");
     if (inList(x, {"me", "myself", "player", "you"})) return me(s, O_POSITION);
-    if (inList(x, {"there", "that", "it"})) return named("there");
+    if (inList(x, {"there", "that", "it"})) {
+      NodeP n = named("there");
+      // there 10 away: the cell 10 blocks along the look, whatever is there (sky or not)
+      size_t u = i + 1;
+      if (isTok(T::Number) && unitWord(u)) u++;
+      if (isTok(T::Number) && (wd(u, "away") || wd(u, "ahead") || wd(u, "out") || wd(u, "far"))) {
+        auto d = mk(N::Num, i);
+        d->num = t[i].num;
+        mark(i, Cat::Number);
+        i++;
+        if (i < u) {
+          d->unit = canonicalUnit(t[i].text);
+          mark(i, Cat::Unit);
+          i++;
+        }
+        fin(d);
+        mark(i, Cat::Keyword);
+        i++;
+        n->kids = {d};
+      }
+      return n;
+    }
     if (inList(x, {"self", "this"})) return named("self");
     if (x == "spawn") return named("spawn");
+    if ((x == "mark" || x == "zone") && i + 1 < end && (t[i + 1].t == T::String || isWord(i + 1))) {  // mark gate; zone castle (its middle)
+      auto n = mk(x == "mark" ? N::MarkPos : N::Zone, s);
+      mark(i, Cat::Keyword);
+      i++;
+      n->s = t[i].text;
+      mark(i, Cat::Place);
+      i++;
+      return fin(n);
+    }
     if (x == "origin") return named("origin");
     if (inList(x, {"under", "below", "beneath", "underneath"})) return sideOf(s, "under", 1);
     if (inList(x, {"above", "over", "atop"})) return sideOf(s, "above", 1);
@@ -1378,6 +1408,15 @@ struct Parser {
       if (!b) return nullptr;
       auto n = mk(N::Box, s);
       n->kids = {a, b};
+      return fin(n);
+    }
+    if (is("zone") && i + 1 < end && (t[i + 1].t == T::String || isWord(i + 1))) {  // zone castle, zone "old tower"
+      mark(i, Cat::Keyword);
+      i++;
+      auto n = mk(N::Zone, s);
+      n->s = t[i].text;
+      mark(i, Cat::Place, O_NONE, D_AREA);
+      i++;
       return fin(n);
     }
     if (is("selection") || is("sel") || is("selected")) {
@@ -2949,6 +2988,12 @@ struct Parser {
       return st;
     }
     if (c->name() == "let" && is("set")) { mark(i, Cat::Verb); i++; }
+    if (c->name() == "whenever") {
+      cmd = c;
+      whenever(*st);
+      cmd = nullptr;
+      return st;
+    }
     cmd = c;
     body(*st, thenAfter);
     cmd = nullptr;
@@ -3049,6 +3094,38 @@ struct Parser {
     if (g) st.phrases.push_back({doIx, g});
     if (!done()) error(i, "this does not fit after the { }");
   }
+  // whenever <what happens, in words> { commands } [named <name>]: the words around the { } say what sets the behaviour
+  // off (read when it is made: see commands_world.cpp), the { } what it does
+  void whenever(Stmt& st) {
+    size_t a = i;
+    while (i < end && !isTok(T::Group)) {
+      mark(i, t[i].t == T::Var ? Cat::Variable : t[i].t == T::Number ? Cat::Number : t[i].t == T::String ? Cat::String : Cat::Keyword);
+      i++;
+    }
+    std::string words;
+    if (i > a) words = sc.src.substr((size_t)t[a].pos, (size_t)(t[i - 1].pos + t[i - 1].len - t[a].pos));
+    NodeP g;
+    if (isTok(T::Group)) {
+      g = group();
+    } else {
+      expect(K_GROUP, {"{"});
+      error(i, "what it does goes in { } (whenever someone steps on water { fill $block with ice })");
+    }
+    size_t b = i;
+    while (i < end) {
+      mark(i, t[i].t == T::String ? Cat::String : Cat::Keyword);
+      i++;
+    }
+    if (i > b) words += " " + sc.src.substr((size_t)t[b].pos, (size_t)(t[i - 1].pos + t[i - 1].len - t[b].pos));
+    if (words.empty()) {
+      error(a, "whenever what? (whenever someone steps on water { ... }, whenever i enter zone home { ... })");
+      return;
+    }
+    auto n = mk(N::Str, a);
+    n->s = words;
+    st.object = fin(n);
+    if (g) st.phrases.push_back({0, g});
+  }
   void body(Stmt& st, bool thenAfter) {
     const CmdDef& c = *st.cmd;
     std::vector<char> used(c.phrases.size(), 0);
@@ -3099,6 +3176,17 @@ struct Parser {
           continue;
         }
       }
+      // "sphere of glass with radius 4": with right before another of the command's keywords is only a word
+      if (isWord(i) && w[i] == "with" && isWord(i + 1) && w[i + 1] != "with") {
+        bool key = false;
+        for (auto& p : c.phrases)
+          for (auto& k : p.keyList) key = key || phrase(i + 1, k) > 0;
+        if (key) {
+          mark(i, Cat::Keyword);
+          i++;
+          continue;
+        }
+      }
       if (fl >= 0 && fn >= pn) {
         markN(i, fn, Cat::Flag);
         i += (size_t)fn;
@@ -3119,7 +3207,9 @@ struct Parser {
       }
       if (pk >= 0) {
         const PhraseDef& ph = c.phrases[(size_t)pk];
-        if (used[(size_t)pk]) error(i, "`" + ph.name() + "` is given twice");
+        if (used[(size_t)pk])
+          error(i, "`" + ph.name() + "` is given twice" +
+                       (isWord(i) && w[i] != normName(ph.name()) ? " (`" + t[i].raw + "` is another word for it)" : ""));
         markN(i, pn, Cat::Keyword);
         i += (size_t)pn;
         inPhrase = &ph;
@@ -3213,6 +3303,34 @@ struct Parser {
       for (auto& p : c.phrases)
         if (!p.name().empty() && n < 6) msg += (n++ ? ", " : "") + p.name();
       if (!n) msg += kindName(c.object);
+    }
+    // a word on from here that belongs to other commands says which (`place glass at there with radius 4`: radius
+    // is a shape's); of several, the one the fewest commands take says the most
+    std::vector<std::string> by;
+    size_t best = 0;
+    int bestAll = 0;
+    for (size_t k = i; k < end && k < i + 6; k++) {
+      if (k > i && separator(k)) break;  // (the next command's words are its own)
+      if (!isWord(k)) continue;
+      const std::string& word = w[k];
+      auto takes = [&](const CmdDef& d) {
+        for (auto& p : d.phrases)
+          for (auto& key : p.keyList)
+            if (key == word) return true;
+        return false;
+      };
+      if (takes(c)) continue;
+      std::vector<std::string> names;
+      int all = 0;
+      for (const CmdDef* o : commands())
+        if (o != &c && takes(*o) && all++ < 5) names.push_back(o->name());
+      if (!names.empty() && (by.empty() || all < bestAll)) by = names, best = k, bestAll = all;
+    }
+    if (!by.empty()) {
+      msg += " (`" + t[best].raw + "` goes with ";
+      for (size_t b = 0; b < by.size(); b++) msg += (b ? (b + 1 == by.size() && bestAll == (int)by.size() ? " or " : ", ") : "") + by[b];
+      if (bestAll > (int)by.size()) msg += "...";
+      msg += ")";
     }
     error(i, msg, fixes);
   }

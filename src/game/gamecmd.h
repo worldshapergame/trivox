@@ -31,6 +31,7 @@ class GameCmdEnv : public cmd::CmdEnv {
   bool throwCells(const std::vector<std::pair<ivec3, uint32_t>>& cells, vec3 vel) override;
   void setSpawn(vec3 feet) override;
   bool openTutorial(int player, const std::string& words) override;
+  std::string dataDir() override;
 
  private:
   Game& g_;

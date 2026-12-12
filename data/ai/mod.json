@@ -1,0 +1,6 @@
+{
+  "name": "AI helper",
+  "version": "1.0.0",
+  "author": "Trivox",
+  "description": "A line in the chat that starts with . goes to an AI that runs on your own computer (Ollama). It plays through the game's commands: it builds, measures, names places, sets up behaviours, takes pictures, and keeps working until the job is done or you type .stop."
+}

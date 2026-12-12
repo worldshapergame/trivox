@@ -78,6 +78,9 @@ void Settings::load(const std::string& path) {
   turnPass = j["turnPass"].str(turnPass);
   visitorCommands = j["visitorCommands"].boolean(visitorCommands);
   rulesAccepted = std::max(0, j["rulesAccepted"].i(0));
+  modSettings.clear();
+  for (auto& e : j["mods"].o)
+    if (e.second.type == Json::Str) modSettings[e.first] = e.second.s;
   blocked.clear();
   const Json& bl = j["blocked"];
   for (size_t i = 0; i < bl.size(); i++)
@@ -126,6 +129,11 @@ void Settings::save(const std::string& path) const {
   j["turnPass"] = turnPass;
   j["visitorCommands"] = visitorCommands;
   j["rulesAccepted"] = rulesAccepted;
+  if (!modSettings.empty()) {
+    Json m = Json::object();
+    for (auto& e : modSettings) m[e.first] = e.second;
+    j["mods"] = m;
+  }
   Json bl = Json::array();
   for (auto& b : blocked) bl.push(b);
   j["blocked"] = bl;

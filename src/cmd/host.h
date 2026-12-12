@@ -79,6 +79,8 @@ class CmdEnv {
   virtual void setSpawn(vec3 feet) { (void)feet; }
   // /tutorial: the player's Tutorials tab, at the lesson some words name (false: it cannot be shown to them here)
   virtual bool openTutorial(int player, const std::string& words) { (void)player; (void)words; return false; }
+  // the open world's folder (pictures are saved in it; "": nowhere)
+  virtual std::string dataDir() { return std::string(); }
 };
 
 // ------------------------------------------------------------------ values
@@ -148,6 +150,10 @@ RegionP unionRegion(RegionP a, RegionP b);
 RegionP exceptRegion(RegionP a, RegionP b);
 RegionP intersectRegion(RegionP a, RegionP b);
 RegionP filterRegion(RegionP a, FilterP f, bool keep);  // keep: only cells that match; else all but them
+// an area as JSON and back (zones are kept with the world): its exact shape. Areas that depend on which blocks are
+// where (all ice within 20) are not kept (null).
+Json regionJson(const RegionP& r);
+RegionP regionFromJson(const Json& j);
 // cells connected to a start (6 neighbours) that pass a test, up to max cells (false: more than max)
 bool floodFill(Reader& rd, ivec3 start, const std::function<bool(ivec3, uint32_t)>& pass, int64_t max, std::vector<ivec3>& out);
 
@@ -197,6 +203,9 @@ struct Ctx {
   ivec3 self{0, 0, 0};
   int depth = 0;        // blocks run by blocks: how deep
   int reportTo = -1;    // a command block run by someone's hand (its Run button, run block at...): they hear it too
+  // what it says also goes here (a mod's game.run: job.output), and with quiet only here (not to the player's chat)
+  std::shared_ptr<std::vector<std::string>> said;
+  bool quiet = false;
 };
 
 class CommandHost;
@@ -206,7 +215,9 @@ struct Teller {
   int player = -1;
   bool hasSelf = false;
   ivec3 self{0, 0, 0};
-  bool any() const { return player >= 0 || hasSelf; }
+  std::shared_ptr<std::vector<std::string>> said;  // (Ctx::said, Ctx::quiet)
+  bool quiet = false;
+  bool any() const { return player >= 0 || hasSelf || said; }
   void operator()(const std::string& s, int kind) const;
 };
 
@@ -260,6 +271,8 @@ struct Session {
   // exactly (it moves half a block), so turned again it turns about the middle it had (four quarter turns: as it was)
   bool hasTurn = false;
   ivec3 turnLo{0, 0, 0}, turnHi{0, 0, 0}, turnCentre2{0, 0, 0};
+  // `there` while looking at the sky: the cell this far along the look (there distance 30)
+  double thereDistance = 24;
   bool hasSel() const { return hasA && hasB; }
 };
 
@@ -429,6 +442,39 @@ struct Definition {
   ScriptP parsed;  // (the body, parsed the first time it runs)
 };
 
+// Names the world keeps for places (commands_world.cpp): a zone is an area of any shape (zone castle is ...; inside
+// another zone: part of castle), a mark one cell (mark gate at there). Nothing draws them: scripts and the AI find
+// things by them (fill zone tower with glass, tp me to mark gate).
+struct Zone {
+  std::string name, parent, about;
+  RegionP area;
+};
+struct WorldMark {
+  std::string name, about;
+  ivec3 cell{0, 0, 0};
+};
+// a behaviour the world runs by itself (whenever someone steps on water { ... }): see commands_world.cpp
+struct Hook;
+using HookP = std::shared_ptr<Hook>;
+// A picture taken with `picture`: what each pixel shows (which block, its cell, how far), for reading and colouring
+// pixels that show something (highlight), and its colours as shown.
+struct Picture {
+  std::string name;
+  int w = 0, h = 0;
+  vec3 eye{0, 0, 0}, fwd{0, 0, -1}, right{1, 0, 0}, up{0, 1, 0};
+  float fov = 70;          // degrees (up and down); ortho: voxels a pixel
+  bool ortho = false;
+  std::vector<uint32_t> state;  // per pixel: the block seen (0: sky)
+  std::vector<ivec3> cell;
+  std::vector<float> depth;     // voxels from the eye (0: sky)
+  std::vector<uint8_t> face;
+  std::vector<uint8_t> rgb;     // 3 bytes a pixel, as shown (highlights in)
+  std::vector<uint8_t> base;    // ...as taken
+  std::vector<uint8_t> lit;     // per pixel: 1 when a highlight coloured it
+  bool greyed = false;          // (the first highlight greys what it does not colour)
+  std::string file;             // its PNG ("": not saved)
+};
+
 // a rule of the world (rule fire burns off): its name, the other ways to say it, what it does
 struct RuleDef {
   std::string names;  // "fire burns|fire spreads|fire" (the first is its name)
@@ -520,6 +566,19 @@ class CommandHost {
   int blockRuns = 0;          // (tests) blocks started so far
   int maxBlockRunsPerTick = 512;
 
+  // ---- zones, marks, behaviours and pictures (commands_world.cpp; the first three are saved with the rest)
+  std::map<std::string, Zone> zones;
+  std::map<std::string, WorldMark> marks;
+  std::vector<HookP> hooks;
+  std::map<std::string, std::shared_ptr<Picture>> pictures;  // (while the world is open)
+  int nextPicture = 1, nextHook = 1;
+  // something a player did (the game tells): "break" (state: what was there), "place", "chat" (text), "join",
+  // "quit". Behaviours that wait for it run, and it goes into the game log.
+  void event(const std::string& kind, int player, ivec3 cell, uint32_t state, const std::string& text);
+  // (update) what behaviours watch for: steps, zones gone into and out of, what players see and look at, timers
+  void watch();
+  int hookRuns = 0;           // (tests) behaviours run so far
+
  private:
   friend class Exec;
   bool work(EditOp& op, double deadline);
@@ -548,6 +607,8 @@ class CommandHost {
   std::map<int, Session> sessions_;
   std::map<std::string, Val> globals_;
   std::map<std::string, bool> rules_;
+  double watchAt_ = 0;
+  std::map<std::pair<int, std::string>, bool> inZone_;  // (who is in which zone, for the game log)
   int nextId_ = 1;
   int stepping_ = 0;  // (inside stepTask)
   bool reaping_ = false;  // (inside reapTasks)
@@ -559,6 +620,13 @@ class CommandHost {
 int runDefinition(Exec& ex, const Stmt& st);
 // a mod's command (game.command): the values of its phrases worked out and handed to its Lua function
 int runModCommand(Exec& ex, const Stmt& st);
+// zones, marks and behaviours in the world's saved commands (commands_world.cpp)
+void worldNamesJson(const CommandHost& h, Json& j);
+void worldNamesLoad(CommandHost& h, const Json& j);
+void worldNamesClear(CommandHost& h);
+// a behaviour's name, and whether it still runs (it stops after failing five times in a row)
+std::string hookName(const HookP& k);
+bool hookEnabled(const HookP& k);
 
 // numbers as people read them: 4,096
 std::string fmtCount(int64_t n);

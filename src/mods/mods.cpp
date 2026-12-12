@@ -1,13 +1,17 @@
 #include "cmd/schema.h"
+#include "cmd/docs.h"
 #include "core/json.h"
 #include "mods/mods.h"
 #include "world/registry.h"
 #include "world/chunk.h"
 #include "core/util.h"
 #include "core/json.h"
+#include "net/http.h"
 #include <algorithm>
 #include <cctype>
+#include <cstdio>
 #include <map>
+#include <thread>
 #include <cmath>
 extern "C" {
 #include "lua.h"
@@ -601,12 +605,26 @@ static int l_cset(lua_State* L) {
   return 0;
 }
 static int l_player(lua_State* L) {
-  lua_createtable(L, 0, 6);
+  lua_createtable(L, 0, 7);
   if (g_modHooks.playerPos) {
-    vec3 p = g_modHooks.playerPos();
+    vec3 p = g_modHooks.playerPos();  // (metres)
     lua_pushnumber(L, p.x); lua_setfield(L, -2, "x");
     lua_pushnumber(L, p.y); lua_setfield(L, -2, "y");
     lua_pushnumber(L, p.z); lua_setfield(L, -2, "z");
+    // the block the feet are in, as commands count (3 blocks a metre)
+    lua_createtable(L, 0, 3);
+    lua_pushinteger(L, (lua_Integer)std::floor(p.x * VOXELS_PER_METER)); lua_setfield(L, -2, "x");
+    lua_pushinteger(L, (lua_Integer)std::floor(p.y * VOXELS_PER_METER + 1e-3f)); lua_setfield(L, -2, "y");
+    lua_pushinteger(L, (lua_Integer)std::floor(p.z * VOXELS_PER_METER)); lua_setfield(L, -2, "z");
+    lua_setfield(L, -2, "block");
+  }
+  ivec3 there;
+  if (g_modHooks.playerThere && g_modHooks.playerThere(there)) {  // the block looked at (nil: the sky)
+    lua_createtable(L, 0, 3);
+    lua_pushinteger(L, there.x); lua_setfield(L, -2, "x");
+    lua_pushinteger(L, there.y); lua_setfield(L, -2, "y");
+    lua_pushinteger(L, there.z); lua_setfield(L, -2, "z");
+    lua_setfield(L, -2, "there");
   }
   if (g_modHooks.playerLook) {
     vec2 l = g_modHooks.playerLook();
@@ -629,6 +647,14 @@ static int l_hotbar(lua_State* L) {
   return 1;
 }
 static int l_chat(lua_State* L) { if (g_modHooks.chat) g_modHooks.chat(luaL_checkstring(L, 1)); return 0; }
+// game.show(text [, kind]): a line in this screen's chat only, not said by anyone (kind: "info", "done", "error",
+// "warning", "ai")
+static int l_show(lua_State* L) {
+  std::string k = luaL_optstring(L, 2, "");
+  int kind = k == "info" ? 0 : k == "done" ? 1 : k == "error" ? 2 : k == "warning" ? 3 : k == "ai" ? 5 : -1;
+  if (g_modHooks.show) g_modHooks.show(luaL_checkstring(L, 1), kind);
+  return 0;
+}
 static int l_toast(lua_State* L) { if (g_modHooks.toast) g_modHooks.toast(luaL_checkstring(L, 1)); return 0; }
 static int l_send(lua_State* L) { if (g_modHooks.netSend) g_modHooks.netSend(luaL_checkstring(L, 1), luaL_checkstring(L, 2)); return 0; }
 static uint32_t luaColor(lua_State* L, int idx) {
@@ -640,6 +666,13 @@ static int l_text(lua_State* L) {
   if (g_modHooks.drawText)
     g_modHooks.drawText((float)luaL_checknumber(L, 1), (float)luaL_checknumber(L, 2), luaL_checkstring(L, 3), (float)luaL_optnumber(L, 4, 2), luaColor(L, 5));
   return 0;
+}
+// game.text_width(text [, size]): how wide and how tall game.text draws it (UI units)
+static int l_textWidth(lua_State* L) {
+  vec2 s = g_modHooks.textSize ? g_modHooks.textSize(luaL_checkstring(L, 1), (float)luaL_optnumber(L, 2, 2)) : vec2(0, 0);
+  lua_pushnumber(L, s.x);
+  lua_pushnumber(L, s.y);
+  return 2;
 }
 static int l_rect(lua_State* L) {
   if (g_modHooks.drawRect)
@@ -861,12 +894,15 @@ static int l_run(lua_State* L) {
   std::string line = luaL_checkstring(L, 1);
   LuaHost* h = host(L);
   int fnArg = 0;
-  std::string group;
+  ModHooks::JobOpts opts;
   if (lua_isfunction(L, 2)) {
     fnArg = 2;
   } else if (lua_istable(L, 2)) {
     lua_getfield(L, 2, "undo");
-    if (lua_isstring(L, -1)) group = std::string("mod ") + h->currentMod + ": " + lua_tostring(L, -1);
+    if (lua_isstring(L, -1)) opts.undoGroup = std::string("mod ") + h->currentMod + ": " + lua_tostring(L, -1);
+    lua_pop(L, 1);
+    lua_getfield(L, 2, "quiet");
+    opts.quiet = lua_toboolean(L, -1) != 0;
     lua_pop(L, 1);
     lua_getfield(L, 2, "on_done");
     if (lua_isfunction(L, -1)) fnArg = lua_gettop(L);
@@ -893,11 +929,12 @@ static int l_run(lua_State* L) {
   }
   uint32_t gen = h->generation;
   auto endedP = std::make_shared<bool>(false);  // (told later, or at once when it ran to the end inside game.run)
-  auto r = g_modHooks.runJob(line, group, [h, gen, jobRef, fnRef, endedP](bool ok, int64_t blocks, const std::string& err) {
+  auto r = g_modHooks.runJob(line, opts, [h, gen, jobRef, fnRef, endedP](bool ok, int64_t blocks, const std::string& err,
+                                                                         const std::vector<std::string>& said) {
     std::lock_guard<std::recursive_mutex> lk(h->mu);
     *endedP = true;
     if (h->generation != gen || !h->L) return;
-    h->jobsEnded.push_back({jobRef, fnRef, ok, blocks, err});
+    h->jobsEnded.push_back({jobRef, fnRef, ok, blocks, err, said});
   });
   lua_pushboolean(L, r.ok);
   lua_setfield(L, job, "ok");
@@ -917,7 +954,7 @@ static int l_run(lua_State* L) {
   if (!r.ok || (!r.task && !ended)) {
     // nothing will run (a mistake in it, an empty line, or it runs where the world is): done now, on_done not called
     // when it could not be read
-    if (r.ok && !ended) h->jobsEnded.push_back({jobRef, fnRef, true, 0, ""});
+    if (r.ok && !ended) h->jobsEnded.push_back({jobRef, fnRef, true, 0, "", {}});
     else {
       lua_pushboolean(L, 1);
       lua_setfield(L, job, "done");
@@ -986,15 +1023,414 @@ static bool runModCommand(LuaHost& h, const cmd::CmdDef& d, const Json& ctx, con
 }
 
 
+// ====================================================================== the local AI, JSON, a world's files
+struct LuaHost::AiMail {
+  std::mutex mu;
+  struct Ev {
+    int id = 0;
+    bool done = false;
+    std::string text;  // a line of the answer (done: all of it)
+    int status = 0;
+    std::string error;
+  };
+  std::vector<Ev> evs;
+};
+
+static std::string aiServer() {
+  std::string s = g_modHooks.getSetting ? g_modHooks.getSetting("ai server") : "";
+  while (!s.empty() && (s.back() == '/' || s.back() == ' ')) s.pop_back();
+  return s.empty() ? "http://127.0.0.1:11434" : s;
+}
+
+// game.ai.request{path = "/api/chat", body = {...} or "text", method = "POST", timeout = 1800,
+//   on_line = function(line) end, on_done = function(res) end} -> id. res: ok, status, body, json (the body read as
+// JSON, when it is), error. The server is the one the player chose (game.ai.server()), never a mod's.
+static int l_aiRequest(lua_State* L) {
+  LuaHost* h = host(L);
+  luaL_checktype(L, 1, LUA_TTABLE);
+  HttpRequest rq;
+  std::string path = optString(L, 1, "path", "/");
+  if (path.empty() || path[0] != '/') path = "/" + path;
+  rq.url = aiServer() + path;
+  lua_getfield(L, 1, "body");
+  if (lua_type(L, -1) == LUA_TSTRING) {
+    size_t n = 0;
+    const char* s = lua_tolstring(L, -1, &n);
+    rq.body.assign(s, n);
+  } else if (lua_istable(L, -1)) {
+    rq.body = toJson(L, -1).dump(0);
+  }
+  lua_pop(L, 1);
+  rq.method = optString(L, 1, "method", rq.body.empty() ? "GET" : "POST");
+  rq.timeoutMs = (int)std::clamp(optNumber(L, 1, "timeout", 1800), 1.0, 86400.0) * 1000;
+  LuaHost::AiPending p;
+  if (lua_getfield(L, 1, "on_done") == LUA_TFUNCTION) p.doneRef = luaL_ref(L, LUA_REGISTRYINDEX);
+  else lua_pop(L, 1);
+  if (lua_getfield(L, 1, "on_line") == LUA_TFUNCTION) p.lineRef = luaL_ref(L, LUA_REGISTRYINDEX);
+  else lua_pop(L, 1);
+  p.cancel = std::make_shared<std::atomic<bool>>(false);
+  if (!h->aiMail) h->aiMail = std::make_shared<LuaHost::AiMail>();
+  const int id = h->aiNext++;
+  h->aiPending[id] = p;
+  std::shared_ptr<LuaHost::AiMail> mail = h->aiMail;
+  std::shared_ptr<std::atomic<bool>> cancel = p.cancel;
+  const bool lines = p.lineRef >= 0;
+  std::thread([rq, mail, cancel, id, lines]() {
+    std::string part;
+    auto onBody = [&](const char* d, size_t n) {
+      if (lines) {
+        part.append(d, n);
+        std::vector<std::string> got;
+        for (size_t nl; (nl = part.find('\n')) != std::string::npos;) {
+          got.push_back(part.substr(0, nl));
+          part.erase(0, nl + 1);
+        }
+        if (!got.empty()) {
+          std::lock_guard<std::mutex> lk(mail->mu);
+          for (auto& g : got) mail->evs.push_back({id, false, std::move(g), 0, ""});
+        }
+      }
+      return !cancel->load();
+    };
+    HttpResponse r = httpFetch(rq, cancel.get(), onBody);
+    std::lock_guard<std::mutex> lk(mail->mu);
+    if (lines && !part.empty()) mail->evs.push_back({id, false, part, 0, ""});
+    mail->evs.push_back({id, true, std::move(r.body), r.status, r.error});
+  }).detach();
+  lua_pushinteger(L, id);
+  return 1;
+}
+static void aiForget(lua_State* L, LuaHost& h, int id) {
+  auto it = h.aiPending.find(id);
+  if (it == h.aiPending.end()) return;
+  it->second.cancel->store(true);
+  if (L) {
+    if (it->second.doneRef >= 0) luaL_unref(L, LUA_REGISTRYINDEX, it->second.doneRef);
+    if (it->second.lineRef >= 0) luaL_unref(L, LUA_REGISTRYINDEX, it->second.lineRef);
+  }
+  h.aiPending.erase(it);
+}
+// game.ai.cancel(id): stops waiting for it (on_done is not called)
+static int l_aiCancel(lua_State* L) {
+  aiForget(L, *host(L), (int)luaL_checkinteger(L, 1));
+  return 0;
+}
+// game.ai.server(): the address of the player's AI server (setting "ai server"; Ollama's on this computer by default)
+static int l_aiServer(lua_State* L) {
+  lua_pushstring(L, aiServer().c_str());
+  return 1;
+}
+// game.ai.waiting(): how many requests have no answer yet
+static int l_aiWaiting(lua_State* L) {
+  lua_pushinteger(L, (lua_Integer)host(L)->aiPending.size());
+  return 1;
+}
+static const luaL_Reg kAiFns[] = {
+    {"request", l_aiRequest}, {"cancel", l_aiCancel}, {"server", l_aiServer}, {"waiting", l_aiWaiting}, {nullptr, nullptr}};
+
+void LuaHost::aiStopAll() {
+  for (auto& e : aiPending) e.second.cancel->store(true);
+  if (L)
+    for (auto& e : aiPending) {
+      if (e.second.doneRef >= 0) luaL_unref(L, LUA_REGISTRYINDEX, e.second.doneRef);
+      if (e.second.lineRef >= 0) luaL_unref(L, LUA_REGISTRYINDEX, e.second.lineRef);
+    }
+  aiPending.clear();
+  aiMail.reset();  // (answers still coming go to the old mailbox, which no one reads)
+}
+
+// the answers that came: each line to on_line, then the whole to on_done (main thread, from tick)
+static void aiDeliver(LuaHost& h) {
+  if (!h.aiMail || !h.L) return;
+  std::vector<LuaHost::AiMail::Ev> evs;
+  {
+    std::lock_guard<std::mutex> lk(h.aiMail->mu);
+    evs.swap(h.aiMail->evs);
+  }
+  lua_State* L = h.L;
+  for (auto& e : evs) {
+    auto it = h.aiPending.find(e.id);
+    if (it == h.aiPending.end()) continue;  // (cancelled)
+    LuaHost::AiPending p = it->second;
+    if (e.done) h.aiPending.erase(it);
+    int ref = e.done ? p.doneRef : p.lineRef;
+    if (ref < 0) continue;
+    lua_rawgeti(L, LUA_REGISTRYINDEX, ref);
+    if (!e.done) {
+      lua_pushlstring(L, e.text.data(), e.text.size());
+    } else {
+      luaL_unref(L, LUA_REGISTRYINDEX, ref);
+      if (p.lineRef >= 0) luaL_unref(L, LUA_REGISTRYINDEX, p.lineRef);
+      lua_createtable(L, 0, 5);
+      const bool ok = e.error.empty() && e.status >= 200 && e.status < 300;
+      lua_pushboolean(L, ok);
+      lua_setfield(L, -2, "ok");
+      lua_pushinteger(L, e.status);
+      lua_setfield(L, -2, "status");
+      lua_pushlstring(L, e.text.data(), e.text.size());
+      lua_setfield(L, -2, "body");
+      std::string err = e.error;
+      if (err.empty() && !ok) err = "the server answered " + std::to_string(e.status);
+      if (!err.empty()) {
+        lua_pushstring(L, err.c_str());
+        lua_setfield(L, -2, "error");
+      }
+      bool parsed = false;
+      size_t k = e.text.find_first_not_of(" \t\r\n");
+      if (k != std::string::npos && (e.text[k] == '{' || e.text[k] == '[')) {
+        Json j = Json::parse(e.text, &parsed);
+        if (parsed) {
+          pushJson(L, j);
+          lua_setfield(L, -2, "json");
+        }
+      }
+    }
+    if (lua_pcall(L, 1, 0, 0) != LUA_OK) {
+      std::string m = lua_tostring(L, -1) ? lua_tostring(L, -1) : "?";
+      logError("mod game.ai: %s", m.c_str());
+      h.log.push_back("error in game.ai: " + m);
+      if (h.log.size() > 100) h.log.erase(h.log.begin());
+      lua_pop(L, 1);
+    }
+    if (!h.L) return;
+  }
+}
+
+// game.json(value [, pretty]) -> text; game.unjson(text) -> value (nil and why when it is not JSON)
+static int l_json(lua_State* L) {
+  std::string s = toJson(L, 1).dump(lua_toboolean(L, 2) ? 2 : 0);
+  lua_pushlstring(L, s.data(), s.size());
+  return 1;
+}
+static int l_unjson(lua_State* L) {
+  size_t n = 0;
+  const char* s = luaL_checklstring(L, 1, &n);
+  bool ok = false;
+  Json j = Json::parse(std::string(s, n), &ok);
+  if (!ok) {
+    lua_pushnil(L);
+    lua_pushstring(L, "not JSON");
+    return 2;
+  }
+  pushJson(L, j);
+  return 1;
+}
+
+// game.store(name) -> text (nil: none); game.store(name, text [, "append"]) keeps it (or adds to its end) in the
+// open world's folder (mods/<name>), with the world. Names: letters, digits, - _ and ., up to 64.
+static bool storePath(lua_State* L, std::string& out) {
+  std::string name = luaL_checkstring(L, 1);
+  bool fine = !name.empty() && name.size() <= 64 && name.find("..") == std::string::npos && name[0] != '.';
+  for (char c : name) fine = fine && (std::isalnum((unsigned char)c) || c == '-' || c == '_' || c == '.');
+  if (!fine) return luaL_error(L, "game.store: a name of letters, digits, - _ and . (up to 64)"), false;
+  std::string dir = g_modHooks.worldDir ? g_modHooks.worldDir() : std::string();
+  if (dir.empty()) return false;
+  dir = pathJoin(dir, "mods");
+  makeDirs(dir);
+  out = pathJoin(dir, name);
+  return true;
+}
+static int l_store(lua_State* L) {
+  std::string path;
+  if (!storePath(L, path)) return 0;
+  if (lua_isnoneornil(L, 2)) {
+    std::vector<uint8_t> d;
+    if (!readFile(path, d)) return 0;
+    lua_pushlstring(L, (const char*)d.data(), d.size());
+    return 1;
+  }
+  size_t n = 0;
+  const char* s = luaL_checklstring(L, 2, &n);
+  const bool append = lua_isstring(L, 3) && std::string(lua_tostring(L, 3)) == "append";
+  FILE* f = std::fopen(path.c_str(), append ? "ab" : "wb");
+  bool ok = f && std::fwrite(s, 1, n, f) == n;
+  if (f) ok = std::fclose(f) == 0 && ok;
+  lua_pushboolean(L, ok);
+  return 1;
+}
+
+// game.hosting(): whether this side runs the world (alone, or as the host of a shared game)
+static int l_hosting(lua_State* L) {
+  lua_pushboolean(L, !g_modHooks.hosting || g_modHooks.hosting());
+  return 1;
+}
+
+// game.events(since[, max]): the game's log after line number `since` (0: all it keeps, the last 20,000 lines), the
+// oldest first, each {seq, t, kind, text}; and the number of the last line (pass it next time for what is new).
+// Kinds: chat, command, command said, command error, break, place, join, quit, zone, behaviour, behaviour error,
+// picture, info, error (what the game and mods print) and what mods note.
+static int l_events(lua_State* L) {
+  uint64_t since = (uint64_t)std::max<lua_Integer>(0, luaL_optinteger(L, 1, 0));
+  size_t max = (size_t)std::clamp<lua_Integer>(luaL_optinteger(L, 2, 1000), 1, 20000);
+  std::vector<LogEntry> got;
+  uint64_t last = eventLogSince(since, got, max);
+  lua_createtable(L, (int)got.size(), 0);
+  for (size_t i = 0; i < got.size(); i++) {
+    lua_createtable(L, 0, 4);
+    lua_pushinteger(L, (lua_Integer)got[i].seq); lua_setfield(L, -2, "seq");
+    lua_pushnumber(L, got[i].t); lua_setfield(L, -2, "t");
+    lua_pushlstring(L, got[i].kind.data(), got[i].kind.size()); lua_setfield(L, -2, "kind");
+    lua_pushlstring(L, got[i].text.data(), got[i].text.size()); lua_setfield(L, -2, "text");
+    lua_rawseti(L, -2, (lua_Integer)i + 1);
+  }
+  lua_pushinteger(L, (lua_Integer)last);
+  return 2;
+}
+// game.note(kind, text): a line of a mod's own into the game log
+static int l_note(lua_State* L) {
+  eventLog(luaL_checkstring(L, 1), luaL_checkstring(L, 2));
+  return 0;
+}
+
+static std::string base64(const uint8_t* d, size_t n) {
+  static const char* k = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+  std::string s;
+  s.reserve((n + 2) / 3 * 4);
+  for (size_t i = 0; i < n; i += 3) {
+    uint32_t v = (uint32_t)d[i] << 16 | (i + 1 < n ? (uint32_t)d[i + 1] << 8 : 0) | (i + 2 < n ? d[i + 2] : 0);
+    s += k[(v >> 18) & 63];
+    s += k[(v >> 12) & 63];
+    s += i + 1 < n ? k[(v >> 6) & 63] : '=';
+    s += i + 2 < n ? k[v & 63] : '=';
+  }
+  return s;
+}
+// game.base64(bytes): bytes as base64 text (images for an AI that sees)
+static int l_base64(lua_State* L) {
+  size_t n = 0;
+  const char* d = luaL_checklstring(L, 1, &n);
+  std::string s = base64((const uint8_t*)d, n);
+  lua_pushlstring(L, s.data(), s.size());
+  return 1;
+}
+// game.picture(name): a picture the `picture` command took (by its name: "picture 1", "castle"), as PNG bytes, and
+// where its file is; nil when there is none
+static int l_picture(lua_State* L) {
+  std::string name = luaL_checkstring(L, 1), file;
+  for (char c : name) file += std::isalnum((unsigned char)c) || c == '-' || c == '_' ? (char)std::tolower((unsigned char)c) : '_';
+  std::string dir = g_modHooks.worldDir ? g_modHooks.worldDir() : std::string();
+  if (dir.empty() || file.empty()) return 0;
+  std::string path = pathJoin(pathJoin(dir, "pictures"), file + ".png");
+  std::vector<uint8_t> d;
+  if (!readFile(path, d)) return 0;
+  lua_pushlstring(L, (const char*)d.data(), d.size());
+  lua_pushstring(L, path.c_str());
+  return 2;
+}
+
+// `lua <code>` (the command): print() comes back as its output; an expression alone gives its value back
+static int l_capturePrint(lua_State* L) {
+  LuaHost* h = host(L);
+  std::string s;
+  int n = lua_gettop(L);
+  for (int i = 1; i <= n; i++) { if (i > 1) s += "\t"; s += luaL_tolstring(L, i, nullptr); lua_pop(L, 1); }
+  if (h->capture && h->capture->size() < (1u << 20)) *h->capture += s + "\n";
+  return 0;
+}
+static void luaBudget(lua_State* L, lua_Debug*) { luaL_error(L, "it ran too long (100 million steps): a loop that never ends?"); }
+static bool runLuaCommand(LuaHost& h, lua_State* L, const std::string& code, std::string& out) {
+  std::lock_guard<std::recursive_mutex> lk(h.mu);
+  if (!L) { out = "Lua is not running"; return false; }
+  int top = lua_gettop(L);
+  lua_Hook oldHook = lua_gethook(L);
+  int oldMask = lua_gethookmask(L), oldCount = lua_gethookcount(L);
+  std::string* oldCapture = h.capture;
+  lua_getglobal(L, "print");
+  int oldPrint = luaL_ref(L, LUA_REGISTRYINDEX);
+  lua_pushcfunction(L, l_capturePrint);
+  lua_setglobal(L, "print");
+  h.capture = &out;
+  lua_sethook(L, luaBudget, LUA_MASKCOUNT, 100000000);
+  auto finish = [&](bool ok) {
+    if (!ok) out += lua_tostring(L, -1) ? lua_tostring(L, -1) : "unknown error";
+    lua_sethook(L, oldHook, oldMask, oldCount);
+    lua_settop(L, top);
+    lua_rawgeti(L, LUA_REGISTRYINDEX, oldPrint);
+    lua_setglobal(L, "print");
+    luaL_unref(L, LUA_REGISTRYINDEX, oldPrint);
+    h.capture = oldCapture;
+    return ok;
+  };
+  std::string asExpr = "return " + code;
+  if (luaL_loadbuffer(L, asExpr.c_str(), asExpr.size(), "=lua") != LUA_OK) {
+    lua_pop(L, 1);
+    if (luaL_loadbuffer(L, code.c_str(), code.size(), "=lua") != LUA_OK) return finish(false);
+  }
+  if (lua_pcall(L, 0, LUA_MULTRET, 0) != LUA_OK) return finish(false);
+  int n = lua_gettop(L);
+  for (int i = top + 1; i <= n; i++) {
+    out += luaL_tolstring(L, i, nullptr);
+    out += i < n ? "\t" : "\n";
+    lua_pop(L, 1);
+  }
+  return finish(true);
+}
+// game.lua(code) -> ok, output: runs Lua the way the `lua` command does (print() and the value of an expression come
+// back as its output; a loop that never ends stops after 100 million steps)
+static int l_lua(lua_State* L) {
+  std::string code = luaL_checkstring(L, 1), out;
+  bool ok = runLuaCommand(*host(L), L, code, out);
+  lua_pushboolean(L, ok);
+  lua_pushlstring(L, out.data(), out.size());
+  return 2;
+}
+// game.docs() -> the titles of the lessons and of the reference's parts; game.docs(topic) -> the part of the built-in
+// command docs (data/docs/commands.md) whose title matches best (a lesson, a command, "Textures", "Models"...)
+static int l_docs(lua_State* L) {
+  std::string all = cmd::docsText();
+  struct Part { size_t at, end; int level; std::string title; };
+  std::vector<Part> parts;
+  for (size_t i = 0; i < all.size();) {
+    size_t nl = all.find('\n', i);
+    if (nl == std::string::npos) nl = all.size();
+    if (all.compare(i, 3, "## ") == 0 || all.compare(i, 4, "### ") == 0) {
+      int lv = all[i + 2] == '#' ? 3 : 2;
+      for (auto it = parts.rbegin(); it != parts.rend(); ++it) {
+        if (it->end) break;
+        if (it->level >= lv) it->end = i;
+      }
+      parts.push_back({i, 0, lv, all.substr(i + (size_t)lv + 1, nl - i - (size_t)lv - 1)});
+    }
+    i = nl + 1;
+  }
+  for (auto& p : parts)
+    if (!p.end) p.end = all.size();
+  if (lua_isnoneornil(L, 1)) {
+    std::string s;
+    for (auto& p : parts) s += (p.level == 2 ? "\n" : ", ") + p.title;
+    lua_pushstring(L, s.c_str());
+    return 1;
+  }
+  auto low = [](std::string s) {
+    for (char& c : s) c = (char)std::tolower((unsigned char)c);
+    return s;
+  };
+  std::string q = low(luaL_checkstring(L, 1));
+  int best = -1, bestScore = 0;
+  for (size_t i = 0; i < parts.size(); i++) {
+    std::string t = low(parts[i].title);
+    int sc = t == q ? 100 : t == "commands: " + q ? 90 : t.find(q) != std::string::npos ? 50 - (int)(t.size() - q.size()) / 4 : 0;
+    if (sc > bestScore) bestScore = sc, best = (int)i;
+  }
+  if (best < 0) return 0;
+  const Part& p = parts[(size_t)best];
+  std::string s = all.substr(p.at, std::min<size_t>(p.end - p.at, 16000));
+  lua_pushlstring(L, s.data(), s.size());
+  return 1;
+}
+
 static const luaL_Reg kGameFns[] = {
     {"texture", l_texture}, {"model", l_model}, {"pattern", l_pattern}, {"reaction", l_reaction}, {"alias", l_alias},
     {"colours", l_colours}, {"colors", l_colours},
     {"tex_id", l_texId}, {"model_id", l_modelId}, {"state", l_state}, {"layers", l_layers},
     {"get", l_get}, {"set", l_set}, {"cget", l_cget}, {"cset", l_cset},
     {"player", l_player}, {"teleport", l_teleport}, {"fly", l_fly}, {"hotbar", l_hotbar},
-    {"chat", l_chat}, {"toast", l_toast}, {"send", l_send}, {"text", l_text}, {"rect", l_rect},
+    {"chat", l_chat}, {"toast", l_toast}, {"show", l_show}, {"send", l_send}, {"text", l_text}, {"text_width", l_textWidth}, {"rect", l_rect},
     {"setting", l_setting}, {"time", l_time}, {"log", l_log}, {"read", l_read}, {"require", l_require},
     {"on", l_on}, {"command", l_command}, {"run", l_run}, {"after", l_after}, {"command_block", l_commandBlock},
+    {"json", l_json}, {"unjson", l_unjson}, {"store", l_store}, {"hosting", l_hosting},
+    {"events", l_events}, {"note", l_note}, {"base64", l_base64}, {"picture", l_picture},
+    {"lua", l_lua}, {"docs", l_docs},
     {nullptr, nullptr}};
 
 // ====================================================================== LuaHost
@@ -1004,6 +1440,7 @@ void LuaHost::close() {
   generation++;  // (jobs still running and timers belong to the state that goes)
   jobsEnded.clear();
   timers.clear();
+  aiStopAll();
   if (L) {
     cmd::retireModCommands();  // (their functions go with this Lua state)
     lua_close(L);
@@ -1023,6 +1460,7 @@ void LuaHost::worldClosed() {
   }
   jobsEnded.clear();
   timers.clear();
+  aiStopAll();  // (its answers would come to the next world)
 }
 
 void LuaHost::reset(Registry* r) {
@@ -1041,12 +1479,15 @@ void LuaHost::reset(Registry* r) {
   lua_pushnil(L); lua_setglobal(L, "loadfile");
   lua_pushlightuserdata(L, this);
   lua_setfield(L, LUA_REGISTRYINDEX, "trivox_host");
+  cmd::g_luaCommand = [this](const std::string& code, std::string& out) { return runLuaCommand(*this, L, code, out); };
   cmd::g_modCommand = [this](const cmd::CmdDef& d, const Json& ctx, const Json& args, std::string& said, std::string& err) {
     return runModCommand(*this, d, ctx, args, said, err);
   };
   lua_newtable(L);
   lua_setfield(L, LUA_REGISTRYINDEX, "trivox_events");
   luaL_newlib(L, kGameFns);
+  luaL_newlib(L, kAiFns);
+  lua_setfield(L, -2, "ai");
   // constants
   lua_createtable(L, MIX_COUNT, 0);
   for (int i = 0; i < MIX_COUNT; i++) { lua_pushstring(L, kMixNames[i]); lua_rawseti(L, -2, i); }
@@ -1129,6 +1570,12 @@ void LuaHost::tick(float dt) {
       lua_setfield(L, job, "done");
       lua_pushinteger(L, (lua_Integer)e.blocks);
       lua_setfield(L, job, "blocks");
+      lua_createtable(L, (int)e.said.size(), 0);
+      for (size_t k = 0; k < e.said.size(); k++) {
+        lua_pushlstring(L, e.said[k].data(), e.said[k].size());
+        lua_rawseti(L, -2, (lua_Integer)k + 1);
+      }
+      lua_setfield(L, job, "output");
       if (!e.ok) {
         lua_pushboolean(L, 0);
         lua_setfield(L, job, "ok");
@@ -1151,6 +1598,7 @@ void LuaHost::tick(float dt) {
       luaL_unref(L, LUA_REGISTRYINDEX, e.jobRef);
     }
   }
+  aiDeliver(*this);  // (game.ai's answers)
   // game.after's timers that are due
   if (!timers.empty()) {
     std::vector<Timer> due;
@@ -1217,6 +1665,7 @@ void LuaHost::worldReady() { fire(*this, "world_ready", [&](lua_State*) { return
 
 // ====================================================================== ModManager
 static const char* kBaseId = "base";
+static const char* kAiId = "ai";  // the built-in AI helper (data/ai): "." in the chat talks to it
 
 void ModManager::init(const std::string& dir) {
   modsDir = dir;
@@ -1296,7 +1745,17 @@ void ModManager::scan() {
   readMeta(base);
   computeHash(base);
   found.push_back(base);
+  ModInfo ai;
+  ai.id = kAiId;
+  ai.name = "AI helper";
+  ai.builtin = true;
+  ai.author = "Trivox";
+  readMeta(ai);
+  computeHash(ai);
+  if (enabled.count(kAiId)) ai.enabled = enabled[kAiId];  // (it can be turned off in the Mods screen)
+  found.push_back(ai);
   for (auto& d : listDir(modsDir, true)) {
+    if (d == kBaseId || d == kAiId) continue;  // (the built-in ones' names)
     ModInfo m;
     m.id = d;
     m.name = d;
@@ -1380,6 +1839,7 @@ static std::string sanitizeId(std::string s) {
 bool ModManager::installTree(const std::string& idIn, const std::vector<std::pair<std::string, std::vector<uint8_t>>>& files, std::string& msg) {
   std::string id = sanitizeId(idIn);
   if (id == kBaseId) id = "base_mod";
+  if (id == kAiId) id = "ai_mod";
   std::string dir = pathJoin(modsDir, id);
   removeTree(dir);
   makeDirs(dir);

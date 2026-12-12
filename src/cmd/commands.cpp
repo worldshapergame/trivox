@@ -1457,6 +1457,7 @@ void addCommands(std::vector<CmdDef>& out) {
   addBlockCommands(out);
   addScriptCommands(out);
   addNatureCommands(out);
+  addWorldCommands(out);
   // ---------------------------------------------------------------- Selection
   {
     CmdDef c;

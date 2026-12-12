@@ -280,6 +280,7 @@ bool GameCmdEnv::throwCells(const std::vector<std::pair<ivec3, uint32_t>>& cells
 }
 
 // (only the player at this screen: a visitor's /tutorial says where the tutorials are instead)
+std::string GameCmdEnv::dataDir() { return g_.dir; }
 bool GameCmdEnv::openTutorial(int player, const std::string& words) { return player == 0 && g_.onTutorial && g_.onTutorial(words); }
 
 void GameCmdEnv::setSpawn(vec3 feet) {

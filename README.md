@@ -481,12 +481,76 @@ game.colours{{"temple red", "#a8322a"}}                  -- a colour name for co
 game.colours({{"woad", "#3b5a8a"}}, {pigment = true})    -- one in the picker's row of pigments
 ```
 
+More for mods: `game.player()` has `x`, `y`, `z` in metres, `block` (the block the feet are in, as commands count:
+3 blocks a metre), `there` (the block looked at; nil at the sky), `yaw` and `pitch`; `game.store(name [, text [, "append"]])` keeps text with the open world (its `mods/` folder);
+`game.json(value)` and `game.unjson(text)`; `game.hosting()` (false on a visitor's side); `game.show(text [, kind])`
+puts a line in this screen's chat only; `game.events(since)` gives the game's log after a line number (every chat
+line, command and what it said, block placed or broken, player joining, zone entered, behaviour run or failed,
+picture taken, error), with the last line's number; `game.note(kind, text)` adds a line of the mod's own;
+`game.lua(code)` runs Lua the way the `lua` command does (what it printed comes back); `game.docs(topic)` gives a part
+of the command docs; `game.picture(name)` the PNG of a picture the `picture` command took, and `game.base64(bytes)`;
+`game.text(x, y, text, size, colour)`, `game.rect(x, y, w, h, colour)` and `game.text_width(text, size)` draw in the
+`draw_hud` event; `game.ai.request{path, body, on_line, on_done}` asks the player's own AI server (below), on a
+thread of its own.
+
+
 **Check a build before you paste it.** `trivox --check build.txt` reads a file of commands the way the game does
 (with the mods installed, so their commands, textures and models count; `--data DIR` for another data folder) and
 prints each mistake as `file:line:column: error: ...` with a suggestion when one is near, without opening a window or
 running anything. It exits with 1 when something does not read, so it fits in CI. A `define` counts from where it is
 made, as it does when the same text is pasted into the chat or a command block. The full reference of every command
 is [data/docs/commands.md](data/docs/commands.md) (the same text as the game's built-in help).
+
+### Places with names, behaviours and pictures
+
+- **Zones** name an area of any shape: `zone castle is selection about "the old castle"`, `zone tower is cylinder at
+  10 60 4 radius 4 height 20 part of castle`. **Marks** name one place: `mark gate at there`. Both work wherever an
+  area or a place goes (`fill zone tower with glass`, `tp me to mark gate`), are listed by `zones` and `marks`, and
+  are saved with the world. Nothing in the world shows them.
+- **Behaviours** are rules the world runs by itself: `whenever i walk on water { place ice at $block }`, `whenever
+  someone enters zone home { say welcome $player }`, `whenever i see stone { paint $blocks with red }`, `whenever
+  every 10 s { ... }`, or any condition (`whenever time is night { ... }`). `behaviours` lists them, `unhook` stops
+  one; one that fails five times in a row stops by itself and tells you why.
+- **Measuring**: `shape of zone tower` gives an area's exact geometry (boxes of each kind of block, and the parts of
+  blocks that are not whole cubes, in 16ths), `scan` what it is made of, `slice ... at y 40` a cut through it and
+  `map of ...` a view from above, both as rows of letters.
+- **Pictures**: `picture` takes one of what you see (`picture of zone castle from above`, `picture from mark hill at
+  zone tower size 320 by 180`), saved in the world's `pictures` folder. Every pixel knows which block it shows and
+  how far it is: `highlight stone in picture castle as red` colours the pixels that show something and says where
+  they are, `read picture` gives it as letters, `pixel 40 20` tells one pixel.
+- `there` while you look at the sky is the place 24 blocks along your look (`there distance 40` changes it; `there 10
+  away` is always 10 blocks along it), so it is never an error.
+
+## The AI helper
+
+Start a chat line with a dot and it goes to an AI that runs on your own computer: `.build a small stone castle on
+that hill`, `.what is this tower made of?`, `.make the water freeze where I walk`. It plays through the game's
+commands, so it can do anything they can: build, measure, name places, set up behaviours, take pictures and look for
+things in them, and run Lua like a mod. It sees the whole chat and the game's log, wakes itself up on events it
+chooses, and keeps working on a big job until it is done or you type `.stop`. A command that fails comes back to it
+with the error, and it fixes the line and goes on. Everything it changes for one request comes off with one `/undo`.
+
+- **Setting it up (a PC):** install [Ollama](https://ollama.com), then in a terminal `ollama pull qwen3:14b`. The
+  game talks to it at `http://127.0.0.1:11434`. Ollama runs the model on the graphics card when it fits: `ollama ps`
+  shows `100% GPU`. With 16 GB of graphics memory, qwen3:14b and its memory of the talk fit beside the game; with
+  less, pick a smaller model (`.model qwen3:8b`). For long talks, start Ollama with `OLLAMA_FLASH_ATTENTION=1` and
+  `OLLAMA_KV_CACHE_TYPE=q8_0`, which halve the memory its context takes.
+- **On a phone:** run Ollama on a PC on the same network (`OLLAMA_HOST=0.0.0.0`) and type `.server
+  http://192.168.1.20:11434` (that PC's address) on the phone.
+- **Lines for it:** `.stop` stops it, `.status` says what it is doing, `.forget` makes it forget this world's talk,
+  `.model NAME`, `.server ADDRESS`, `.context TOKENS` (how much talk it holds, 24576 by default) and
+  `.think auto|quick|light|normal|deep`. What it is doing shows at the top of the screen.
+- **How hard it thinks:** it picks for itself, step by step (`auto`, the default). A new request starts at quick, with
+  no thinking, so a sphere comes at once; for a castle it raises its effort first and plans. light, normal and deep
+  allow it more thinking (thinking past the limit is cut and it acts on what it had); a wake rule can say how hard to
+  think when it wakes, so it reacts at once to what it watches. `.think deep` (or any level) fixes one for it.
+- **Memory:** it keeps its talk, its notes and its wake rules with the world, so it remembers after you close the
+  game. When the talk grows past what the model holds, it writes a summary of the older part; everything said stays
+  in `mods/ai-history.jsonl`, where it can look things up.
+- **Playing together:** the AI runs on the host's computer, one for the world. Visitors' dot lines go to it, and what
+  it says reaches everyone.
+- It is a built-in mod (**AI helper** in the Mods screen), so it can be turned off; its code is
+  [data/ai/init.lua](data/ai/init.lua) and what it is told is [data/ai/prompt.md](data/ai/prompt.md).
 
 ## World time
 

@@ -14,6 +14,7 @@
 #include "game/creative.h"
 #include "game/game.h"
 #include "cmd/host.h"
+#include "mods/mods.h"
 #include "light/gputrace.h"
 #include "gfx/shaders.h"
 #include "stb_image_write.h"
@@ -221,6 +222,18 @@ bool App::init(int argc, char** argv) {
   worldsDir = pathJoin(dataDir, "worlds");
   makeDirs(worldsDir);
   g_settings.load(pathJoin(dataDir, "settings.json"));
+  // game.setting(name [, value]): what mods keep, saved at once (the AI's server, its model)
+  g_modHooks.getSetting = [](const std::string& k) {
+    if (k == "player name") return g_settings.playerName;  // (read only: the name players see)
+    auto it = g_settings.modSettings.find(k);
+    return it == g_settings.modSettings.end() ? std::string() : it->second;
+  };
+  g_modHooks.setSetting = [this](const std::string& k, const std::string& v) {
+    if (k == "player name") return;
+    if (v.empty()) g_settings.modSettings.erase(k);
+    else g_settings.modSettings[k] = v;
+    g_settings.save(pathJoin(dataDir, "settings.json"));
+  };
   {
     std::string hist;
     if (readTextFile(pathJoin(dataDir, "chat_history.json"), hist)) {
@@ -1075,16 +1088,20 @@ void App::drawMods() {
     std::string sub = !m.error.empty() ? m.error : (m.description.empty() ? m.id : m.description);
     {
       // as much as fits left of the buttons
-      float avail = row.w - ui.u(m.builtin ? 10 : 130);
+      float avail = row.w - ui.u(m.builtin ? (m.id == "base" ? 10 : 50) : 130);
       while (!sub.empty() && ui.d.textWidth(sub, ui.textPx(0.5f)) > avail) sub.pop_back();
       ui.label(row.x + ui.u(5), row.y + ui.u(18), sub, m.error.empty() ? ui.theme.textDim : Color(255, 120, 100), 0.5f);
     }
-    if (m.builtin) continue;
+    if (m.builtin && m.id == "base") continue;  // (the game itself: always on)
     float bx = row.r() - ui.u(4);
     auto btn = [&](const char* label, float w, int k) {
       bx -= w + ui.u(3);
       return ui.button(ui.id(label, (int)i * 8 + k), {bx, row.y + ui.u(5), w, rowH - ui.u(10)}, label);
     };
+    if (m.builtin) {  // (the AI helper: on or off, never deleted)
+      if (btn(m.enabled ? "On" : "Off", ui.u(34), 3)) { mods.setEnabled((int)i, !m.enabled); contentDirty_ = true; }
+      continue;
+    }
     if (btn("Del", ui.u(34), 0)) { mods.remove(m.id); contentDirty_ = true; break; }
     if (btn("v", ui.u(20), 1)) { mods.move((int)i, 1); contentDirty_ = true; }
     if (btn("^", ui.u(20), 2)) { mods.move((int)i, -1); contentDirty_ = true; }

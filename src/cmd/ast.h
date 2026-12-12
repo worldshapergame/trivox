@@ -81,6 +81,8 @@ enum class N : uint8_t {
   Cmp, Is, ThereIs, And, Or, Not, TimeIs, PlayerIs, Bool,
   // places written one after another (curve through A, B, C)
   PosList,
+  // a zone the world keeps (zone castle: an area; as a place, its middle) and a mark (mark gate: a cell)
+  Zone, MarkPos,
 };
 
 struct Script;

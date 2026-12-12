@@ -291,11 +291,29 @@ bool Game::start(const std::string& d, const std::string& n, const GenParams& pa
   g_modHooks.setBlock = [this](int x, int y, int z, uint32_t s) { world->set(x, y, z, s); };
   g_modHooks.playerPos = [this]() { return player.pos / (float)VOXELS_PER_METER; };
   g_modHooks.playerLook = [this]() { return vec2(player.yaw, player.pitch); };
+  g_modHooks.playerThere = [this](ivec3& cell) {
+    RayHit h = world->raycast(player.eye(), normalize(player.forward()), 512.0f);
+    if (h.hit) cell = h.cell;
+    return h.hit;
+  };
   g_modHooks.teleport = [this](vec3 p) { player.pos = p * (float)VOXELS_PER_METER; player.vel = vec3(0, 0, 0); };
   g_modHooks.playerFlying = [this]() { return player.flying; };
   g_modHooks.setFlying = [this](bool f) { player.flying = f; };
   g_modHooks.toast = [this](const std::string& s) { toast(s); };
+  // game.text / game.rect (from a mod's draw_hud): UI units, colours packed r | g << 8 | b << 16 | a << 24
+  g_modHooks.drawText = [](float x, float y, const std::string& t, float size, uint32_t c) {
+    if (g_ui) g_ui->label(x, y, t, Color(c & 255, (c >> 8) & 255, (c >> 16) & 255, c >> 24), std::max(0.25f, size * 0.5f));
+  };
+  g_modHooks.textSize = [](const std::string& t, float size) {
+    if (!g_ui) return vec2(0, 0);
+    float px = g_ui->textPx(std::max(0.25f, size * 0.5f));
+    return vec2(g_ui->d.textWidth(t, px), 8 * px);
+  };
+  g_modHooks.drawRect = [](float x, float y, float w, float h, uint32_t c) {
+    if (g_ui) g_ui->panel(Rect{x, y, w, h}, Color(c & 255, (c >> 8) & 255, (c >> 16) & 255, c >> 24));
+  };
   g_modHooks.chat = [this](const std::string& s) { sendChat(s); };
+  g_modHooks.show = [this](const std::string& s, int kind) { addChat(s, kind); };
   g_modHooks.getTime = [this]() { return world->days(); };
   g_modHooks.setTime = [this](double t) {
     const double f = std::floor(t);
@@ -307,19 +325,20 @@ bool Game::start(const std::string& d, const std::string& n, const GenParams& pa
   g_modHooks.hotbarGet = [this](int i) { return (i >= 0 && i < 9) ? hotbar[i] : 0u; };
   g_modHooks.hotbarSet = [this](int i, uint32_t s) { if (i >= 0 && i < 9) hotbar[i] = s; };
   g_modHooks.runCommand = [this](const std::string& line) { runCommand(line); };
-  g_modHooks.runJob = [this](const std::string& line, const std::string& group,
-                             std::function<void(bool, int64_t, const std::string&)> done) {
+  g_modHooks.runJob = [this](const std::string& line, const ModHooks::JobOpts& opts, ModHooks::JobDone done) {
     ModHooks::Job j;
     if (!simulate || !cmds) {  // (a visitor: the host runs it, and says nothing back)
       runCommand(line);
       return j;
     }
-    addChat(line, 4);
+    if (!opts.quiet) addChat(line, 4);
     cmd::Ctx c;
     c.player = 0;
     c.session = 0;
-    auto r = cmds->run(line, c, true, group, [done](const cmd::Task& t) {
-      if (done) done(t.error.empty(), t.changed, t.error);
+    c.said = std::make_shared<std::vector<std::string>>();
+    c.quiet = opts.quiet;
+    auto r = cmds->run(line, c, true, opts.undoGroup, [done](const cmd::Task& t) {
+      if (done) done(t.error.empty(), t.changed, t.error, t.ctx.said ? *t.ctx.said : std::vector<std::string>());
     });
     j.ok = r.ok;
     j.error = r.error;
@@ -333,6 +352,8 @@ bool Game::start(const std::string& d, const std::string& n, const GenParams& pa
     }
     return j;
   };
+  g_modHooks.worldDir = [this]() { return dir; };
+  g_modHooks.hosting = [this]() { return simulate; };
   g_modHooks.cmdBlockGet = [this](ivec3 p, Json& out) {
     const cmd::CmdBlock* b = cmds ? cmds->blocks.get(p) : nullptr;
     if (!b) return false;
@@ -801,6 +822,7 @@ bool Game::placePieces(const std::vector<Piece>& ps, bool inside, bool fixed) {
       if (!g_mods->lua.place(e.first, e.second)) return false;
   bool any = false;
   for (auto& e : sets) any = world->set(e.first, e.second) || any;
+  if (any && simulate && cmds) cmds->event("place", 0, sets[0].first, sets[0].second, "");  // (behaviours, the game log)
   return any;
 }
 
@@ -832,6 +854,7 @@ bool Game::thicken(const RayHit& wh, uint32_t item) {
     if (b.overlaps(pb)) return true;  // (would grow into the player: nothing happens, nothing else either)
   if (g_mods && !g_mods->lua.place(wh.cell, res)) return true;
   world->set(wh.cell, res);
+  if (simulate && cmds) cmds->event("place", 0, wh.cell, res, "");
   return true;
 }
 
@@ -872,6 +895,7 @@ bool Game::breakLayer(ivec3 cell, int layer, bool whole) {
   if (g_mods && !g_mods->lua.breakBlock(cell, cur)) return false;
   bool any = false;
   for (auto& e : sets) any = world->set(e.first, e.second) || any;
+  if (any && simulate && cmds) cmds->event("break", 0, cell, cur, "");
   return any;
 }
 
@@ -2379,7 +2403,10 @@ void Game::drawHUD(UI& ui) {
         }
         if (!msg.empty() && (!g_mods || g_mods->lua.chat(g_settings.playerName, msg))) {
           if (msg[0] == '/') runCommand(msg);  // a command: the rest of the line says what
-          else sendChat(msg);
+          else {
+            sendChat(msg);
+            if (simulate && cmds) cmds->event("chat", 0, ivec3(0, 0, 0), 0, msg);
+          }
         }
       }
     } else if (chatFocused_) {
@@ -2392,7 +2419,7 @@ void Game::drawHUD(UI& ui) {
     std::vector<Piece> lines;
     std::vector<float> xs;
     for (size_t i = chat.size(); i-- > 0 && (int)lines.size() < maxLines;) {
-      if (!chatOpen && sessionTime - chat[i].time > (chat[i].kind == 2 ? 15 : 10)) continue;
+      if (!chatOpen && sessionTime - chat[i].time > (chat[i].kind == 2 ? 15 : chat[i].kind == 5 ? 30 : 10)) continue;
       Color c = ui.theme.text;
       switch (chat[i].kind) {
         case 0: c = Color(196, 200, 212); break;   // what a command found out
@@ -2400,6 +2427,7 @@ void Game::drawHUD(UI& ui) {
         case 2: c = Color(255, 118, 104); break;   // error
         case 3: c = Color(255, 204, 96); break;    // warning
         case 4: c = Color(150, 156, 172); break;   // a command as typed
+        case 5: c = Color(150, 214, 255); break;   // the AI helper
         default: break;
       }
       // cut at spaces into pieces no wider than the chat

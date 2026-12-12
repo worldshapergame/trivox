@@ -76,7 +76,13 @@ struct Parser {
   static void utf8(std::string& o, unsigned cp) {
     if (cp < 0x80) o += (char)cp;
     else if (cp < 0x800) { o += (char)(0xC0 | (cp >> 6)); o += (char)(0x80 | (cp & 63)); }
-    else { o += (char)(0xE0 | (cp >> 12)); o += (char)(0x80 | ((cp >> 6) & 63)); o += (char)(0x80 | (cp & 63)); }
+    else if (cp < 0x10000) { o += (char)(0xE0 | (cp >> 12)); o += (char)(0x80 | ((cp >> 6) & 63)); o += (char)(0x80 | (cp & 63)); }
+    else {
+      o += (char)(0xF0 | (cp >> 18));
+      o += (char)(0x80 | ((cp >> 12) & 63));
+      o += (char)(0x80 | ((cp >> 6) & 63));
+      o += (char)(0x80 | (cp & 63));
+    }
   }
   std::string str() {
     std::string o;
@@ -91,7 +97,20 @@ struct Parser {
           case 'r': o += '\r'; break;
           case 'b': o += '\b'; break;
           case 'f': o += '\f'; break;
-          case 'u': { unsigned cp = (unsigned)strtoul(t.substr(p, 4).c_str(), nullptr, 16); p += 4; utf8(o, cp); break; }
+          case 'u': {
+            unsigned cp = (unsigned)strtoul(t.substr(p, 4).c_str(), nullptr, 16);
+            p += 4;
+            // a pair of UTF-16 halves (\ud83d\ude00): one character beyond the first 65,536
+            if (cp >= 0xD800 && cp < 0xDC00 && p + 6 <= t.size() && t[p] == '\\' && t[p + 1] == 'u') {
+              unsigned lo = (unsigned)strtoul(t.substr(p + 2, 4).c_str(), nullptr, 16);
+              if (lo >= 0xDC00 && lo < 0xE000) {
+                cp = 0x10000 + ((cp - 0xD800) << 10) + (lo - 0xDC00);
+                p += 6;
+              }
+            }
+            utf8(o, cp);
+            break;
+          }
           default: o += e;
         }
       } else o += c;

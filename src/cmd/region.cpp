@@ -350,6 +350,104 @@ RegionP filterRegion(RegionP a, FilterP f, bool keep) {
   return r;
 }
 
+// ------------------------------------------------------------------ areas kept with the world (zones)
+namespace {
+Json ivJson(ivec3 v) {
+  Json a = Json::array();
+  a.push(v.x);
+  a.push(v.y);
+  a.push(v.z);
+  return a;
+}
+Json fvJson(vec3 v) {
+  Json a = Json::array();
+  a.push((double)v.x);
+  a.push((double)v.y);
+  a.push((double)v.z);
+  return a;
+}
+ivec3 jsonIv(const Json& j) { return ivec3(j[(size_t)0].i(), j[(size_t)1].i(), j[(size_t)2].i()); }
+vec3 jsonFv(const Json& j) { return vec3((float)j[(size_t)0].num(), (float)j[(size_t)1].num(), (float)j[(size_t)2].num()); }
+}  // namespace
+
+Json regionJson(const RegionP& r) {
+  if (!r) return Json();
+  Json j = Json::object();
+  j["lo"] = ivJson(r->lo);
+  j["hi"] = ivJson(r->hi);
+  if (dynamic_cast<const BoxR*>(r.get())) {
+    j["box"] = true;
+  } else if (auto s = dynamic_cast<const SphereR*>(r.get())) {
+    j["sphere"] = fvJson(s->c);
+    j["r2"] = (double)s->r2;
+  } else if (auto c = dynamic_cast<const CylR*>(r.get())) {
+    j["cylinder"] = fvJson(c->c);
+    j["r2"] = (double)c->r2;
+  } else if (auto cs = dynamic_cast<const CellsR*>(r.get())) {
+    if (cs->cells.size() > 200000) return Json();
+    std::vector<ivec3> v(cs->cells.begin(), cs->cells.end());
+    std::sort(v.begin(), v.end(), [](ivec3 a, ivec3 b) { return a.y != b.y ? a.y < b.y : a.z != b.z ? a.z < b.z : a.x < b.x; });
+    Json a = Json::array();
+    for (ivec3 p : v) a.push(ivJson(p));
+    j["cells"] = a;
+  } else {
+    const char* op = nullptr;
+    RegionP a, b;
+    if (auto u = dynamic_cast<const UnionR*>(r.get())) op = "and", a = u->a, b = u->b;
+    else if (auto e = dynamic_cast<const ExceptR*>(r.get())) op = "except", a = e->a, b = e->b;
+    else if (auto x = dynamic_cast<const InterR*>(r.get())) op = "inside", a = x->a, b = x->b;
+    if (!op) return Json();  // (what blocks are where: it changes, so it is not kept)
+    Json ja = regionJson(a), jb = regionJson(b);
+    if (ja.isNull() || jb.isNull()) return Json();
+    Json k = Json::array();
+    k.push(ja);
+    k.push(jb);
+    j[op] = k;
+  }
+  return j;
+}
+
+RegionP regionFromJson(const Json& j) {
+  if (j.type != Json::Obj) return nullptr;
+  ivec3 lo = jsonIv(j["lo"]), hi = jsonIv(j["hi"]);
+  RegionP out;
+  if (j.has("box")) {
+    out = boxRegion(lo, hi);
+  } else if (j.has("sphere") || j.has("cylinder")) {
+    const bool sph = j.has("sphere");
+    vec3 c = jsonFv(j[sph ? "sphere" : "cylinder"]);
+    float r2 = (float)j["r2"].num();
+    if (sph) {
+      auto s = std::make_shared<SphereR>();
+      s->c = c;
+      s->r2 = r2;
+      s->lo = lo;
+      s->hi = hi;
+      out = s;
+    } else {
+      auto s = std::make_shared<CylR>();
+      s->c = c;
+      s->r2 = r2;
+      s->lo = lo;
+      s->hi = hi;
+      out = s;
+    }
+  } else if (j.has("cells")) {
+    std::vector<ivec3> v;
+    for (auto& c : j["cells"].a) v.push_back(jsonIv(c));
+    out = cellsRegion(v);
+  } else {
+    for (const char* op : {"and", "except", "inside"}) {
+      if (!j.has(op) || j[op].size() != 2) continue;
+      RegionP a = regionFromJson(j[op][(size_t)0]), b = regionFromJson(j[op][(size_t)1]);
+      if (!a || !b) return nullptr;
+      std::string o = op;
+      out = o == "and" ? unionRegion(a, b) : o == "except" ? exceptRegion(a, b) : intersectRegion(a, b);
+    }
+  }
+  return out;
+}
+
 bool floodFill(Reader& rd, ivec3 start, const std::function<bool(ivec3, uint32_t)>& pass, int64_t max,
                std::vector<ivec3>& out) {
   out.clear();

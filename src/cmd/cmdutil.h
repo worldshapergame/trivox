@@ -74,5 +74,6 @@ void addShapeCommands(std::vector<CmdDef>& out);      // commands_shape.cpp
 void addBlockCommands(std::vector<CmdDef>& out);      // commands_blocks.cpp
 void addScriptCommands(std::vector<CmdDef>& out);     // commands_script.cpp
 void addNatureCommands(std::vector<CmdDef>& out);     // commands_nature.cpp
+void addWorldCommands(std::vector<CmdDef>& out);      // commands_world.cpp
 
 }  // namespace cmd

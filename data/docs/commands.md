@@ -577,6 +577,58 @@ A block runs at most once a tick, so a block that runs itself is a clock, not a 
 one tick goes on in the next tick. Copying, moving, rotating, cutting and pasting take the blocks' commands along, as
 does picking one up with Grab; undo brings them back. `rule command blocks off` stops every block in the world.
 
+## Named places, behaviours and pictures
+
+The world can keep names for its places. A **zone** is an area of any shape (zones can lie inside zones); a **mark** is
+one spot. Nothing shows them in the world: commands use them as they use any area or place.
+
+![scene: cylinder of stone bricks radius 3 height 8; zone tower is cylinder at there radius 3 height 8 => fill zone tower with glass]
+
+```cmd
+zone tower is cylinder at there radius 3 height 8 about the watch tower
+mark gate at there about the main gate
+fill zone tower with glass
+tp me to mark gate
+zones
+marks
+```
+
+The world can also run commands by itself whenever something happens, with no command block: these are behaviours.
+In them `$player` is who set it off, `$block` the block it happened at and `$blocks` the blocks it found.
+
+```cmd
+whenever i walk on water { place ice at $block }
+whenever someone enters zone tower { say welcome $player }
+whenever every 10 s { time add 1 hour } named clock
+behaviours
+unhook clock
+```
+
+A few commands look at a place exactly, without changing it: `scan` counts each kind of block and where it lies,
+`shape of` gives its exact shape (down to parts of a block), and `slice` and `map` draw one layer, or the view from
+above, as letters.
+
+```cmd
+scan zone tower
+shape of zone tower
+slice zone tower
+map around me radius 20
+```
+
+`picture` takes a picture in which every pixel knows the block it shows and how far away it is. `highlight` colours
+the pixels that show something, `read picture` turns a picture into letters and `pixel` tells about one pixel.
+Pictures are saved with the world.
+
+```cmd
+picture of zone tower named tower
+highlight glass in picture tower as red
+read picture tower
+pixel 80 45 of picture tower
+```
+
+A chat line that starts with `.` goes to the AI helper, when the game can reach one (Mods screen: AI helper). It uses
+all of these commands to see, build and keep watch, and keeps going until the job is done or someone types `.stop`.
+
 ## Colours and keys
 
 Every word is coloured by what it is, the same everywhere commands appear (the chat, command blocks, these lessons).
@@ -1790,6 +1842,67 @@ lists the commands this world was taught (define, alias) (changes no blocks). Al
 definitions
 ```
 
+### whenever
+
+a behaviour the world runs by itself from now on, whenever something happens (changes no blocks).
+
+    whenever <what happens> do <{ commands }>
+
+- the words right after it: some text (what happens), needed
+- `do`: { commands } (needed) (the keyword may be left out)
+
+```cmd
+whenever i walk on water { place ice at $block }
+whenever someone enters zone home { explode at zone home }
+whenever i see stone { paint $blocks with red }
+whenever someone breaks diamond ore in zone mine { tell $player not here }
+whenever @bob says hello { say hi bob }
+whenever every 10 s { time add 1 hour } named clock
+whenever time is night { say good night }
+```
+
+What happens: [who] steps on / walks on <blocks>, enters / leaves <area or zone>, sees <blocks> [within <n>], looks at <blocks>, breaks / places <blocks>, says <words>, joins, quits; or every <time>; or any condition (it runs each time it becomes true). Who: i or me (you), @name, someone (anyone: the same as nothing). After it: in <area> (only there), every <time> (how often sees and conditions look), named <name>. In its commands, me, here and there are the player who set it off, and $player, $block, $blocks (all it saw), $where (their feet) and $message (what they said) hold what happened. Behaviours are saved with the world: behaviours lists them, unhook stops one.
+
+### behaviours
+
+lists the behaviours the world runs by itself (whenever) (changes no blocks). Also: `behaviors` or `hooks`.
+
+    behaviours
+
+
+```cmd
+behaviours
+```
+
+### unhook
+
+stops a behaviour (by its name or number, or all) (changes no blocks). Also: `forget behaviour` or `forget behavior`.
+
+    unhook <name or number>
+
+- the words right after it: some text (name or number), needed
+
+```cmd
+unhook 2
+unhook clock
+unhook all
+```
+
+### lua
+
+runs Lua in the mods' state, with all a mod can do (the host only) (changes no blocks).
+
+    lua <Lua code>
+
+- the words right after it: some text (Lua code), needed
+
+```cmd
+lua print(game.time())
+lua for i = 1, 3 do game.run('place stone at 0 ' .. (60 + i) .. ' 0') end
+```
+
+What print() prints comes back. The functions mods have (game.*) are all there; see the modding guide.
+
 ### let
 
 keeps a value in a $variable: a number, place, area, block, kind of block, players or text (changes no blocks). Also: `set var`, `var` or `variable`.
@@ -2009,6 +2122,19 @@ sets where new players start (and where tp me to spawn goes) (changes no blocks)
 ```cmd
 spawnpoint
 spawnpoint at there
+```
+
+### there distance
+
+how far `there` is while you look at the sky (there 10 away is always 10 along your look) (changes no blocks). Also: `sky distance`.
+
+    there distance [<blocks>]
+
+- the words right after it: a number (blocks), may be left out
+
+```cmd
+there distance 30
+place stone at there 8 away
 ```
 
 ### tp
@@ -2663,6 +2789,216 @@ says which biome a place is in (changes no blocks). Also: `what biome`.
 ```cmd
 biome
 biome at there
+```
+
+### zone
+
+gives an area of any shape a name the world keeps (zones inside zones: part of), or tells about one (changes no blocks). Also: `name area`.
+
+    zone <name> [is <area>] [part of <zone>] [about <what it is>]
+
+- the words right after it: a word (name), needed
+- `is`, `are`, `=`, `covers` or `as`: an area, area
+- `part of`, `inside zone` or `in zone`: a word, zone
+- `about`, `described as` or `note`: some text, what it is
+
+```cmd
+zone castle is selection about the old castle
+zone tower is cylinder at 10 60 4 radius 4 height 20 part of castle
+zone castle
+fill zone tower with glass
+```
+
+Use a zone wherever an area goes (zone castle), or a place (its middle: tp me to zone castle). Areas that depend on what is where (all ice within 20) keep the cells they hold when the zone is made. Saved with the world.
+
+### zones
+
+lists the zones, those inside others under them (changes no blocks).
+
+    zones
+
+
+```cmd
+zones
+```
+
+### unzone
+
+forgets a zone (or all) (changes no blocks). Also: `forget zone`.
+
+    unzone <name>
+
+- the words right after it: a word (name), needed
+
+```cmd
+unzone castle
+unzone all
+```
+
+### mark
+
+gives one place a name the world keeps (nothing shows it: mark gate is a place for commands) (changes no blocks). Also: `name place`.
+
+    mark <name> [at <place>] [about <what it is>]
+
+- the words right after it: a word (name), needed
+- `at`, `is` or `=`: a place, place (the keyword may be left out)
+- `about` or `note`: some text, what it is
+
+```cmd
+mark gate at there
+mark well at 10 64 -3 about the village well
+tp me to mark gate
+```
+
+### marks
+
+lists the marks and how far each is (changes no blocks).
+
+    marks
+
+
+```cmd
+marks
+```
+
+### unmark
+
+forgets a mark (or all) (changes no blocks). Also: `forget mark`.
+
+    unmark <name>
+
+- the words right after it: a word (name), needed
+
+```cmd
+unmark gate
+```
+
+### shape of
+
+the exact shape of what is in an area: each kind of block as boxes of cells, and parts of cells in 16ths (changes no blocks). Also: `geometry` or `exact shape`.
+
+    shape of of <area or blocks>
+
+- `of`: what (blocks or an area), area or blocks (needed) (the keyword may be left out)
+
+```cmd
+shape of zone tower
+shape of stone in selection
+shape of connected from there
+```
+
+### scan
+
+what kinds of block an area holds: how many, where each kind lies, how high (changes no blocks). Also: `survey`.
+
+    scan of <area or blocks>
+
+- `of`: what (blocks or an area), area or blocks (needed) (the keyword may be left out)
+
+```cmd
+scan around me radius 20
+scan zone castle
+scan stone in chunk
+```
+
+### slice
+
+one layer of an area as letters (each letter a kind of block) (changes no blocks). Also: `cut view` or `cross section`.
+
+    slice of <area> [at y <height>] [at x <x>] [at z <z>]
+
+- `of`: what (blocks or an area), area (needed) (the keyword may be left out)
+- `at y`, `at height` or `at level`: a number, height
+- `at x`: a number, x
+- `at z`: a number, z
+
+```cmd
+slice zone house at y 65
+slice selection at x 10
+```
+
+### map
+
+an area from above as letters: what is on top of each column, and how high (changes no blocks). Also: `top view`.
+
+    map of <area>
+
+- `of`: what (blocks or an area), area (needed) (the keyword may be left out)
+
+```cmd
+map around me radius 20
+map of zone village
+```
+
+### picture
+
+takes a picture of the world where every pixel is known (which block, where, how far), saved as a PNG (changes no blocks). Also: `photo`, `snapshot`, `take picture` or `take a picture`.
+
+    picture [of <area to show whole>] [from <place>] [at <place>] [looking <direction>] [size <width by height>] [fov <degrees>] [showing <blocks>] [named <name>] [from above]
+
+- `of`: an area, area to show whole
+- `from`: a place, place
+- `at`, `looking at`, `toward` or `towards`: a place, place
+- `looking` or `facing`: a direction, direction
+- `size`: a size, width by height
+- `fov` or `field of view`: a number, degrees
+- `showing` or `highlighting`: what blocks, blocks
+- `named` or `called`: a word, name
+- flag `from above`, `top down` or `overhead`
+
+```cmd
+picture
+picture of zone castle named castle
+picture of selection from above
+picture from mark hill at zone tower size 320 by 180
+picture showing stone
+```
+
+Then: highlight <what> in picture <name> colours the pixels that show something and says where they are; read picture <name> gives it as letters; pixel <x> <y> of picture <name> tells what one pixel shows.
+
+### highlight
+
+colours the pixels of a picture that show something, and says where they are (patches, nearest blocks) (changes no blocks). Also: `colour pixels` or `color pixels`.
+
+    highlight <what [in picture <name>] [as <colour>]>
+
+- the words right after it: some text (what [in picture <name>] [as <colour>]), needed
+
+```cmd
+highlight stone in picture castle as red
+highlight sky
+highlight edges
+highlight nearer than 10
+highlight colour #c03020 within 50
+highlight zone tower in picture 2
+highlight above y 80
+```
+
+### read picture
+
+a picture as letters (each letter a kind of block; # highlighted) (changes no blocks). Also: `describe picture` or `picture letters`.
+
+    read picture [<picture name>]
+
+- the words right after it: some text (picture name), may be left out
+
+```cmd
+read picture castle
+read picture
+```
+
+### pixel
+
+what one pixel of a picture shows: the block, its cell and side, how far, its colour (changes no blocks).
+
+    pixel <x y [of picture <name>]>
+
+- the words right after it: some text (x y [of picture <name>]), needed
+
+```cmd
+pixel 80 45
+pixel 10 20 of picture castle
 ```
 
 ### inspect

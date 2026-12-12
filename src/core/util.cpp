@@ -5,6 +5,8 @@
 #include <filesystem>
 #include <fstream>
 #include <algorithm>
+#include <deque>
+#include <mutex>
 #if defined(__ANDROID__)
 #include <jni.h>
 #endif
@@ -26,11 +28,36 @@ void logInfo(const char* fmt, ...) {
   char buf[2048];
   va_list ap; va_start(ap, fmt); vsnprintf(buf, sizeof buf, fmt, ap); va_end(ap);
   SDL_Log("%s", buf);
+  eventLog("info", buf);
 }
 void logError(const char* fmt, ...) {
   char buf[2048];
   va_list ap; va_start(ap, fmt); vsnprintf(buf, sizeof buf, fmt, ap); va_end(ap);
   SDL_LogError(SDL_LOG_CATEGORY_APPLICATION, "%s", buf);
+  eventLog("error", buf);
+}
+namespace {
+std::mutex g_logMu;
+std::deque<LogEntry> g_log;
+uint64_t g_logSeq = 0;
+}  // namespace
+void eventLog(const std::string& kind, const std::string& text) {
+  LogEntry e;
+  e.t = nowSeconds();
+  e.kind = kind;
+  e.text = text.size() > 4000 ? text.substr(0, 4000) + "..." : text;
+  std::lock_guard<std::mutex> lk(g_logMu);
+  e.seq = ++g_logSeq;
+  g_log.push_back(std::move(e));
+  while (g_log.size() > 20000) g_log.pop_front();
+}
+uint64_t eventLogSince(uint64_t since, std::vector<LogEntry>& out, size_t max) {
+  std::lock_guard<std::mutex> lk(g_logMu);
+  if (g_log.empty()) return g_logSeq;
+  uint64_t first = g_log.front().seq;
+  size_t k = since + 1 > first ? (size_t)(since + 1 - first) : 0;
+  for (; k < g_log.size() && out.size() < max; k++) out.push_back(g_log[k]);
+  return g_logSeq;
 }
 double nowSeconds() { return (double)SDL_GetTicksNS() * 1e-9; }
 double threadCpuSeconds() {

@@ -69,6 +69,8 @@ void retireModCommands();
 // runs a mod's command: the context (who, where) and the values of its phrases, worked out; what it says, or why it
 // failed (false)
 extern std::function<bool(const CmdDef& def, const Json& ctx, const Json& args, std::string& said, std::string& err)> g_modCommand;
+// Lua run by the `lua` command (the mods set it: what it printed, or why it failed)
+extern std::function<bool(const std::string& code, std::string& out)> g_luaCommand;
 // split "a|b|c" (normalized)
 std::vector<std::string> splitKeys(const std::string& s);
 

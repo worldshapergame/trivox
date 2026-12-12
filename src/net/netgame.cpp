@@ -671,6 +671,7 @@ void NetGame::hostDropClient(size_t i, const std::string& why) {
     if (game()) {
       game()->bodies.dropHolder(c.id);
       game()->addChat(c.r.name + " left");
+      if (game()->cmds) game()->cmds->event("quit", c.id, ivec3(0, 0, 0), 0, "");
     }
     ByteWriter w;
     w.u8(H_LEAVE);
@@ -736,6 +737,7 @@ void NetGame::hostMessage(Client& c, const std::vector<uint8_t>& m) {
       w.u32(c.r.color);
       broadcast(w.buf, c.id);
       g->addChat(c.r.name + " joined");
+      if (g->cmds) g->cmds->event("join", c.id, ivec3(0, 0, 0), 0, "");
       break;
     }
     case C_CHUNKREQ: {
@@ -745,10 +747,14 @@ void NetGame::hostMessage(Client& c, const std::vector<uint8_t>& m) {
     }
     case C_SETS: {
       auto edits = readEdits(r);
+      int told = 0;
       for (auto& e : edits) {
         ivec3 ch = chunkOf(e.first);
         if (g->world->chunkStage(ch) == ChunkStage::Ready) {
+          uint32_t was = g->world->get(e.first);
           g->world->set(e.first, e.second, World::SET_NOTIFY | World::SET_FROM_NET);
+          if (g->cmds && was != e.second && told++ < 4)  // (behaviours, the game log: what they placed or broke)
+            g->cmds->event(e.second ? "place" : "break", c.id, e.first, e.second ? e.second : was, "");
           outEdits_.push_back({e.first, e.second, c.id});
         } else {
           pending_.push_back({e.first, e.second, c.id, nowSeconds() + 30});
@@ -772,6 +778,7 @@ void NetGame::hostMessage(Client& c, const std::vector<uint8_t>& m) {
       std::string msg = r.str().substr(0, 400);
       if (msg.empty()) return;
       if (g_mods && !g_mods->lua.chat(c.r.name, msg)) return;
+      if (g->cmds) g->cmds->event("chat", c.id, ivec3(0, 0, 0), 0, msg);
       std::string line = "<" + c.r.name + "> " + msg;
       heard(c.id, line);
       if (!muted(c.id)) g->addChat(line);

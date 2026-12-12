@@ -3,6 +3,9 @@
 // Mods can register textures, models, custom GLSL texture patterns and reactions, hook events
 // (tick, place, break, chat, HUD drawing, pointer input, chunk generation, network messages),
 // change settings and worldgen parameters, and read/write the world.
+#include <atomic>
+#include <map>
+#include <memory>
 #include <string>
 #include <vector>
 #include <mutex>
@@ -29,6 +32,7 @@ struct ModHooks {
   std::function<void(int, int, int, uint32_t)> setBlock;
   std::function<vec3()> playerPos;
   std::function<vec2()> playerLook;  // yaw, pitch
+  std::function<bool(ivec3&)> playerThere;  // the block the player looks at (false: the sky)
   std::function<void(vec3)> teleport;
   std::function<bool()> playerFlying;
   std::function<void(bool)> setFlying;
@@ -37,6 +41,9 @@ struct ModHooks {
   std::function<void(const std::string&, const std::string&)> netSend;  // channel, data -> all peers
   std::function<void(float, float, const std::string&, float, uint32_t)> drawText;
   std::function<void(float, float, float, float, uint32_t)> drawRect;
+  std::function<vec2(const std::string&, float)> textSize;  // (how wide and tall game.text would draw it)
+  // a line in this screen's chat only (kind: -1 plain, 0 info, 1 done, 2 error, 3 warning, 5 the AI helper)
+  std::function<void(const std::string&, int)> show;
   std::function<std::string(const std::string&)> getSetting;
   std::function<void(const std::string&, const std::string&)> setSetting;
   std::function<double()> getTime;   // the world's clock: days since it began (the fraction is the time of day)
@@ -47,18 +54,26 @@ struct ModHooks {
   // commands: run a line as the local player; a command block's data (CmdBlock::toJson) at a cell, read or set
   std::function<void(const std::string&)> runCommand;
   // ...and what became of it (game.run): whether it could be read (the mistake, its column from 1), and done once it
-  // has finished (blocks changed, the first error). undoGroup: one undo takes back all the lines of that group
+  // has finished (blocks changed, the first error, what its commands said). undoGroup: one undo takes back all the
+  // lines of that group; quiet: what the commands say goes only to the job, not to the chat
   struct Job {
     bool ok = true;
     std::string error;
     int column = 0;
     int task = 0;  // (0: nothing to run, or not run here: a visitor's lines run where the world is)
   };
-  std::function<Job(const std::string& line, const std::string& undoGroup,
-                    std::function<void(bool ok, int64_t blocks, const std::string& err)> done)>
-      runJob;
+  struct JobOpts {
+    std::string undoGroup;
+    bool quiet = false;
+  };
+  using JobDone = std::function<void(bool ok, int64_t blocks, const std::string& err, const std::vector<std::string>& said)>;
+  std::function<Job(const std::string& line, const JobOpts& opts, JobDone done)> runJob;
   std::function<bool(ivec3, Json&)> cmdBlockGet;
   std::function<bool(ivec3, const Json&)> cmdBlockSet;
+  // the open world's folder (game.store keeps files in its mods/ folder; empty: no world)
+  std::function<std::string()> worldDir;
+  // whether this side runs the world (alone, or as the host): false for a visitor
+  std::function<bool()> hosting;
 };
 extern ModHooks g_modHooks;
 
@@ -89,6 +104,7 @@ class LuaHost {
   void worldReady();   // the ground around the player is there and they stand on it (build from here)
   void worldClosed();  // game.after's timers and game.run's jobs go with the world
   std::vector<std::string> log;  // recent mod log lines
+  std::string* capture = nullptr;  // (the `lua` command: where print() goes while it runs)
 
   // game.run's jobs that ended and game.after's timers: run from tick (on the main thread, never inside game.run)
   struct JobEnd {
@@ -96,6 +112,7 @@ class LuaHost {
     bool ok;
     int64_t blocks;
     std::string error;
+    std::vector<std::string> said;
   };
   std::vector<JobEnd> jobsEnded;
   struct Timer {
@@ -105,6 +122,18 @@ class LuaHost {
   std::vector<Timer> timers;
   double clock = 0;  // seconds of tick so far
   uint32_t generation = 0;  // (a new Lua state: what the old one waited for is dropped)
+
+  // game.ai: requests to the player's own AI server (setting "ai server"), each on a thread of its own; the lines of
+  // the answer as they arrive and the whole answer reach Lua from tick
+  struct AiMail;
+  std::shared_ptr<AiMail> aiMail;
+  struct AiPending {
+    int doneRef = -1, lineRef = -1;
+    std::shared_ptr<std::atomic<bool>> cancel;
+  };
+  std::map<int, AiPending> aiPending;
+  int aiNext = 1;
+  void aiStopAll();  // (a new Lua state, the world closing: what was asked is dropped)
 
  private:
   int eventsRef_ = -1;
