@@ -655,6 +655,13 @@ static int l_show(lua_State* L) {
   if (g_modHooks.show) g_modHooks.show(luaL_checkstring(L, 1), kind);
   return 0;
 }
+// game.chat_live([title [, text]]): a faint block under this screen's chat that is not a chat line: the title, then
+// the last lines of text (what is happening now, such as the AI's thinking as it comes). Each call replaces it; no
+// arguments remove it.
+static int l_chatLive(lua_State* L) {
+  if (g_modHooks.chatLive) g_modHooks.chatLive(luaL_optstring(L, 1, ""), luaL_optstring(L, 2, ""));
+  return 0;
+}
 static int l_toast(lua_State* L) { if (g_modHooks.toast) g_modHooks.toast(luaL_checkstring(L, 1)); return 0; }
 static int l_send(lua_State* L) { if (g_modHooks.netSend) g_modHooks.netSend(luaL_checkstring(L, 1), luaL_checkstring(L, 2)); return 0; }
 static uint32_t luaColor(lua_State* L, int idx) {
@@ -1120,13 +1127,30 @@ static int l_aiServer(lua_State* L) {
   lua_pushstring(L, aiServer().c_str());
   return 1;
 }
+// game.ai.start() -> true, or false and why: when the AI server is this computer's and nobody answers there, starts
+// Ollama (hidden; it ends when the game closes). It answers within seconds: try again until it does.
+static int l_aiStart(lua_State* L) {
+  std::string host, path, why;
+  int port = 0;
+  bool ok = false;
+  if (!httpParseUrl(aiServer(), host, port, path)) why = "the AI server's address is not http://HOST:PORT";
+  else if (host != "127.0.0.1" && host != "localhost" && host != "::1" && host != "[::1]")
+    why = "the AI server is another computer (" + host + "): start Ollama there";
+  else if (!g_modHooks.startAi) why = "this game cannot start programs";
+  else ok = g_modHooks.startAi(port, why);
+  lua_pushboolean(L, ok);
+  if (ok) return 1;
+  lua_pushstring(L, why.c_str());
+  return 2;
+}
 // game.ai.waiting(): how many requests have no answer yet
 static int l_aiWaiting(lua_State* L) {
   lua_pushinteger(L, (lua_Integer)host(L)->aiPending.size());
   return 1;
 }
 static const luaL_Reg kAiFns[] = {
-    {"request", l_aiRequest}, {"cancel", l_aiCancel}, {"server", l_aiServer}, {"waiting", l_aiWaiting}, {nullptr, nullptr}};
+    {"request", l_aiRequest}, {"cancel", l_aiCancel}, {"server", l_aiServer}, {"waiting", l_aiWaiting},
+    {"start", l_aiStart}, {nullptr, nullptr}};
 
 void LuaHost::aiStopAll() {
   for (auto& e : aiPending) e.second.cancel->store(true);
@@ -1425,7 +1449,7 @@ static const luaL_Reg kGameFns[] = {
     {"tex_id", l_texId}, {"model_id", l_modelId}, {"state", l_state}, {"layers", l_layers},
     {"get", l_get}, {"set", l_set}, {"cget", l_cget}, {"cset", l_cset},
     {"player", l_player}, {"teleport", l_teleport}, {"fly", l_fly}, {"hotbar", l_hotbar},
-    {"chat", l_chat}, {"toast", l_toast}, {"show", l_show}, {"send", l_send}, {"text", l_text}, {"text_width", l_textWidth}, {"rect", l_rect},
+    {"chat", l_chat}, {"toast", l_toast}, {"show", l_show}, {"chat_live", l_chatLive}, {"send", l_send}, {"text", l_text}, {"text_width", l_textWidth}, {"rect", l_rect},
     {"setting", l_setting}, {"time", l_time}, {"log", l_log}, {"read", l_read}, {"require", l_require},
     {"on", l_on}, {"command", l_command}, {"run", l_run}, {"after", l_after}, {"command_block", l_commandBlock},
     {"json", l_json}, {"unjson", l_unjson}, {"store", l_store}, {"hosting", l_hosting},

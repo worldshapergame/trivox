@@ -143,6 +143,7 @@ class Game {
   double sessionTime = 0;
   std::deque<Toast> toasts;
   std::deque<ChatLine> chat;
+  std::string liveTitle_, liveText_;  // a mod's faint block under the chat (game.chat_live)
   // ---- multiplayer (set by NetGame)
   std::function<void(ivec3, uint32_t)> onWorldEdit;  // a cell changed here (not one that came from the network)
   std::function<void(const std::vector<std::pair<ivec3, uint32_t>>&)> onSimEdits;   // falling sand, water, fire

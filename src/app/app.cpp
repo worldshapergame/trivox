@@ -1,6 +1,7 @@
 #include "app/app.h"
 #include "audio/audio.h"
 #include <climits>
+#include "net/localai.h"
 #include "net/netgame.h"
 #include "net/netcheck.h"
 #include "net/portmap.h"
@@ -228,6 +229,8 @@ bool App::init(int argc, char** argv) {
     auto it = g_settings.modSettings.find(k);
     return it == g_settings.modSettings.end() ? std::string() : it->second;
   };
+  // the AI helper starts Ollama on this PC when nobody answers at its address (it ends with the game)
+  g_modHooks.startAi = [](int port, std::string& why) { return localAiStart(port, why); };
   g_modHooks.setSetting = [this](const std::string& k, const std::string& v) {
     if (k == "player name") return;
     if (v.empty()) g_settings.modSettings.erase(k);
@@ -316,6 +319,7 @@ void App::quit() {
   PortMapper::get().shutdown();  // give the router its ports back
   g_settings.save(pathJoin(dataDir, "settings.json"));
   g_jobs.stop();
+  localAiStop();  // (only the Ollama the game started)
   if (gl) SDL_GL_DestroyContext(gl);
   if (window) SDL_DestroyWindow(window);
   g_audio.shutdown();

@@ -33,6 +33,10 @@ struct ModHooks {
   std::function<vec3()> playerPos;
   std::function<vec2()> playerLook;  // yaw, pitch
   std::function<bool(ivec3&)> playerThere;  // the block the player looks at (false: the sky)
+  // a faint block under the chat lines (game.chat_live): a title line, then the last lines of text; both empty: none
+  std::function<void(const std::string& title, const std::string& text)> chatLive;
+  // starts the player's AI program (Ollama) on this computer for 127.0.0.1:port (false: why not)
+  std::function<bool(int port, std::string& why)> startAi;
   std::function<void(vec3)> teleport;
   std::function<bool()> playerFlying;
   std::function<void(bool)> setFlying;

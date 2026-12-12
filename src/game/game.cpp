@@ -314,6 +314,10 @@ bool Game::start(const std::string& d, const std::string& n, const GenParams& pa
   };
   g_modHooks.chat = [this](const std::string& s) { sendChat(s); };
   g_modHooks.show = [this](const std::string& s, int kind) { addChat(s, kind); };
+  g_modHooks.chatLive = [this](const std::string& title, const std::string& text) {
+    liveTitle_ = title;
+    liveText_ = text.size() > 2000 ? text.substr(text.size() - 2000) : text;
+  };
   g_modHooks.getTime = [this]() { return world->days(); };
   g_modHooks.setTime = [this](double t) {
     const double f = std::floor(t);
@@ -436,7 +440,13 @@ void Game::stop() {
   lighting.clear();
   world->onChange = nullptr;
   world.reset();
-  g_modHooks = ModHooks();
+  {  // (the app's own hooks outlive the world: settings, starting the AI)
+    ModHooks keep;
+    keep.getSetting = std::move(g_modHooks.getSetting);
+    keep.setSetting = std::move(g_modHooks.setSetting);
+    keep.startAi = std::move(g_modHooks.startAi);
+    g_modHooks = std::move(keep);
+  }
   if (g_mods) g_mods->lua.worldClosed();
 }
 
@@ -2418,22 +2428,11 @@ void Game::drawHUD(UI& ui) {
     struct Piece { const ChatLine* line; size_t start, len; Color c; };
     std::vector<Piece> lines;
     std::vector<float> xs;
-    for (size_t i = chat.size(); i-- > 0 && (int)lines.size() < maxLines;) {
-      if (!chatOpen && sessionTime - chat[i].time > (chat[i].kind == 2 ? 15 : chat[i].kind == 5 ? 30 : 10)) continue;
-      Color c = ui.theme.text;
-      switch (chat[i].kind) {
-        case 0: c = Color(196, 200, 212); break;   // what a command found out
-        case 1: c = Color(140, 226, 140); break;   // done
-        case 2: c = Color(255, 118, 104); break;   // error
-        case 3: c = Color(255, 204, 96); break;    // warning
-        case 4: c = Color(150, 156, 172); break;   // a command as typed
-        case 5: c = Color(150, 214, 255); break;   // the AI helper
-        default: break;
-      }
-      // cut at spaces into pieces no wider than the chat
-      const std::string& t = chat[i].text;
+    std::vector<std::pair<size_t, size_t>> pieces;
+    // cut at spaces into pieces no wider than the chat
+    auto wrap = [&](const std::string& t) {
       d.textOffsets(t, px, xs);
-      std::vector<std::pair<size_t, size_t>> pieces;
+      pieces.clear();
       for (size_t a = 0; a < t.size();) {
         size_t b = a, brk = std::string::npos;
         while (b < t.size()) {
@@ -2447,6 +2446,21 @@ void Game::drawHUD(UI& ui) {
         a = cut;
       }
       if (pieces.empty()) pieces.push_back({0, 0});
+    };
+    for (size_t i = chat.size(); i-- > 0 && (int)lines.size() < maxLines;) {
+      if (!chatOpen && sessionTime - chat[i].time > (chat[i].kind == 2 ? 15 : chat[i].kind == 5 ? 30 : 10)) continue;
+      Color c = ui.theme.text;
+      switch (chat[i].kind) {
+        case 0: c = Color(196, 200, 212); break;   // what a command found out
+        case 1: c = Color(140, 226, 140); break;   // done
+        case 2: c = Color(255, 118, 104); break;   // error
+        case 3: c = Color(255, 204, 96); break;    // warning
+        case 4: c = Color(150, 156, 172); break;   // a command as typed
+        case 5: c = Color(150, 214, 255); break;   // the AI helper
+        default: break;
+      }
+      const std::string& t = chat[i].text;
+      wrap(t);
       for (size_t k = pieces.size(); k-- > 0 && (int)lines.size() < maxLines;) lines.push_back({&chat[i], pieces[k].first, pieces[k].second, c});
     }
     std::vector<TextRun> pr;
@@ -2473,6 +2487,31 @@ void Game::drawHUD(UI& ui) {
         d.text(ui.u(8), y, part, px, p.c);
       }
       y += lineH;
+    }
+    // what is happening now (game.chat_live: the AI's state, then the last lines of its thinking as it comes), faint
+    // under the lines; it is no chat line and goes when it is over
+    if (!liveTitle_.empty() || !liveText_.empty()) {
+      auto faint = [&](const std::string& part, Color c, int shade) {
+        d.rect({ui.u(8) - px * 2, y - px, d.textWidth(part, px) + px * 4, lineH}, Color(0, 0, 0, shade));
+        d.text(ui.u(8), y, part, px, c);
+        y += lineH;
+      };
+      if (!liveTitle_.empty()) {
+        wrap(liveTitle_);
+        std::string t = liveTitle_.substr(pieces[0].first, pieces[0].second);
+        faint(pieces.size() > 1 ? t + "..." : t, Color(150, 214, 255, 190), 70);
+      }
+      if (!liveText_.empty()) {
+        std::string t;  // (one paragraph: its own line breaks become spaces)
+        for (char ch : liveText_) {
+          if (ch == '\n' || ch == '\r' || ch == '\t') ch = ' ';
+          if (ch == ' ' && (t.empty() || t.back() == ' ')) continue;
+          t += ch;
+        }
+        wrap(t);
+        for (size_t k = pieces.size() > 3 ? pieces.size() - 3 : 0; k < pieces.size(); k++)
+          faint(t.substr(pieces[k].first, pieces[k].second), Color(205, 210, 222, 125), 40);
+      }
     }
     if (chatOpen && pcControls) chatEd.drawList(ui, ui.id("chat_list"), listAt, epx, false, reg, icon, 8);
   }

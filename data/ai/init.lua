@@ -33,7 +33,8 @@ local function fresh()
     lastCall = "", sameCalls = 0,
     help = nil,        -- what `help` says (the list of commands)
     vision = nil,      -- whether the model sees pictures (asked once)
-    shownState = "",
+    thinkTail = "",    -- (the end of its thinking as it comes: shown faint under the chat)
+    starts = 0,        -- (times the game started Ollama for this request)
   }
 end
 fresh()
@@ -47,7 +48,10 @@ local function model() return setting("ai model", "qwen3:14b") end
 local function ctxSize() return math.max(4096, math.floor(tonumber(setting("ai context", "24576")) or 24576)) end
 -- how hard it thinks before each step: the most thinking tokens at each effort (past that, the thinking is cut and
 -- it acts on what it had). The AI picks with the effort tool; ".think LEVEL" fixes one for it ("auto": it picks).
-local EFFORT = {quick = 0, light = 1000, normal = 4000, deep = math.huge}
+local EFFORT = {quick = 0, light = 300, normal = 1000, deep = math.huge}
+-- how long the model stays on the graphics card after a step: short, so the game has the card back soon after the
+-- AI rests (a 14B model takes 11-13 GB of 16; held 30 minutes, the game froze for want of memory)
+local KEEP = "2m"
 local function fixedEffort()
   local t = setting("ai think", "auto"):lower()
   if t == "off" then return "quick" end
@@ -73,13 +77,18 @@ local function showAll(text, kind, to)
   if not to or to == "" or to:lower() == myName():lower() then showHere(text, kind) end
   if game.hosting() then game.send("ai line", game.json({text = text, kind = kind or "", to = to or ""})) end
 end
+-- what it is doing now, faint under everyone's chat (no chat line): its state, then the end of its thinking as it
+-- comes; it goes when it rests
 local function setState(st, doing)
   S.status = st
   S.doing = doing or ""
-  local line = st == "idle" and "" or (st .. (S.doing ~= "" and (": " .. S.doing) or ""))
-  if line ~= S.shownState and game.hosting() and (st ~= S.sentStatus or S.clock - (S.stateAt or -1) >= 0.5) then
-    S.shownState, S.sentStatus, S.stateAt = line, st, S.clock
-    game.send("ai state", line)
+  local title = st == "idle" and "" or ("AI " .. st .. (S.doing ~= "" and (": " .. S.doing) or ""))
+  local text = st == "thinking" and S.thinkTail or ""
+  game.chat_live(title, text)
+  if game.hosting() and (title ~= S.sentTitle or text ~= S.sentText) and
+      (st ~= S.sentStatus or S.clock - (S.liveAt or -1) >= 0.4) then
+    S.sentTitle, S.sentText, S.sentStatus, S.liveAt = title, text, st, S.clock
+    game.send("ai live", game.json({title = title, text = text:sub(-400)}))
   end
 end
 
@@ -193,6 +202,34 @@ end
 
 local send, startTurn, runTools
 
+-- nobody answers at the AI server: when it is this computer's, the game starts Ollama (twice at most for one
+-- request) and `again` runs as soon as it answers. false: it could not (S.startWhy says why)
+local function startServer(gen, again)
+  if S.starts >= 2 then return false end
+  local ok, why = game.ai.start()
+  if not ok then S.startWhy = why return false end
+  S.starts, S.startWhy = S.starts + 1, nil
+  setState("starting", "Ollama on this computer")
+  local tries = 0
+  local function poll()
+    if gen ~= S.gen then return end
+    tries = tries + 1
+    S.req = game.ai.request{path = "/api/version", timeout = 2, on_done = function(res)
+      if gen ~= S.gen then return end
+      S.req = nil
+      if res.ok then return again() end
+      if tries >= 60 then
+        setState("idle")
+        return showAll("[AI] Ollama was started but does not answer at " .. game.ai.server() .. " after a minute. " ..
+          "Type your line again, or start Ollama yourself.", "error")
+      end
+      game.after(1, poll)
+    end}
+  end
+  poll()
+  return true
+end
+
 local function failed(why)
   S.req = nil
   setState("idle")
@@ -232,7 +269,7 @@ local function summarise(after)
   local text = "Earlier summary:\n" .. (S.summary ~= "" and S.summary or "(none)") .. "\n\nThe talk after it:\n" ..
     table.concat(old, "\n")
   S.req = game.ai.request{path = "/api/chat", timeout = 3600, body = {
-    model = model(), stream = false, think = false, keep_alive = "30m", options = {num_ctx = ctxSize()},
+    model = model(), stream = false, think = false, keep_alive = KEEP, options = {num_ctx = ctxSize()},
     messages = {
       {role = "system", content = "You keep the memory of an AI helper that plays a voxel building game for its " ..
         "players. Write one new summary that merges the earlier summary with the talk after it: what players asked, " ..
@@ -274,6 +311,7 @@ end
 -- thought so far, so it acts on it
 local function cutThinking()
   local gen, lvl = S.gen, effort()
+  S.thinkTail = ""
   local thought = table.concat(S.thinkText)
   if #thought > 2500 then thought = "..." .. thought:sub(-2500) end
   if S.req then game.ai.cancel(S.req) S.req = nil end
@@ -295,11 +333,14 @@ local function onLine(line)
       S.thinkChars = S.thinkChars + #m.thinking
       S.thinkTokens = S.thinkTokens + 1  -- (a streamed piece is a token)
       S.thinkText[#S.thinkText + 1] = m.thinking
+      S.thinkTail = S.thinkTail .. m.thinking
+      if #S.thinkTail > 900 then S.thinkTail = S.thinkTail:sub(-600) end
       local lvl = effort()
       setState("thinking", string.format("%d words so far (%s)", math.floor(S.thinkChars / 5.5), lvl))
       -- (only thinking it was asked for: a model that thinks anyway is not cut again and again)
       if S.reqThinks and S.thinkTokens > EFFORT[lvl] then return cutThinking() end
     end
+    if (m.content and m.content ~= "") or m.tool_calls then S.thinkTail = "" end  -- (its thinking is over)
     if m.content and m.content ~= "" then
       S.content = S.content .. m.content
       S.outChars = S.outChars + #m.content
@@ -313,6 +354,7 @@ end
 local function onDone(res, gen)
   if gen ~= S.gen then return end
   S.req = nil
+  S.thinkTail = ""
   if S.streamError or not res.ok then
     local body = res.body or ""
     local why = S.streamError or res.error or ("the server answered " .. tostring(res.status))
@@ -325,11 +367,14 @@ local function onDone(res, gen)
         " (or pick another with .model NAME)")
     end
     if (res.status or 0) == 0 then
+      if startServer(gen, send) then return end
       return failed("No AI server answers at " .. game.ai.server() .. ". Install Ollama (ollama.com) and start it, " ..
-        "then type your line again (another computer: .server http://ADDRESS:11434). " .. why)
+        "then type your line again (another computer: .server http://ADDRESS:11434). " .. why ..
+        (S.startWhy and (" (" .. S.startWhy .. ")") or ""))
     end
     return failed("the AI server: " .. why .. (body ~= "" and (" " .. body:sub(1, 300)) or ""))
   end
+  S.starts = 0
   local content = (S.content or ""):gsub("<think>.-</think>", ""):gsub("^%s+", ""):gsub("%s+$", "")
   local msg = {role = "assistant", content = content}
   if #S.calls > 0 then msg.tool_calls = S.calls end
@@ -339,7 +384,16 @@ local function onDone(res, gen)
     showAll("[AI] " .. content, "ai")
     game.note("ai said", content)
   end
-  if #S.calls == 0 then  -- it ends its turn when it calls no tool
+  if #S.calls == 0 and not S.nudged then
+    -- words alone change nothing ("one moment..." builds nothing): once, it is told so, and goes on with tools or
+    -- ends with finish
+    S.nudged = true
+    push({role = "user", content = "(the game: you called no tool, so nothing happened in the world. If there is " ..
+      "work to do, call the tools for it now. If you only answered, or the job is done, call finish.)"})
+    return send()
+  end
+  if #S.calls > 0 then S.nudged = false end
+  if #S.calls == 0 then  -- it ends its turn when it calls no tool (the second time in a row)
     game.note("ai", "finished")
     S.effort, S.fails = "quick", 0
     setState("idle")
@@ -353,7 +407,7 @@ end
 send = function()
   local gen = S.gen
   S.content, S.calls, S.streamError = "", {}, nil
-  S.thinkChars, S.outChars, S.thinkTokens, S.thinkText = 0, 0, 0, {}
+  S.thinkChars, S.outChars, S.thinkTokens, S.thinkText, S.thinkTail = 0, 0, 0, {}, ""
   local tools = {}
   for _, t in ipairs(TOOLS) do
     if t["function"].name ~= "view_picture" or S.vision then tools[#tools + 1] = t end
@@ -362,7 +416,7 @@ send = function()
   for _, m in ipairs(S.messages) do msgs[#msgs + 1] = m end
   if S.cutNote then msgs[#msgs + 1] = {role = "user", content = S.cutNote} end
   local lvl = effort()
-  local body = {model = model(), messages = msgs, tools = tools, stream = true, keep_alive = "30m",
+  local body = {model = model(), messages = msgs, tools = tools, stream = true, keep_alive = KEEP,
     options = {num_ctx = ctxSize()}}
   if not S.noThink then body.think = lvl ~= "quick" and not S.cutNote end  -- (false: it answers at once)
   S.reqThinks = body.think == true
@@ -370,13 +424,13 @@ send = function()
   setState("thinking", "reading (" .. lvl .. ")")
   local token = {}
   S.reqToken = token
-  S.req = game.ai.request{path = "/api/chat", body = body, timeout = 7200,
+  S.req = game.ai.request{path = "/api/chat", body = body, timeout = lvl == "deep" and 86400 or 7200,
     on_line = function(l) if S.reqToken == token then onLine(l) end end,
     on_done = function(res) if S.reqToken == token then onDone(res, gen) end end}
 end
 
 startTurn = function()
-  if not S.world or S.req or S.toolsRunning or S.status == "summarising" then return end
+  if not S.world or S.req or S.toolsRunning or S.status == "summarising" or S.status == "starting" then return end
   local e = S.nextEffort or (S.status == "waiting" and S.waitEffort) or nil
   if e then S.effort = e end
   S.nextEffort, S.waitEffort = nil, nil
@@ -390,6 +444,11 @@ startTurn = function()
     S.req = game.ai.request{path = "/api/show", body = {model = model()}, timeout = 30, on_done = function(res)
       if gen ~= S.gen then return end
       S.req = nil
+      if (res.status or 0) == 0 then  -- (nobody answers: Ollama is started, then it asks again)
+        S.vision = nil
+        if startServer(gen, startTurn) then return end
+        S.vision = false
+      end
       for _, c in ipairs(res.json and res.json.capabilities or {}) do
         if c == "vision" then S.vision = true end
       end
@@ -504,6 +563,7 @@ tool("run", "Runs a line of Trivox commands as the host player (several commands
     local line = text(a, "commands", "command", "line", "text")
     if not line then return done("give the commands to run: {\"commands\": \"fill ...\"}") end
     line = line:gsub("^%s*/", "")
+    S.acted = true
     -- the cells the host's body is in (6 blocks tall): what was empty there before
     local p = game.player()
     local body = {}
@@ -559,6 +619,7 @@ tool("lua", "Runs Lua inside the game with the full mod API (game.get, game.set,
   function(a, done)
     local code = text(a, "code", "lua", "text")
     if not code then return done("give the code: {\"code\": \"return game.get(0, 40, 0)\"}") end
+    S.acted = true
     local ok, out = game.lua(code)
     done((ok and "" or "ERROR: ") .. (out ~= "" and out or (ok and "(ok, nothing printed)" or "?")))
   end)
@@ -570,11 +631,12 @@ tool("say", "Says something in the chat, to everyone or to one player. Use it to
     if not t then return done("say what? {\"text\": \"...\"}") end
     local to = text(a, "to")
     if to and (to:lower() == "everyone" or to:lower() == "all" or to:lower() == "everybody") then to = nil end
-    if t == S.lastSaid then return done("you have just said exactly that: say something new, or call finish") end
+    if t == S.lastSaid then return done("you have just said exactly that: go on with the work, or call finish") end
     S.lastSaid = t
     showAll("[AI] " .. t, "ai", to)
     game.note("ai said", (to and ("to " .. to .. ": ") or "") .. t)
-    done("said (when the job is done, call finish)")
+    -- (no word of finish here: a small model read it as "finish now" and stopped after promising a castle)
+    done("said. If the job is not done yet, go on with it now with run.")
   end)
 
 tool("wait", "Pauses your work: you wake when the time is over, when a player talks to you, or when one of your " ..
@@ -609,6 +671,13 @@ tool("effort", "Sets how hard you think before each of your next steps. quick: n
 tool("finish", "Ends your work for now: you rest until a player talks to you or a wake rule matches. Call it when " ..
   "the job is done.", {summary = str("what you did (for your memory)")}, nil,
   function(a, done)
+    -- a promise is not a build: finishing with no command run since the request is sent back once
+    if not S.acted and not S.finishWarned and S.lastAsk then
+      S.finishWarned = true
+      return done("(not finished: you ran no command since " .. S.lastAsk .. ", so nothing in the world changed. " ..
+        "If it asks for something to be built, changed or found out, do it now with run. If it was only talk, " ..
+        "call finish again.)")
+    end
     S.finishing = true
     local sum = text(a, "summary")
     game.note("ai", "finished" .. (sum and (": " .. sum) or ""))
@@ -802,7 +871,9 @@ local function ask(who, line)
   showAll("<" .. who .. "> ." .. line, nil)
   game.note("ai asked", who .. ": " .. line)
   S.inbox[#S.inbox + 1] = {text = who .. " (to you): " .. line, wake = true}
-  S.lastSaid = nil
+  S.lastSaid, S.nudged, S.starts = nil, false, 0
+  S.acted, S.finishWarned = false, false
+  S.lastAsk = who .. " asked \"" .. (#line > 200 and (line:sub(1, 200) .. "...") or line) .. "\""
   S.job = (S.job or 0) + 1
   if not S.world then return showAll("[AI] open a world first", "error", who) end
   if S.status == "idle" or S.status == "waiting" then startTurn() end
@@ -826,8 +897,9 @@ game.on("net", function(from, ch, data)
     if type(j) == "table" and (j.to == "" or j.to:lower() == myName():lower()) then
       showHere(j.text, j.kind ~= "" and j.kind or nil)
     end
-  elseif ch == "ai state" and not game.hosting() then
-    S.remoteState = data
+  elseif ch == "ai live" and not game.hosting() then
+    local j = game.unjson(data)
+    if type(j) == "table" then game.chat_live(j.title or "", j.text or "") end
   end
 end)
 
@@ -931,18 +1003,3 @@ game.on("world_loaded", function()
   end})
 end)
 
--- what it is doing, at the top of the screen
-game.on("draw_hud", function(w, h)
-  local line
-  if game.hosting() then
-    if S.status ~= "idle" then line = "AI " .. S.status .. (S.doing ~= "" and (": " .. S.doing) or "") end
-  elseif S.remoteState and S.remoteState ~= "" then
-    line = "AI " .. S.remoteState
-  end
-  if not line then return end
-  if #line > 90 then line = line:sub(1, 87) .. "..." end
-  local tw, th = game.text_width(line, 1.5)
-  local x, y = (w - tw) / 2, 8
-  game.rect(x - 6, y - 4, tw + 12, th + 8, "#000000a0")
-  game.text(x, y, line, 1.5, "#96d6ff")
-end)

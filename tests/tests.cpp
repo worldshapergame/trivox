@@ -6702,6 +6702,7 @@ static void testWorldCommands(Content& c, World& w, TestCmdEnv& env, cmd::Comman
         // a new request starts at quick: no thinking (think is there, and false)
         CHECK(!first["think"].boolean(true) && first["tools"].size() >= 10 && first["options"]["num_ctx"].num() == 24576);
         CHECK(chats[0].find("\"effort\"") != std::string::npos);  // (the tool it picks with)
+        CHECK(first["keep_alive"].str() == "2m");  // (the graphics card is the game's again soon after it rests)
         CHECK(first["messages"][0]["content"].str().find("How a line is read") != std::string::npos);  // (the grammar)
         CHECK(chats[0].find("build two by two of stone") != std::string::npos);
         CHECK(chats[0].find("Tester stands at 60 " + Y(45) + " 60, faces north, looks at the block at 60 " + Y40 + " 60 (there)") !=
@@ -6754,6 +6755,70 @@ static void testWorldCommands(Content& c, World& w, TestCmdEnv& env, cmd::Comman
     shown.clear();
     CHECK(!c.mods.lua.chat("Tester", ".hello?"));
     CHECK(drive([&] { return hasShown("No AI server answers"); }));
+    CHECK(hasShown("this game cannot start programs"));  // (no way to start one here: it says why)
+    // nobody answers at this computer's address: the game starts Ollama (here a second stand-in comes up) and asks
+    // again when it answers. Its state and thinking show faint under the chat as they come and go when it rests;
+    // words alone, or a finish with nothing run since the request, are sent back once
+    {
+      std::vector<std::string> chats2;
+      FakeHttp server2([&](const std::string& path, const std::string& body, int& status) -> std::string {
+        std::lock_guard<std::mutex> lk(mu);
+        if (path == "/api/version") return "{\"version\":\"0.13.0\"}";
+        if (path == "/api/show") return "{\"capabilities\":[\"completion\",\"tools\"]}";
+        if (path != "/api/chat") { status = 404; return "{\"error\":\"not found\"}"; }
+        chats2.push_back(body);
+        auto calls = [&](const std::string& list) {
+          return line("{\"message\":{\"role\":\"assistant\",\"content\":\"\",\"tool_calls\":[" + list + "]},\"done\":true}");
+        };
+        switch (chats2.size()) {
+          case 1:  // a promise in words, no tool
+            return line("{\"message\":{\"role\":\"assistant\",\"content\":\"\",\"thinking\":\"I plan the sandwich: bread, then cheese.\"},\"done\":false}") +
+                   line("{\"message\":{\"role\":\"assistant\",\"content\":\"One moment...\"},\"done\":false}") +
+                   line("{\"message\":{\"role\":\"assistant\",\"content\":\"\"},\"done\":true}");
+          case 2:  // said, and finished with nothing built
+            return calls("{\"function\":{\"name\":\"say\",\"arguments\":{\"text\":\"Building it.\"}}},"
+                         "{\"function\":{\"name\":\"finish\",\"arguments\":{}}}");
+          case 3:  // built, then finished
+            return calls("{\"function\":{\"name\":\"run\",\"arguments\":{\"commands\":\"place stone at 70 " + Y40 + " 70\"}}},"
+                         "{\"function\":{\"name\":\"finish\",\"arguments\":{\"summary\":\"a sandwich\"}}}");
+          default:
+            return line("{\"message\":{\"role\":\"assistant\",\"content\":\"Nothing more.\"},\"done\":true}");
+        }
+      });
+      CHECK(server2.port() > 0);
+      int startedFor = 0;
+      g_modHooks.startAi = [&](int port, std::string&) {
+        startedFor = port;
+        settings["ai server"] = "http://127.0.0.1:" + std::to_string(server2.port());  // (it is up)
+        return true;
+      };
+      std::vector<std::pair<std::string, std::string>> lives;
+      g_modHooks.chatLive = [&](const std::string& t, const std::string& x) { lives.push_back({t, x}); };
+      settings["ai server"] = "http://127.0.0.1:1";
+      shown.clear();
+      sent.clear();
+      CHECK(!c.mods.lua.chat("Tester", ".build a sandwich"));
+      CHECK(drive([&] { return w.get(70, y1 + 40, 70) == stone && !lives.empty() && lives.back().first.empty(); }));
+      CHECK(startedFor == 1);
+      CHECK(hasShown("[AI] One moment...") && hasShown("[AI] Building it.") && !hasShown("No AI server answers"));
+      bool starting = false, thinking = false;
+      for (auto& l : lives) {
+        starting = starting || l.first == "AI starting: Ollama on this computer";
+        thinking = thinking || (l.first.rfind("AI thinking", 0) == 0 && l.second.find("I plan the sandwich") != std::string::npos);
+      }
+      CHECK(starting && thinking);
+      CHECK(lives.back().second.empty());  // (gone when it rests)
+      bool liveSent = false;  // (visitors see it too)
+      for (auto& s : sent) liveSent = liveSent || (s.first == "ai live" && s.second.find("AI starting") != std::string::npos);
+      CHECK(liveSent);
+      std::lock_guard<std::mutex> lk(mu);
+      CHECK(chats2.size() == 3);
+      if (chats2.size() >= 3) {
+        CHECK(chats2[1].find("you called no tool, so nothing happened") != std::string::npos);
+        CHECK(chats2[2].find("said. If the job is not done yet") != std::string::npos);
+        CHECK(chats2[2].find("(not finished: you ran no command since Tester asked \\\"build a sandwich\\\"") != std::string::npos);
+      }
+    }
     c.mods.lua.worldClosed();
     g_modHooks = saved;
   }

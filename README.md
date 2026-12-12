@@ -484,14 +484,15 @@ game.colours({{"woad", "#3b5a8a"}}, {pigment = true})    -- one in the picker's 
 More for mods: `game.player()` has `x`, `y`, `z` in metres, `block` (the block the feet are in, as commands count:
 3 blocks a metre), `there` (the block looked at; nil at the sky), `yaw` and `pitch`; `game.store(name [, text [, "append"]])` keeps text with the open world (its `mods/` folder);
 `game.json(value)` and `game.unjson(text)`; `game.hosting()` (false on a visitor's side); `game.show(text [, kind])`
-puts a line in this screen's chat only; `game.events(since)` gives the game's log after a line number (every chat
+puts a line in this screen's chat only; `game.chat_live(title, text)` a faint block under the chat that is no chat
+line (the title, then the last lines of the text; replaced by each call, gone with no arguments); `game.events(since)` gives the game's log after a line number (every chat
 line, command and what it said, block placed or broken, player joining, zone entered, behaviour run or failed,
 picture taken, error), with the last line's number; `game.note(kind, text)` adds a line of the mod's own;
 `game.lua(code)` runs Lua the way the `lua` command does (what it printed comes back); `game.docs(topic)` gives a part
 of the command docs; `game.picture(name)` the PNG of a picture the `picture` command took, and `game.base64(bytes)`;
 `game.text(x, y, text, size, colour)`, `game.rect(x, y, w, h, colour)` and `game.text_width(text, size)` draw in the
 `draw_hud` event; `game.ai.request{path, body, on_line, on_done}` asks the player's own AI server (below), on a
-thread of its own.
+thread of its own, and `game.ai.start()` starts Ollama on this computer when that server is this computer's.
 
 
 **Check a build before you paste it.** `trivox --check build.txt` reads a file of commands the way the game does
@@ -533,17 +534,25 @@ with the error, and it fixes the line and goes on. Everything it changes for one
 - **Setting it up (a PC):** install [Ollama](https://ollama.com), then in a terminal `ollama pull qwen3:14b`. The
   game talks to it at `http://127.0.0.1:11434`. Ollama runs the model on the graphics card when it fits: `ollama ps`
   shows `100% GPU`. With 16 GB of graphics memory, qwen3:14b and its memory of the talk fit beside the game; with
-  less, pick a smaller model (`.model qwen3:8b`). For long talks, start Ollama with `OLLAMA_FLASH_ATTENTION=1` and
-  `OLLAMA_KV_CACHE_TYPE=q8_0`, which halve the memory its context takes.
+  less, pick a smaller model (`.model qwen3:8b`). You need not start Ollama: when nobody answers at this
+  computer's address, the game starts it, hidden, with `OLLAMA_FLASH_ATTENTION=1` and `OLLAMA_KV_CACHE_TYPE=q8_0`
+  (they halve the memory its context takes; your own settings win), and ends it when the game closes. An Ollama you
+  started yourself stays as it is: give it the same two settings (Windows: as user environment variables, then
+  restart Ollama). The model leaves the graphics card 2 minutes after the AI's last step, so the game has the card
+  back while the AI rests; the next request loads it again in a few seconds.
 - **On a phone:** run Ollama on a PC on the same network (`OLLAMA_HOST=0.0.0.0`) and type `.server
   http://192.168.1.20:11434` (that PC's address) on the phone.
 - **Lines for it:** `.stop` stops it, `.status` says what it is doing, `.forget` makes it forget this world's talk,
   `.model NAME`, `.server ADDRESS`, `.context TOKENS` (how much talk it holds, 24576 by default) and
   `.think auto|quick|light|normal|deep`. What it is doing shows at the top of the screen.
 - **How hard it thinks:** it picks for itself, step by step (`auto`, the default). A new request starts at quick, with
-  no thinking, so a sphere comes at once; for a castle it raises its effort first and plans. light, normal and deep
-  allow it more thinking (thinking past the limit is cut and it acts on what it had); a wake rule can say how hard to
-  think when it wakes, so it reacts at once to what it watches. `.think deep` (or any level) fixes one for it.
+  no thinking, so a sphere comes at once; for a castle it raises its effort first and plans. light (about 300
+  tokens, some 15 seconds on a 16 GB card) and normal (about 1,000) allow it some thinking: past the limit it is cut
+  and it acts on what it had; deep has no limit. Two failed lines in a row raise it by themselves. While it thinks,
+  its state and the last lines of its thinking show faintly under the chat (not as chat lines) and go when it is
+  done. A reply with words but no action is sent back once ("nothing happened"), so it acts or ends with `finish`
+  instead of promising. A wake rule can say how hard to think when it wakes, so it reacts at once to what it
+  watches. `.think deep` (or any level) fixes one for it.
 - **Memory:** it keeps its talk, its notes and its wake rules with the world, so it remembers after you close the
   game. When the talk grows past what the model holds, it writes a summary of the older part; everything said stays
   in `mods/ai-history.jsonl`, where it can look things up.
