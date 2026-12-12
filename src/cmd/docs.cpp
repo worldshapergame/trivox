@@ -146,7 +146,9 @@ std::string referenceMarkdown(const Registry& reg, bool withMods) {
   o += "The shapes blocks take. Without one a block is a cube (`full`).\n\n";
   for (int i = 0; i < reg.modelCount(); i++) {
     const ModelDef& m = reg.model(i);
-    if (m.name.empty() || archPiece(m)) continue;  // (the pieces a self-building arch becomes: its builder stands for them)
+    // (the pieces a self-building arch or column becomes: its builder stands for them; models made on demand by a
+    // family: there are as many as were ever asked for)
+    if (m.name.empty() || archPiece(m) || m.generated) continue;
     o += "- `" + normName(m.name) + "`";
     std::vector<std::string> al;
     for (auto& a : m.aliases) al.push_back(normName(a));

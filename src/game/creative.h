@@ -1,6 +1,6 @@
 #pragma once
-// Creative inventory: textures (left) and models (right) as spinning icon grids, no names (a search field in the
-// header narrows both lists by name). A large preview of
+// Creative inventory: textures (left) and models (right) as spinning icon grids, each with its name under it (a
+// search field in the header narrows both lists by name). A large preview of
 // the combined block sits in the corner and can be dragged onto a hotbar slot. "Mixing" switches to three
 // lists (texture A, texture B, model) and enables the mixing settings panel (mode + sliders) while the live
 // preview stays visible. A colour button over each texture list opens the colour picker for that texture (a hue

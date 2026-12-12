@@ -195,32 +195,55 @@ void CreativeMenu::grid(UI& ui, Renderer& ren, Registry& reg, Rect r, UI::Scroll
                         int& sel, bool models) {
   auto& d = ui.d;
   d.rect(r, Color(0, 0, 0, 70));
+  // each icon with its name under it, in the smallest text that stays readable on this screen (UI::textPx): the
+  // cells at least about ten letters wide ("corinthian", "terracotta"), the name on up to two lines
+  const float px = ui.textPx(0.5f), lh = 9 * px;
   float cell = ui.u(28);
+  for (const char* w : {"corinthian", "terracotta", "composite"}) cell = std::max(cell, d.textWidth(w, px) + ui.u(3));
   int cols = std::max(1, (int)(r.w / cell));
   cell = r.w / cols;
+  const float cellH = cell + 2 * lh + ui.u(1);
   int rows = ((int)items.size() + cols - 1) / cols;
   WidgetId wid = ui.id(idName);
   float off = ui.scrollBegin(wid, r, sc);
   float tx, ty;
   if (ui.scrollTapped(wid, tx, ty) && r.contains(tx, ty)) {
-    int cx = (int)((tx - r.x) / cell), cy = (int)((ty - r.y + off) / cell);
+    int cx = (int)((tx - r.x) / cell), cy = (int)((ty - r.y + off) / cellH);
     int i = cy * cols + cx;
     if (cx >= 0 && cx < cols && i >= 0 && i < (int)items.size()) sel = items[(size_t)i];
   }
-  int firstRow = std::max(0, (int)(off / cell)), lastRow = std::min(rows - 1, (int)((off + r.h) / cell));
+  // the name as two lines at most, each cut to the cell with ".." where it does not fit
+  auto nameLines = [&](std::string name, float w) {
+    for (char& ch : name)
+      if (ch == '_') ch = ' ';
+    std::vector<std::string> lines = ui.wrap(name, w, px);
+    const bool more = lines.size() > 2;
+    if (more) lines.resize(2);
+    for (size_t k = 0; k < lines.size(); k++) {
+      std::string& s = lines[k];
+      if (d.textWidth(s, px) <= w && !(more && k == 1)) continue;
+      while (!s.empty() && d.textWidth(s + "..", px) > w) s.pop_back();
+      s += "..";
+    }
+    return lines;
+  };
+  int firstRow = std::max(0, (int)(off / cellH)), lastRow = std::min(rows - 1, (int)((off + r.h) / cellH));
   int iconTex = texA >= 0 ? texA : std::max(0, reg.texStone);
   for (int row = firstRow; row <= lastRow; row++)
     for (int c = 0; c < cols; c++) {
       int i = row * cols + c;
       if (i >= (int)items.size()) break;
-      Rect cr{r.x + c * cell, r.y + row * cell - off, cell, cell};
+      Rect cr{r.x + c * cell, r.y + row * cellH - off, cell, cell};
       int id = items[(size_t)i];
-      if (id == sel) d.rect(cr.shrink(ui.u(1)), Color(98, 168, 84, 150));
+      if (id == sel) d.rect(Rect{cr.x, cr.y, cell, cellH}.shrink(ui.u(1)), Color(98, 168, 84, 150));
       uint32_t st = models ? reg.simple(id, iconTex) : reg.simple(reg.modelFull, id);
       float ang = models ? (float)ui.time * 1.3f + i * 0.35f : 0.65f;
       ren.drawStateIcon(d, cr.shrink(ui.u(3)), st, ang, 0.5f);
+      const std::vector<std::string> lines = nameLines(models ? reg.model(id).name : reg.tex(id).name, cell - ui.u(2));
+      for (size_t k = 0; k < lines.size(); k++)
+        d.textCentered({cr.x, cr.b() + k * lh, cell, lh}, lines[k], px, id == sel ? Color(255, 255, 255, 255) : ui.theme.textDim);
     }
-  ui.scrollEnd(r, sc, rows * cell);
+  ui.scrollEnd(r, sc, rows * cellH);
   if (items.empty()) ui.labelCentered({r.x, r.y + ui.u(4), r.w, ui.u(12)}, "no match", ui.theme.textDim, 0.5f);
 }
 

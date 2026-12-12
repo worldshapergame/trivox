@@ -7760,7 +7760,7 @@ static void testDocs(Content& c, const std::string& tmp) {
   for (int i = 0; i < reg.textureCount(); i++)
     if (reg.tex(i).name != "air") has(normName(reg.tex(i).name));
   for (int i = 0; i < reg.modelCount(); i++)
-    if (!archPiece(reg.model(i))) has(normName(reg.model(i).name));
+    if (!archPiece(reg.model(i)) && !reg.model(i).generated) has(normName(reg.model(i).name));
   for (int m = 1; m < MIX_COUNT; m++) has(Vocab::mixName(m));
   CHECK(missing == 0);
   // every line of commands parses (with the names the docs define on the way)
