@@ -111,6 +111,11 @@ Every push to `main` is built for all three platforms. The files are on the [Lat
     on top. Columns side by side in a square of any size (2 x 2, 3 x 3, ...), as tall as each other, become one
     column that much thicker. Breaking a block builds again what is left. Each order's capital is also a block of
     its own. The bases and capitals are made in Blender (`tools/models/classical.py`).
+  - **Mouldings that build themselves.** The cornice, the moulding and the skirting: laid along a wall the blocks
+    stay a run of the moulding; blocks standing k high and k deep (2 x 2, 3 x 3, ...) along a run, as long as each
+    other, become one moulding k times as big; where two runs of one size meet at a right angle the corner block
+    turns the moulding round it, mitred, outside a building's corner or inside a room's. Each kind's two corners are
+    also blocks of their own.
   - **Models of any detail.** A model may have any number of polygons (a Composite capital has about 40,000): a tree
     of boxes over them keeps taps, collisions and light as quick as for a simple one. Mods can make a family of models
     on demand (`game.family{prefix = ..., module = ..., fn = ...}`: `data/base/columns.lua` makes each column's shaft
@@ -578,6 +583,7 @@ cmake --build build
 ./build/trivox_tests      # unit tests
 TRIVOX_TEST_ONLY=arch ./build/trivox_tests          # one group of them: buildings (the test land, today's builder timed)
 TRIVOX_TEST_ONLY=columns ./build/trivox_tests       # the columns, and models of many polygons
+TRIVOX_TEST_ONLY=mouldings ./build/trivox_tests     # the self-building cornices, mouldings and skirtings
 tests/signal_check.sh build/trivox_tests /tmp/sig   # signalling through local relays and brokers (python3, openssl)
 tests/nat_check.sh build/trivox_tests /tmp/nat      # NAT probe and port forwarding against stand-ins (python3)
 tests/multiplayer.sh build/trivox /tmp/mp           # two players on one machine (python3, openssl, xvfb-run)

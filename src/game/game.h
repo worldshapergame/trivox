@@ -218,6 +218,7 @@ class Game {
   bool placePieces(const std::vector<Piece>& pieces, bool inside, bool fixed = false);  // fixed: static blocks
   void buildArches(ivec3 cell);  // (a self-building arch's builder placed there)
   void buildColumns(ivec3 cell);  // (a self-building column's block placed there)
+  void buildProfiles(ivec3 cell);  // (a self-building moulding's block placed there)
   bool thicken(const RayHit& hit, uint32_t item);
   bool breakLayer(ivec3 cell, int layer, bool whole);
   // the rotation pad: its buttons above the mode button (touch), its settings panel, keys (PC: no buttons), and

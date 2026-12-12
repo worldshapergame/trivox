@@ -168,6 +168,11 @@ struct ModelDef {
   uint8_t colPart = 0;
   uint8_t colK = 0, colN = 0;
   float colFoot = 0;  // (a capital: where the shaft's top meets it, above its lowest point: the Ionic volutes hang lower)
+  // a part of a self-building moulding (see arch/profilefit.h): its kind (its builder's name: "cornice", ...), what
+  // part (ProfPart), and for a run the size of its cross-section (k x k cells) and its length (n cells)
+  std::string profKind;
+  uint8_t profPart = 0;
+  uint8_t profK = 0, profN = 0;
   // made the first time something needs it (a member of a family of sizes, see Registry::modelOrMake): hidden, and
   // kept out of the world's name table (files and messages carry its name)
   bool generated = false;
@@ -179,10 +184,14 @@ enum class ArchPart : uint8_t { None = 0, Builder, Built, Jamb, Impost, Half, En
 // (Builder: the block you place, the column's base; Shaft: the shaft of a built column with its foot and top;
 // Capital: the column's capital above its necking)
 enum class ColPart : uint8_t { None = 0, Builder, Shaft, Capital };
-// One of the pieces a self-building arch or column becomes (not its builder)
+// (Builder: the block you place, one block of the moulding; Run: a run of the moulding k times as big; Outer, Inner:
+// the moulding turning round a corner, outside a building's corner or inside a room's)
+enum class ProfPart : uint8_t { None = 0, Builder, Run, Outer, Inner };
+// One of the pieces a self-building arch, column or moulding becomes (not its builder)
 inline bool archPiece(const ModelDef& m) {
   return (m.archPart != (uint8_t)ArchPart::None && m.archPart != (uint8_t)ArchPart::Builder) ||
-         (m.colPart != (uint8_t)ColPart::None && m.colPart != (uint8_t)ColPart::Builder);
+         (m.colPart != (uint8_t)ColPart::None && m.colPart != (uint8_t)ColPart::Builder) ||
+         (m.profPart != (uint8_t)ProfPart::None && m.profPart != (uint8_t)ProfPart::Builder);
 }
 inline bool modelHasInside(const ModelDef& m) {
   const float s = m.natural / 16.0f;

@@ -5,6 +5,7 @@
 #include "core/utf8.h"
 #include "arch/archfit.h"
 #include "arch/columnfit.h"
+#include "arch/profilefit.h"
 #include "build/place.h"
 #include "game/gamecmd.h"
 #include "cmd/host.h"
@@ -879,6 +880,25 @@ void Game::buildColumns(ivec3 cell) {
   for (auto& e : sets) world->set(e.first, e.second);
 }
 
+// A moulding's block just placed: its group built into the mouldings it makes (see arch/profilefit.h), unless one
+// would stand where you are
+void Game::buildProfiles(ivec3 cell) {
+  auto sets = profileBuild(reg, [&](ivec3 c) { return world->get(c); }, cell, ProfileChange::Placed);
+  if (sets.empty()) return;
+  AABB pb = player.box();
+  std::vector<AABB> boxes;
+  for (auto& e : sets) {
+    boxes.clear();
+    cellCollision(reg, e.second, e.first.f(), boxes);
+    for (auto& b : boxes)
+      if (b.overlaps(pb)) {
+        toast("Step out of the moulding to let it build");
+        return;
+      }
+  }
+  for (auto& e : sets) world->set(e.first, e.second);
+}
+
 // Tapping a slab, pane or pillar with one of its family in the same material, on a side it grows from, makes it
 // thicker (two slabs make a full block) instead of placing another beside it.
 bool Game::thicken(const RayHit& wh, uint32_t item) {
@@ -925,6 +945,9 @@ bool Game::breakLayer(ivec3 cell, int layer, bool whole) {
   if (columnLayer(reg, L))  // (a column's piece: the cell's column goes, and what is left builds again)
     sets = columnBuild(reg, [&](ivec3 c) { return world->get(c); }, cell,
                        whole ? ColumnChange::BrokeWhole : ColumnChange::Broke);
+  else if (profileLayer(reg, L))  // (a moulding's piece: the same)
+    sets = profileBuild(reg, [&](ivec3 c) { return world->get(c); }, cell,
+                        whole ? ProfileChange::BrokeWhole : ProfileChange::Broke);
   const bool built = !sets.empty();
   if (!built) sets.push_back({cell, without(cur, layer)});
   if (!built && L.xf && whole) {
@@ -1009,6 +1032,8 @@ bool Game::placeAt(vec3 o, vec3 d, uint32_t item, ToolMode m) {
       buildArches(t);
       if (const BlockState& ps = reg.state(item); ps.n && reg.model(ps.l[0].model).colPart == (uint8_t)ColPart::Builder)
         buildColumns(t);
+      if (const BlockState& ps = reg.state(item); ps.n && reg.model(ps.l[0].model).profPart == (uint8_t)ProfPart::Builder)
+        buildProfiles(t);
       return true;
     }
     case ToolMode::Break: {

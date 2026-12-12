@@ -1674,14 +1674,32 @@ void App::testStep() {
     }
     if (c == "look" && game) { game->player.yaw = f(1) * PI / 180; game->player.pitch = f(2) * PI / 180; continue; }
     if (c == "tp" && game) { game->player.pos = vec3(f(1), f(2), f(3)) * 3.0f; game->player.vel = vec3(0, 0, 0); continue; }
-    if (c == "place" && game) {  // place X Y Z: the held item placed in that cell as a player would, on its first
-      // block of below, the four sides and above (so an arch's builders build it); the player kept out of the way
+    if (c == "place" && game) {  // place X Y Z [ON]: the held item placed in that cell as a player would, on its first
+      // block of below, the four sides and above (so an arch's builders build it), or on the block ON names (-x, +x,
+      // -y, +y, -z, +z: a moulding against its wall); the player kept out of the way
       const ivec3 t((int)f(1), (int)f(2), (int)f(3));
       static const ivec3 kFrom[6] = {ivec3(0, -1, 0), ivec3(-1, 0, 0), ivec3(1, 0, 0), ivec3(0, 0, -1), ivec3(0, 0, 1), ivec3(0, 1, 0)};
-      for (ivec3 d : kFrom)
-        if (game->world->get(t + d)) {
-          game->placeAt(vec3(t.x + 0.5f, t.y + 0.5f, t.z + 0.5f), vec3((float)d.x, (float)d.y, (float)d.z),
-                        game->hotbar[game->selected], ToolMode::Place);
+      static const char* kOn[6] = {"-y", "-x", "+x", "-z", "+z", "+y"};
+      const std::string on = a.size() > 4 ? a[4] : "";
+      for (int i = 0; i < 6; i++)
+        if (const ivec3 d = kFrom[i]; (on.empty() || on == kOn[i]) && game->world->get(t + d)) {
+          // (aimed from the cell at the first spot of that block's side the ray meets it there: a thin block's
+          // middle may be open)
+          const vec3 dv((float)d.x, (float)d.y, (float)d.z);
+          const vec3 u = d.x ? vec3(0, 1, 0) : vec3(1, 0, 0), w = d.z ? vec3(0, 1, 0) : vec3(0, 0, 1);
+          vec3 o(t.x + 0.5f, t.y + 0.5f, t.z + 0.5f);
+          for (int s = 0; s < 225; s++) {
+            const int si = s % 15, sj = s / 15;  // (from the middle out, to a 60th of the side)
+            const float fu = ((si & 1) ? -1.0f : 1.0f) * ((si + 1) / 2) * 0.07f,
+                        fw = ((sj & 1) ? -1.0f : 1.0f) * ((sj + 1) / 2) * 0.07f;
+            const vec3 q = vec3(t.x + 0.5f, t.y + 0.5f, t.z + 0.5f) + u * fu + w * fw;
+            const RayHit h = game->world->raycast(q, dv, 2.0f);
+            if (h.hit && h.cell == t + d && h.cell + DIRS[h.face] == t) {
+              o = q;
+              break;
+            }
+          }
+          game->placeAt(o, dv, game->hotbar[game->selected], ToolMode::Place);
           break;
         }
       continue;

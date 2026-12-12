@@ -19,6 +19,7 @@
 #include "arch/sweep.h"
 #include "arch/archfit.h"
 #include "arch/columnfit.h"
+#include "arch/profilefit.h"
 #include <map>
 #include <tuple>
 #include "world/world.h"
@@ -1656,6 +1657,213 @@ static void testColumns(Content& c) {
     cap = layerOf(ivec3(80, 4, 0), ColPart::Capital);
     CHECK(get(ivec3(80, 0, 0)) == 0 && layerOf(ivec3(80, 1, 0), ColPart::Builder) && cap && cap->rot == rot);
   }
+}
+
+// The self-building mouldings (arch/profilefit.h, data/base/profiles.lua): each kind's blocks; runs made for any size
+// that fits; the corners' shapes (the cross-section carried to the mitre: d = max(x, z) outside a corner, min(x, z)
+// inside); runs built as blocks are placed (a line stays blocks; a k x k cross-section becomes one moulding k times
+// as big, its pieces at most 64 long), broken in the middle or whole; corners outer and inner, of one block and of
+// 2 x 2 x 2, the same whichever way the corner's block was placed; building again changes nothing
+static void testProfiles(Content& c) {
+  Registry& reg = c.reg;
+  const int stone = reg.textureId("stone");
+  CHECK(stone >= 0);
+  if (stone < 0) return;
+  const char* kinds[] = {"cornice", "moulding", "skirting"};
+  for (const char* kc : kinds) {
+    const std::string k = kc;
+    const int b = reg.modelId(k), oc = reg.modelId(k + "_corner"), ic = reg.modelId(k + "_inner_corner"),
+              ob = reg.modelId(k + "_corner_built"), ib = reg.modelId(k + "_inner_corner_built");
+    CHECK(b >= 0 && oc >= 0 && ic >= 0 && ob >= 0 && ib >= 0);
+    if (b < 0 || oc < 0 || ic < 0 || ob < 0 || ib < 0) continue;
+    CHECK(reg.model(b).profPart == (uint8_t)ProfPart::Builder && reg.model(b).profKind == k && reg.model(b).profile &&
+          !reg.model(b).hidden);
+    CHECK(reg.model(oc).profPart == (uint8_t)ProfPart::None && !reg.model(oc).hidden);
+    CHECK(reg.model(ic).profPart == (uint8_t)ProfPart::None && !reg.model(ic).hidden);
+    CHECK(reg.model(ob).profPart == (uint8_t)ProfPart::Outer && reg.model(ob).hidden && archPiece(reg.model(ob)));
+    CHECK(reg.model(ib).profPart == (uint8_t)ProfPart::Inner && reg.model(ib).hidden && archPiece(reg.model(ib)));
+    const int r = reg.modelOrMake(k + "_run_2_5");
+    CHECK(r >= 0 && reg.model(r).generated && reg.model(r).profPart == (uint8_t)ProfPart::Run && reg.model(r).profK == 2 &&
+          reg.model(r).profN == 5 && reg.model(r).natural == 80);
+    CHECK(reg.modelOrMake(k + "_run_0_5") < 0 && reg.modelOrMake(k + "_run_2_65") < 0 &&
+          reg.modelOrMake(k + "_run_17_3") < 0 && reg.modelOrMake(k + "_run_2_0") < 0);
+    // the corners: away from their surfaces (and the cornice's dentils), a point is in one where the block's
+    // cross-section holds (max(x, z), y) outside a corner, (min(x, z), y) inside (but for the skirting's outer
+    // corner, too thin to count as having an inside: a fiftieth of a block)
+    const ModelDef &B = reg.model(b), &O = reg.model(ob), &I = reg.model(ib);
+    CHECK(modelHasInside(I) && (modelHasInside(O) || k == "skirting"));
+    auto inB = [&](float d, float y) { return pointInModel(B, vec3(8.37f, y, d)); };
+    uint32_t rng = 777;
+    auto rnd = [&] {
+      rng ^= rng << 13;
+      rng ^= rng >> 17;
+      rng ^= rng << 5;
+      return (float)(rng & 0xffffff) / 16777216.0f;
+    };
+    int tried = 0, agree = 0;
+    for (int i = 0; i < 3000; i++) {
+      const vec3 p(16 * rnd(), 16 * rnd(), 16 * rnd());
+      if (std::fabs(p.x - p.z) < 0.1f) continue;
+      if (k == "cornice" && p.y > 1.8f && p.y < 5.2f && std::min(p.x, p.z) < 4) continue;  // (the dentils)
+      for (int inner = 0; inner < 2; inner++) {
+        const float d = inner ? std::min(p.x, p.z) : std::max(p.x, p.z);
+        const bool e = inB(d, p.y);
+        if (inB(d - 0.08f, p.y) != e || inB(d + 0.08f, p.y) != e || inB(d, p.y - 0.08f) != e || inB(d, p.y + 0.08f) != e)
+          continue;
+        if (!modelHasInside(inner ? I : O)) continue;
+        tried++;
+        agree += pointInModel(inner ? I : O, p) == e;
+      }
+    }
+    CHECK(tried > 2000 && agree == tried);
+    if (agree != tried) std::printf("  %s corners: %d of %d points agree\n", k.c_str(), agree, tried);
+  }
+
+  std::map<std::tuple<int, int, int>, uint32_t> world;
+  auto get = [&](ivec3 p) {
+    auto it = world.find({p.x, p.y, p.z});
+    return it == world.end() ? 0u : it->second;
+  };
+  auto apply = [&](const std::vector<std::pair<ivec3, uint32_t>>& ch) {
+    for (auto& e : ch) world[{e.first.x, e.first.y, e.first.z}] = e.second;
+  };
+  const int faceZ = orientationFrom(2, 4), faceX = orientationFrom(2, 0), faceNZ = orientationFrom(2, 5);
+  CHECK(rotateDir(faceZ, ivec3(0, 0, 1)) == ivec3(0, 0, 1) && rotateDir(faceX, ivec3(0, 0, 1)) == ivec3(1, 0, 0));
+  auto blockOf = [&](const std::string& kind, int rot) {
+    Layer bl;
+    bl.model = (uint16_t)std::max(0, reg.modelId(kind));
+    bl.texA = bl.texB = (uint16_t)stone;
+    bl.rot = (uint8_t)rot;
+    return reg.internLayers(&bl, 1);
+  };
+  auto place = [&](ivec3 p, uint32_t s) {
+    world[{p.x, p.y, p.z}] = s;
+    apply(profileBuild(reg, get, p, ProfileChange::Placed));
+  };
+  auto layerOf = [&](ivec3 p) -> const Layer* {
+    const uint32_t s = get(p);
+    return s ? &reg.state(s).l[0] : nullptr;
+  };
+  auto nameAt = [&](ivec3 p) {
+    const Layer* l = layerOf(p);
+    return l ? reg.model(l->model).name : std::string();
+  };
+  auto solidAt = [&](vec3 p) {
+    const ivec3 cl((int)std::floor(p.x), (int)std::floor(p.y), (int)std::floor(p.z));
+    const uint32_t s = get(cl);
+    return s && pointInCellLight(reg, s, cl.f(), p);
+  };
+  auto stable = [&](ivec3 p) { return profileBuild(reg, get, p, ProfileChange::Placed).empty(); };
+  const uint32_t cz = blockOf("cornice", faceZ), cx = blockOf("cornice", faceX), cnz = blockOf("cornice", faceNZ);
+
+  // a line stays blocks
+  for (int x = 0; x < 5; x++) place(ivec3(x, 0, 0), cz);
+  bool same = true;
+  for (int x = 0; x < 5; x++) same = same && get(ivec3(x, 0, 0)) == cz;
+  CHECK(same && stable(ivec3(2, 0, 0)));
+  // 2 x 2 in cross-section, 5 long: one cornice twice as big (its back on z 10, facing +z): the corona (the cross-
+  // section's 11.5 out from 7.5 to 11.5 up) at twice that
+  for (int x = 0; x < 5; x++)
+    for (int y = 0; y < 2; y++)
+      for (int z = 10; z < 12; z++) place(ivec3(x, y, z), cz);
+  CHECK(nameAt(ivec3(0, 1, 11)) == "cornice_run_2_5" && nameAt(ivec3(4, 0, 10)) == "cornice_run_2_5");
+  CHECK(solidAt(vec3(2.5f, 9.5f / 8, 10 + 11.0f / 8)) && !solidAt(vec3(2.5f, 9.5f / 8, 10 + 12.0f / 8)) &&
+        solidAt(vec3(0.05f, 1.9f, 10.1f)) && solidAt(vec3(4.95f, 1.9f, 10.1f)) && !solidAt(vec3(2.5f, 0.2f, 11.5f)));
+  CHECK(stable(ivec3(3, 1, 10)));
+  // a piece broken: the rest are blocks again (the empty cells too: their blocks were there)
+  apply(profileBuild(reg, get, ivec3(4, 1, 11), ProfileChange::Broke));
+  CHECK(get(ivec3(4, 1, 11)) == 0 && get(ivec3(0, 0, 11)) == cz && get(ivec3(3, 1, 11)) == cz && get(ivec3(0, 0, 10)) == cz);
+  place(ivec3(4, 1, 11), cz);
+  CHECK(nameAt(ivec3(2, 0, 10)) == "cornice_run_2_5");
+  // broken whole: all of it goes
+  apply(profileBuild(reg, get, ivec3(2, 0, 10), ProfileChange::BrokeWhole));
+  bool gone = true;
+  for (int x = 0; x < 5; x++)
+    for (int y = 0; y < 2; y++)
+      for (int z = 10; z < 12; z++) gone = gone && get(ivec3(x, y, z)) == 0;
+  CHECK(gone);
+  // 70 long: a piece of 64 and one of 6
+  for (int x = 0; x < 70; x++)
+    for (int y = 0; y < 2; y++)
+      for (int z = 20; z < 22; z++) place(ivec3(x, y, z), cz);
+  CHECK(nameAt(ivec3(0, 0, 20)) == "cornice_run_2_64" && nameAt(ivec3(69, 1, 21)).rfind("cornice_run_2_6", 0) == 0 &&
+        nameAt(ivec3(69, 0, 20)) == "cornice_run_2_6");
+
+  // corners of one block: a run along x facing +z (its back on z 40) and one along z facing +x (its back on x 104),
+  // the block in the corner placed either way: an outer corner, the same both ways
+  uint32_t corner[2] = {0, 0};
+  for (int way = 0; way < 2; way++) {
+    world.clear();
+    for (int x = 100; x < 104; x++) place(ivec3(x, 0, 40), cz);
+    for (int z = 36; z < 40; z++) place(ivec3(104, 0, z), cx);
+    place(ivec3(104, 0, 40), way ? cx : cz);
+    corner[way] = get(ivec3(104, 0, 40));
+    CHECK(nameAt(ivec3(104, 0, 40)) == "cornice_corner_built" && get(ivec3(103, 0, 40)) == cz &&
+          get(ivec3(104, 0, 39)) == cx && stable(ivec3(104, 0, 40)));
+    // (round the building's corner at x 104, z 40: the sima out 9.6 there, not 15.2)
+    CHECK(solidAt(vec3(104 + 0.6f, 0.9f, 40 + 0.2f)) && solidAt(vec3(104 + 0.2f, 0.9f, 40 + 0.6f)) &&
+          !solidAt(vec3(104 + 0.95f, 0.9f, 40 + 0.95f)));
+  }
+  CHECK(corner[0] && corner[0] == corner[1]);
+  // inner: a room's corner (walls at z 39 and x 99): the run along x facing +z, the run along z facing +x
+  for (int way = 0; way < 2; way++) {
+    world.clear();
+    for (int x = 101; x < 105; x++) place(ivec3(x, 0, 40), cz);
+    for (int z = 41; z < 45; z++) place(ivec3(100, 0, z), cx);
+    place(ivec3(100, 0, 40), way ? cx : cz);
+    corner[way] = get(ivec3(100, 0, 40));
+    CHECK(nameAt(ivec3(100, 0, 40)) == "cornice_inner_corner_built" && get(ivec3(101, 0, 40)) == cz &&
+          get(ivec3(100, 0, 41)) == cx && stable(ivec3(100, 0, 40)));
+    // (both runs' sima in the corner: out 9.6 from either wall)
+    CHECK(solidAt(vec3(100 + 0.6f, 0.9f, 40 + 0.95f)) && solidAt(vec3(100 + 0.95f, 0.9f, 40 + 0.6f)) &&
+          !solidAt(vec3(100 + 0.95f, 0.9f, 40 + 0.95f)));
+  }
+  CHECK(corner[0] && corner[0] == corner[1]);
+  // the other hand: a run facing -z meeting one facing +x round the corner
+  world.clear();
+  for (int x = 100; x < 104; x++) place(ivec3(x, 0, 40), cnz);
+  for (int z = 41; z < 45; z++) place(ivec3(104, 0, z), cx);
+  place(ivec3(104, 0, 40), cnz);
+  CHECK(nameAt(ivec3(104, 0, 40)) == "cornice_corner_built" && solidAt(vec3(104 + 0.6f, 0.9f, 40 + 0.8f)) &&
+        !solidAt(vec3(104 + 0.95f, 0.9f, 40 + 0.05f)));
+  // 2 x 2 runs round an outer corner: the corner's 2 x 2 x 2 blocks are one corner twice as big
+  world.clear();
+  for (int x = 100; x < 104; x++)
+    for (int y = 0; y < 2; y++)
+      for (int z = 40; z < 42; z++) place(ivec3(x, y, z), cz);
+  for (int x = 104; x < 106; x++)
+    for (int y = 0; y < 2; y++)
+      for (int z = 36; z < 40; z++) place(ivec3(x, y, z), cx);
+  for (int x = 104; x < 106; x++)
+    for (int y = 0; y < 2; y++)
+      for (int z = 40; z < 42; z++) place(ivec3(x, y, z), cz);
+  CHECK(nameAt(ivec3(104, 1, 40)) == "cornice_corner_built" && nameAt(ivec3(100, 0, 40)) == "cornice_run_2_4" &&
+        nameAt(ivec3(104, 0, 36)) == "cornice_run_2_4" && stable(ivec3(105, 1, 41)));
+  const Layer* big = layerOf(ivec3(104, 1, 40));
+  CHECK(big && big->xf && reg.xform(big->xf).sz() == 32);
+  CHECK(solidAt(vec3(104 + 1.2f, 1.8f, 40 + 0.4f)) && solidAt(vec3(104 + 0.4f, 1.8f, 40 + 1.2f)) &&
+        !solidAt(vec3(104 + 1.9f, 1.8f, 40 + 1.9f)));
+  // 2 x 2 runs of the moulding into a room's corner (walls at z 69 and x 34): the corner's blocks one inner corner
+  // twice as big (the moulding fills the lower one of them, out a little over a third of a block)
+  world.clear();
+  const uint32_t mz = blockOf("moulding", faceZ), mx = blockOf("moulding", faceX);
+  for (int y = 16; y < 18; y++)
+    for (int z = 70; z < 72; z++)
+      for (int x = 35; x < 45; x++) place(ivec3(x, y, z), mz);
+  for (int y = 16; y < 18; y++)
+    for (int x = 35; x < 37; x++)
+      for (int z = 72; z < 82; z++) place(ivec3(x, y, z), mx);
+  CHECK(nameAt(ivec3(35, 16, 70)) == "moulding_inner_corner_built" && nameAt(ivec3(37, 16, 70)) == "moulding_run_2_8" &&
+        nameAt(ivec3(35, 16, 72)) == "moulding_run_2_10" && stable(ivec3(36, 16, 71)));
+  CHECK(solidAt(vec3(35.1f, 16.5f, 71.9f)) && solidAt(vec3(36.9f, 16.5f, 70.1f)) && !solidAt(vec3(35.9f, 16.5f, 71.9f)));
+  // a block swept along a line (a piece turned its own way) is not one of these
+  Layer sw;
+  sw.model = (uint16_t)std::max(0, reg.modelId("cornice"));
+  sw.texA = sw.texB = (uint16_t)stone;
+  Xform sx;
+  sx.q[1] = 5000;
+  sw.xf = reg.internXform(sx);
+  CHECK(!profileLayer(reg, sw));
 }
 
 static void testSlopes(Content& c) {
@@ -8386,6 +8594,8 @@ int main(int argc, char** argv) {
   } else if (c.ok && only && std::string(only) == "columns") {  // (models of many polygons; the self-building columns)
     testPolyTrees(c);
     testColumns(c);
+  } else if (c.ok && only && std::string(only) == "mouldings") {  // (the self-building mouldings)
+    testProfiles(c);
   } else if (c.ok && only && std::string(only) == "docs") {
     testDocs(c, tmp);
   } else if (c.ok && only && std::string(only) == "worldgen") {
@@ -8436,6 +8646,7 @@ int main(int argc, char** argv) {
     testArches(c);
     testPolyTrees(c);
     testColumns(c);
+    testProfiles(c);
     testSlopes(c);
     testCommands(c, tmp);
     testArchLand(c, tmp);

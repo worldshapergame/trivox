@@ -159,6 +159,9 @@ std::string referenceMarkdown(const Registry& reg, bool withMods) {
     if (m.archPart == (uint8_t)ArchPart::Builder)
       tr.push_back("builds itself: laid as an upside-down U in a wall (a top row, a leg down at each end), it becomes "
                    "one arch of its kind over the opening, more legs an arcade");
+    if (m.profPart == (uint8_t)ProfPart::Builder)
+      tr.push_back("builds itself: laid along a wall it stays a run; blocks k high and k deep along a run become one "
+                   "k times as big; where two runs meet at a right angle the corner turns round it");
     if (m.hidden) tr.push_back("not in the creative menu");
     for (size_t k = 0; k < tr.size(); k++) o += (k ? ", " : ": ") + tr[k];
     o += "\n";

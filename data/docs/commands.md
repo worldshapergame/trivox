@@ -3475,9 +3475,15 @@ The shapes blocks take. Without one a block is a cube (`full`).
 - `stub 8`: of the stub family (thicken and thin step through it)
 - `stub 12`: of the stub family (thicken and thin step through it), not in the creative menu
 - `beam`
-- `cornice`
-- `moulding`
-- `skirting`
+- `cornice`: builds itself: laid along a wall it stays a run; blocks k high and k deep along a run become one k times as big; where two runs meet at a right angle the corner turns round it
+- `cornice corner`
+- `cornice inner corner`
+- `moulding`: builds itself: laid along a wall it stays a run; blocks k high and k deep along a run become one k times as big; where two runs meet at a right angle the corner turns round it
+- `moulding corner`
+- `moulding inner corner`
+- `skirting`: builds itself: laid along a wall it stays a run; blocks k high and k deep along a run become one k times as big; where two runs meet at a right angle the corner turns round it
+- `skirting corner`
+- `skirting inner corner`
 - `wall`: of the pane family (thicken and thin step through it)
 - `thin wall` (also `thin wall`): of the pane family (thicken and thin step through it), not in the creative menu
 - `pane`: of the pane family (thicken and thin step through it)

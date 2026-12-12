@@ -136,34 +136,9 @@ M("beam", {{0, 4, 4, 16, 12, 12}}, {category = 2})
 -- profiles: drawn along x, the cross-section in y and z, the back (-z) against a wall. A line or a curve of one
 -- sweeps it: each copy turned along the way, any slope, no steps (see docs/structures.md)
 -- (cross-sections as {z, y} from the bottom at the wall, out and up the front, back along the top)
--- cornice: the Ionic one (Vignola's), bottom to top: the bed mould (a cyma reversa and a fillet), the dentil band
--- with its dentils, a fillet, an ovolo (a quarter round), the corona (the plain overhanging face, its soffit ending
--- in a drip that hangs down so that rain drops off), its cymatium (a small cyma reversa and a fillet), the sima (a
--- cyma recta) and a last fillet; it stands out as far as it is high. The dentils as Vitruvius gives them: half as
--- wide as they are high, the gaps two thirds of their width (six to a block)
-do
-  local front = Sh.join(Sh.curve(0, 0, 1.5, 1.5, Sh.cymaReversa, 6), {{1.5, 2}, {2, 2}, {2, 5}, {4, 5}, {4, 5.5}},
-    Sh.arc(4, 7.5, 2, -90, 0, 6), {{11, 7.5}, {11, 7}, {11.5, 7}, {11.5, 11.5}},
-    Sh.curve(11.5, 11.5, 12.5, 12.75, Sh.cymaReversa, 6), {{12.75, 12.75}, {12.75, 13.25}},
-    Sh.curve(12.75, 13.25, 15.25, 15.5, Sh.cymaRecta, 10), {{15.25, 16}, {0, 16}})
-  local dentils = {}
-  for i = 0, 5 do
-    local x = i * 8 / 3 + 8 / 15
-    dentils[#dentils + 1] = {x, 2, 1.5, x + 1.6, 5, 3.75}  -- (into the band a little: one solid with it)
-  end
-  game.model{name = "cornice", polys = Sh.extrude(front, "x", 0, 16), boxes = dentils, ccw = true, smooth = 40,
-    profile = true, category = 2}
-  -- moulding: a fillet, a cyma reversa and a bead (a half round) under a fillet
-  front = Sh.join({{0, 0}, {2.5, 0}, {2.5, 0.75}}, Sh.curve(2.5, 0.75, 4.5, 3.25, Sh.cymaReversa, 6),
-    Sh.arc(4.5, 5.25, 1.75, -90, 90, 8), {{3.5, 7}, {3.5, 8}, {0, 8}})
-  game.model{name = "moulding", polys = Sh.extrude(front, "x", 0, 16), ccw = true, smooth = 40, profile = true,
-    category = 2}
-  -- skirting: a board along the foot of a wall, an ogee on top (round where it leaves the board, hollow into the
-  -- wall)
-  front = Sh.join({{0, 0}, {2, 0}, {2, 10}}, Sh.curve(2, 10, 1, 13, Sh.ogee, 6), {{1, 14}, {0, 14}})
-  game.model{name = "skirting", polys = Sh.extrude(front, "x", 0, 16), ccw = true, smooth = 40, profile = true,
-    category = 2}
-end
+-- the cornice (the Ionic one, Vignola's), the moulding and the skirting: mouldings that build themselves, runs of
+-- any size turning round corners (profiles.lua)
+game.require("profiles").builders()
 M("wall", {{0, 0, 4, 16, 16, 12}}, fam("pane", 8, "z", true, {category = 2}))
 M("thin_wall", {{0, 0, 6, 16, 16, 10}}, fam("pane", 4, "z", true, {category = 2, hidden = true}))
 M("pane", {{0, 0, 7, 16, 16, 9}}, fam("pane", 2, "z", true, {category = 2}))

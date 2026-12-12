@@ -186,6 +186,32 @@ as a block of its own (`<order>_capital`). Building is done where blocks are pla
 - Tests: `TRIVOX_TEST_ONLY=columns` (each order's radius, flute count, taper and plinth, the abacus widths, merging,
   breaking, facing). Pictures: `work/tours/columns5.txt` style tours (all five orders, 1 x 1 and 3 x 3).
 
+### Mouldings
+
+`data/base/profiles.lua` and `src/arch/profilefit.h`. The cornice (Vignola's Ionic), the moulding and the skirting each
+have a block (`cornice`, `moulding`, `skirting`: profiles, so a line or curve of one still sweeps it), and two
+corners as blocks of their own (`<kind>_corner`, `<kind>_inner_corner`). Building is done where blocks are placed or
+broken (`profileBuild`), over the blocks of one kind and material standing upright, each facing the way it was placed:
+
+- **A run**: the blocks in a line along the way they face across stay blocks of the moulding, end to end.
+- **A square cross-section**: runs k high and k deep (any k up to 16), facing the same way, from the same start and as
+  long as each other, become one moulding k times as big (`<kind>_run_<k>_<n>`, made by `game.family` the first time
+  that size is needed; a run longer than 64 blocks goes on in another piece). The cornice's dentils are spread evenly
+  over the run, as near six to a block of their size as whole dentils go.
+- **A corner**: where a run's end (k x k x k blocks) has a run of the same size at a right angle beside it, the end
+  becomes the corner, mitred as a mason or joiner cuts it: the runs meet on the plane halving the corner. Outside a
+  building's corner (the other run behind the end, facing the way the end lies) a point is in the moulding where its
+  distance out from the farther wall plane lies in the cross-section, d = max(x, z); inside a room's corner (the other
+  run in front, facing back along this one) from the nearer, d = min(x, z). The outer cornice corner has one dentil
+  on the corner, as wide on each face as the others; inside, the two rows of dentils meet. The corner's block may
+  face either way: the corner comes out the same.
+- **Breaking** one block builds again what is left (the blocks a big moulding was made of stay, as blocks of their
+  own); holding breaks the whole piece. A big moulding leaves cells of its box empty: a block placed beside one of
+  them still joins it.
+- Tests: `TRIVOX_TEST_ONLY=mouldings` (the corners' shapes against the cross-section, runs of 1 and 2, a piece of 64
+  and one of 6, breaking, outer and inner corners of 1 and 2 placed either way, building again changes nothing).
+  Pictures: `work/tours/mouldings.txt` (the tour's `place X Y Z -z` puts a block against the wall on that side).
+
 ### Models of any detail
 
 A model's polygons have no practical limit (`MAX_MODEL_POLYS` only guards against broken files). Above 16 polygons the

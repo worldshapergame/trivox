@@ -461,6 +461,22 @@ static int l_model(lua_State* L) {
       return luaL_error(L, "model '%s': column needs an order and a part (builder, shaft or capital; a shaft its k and n)", m.name.c_str());
   }
   lua_pop(L, 1);
+  // moulding = {kind = "cornice", part = "builder" | "run" | "outer" | "inner", k = w, n = l}: a part of a
+  // self-building moulding (see arch/profilefit.h); a run's k and n: its cross-section (k x k cells) and its length
+  lua_getfield(L, 1, "moulding");
+  if (lua_istable(L, -1)) {
+    const int t = lua_gettop(L);
+    m.profKind = optString(L, t, "kind", "");
+    const std::string part = optString(L, t, "part", "");
+    m.profPart = (uint8_t)(part == "builder" ? ProfPart::Builder : part == "run" ? ProfPart::Run
+                           : part == "outer" ? ProfPart::Outer : part == "inner" ? ProfPart::Inner : ProfPart::None);
+    m.profK = (uint8_t)std::clamp((int)optNumber(L, t, "k", 0), 0, 64);
+    m.profN = (uint8_t)std::clamp((int)optNumber(L, t, "n", 0), 0, 64);
+    if (m.profKind.empty() || m.profPart == (uint8_t)ProfPart::None ||
+        (m.profPart == (uint8_t)ProfPart::Run && (m.profK < 1 || m.profN < 1)))
+      return luaL_error(L, "model '%s': moulding needs a kind and a part (builder, run, outer or inner; a run its k and n)", m.name.c_str());
+  }
+  lua_pop(L, 1);
   // cells = {w, h, d}: a real-size model, drawn in its real 1/16 units (see ModelDef::cells; a mesh's own size)
   lua_getfield(L, 1, "cells");
   if (lua_istable(L, -1) && !fromFile) {
