@@ -1290,12 +1290,23 @@ Layer Registry::canonical(Layer l) {
 
 void Registry::blockCells(const Layer& l, ivec3& lo, ivec3& hi) {
   lo = hi = ivec3(0, 0, 0);
-  if (!l.xf || l.model >= models_.size()) return;
+  vec3 mn, mx;
+  if (!blockBounds(l, mn, mx)) return;
+  for (int a = 0; a < 3; a++) {
+    lo[a] = (int)std::floor((mn[a] + 1e-3f) / 16);
+    hi[a] = (int)std::floor((mx[a] - 1e-3f) / 16);
+    if (hi[a] < lo[a]) hi[a] = lo[a];
+  }
+}
+
+bool Registry::blockBounds(const Layer& l, vec3& mn, vec3& mx) {
+  mn = mx = vec3(0, 0, 0);
+  if (!l.xf || l.model >= models_.size()) return false;
   Xform x = xform(l.xf);
   memset(x.piece, 0, sizeof x.piece);
   Affine A = layerAffine(l.rot % 24, x);
   const ModelDef& m = models_[l.model];
-  vec3 mn(1e9f, 1e9f, 1e9f), mx(-1e9f, -1e9f, -1e9f);
+  mn = vec3(1e9f, 1e9f, 1e9f), mx = vec3(-1e9f, -1e9f, -1e9f);
   auto add = [&](vec3 p) {
     vec3 q = mulv(A.m, p) + A.t;
     for (int a = 0; a < 3; a++) { mn[a] = std::min(mn[a], q[a]); mx[a] = std::max(mx[a], q[a]); }
@@ -1304,12 +1315,11 @@ void Registry::blockCells(const Layer& l, ivec3& lo, ivec3& hi) {
     for (int k = 0; k < 8; k++) add(vec3((k & 1) ? b.b[0] : b.a[0], (k & 2) ? b.b[1] : b.a[1], (k & 4) ? b.b[2] : b.a[2]));
   for (auto& p : m.polys)
     for (int i = 0; i < p.n; i++) add(p.v[i]);
-  if (mx.x < mn.x) return;
-  for (int a = 0; a < 3; a++) {
-    lo[a] = (int)std::floor((mn[a] + 1e-3f) / 16);
-    hi[a] = (int)std::floor((mx[a] - 1e-3f) / 16);
-    if (hi[a] < lo[a]) hi[a] = lo[a];
+  if (mx.x < mn.x) {
+    mn = mx = vec3(0, 0, 0);
+    return false;
   }
+  return true;
 }
 
 Xform Registry::withNatural(int model, Xform x) const {

@@ -29,7 +29,7 @@ float Player::sweep(int axis, float amount, const AABB& b) const {
   return amount;
 }
 
-bool Player::ladderNear(World& w, float reach, Ladder& l) const {
+bool Player::ladderNear(World& w, float reach, Ladder& l, float maxTop) const {
   const AABB b = box();
   const AABB a{b.mn - vec3(reach, 0.05f, reach), b.mx + vec3(reach, 0, reach)};
   Registry& reg = w.reg();
@@ -42,15 +42,18 @@ bool Player::ladderNear(World& w, float reach, Ladder& l) const {
         if (!s) continue;
         const BlockState& st = reg.state(s);
         for (int i = 0; i < st.n; i++) {
-          if (reg.model(st.l[i].model).use != Use::Climb) continue;
+          const ModelDef& m = reg.model(st.l[i].model);
+          if (m.use != Use::Climb) continue;
           const LayerShape* sh = st.shp[i];
           if (!sh || sh->empty) continue;
           const vec3 c((float)x, (float)y, (float)z), mn = c + sh->lo / 16.0f, mx = c + sh->hi / 16.0f;
           if (mx.x < a.mn.x || mn.x > a.mx.x || mx.y < a.mn.y || mn.y > a.mx.y || mx.z < a.mn.z || mn.z > a.mx.z) continue;
+          if (mx.y > maxTop) continue;
           any = true;
           for (int k = 0; k < 3; k++) { lo[k] = std::min(lo[k], mn[k]); hi[k] = std::max(hi[k], mx[k]); }
           const Orientation& o = orientation(st.l[i].rot % 24);
           l.out = ivec3(o.m[0][1], o.m[1][1], o.m[2][1]);
+          l.lean = std::max(l.lean, m.lean);
         }
       }
   if (!any) return false;
@@ -105,8 +108,9 @@ void Player::update(float dt, const PlayerInput& in, World& w, Bodies* bodies) {
   Ladder lad;
   nearLadder = !flying && ladderNear(w, LADDER_REACH, lad);
   if (!flying && (nearLadder || atTop_)) onGround = standing(w, bodies);
-  if (!nearLadder && atTop_ && !onGround && !flying && ladderNear(w, LADDER_HOLD, lad) && pos.y >= lad.hi.y - 0.05f)
-    nearLadder = true;  // (at its top, stepping off it across to the floor)
+  if (!nearLadder && atTop_ && !onGround && !flying && ladderNear(w, LADDER_HOLD, lad, pos.y + 0.05f) &&
+      pos.y >= lad.hi.y - 0.05f)
+    nearLadder = true;  // (at its top, stepping off it across to the floor: not onto the foot of another one there)
   const float ladTop = lad.hi.y;
   atTop_ = nearLadder && std::fabs(pos.y - ladTop) < 0.05f;
   const vec3 ladMid = (lad.lo + lad.hi) * 0.5f;
@@ -204,12 +208,31 @@ void Player::update(float dt, const PlayerInput& in, World& w, Bodies* bodies) {
     }
   }
 
+  // a leaning ladder: the body keeps to its slope, out from it before going down (each quarter voxel of it lower
+  // stands further out), against it again after the move when in front of it (going up, it leans back toward the
+  // wall; its steps there stop the body)
+  const int la = lad.out.x ? 0 : 2, ca = 2 - la;
+  const float ls = (float)(lad.out.x + lad.out.z);
+  const bool leaning = climbing && lad.lean > 0;
+  const float follow = leaning && std::fabs(d.y) > 1e-6f ? lad.lean * (std::fabs(d.y) + 0.35f) + 0.01f : 0.0f;
+  const bool inFront = b.mx[ca] > lad.lo[ca] + 0.05f && b.mn[ca] < lad.hi[ca] - 0.05f;
+  if (follow > 0 && d.y < 0) {
+    pos[la] += sweep(la, ls * follow, b);
+    b = box();
+  }
+
   // vertical
   float dy = sweep(1, d.y, b);
   pos.y += dy;
   if (std::fabs(dy - d.y) > 1e-6f) vel.y = 0;
   b = box();
   onGround = sweep(1, -0.05f, b) > -0.05f + 1e-5f;
+  if (leaning && inFront && pos.y < ladTop - 0.01f) {
+    AABB low = b;  // (a little below the feet, more than standing() looks: up to the step there, not the one above
+    low.mn.y -= 0.06f;  // it, which would leave them standing on the step below and letting go)
+    pos[la] += sweep(la, -ls * (follow + 0.5f), low);
+    b = box();
+  }
 
   // horizontal, axis by axis, with 1-voxel step-up and body pushing
   for (int axis : {0, 2}) {
@@ -218,7 +241,7 @@ void Player::update(float dt, const PlayerInput& in, World& w, Bodies* bodies) {
     float a = sweep(axis, amt, b);
     if (std::fabs(a) < std::fabs(amt) - 1e-5f) {
       bool stepped = false;
-      if (onGround || climbing) {
+      if ((onGround || climbing) && !leaning) {  // (a leaning ladder's steps are no stair: it is climbed)
         float rise = sweep(1, 1.01f, b);
         if (rise > 1.0f) {
           AABB up{b.mn + vec3(0, rise, 0), b.mx + vec3(0, rise, 0)};

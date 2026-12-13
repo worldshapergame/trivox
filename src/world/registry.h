@@ -140,6 +140,7 @@ struct ModelDef {
   std::vector<ModelBox> rotCollision[24];
   PlaceRule rule = PlaceRule::Upright;
   Use use = Use::None;
+  float lean = 0;                 // a ladder leaning on its wall: how far its foot goes out per voxel up (0: upright)
   bool flip = false;              // upright models flip upside down when placed on ceilings / upper half
   bool collide = true;
   bool full = false;              // exactly one 0..16 box and no polys
@@ -561,6 +562,8 @@ class Registry {
   Layer canonical(Layer l);
   // the cells a layer's block reaches, relative to the cell of its piece 0 (lo..hi inclusive)
   void blockCells(const Layer& l, ivec3& lo, ivec3& hi);
+  // ...and its bounds there, in 1/16 voxel from that cell's corner (false: no block turn, or nothing drawn)
+  bool blockBounds(const Layer& l, vec3& mn, vec3& mx);
   // the renderer measured a texture's average colour as drawn: its light and every mix using it follow
   void setAlbedo(int tex, vec3 albedo, float opacity, vec3 glowAlbedo = vec3(-1.0f, -1.0f, -1.0f));
   // ...and its colour on the top, the sides and the underside of a block, with the share of each that is drawn

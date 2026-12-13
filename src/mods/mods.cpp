@@ -418,6 +418,8 @@ static int l_model(lua_State* L) {
     m.use = u == "climb" ? Use::Climb : u == "sit" ? Use::Sit : u == "open" ? Use::Open : u == "toggle" ? Use::Toggle : Use::None;
     if (!u.empty() && m.use == Use::None)
       return luaL_error(L, "model '%s': use is \"climb\", \"sit\", \"open\" or \"toggle\"", m.name.c_str());
+    m.lean = (float)optNumber(L, 1, "lean", 0);
+    if (m.lean < 0 || m.lean > 1) return luaL_error(L, "model '%s': lean is 0 to 1", m.name.c_str());
   }
   m.collide = optBool(L, 1, "collide", true);
   m.category = (int)optNumber(L, 1, "category", 0);

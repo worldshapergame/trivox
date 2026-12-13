@@ -1,7 +1,8 @@
 -- Models: game.model{ name, boxes = {{x0,y0,z0,x1,y1,z1}, ...}, polys = {{{x,y,z},...}, ...}, rule, flip, collide,
--- cells, profile, ccw, smooth, mesh, use }
+-- cells, profile, ccw, smooth, mesh, use, lean }
 -- use: what a player does with it: "climb" (a ladder: the up and down arrows, or walking into it, climb it; Space and
--- Shift on a computer; F or the Climb button takes hold of it), and later "sit", "open", "toggle".
+-- Shift on a computer; F or the Climb button takes hold of it), and later "sit", "open", "toggle". lean: a ladder
+-- leaning on its wall, how far its foot goes out per voxel up (its +y, out of the wall, at its foot; 0: upright).
 -- Coordinates are 0..16 inside one voxel. +Y is up, the "front" of a model faces +Z.
 -- cells = {w, h, d}: a real-size model, w x h x d voxels (up to 255/16 = 15.9 each). Its coordinates are its real
 -- 1/16 units, 0..16w, 0..16h, 0..16d. It is placed at that size, standing on the cell it is placed in, centred across
@@ -152,16 +153,8 @@ M("fence", {{6, 0, 6, 10, 16, 10}, {0, 6, 7, 16, 8, 9}, {0, 12, 7, 16, 14, 9}}, 
 M("bars", {{1, 0, 7, 3, 16, 9}, {5, 0, 7, 7, 16, 9}, {9, 0, 7, 11, 16, 9}, {13, 0, 7, 15, 16, 9},
   {0, 0, 7, 16, 2, 9}, {0, 14, 7, 16, 16, 9}}, {category = 2})
 M("frame", {{0, 0, 6, 16, 2, 10}, {0, 14, 6, 16, 16, 10}, {0, 2, 6, 2, 14, 10}, {14, 2, 6, 16, 14, 10}}, {category = 2})
--- a wooden ladder at its real size, lying flat on the wall it is placed on (its z goes up the wall): two stiles
--- 4 x 6 cm, round rungs 3 cm thick a third of a metre apart (one near the top of each block, the first 31 cm off the
--- floor), 42 cm clear between the stiles (EN 131 asks 28 at least, rungs 25 to 30 cm apart; OSHA 10 to 14 inches).
--- Blocks of it stacked make one ladder, which you climb (use = "climb"); it stops you as a thin wall would.
-do
-  local rung = Sh.extrude(Sh.arc(15, 1.5, 0.75, 0, 360, 8), "x", 2, 22)
-  game.model{name = "ladder", cells = {1.5, 3 / 16, 1}, boxes = {{0, 0, 0, 2, 3, 16}, {22, 0, 0, 24, 3, 16}},
-    polys = rung, ccw = true, smooth = 50, collision = {{0, 0, 0, 24, 3, 16}}, rule = "attach", use = "climb",
-    category = 2}
-end
+-- ladders: the ladder block, and the leaning ladders a stack of it up a wall becomes (ladders.lua)
+game.require("ladders").builders()
 M("chain", {{7, 0, 7.5, 9, 4, 8.5}, {7.5, 3, 7, 8.5, 9, 9}, {7, 8, 7.5, 9, 13, 8.5}, {7.5, 12, 7, 8.5, 16, 9}},
   {rule = "attach", collide = false, category = 2})
 -- a vase baluster (two blocks high, as in a balustrade) and a stone corbel (its back against the wall you place it

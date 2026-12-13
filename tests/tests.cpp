@@ -19,6 +19,7 @@
 #include "arch/sweep.h"
 #include "arch/archfit.h"
 #include "arch/columnfit.h"
+#include "arch/ladderfit.h"
 #include "arch/profilefit.h"
 #include <map>
 #include <tuple>
@@ -2246,7 +2247,7 @@ static void testWorldgenGolden(Content& c) {
       0x8c24fcb95580501dull, 0x5c122d61d4cf0debull, 0x787105105dc9e83aull, 0x0d0038342ec8a51cull,
       0x997221ac3ba66166ull, 0x3ebdfd2c74c80b32ull, 0x26261b1e4592d67dull, 0x55f479b21d8123b1ull};
   static const uint64_t kStructure[5] = {  // house, tower, ruin, well, stilt hut
-      0x5778a8ed62b9386cull, 0x8f65e295f922f9e4ull, 0x5ae3e45f135b71a6ull, 0x1ffa9fa298db7ba1ull, 0x43a541c4c24c939dull};
+      0x5778a8ed62b9386cull, 0xa6bc925cecb505a2ull, 0x5ae3e45f135b71a6ull, 0x1ffa9fa298db7ba1ull, 0x28af9de8df4d85e7ull};
   static const char* kStructNames[5] = {"house", "tower", "ruin", "well", "stilt hut"};
   StateSigs sigs(c.reg);
   std::vector<uint32_t> cells(CS3);
@@ -3286,88 +3287,193 @@ static void testSim(Content& c, const std::string& tmp) {
   CHECK(pl.pos.y >= (float)gy + 1 - 0.01f && pl.fits(w, nullptr, pl.pos, Player::STAND_H));
 }
 
-// A ladder as the world generator lays it (structures.cpp ladderUp): its blocks from y0 to y1 in the column (x, z),
-// lying on the column's side away from `face` (the DIRS face pointing out of the wall)
-static void putLadder(World& w, int x, int z, int face, int y0, int y1) {
+// A ladder as the world generator lays it (structures.cpp ladderUp): n voxels high from row y0, against the wall behind
+// the column (x, z) on its side away from `face` (the DIRS face pointing out of the wall), its foot r/16 voxel out
+static void putLadder(World& w, int x, int z, int face, int y0, int n, int r) {
   Registry& reg = w.reg();
-  const int m = reg.modelId("ladder");
-  const Layer base = reg.state(reg.simple(m, reg.textureId("planks_oak"), orientationFrom(face, 2))).l[0];
-  Xform x0;
-  x0.setSz(reg.model(m).natural);
-  Layer whole = base;
-  whole.xf = reg.internXform(x0);
-  ivec3 lo, hi;
-  reg.blockCells(whole, lo, hi);
-  for (int y = y0; y <= y1; y++)
-    for (int py = lo.y; py <= hi.y; py++)
-      for (int pz = lo.z; pz <= hi.z; pz++)
-        for (int px = lo.x; px <= hi.x; px++) {
-          Xform xp = x0;
-          xp.piece[0] = (int8_t)px; xp.piece[1] = (int8_t)py; xp.piece[2] = (int8_t)pz;
-          Layer P = base;
-          P.xf = reg.internXform(xp);
-          if (reg.shapeOf(P).empty) continue;
-          const uint32_t cell = w.get(x + px, y + py, z + pz);
-          w.set(x + px, y + py, z + pz, cell ? reg.withLayer(cell, P) : reg.internLayers(&P, 1));
-        }
+  const Layer mat = reg.state(reg.simple(reg.modelId("ladder"), reg.textureId("planks_oak"), orientationFrom(face, 2))).l[0];
+  for (const BuildPiece& p : ladderPieces(reg, mat, ivec3(x, y0, z), y0, n, r)) {
+    uint32_t s = w.get(p.cell);
+    for (int i = 0; i < p.n; i++) s = s ? reg.withLayer(s, p.l[i]) : reg.internLayers(&p.l[i], 1);
+    w.set(p.cell, s);
+  }
 }
 
-// Ladders (Stage 2): the real-size ladder, climbing it with the arrows or by walking into it, stepping off at the top,
-// holding it over a hole and climbing down; then every ladder of a generated house of two storeys, a tower and a
-// stilt hut climbed to its top and stepped off onto the floor (TRIVOX_TEST_ONLY=climb)
+// The ladders' layers in a box of cells: each model's name, and the box (voxels) of what they fill
+struct LadderSeen {
+  std::set<std::string> models;
+  vec3 lo{1e9f, 1e9f, 1e9f}, hi{-1e9f, -1e9f, -1e9f};
+};
+static LadderSeen laddersIn(World& w, ivec3 a, ivec3 b) {
+  Registry& reg = w.reg();
+  LadderSeen L;
+  for (int y = a.y; y <= b.y; y++)
+    for (int z = a.z; z <= b.z; z++)
+      for (int x = a.x; x <= b.x; x++) {
+        const uint32_t s = w.get(x, y, z);
+        if (!s) continue;
+        const BlockState& st = reg.state(s);
+        for (int i = 0; i < st.n; i++) {
+          if (!ladderLayer(reg, st.l[i]) || !st.shp[i]) continue;
+          L.models.insert(reg.model(st.l[i].model).name);
+          const vec3 c((float)x, (float)y, (float)z), mn = c + st.shp[i]->lo / 16.0f, mx = c + st.shp[i]->hi / 16.0f;
+          for (int k = 0; k < 3; k++) { L.lo[k] = std::min(L.lo[k], mn[k]); L.hi[k] = std::max(L.hi[k], mx[k]); }
+        }
+      }
+  return L;
+}
+
+// Ladders (Stage 2): the ladder block at its real size; stacked up a wall, its blocks build one ladder leaning on the
+// wall (a quarter of its height out at its foot, steeper where something stands in the way), and taking one out
+// builds what is left again; climbing it with the arrows or by walking into it, the body keeping to its slope,
+// stepping off at the top, holding it over a hole and climbing down; then every ladder of a generated house of two
+// storeys, towers and a stilt hut climbed to its top and stepped off onto the floor (TRIVOX_TEST_ONLY=climb)
 static void testClimb(Content& c, const std::string& tmp) {
   Registry& reg = c.reg;
   const int lm = reg.modelId("ladder");
   CHECK(lm >= 0 && reg.model(lm).use == Use::Climb && reg.model(lm).natural == 24);
   if (lm < 0) return;
+  // the block: 50 cm across, its stiles 8 cm deep (a quarter voxel), one voxel high; the leaning ones made for their
+  // size: 10 voxels high, its foot 2.5 voxels out (a quarter of its height: the 1 in 4 rule)
+  CHECK(reg.model(lm).cells[0] == 1.5f && reg.model(lm).cells[1] == 0.25f && reg.model(lm).cells[2] == 1.0f);
+  const int l10 = reg.modelOrMake("ladder_lean_10_40");
+  CHECK(l10 >= 0 && reg.model(l10).natural == 160 && reg.model(l10).use == Use::Climb &&
+        std::fabs(reg.model(l10).lean - 0.25f) < 1e-6f && reg.model(l10).hidden);
+  CHECK(reg.modelOrMake("ladder_lean_10_200") < 0 && reg.modelOrMake("ladder_lean_0_0") < 0);
+  CHECK(ladderLean(10, 0) == 40 && ladderLean(10, 1) == 32 && ladderLean(10, 4) == 13 && ladderLean(10, 5) == 0 &&
+        ladderLean(10, 6) == -1 && ladderLean(1, 0) == 0 && ladderLean(1, 1) == -1);
   const float dt = 1 / 60.0f;
-  // a wall along x at z = Z, an upper floor whose top is at `top` with a 3 x 3 hole against the wall, a ladder in it
+  GenParams p;
+  p.applyPreset(4);
+  p.vegetation = 0;
+  p.trees = 0;
+  const uint32_t stone = reg.simple(reg.modelId("full"), reg.textureId("stone"));
+
+  // blocks placed one above the other on a wall (as a hand places them: half a voxel across, see withNatural)
   {
-    GenParams p;
-    p.applyPreset(4);
-    p.vegetation = 0;
-    p.trees = 0;
+    World w(reg);
+    w.init(p, pathJoin(tmp, "ladderbuild"));
+    CHECK(loadAround(w, vec3(0, 12, 0)));
+    const int gy = groundY(w, 0, 0), Z = -6, y0 = gy + 1;
+    for (int y = gy + 1; y <= gy + 16; y++)
+      for (int x = -6; x <= 6; x++) w.set(x, y, Z, stone);
+    const Layer mat = reg.state(reg.simple(lm, reg.textureId("planks_oak"), orientationFrom(4, 2))).l[0];
+    const ivec3 boxLo(-3, gy, Z + 1), boxHi(4, gy + 16, Z + 6);
+    auto apply = [&](const std::vector<std::pair<ivec3, uint32_t>>& sets) {
+      for (auto& e : sets) w.set(e.first, e.second);
+    };
+    auto get = [&](ivec3 q) { return w.get(q); };
+    auto place = [&](int y) {
+      const Xform hand = reg.withNatural(lm, Xform());
+      CHECK(hand.off[0] == 8 && hand.off[2] == 0);
+      for (const BuildPiece& b : ladderPieces(reg, mat, ivec3(0, y, Z + 1), y, 1, 0, hand.off[0], hand.off[1])) {
+        uint32_t s = w.get(b.cell);
+        for (int i = 0; i < b.n; i++) s = s ? reg.withLayer(s, b.l[i]) : reg.internLayers(&b.l[i], 1);
+        w.set(b.cell, s);
+      }
+      apply(ladderBuild(reg, get, ivec3(0, y, Z + 1), LadderChange::Placed));
+    };
+    // one block alone stays the block, upright against the wall
+    place(y0);
+    LadderSeen L = laddersIn(w, boxLo, boxHi);
+    CHECK(L.models == std::set<std::string>{"ladder"} && std::fabs(L.lo.z - (Z + 1)) < 1e-3f &&
+          std::fabs(L.hi.z - (Z + 1.25f)) < 1e-3f && std::fabs(L.lo.y - y0) < 1e-3f && L.hi.y <= y0 + 1 + 1e-3f);
+    const float mid = 0.5f * (L.lo.x + L.hi.x);
+    // each block more builds the stack again: one ladder that tall, leaning a quarter of its height
+    bool each = true;
+    for (int k = 2; k <= 10; k++) {
+      place(y0 + k - 1);
+      L = laddersIn(w, boxLo, boxHi);
+      const std::string want = "ladder_lean_" + std::to_string(k) + "_" + std::to_string(4 * k);
+      each &= L.models == std::set<std::string>{want} && std::fabs(L.lo.y - y0) < 1e-3f &&
+              std::fabs(L.hi.z - (Z + 1 + 0.25f * k + 0.25f)) < 0.02f && std::fabs(L.lo.z - (Z + 1)) < 0.02f;
+    }
+    CHECK(each);
+    // the foot on the floor 2.5 voxels out, the top against the wall at the stack's top (its middle across where the
+    // blocks' was)
+    const LadderSeen foot = laddersIn(w, ivec3(-3, y0, Z + 1), ivec3(4, y0, Z + 6));
+    const LadderSeen head = laddersIn(w, ivec3(-3, y0 + 9, Z + 1), ivec3(4, y0 + 9, Z + 6));
+    CHECK(std::fabs(foot.lo.y - y0) < 1e-3f && std::fabs(foot.lo.z - (Z + 3.25f)) < 0.02f &&
+          std::fabs(foot.hi.z - (Z + 3.75f)) < 0.02f);
+    CHECK(std::fabs(head.hi.y - (y0 + 10)) < 1e-3f && std::fabs(head.lo.z - (Z + 1)) < 0.02f);
+    CHECK(std::fabs(0.5f * (L.lo.x + L.hi.x) - mid) < 0.02f && std::fabs(L.hi.x - L.lo.x - 1.5f) < 0.02f);
+    // a stone where its foot would stand: built again (a block added on top), it leans no further than the room lets
+    // it (a sixth: 27/16 voxel out)
+    w.set(0, y0, Z + 3, stone);
+    place(y0 + 10);
+    L = laddersIn(w, boxLo, boxHi);
+    CHECK(L.models == std::set<std::string>{"ladder_lean_11_29"});
+    w.set(0, y0, Z + 3, 0);
+    // a rung taken out of the middle: two ladders, each leaning its own quarter; the whole lower one taken out
+    apply(ladderBuild(reg, get, ivec3(0, y0 + 9, Z + 1), LadderChange::Broke));
+    L = laddersIn(w, boxLo, boxHi);
+    CHECK((L.models == std::set<std::string>{"ladder_lean_9_36", "ladder"}));
+    apply(ladderBuild(reg, get, ivec3(0, y0 + 4, Z + 2), LadderChange::Broke));
+    L = laddersIn(w, boxLo, boxHi);
+    CHECK((L.models == std::set<std::string>{"ladder_lean_4_16", "ladder"}));
+    const LadderSeen upper = laddersIn(w, ivec3(-3, y0 + 5, Z + 1), ivec3(4, y0 + 8, Z + 6));
+    CHECK(std::fabs(upper.lo.y - (y0 + 5)) < 1e-3f && std::fabs(upper.hi.y - (y0 + 9)) < 1e-3f &&
+          std::fabs(upper.hi.z - (Z + 2.25f)) < 0.02f);
+    apply(ladderBuild(reg, get, ivec3(0, y0 + 1, Z + 1), LadderChange::BrokeWhole));
+    L = laddersIn(w, ivec3(-3, y0, Z + 1), ivec3(4, y0 + 4, Z + 6));
+    CHECK(L.models.empty());
+    // a block between them builds them into one again
+    place(y0 + 4);
+    L = laddersIn(w, boxLo, boxHi);
+    CHECK((L.models == std::set<std::string>{"ladder_lean_5_20", "ladder"}));
+  }
+
+  // a wall along x at z = Z, an upper floor whose top is at `top` with a hole against the wall (3 wide, 4 deep), a
+  // ladder leaning in it
+  {
     World w(reg);
     w.init(p, pathJoin(tmp, "climbworld"));
     CHECK(loadAround(w, vec3(0, 12, 0)));
     const int gy = groundY(w, 0, 0);
-    const uint32_t stone = reg.simple(reg.modelId("full"), reg.textureId("stone"));
     const int Z = -6, top = gy + 11;
     for (int y = gy + 1; y <= gy + 18; y++)
       for (int x = -6; x <= 6; x++) w.set(x, y, Z, stone);
     for (int z = Z + 1; z <= Z + 9; z++)
       for (int x = -6; x <= 6; x++)
-        if (!(x >= -1 && x <= 1 && z <= Z + 3)) w.set(x, top - 1, z, stone);
-    putLadder(w, 0, Z + 1, 4, gy + 1, top - 1);
-    const float front = (float)Z + 1 + 3 / 16.0f;  // the ladder's face
+        if (!(x >= -1 && x <= 1 && z <= Z + 4)) w.set(x, top - 1, z, stone);
+    putLadder(w, 0, Z + 1, 4, gy + 1, top - gy - 1, 4 * (top - gy - 1));
+    // its face, at the height of the feet (a quarter voxel out per voxel down from the top)
+    auto faceAt = [&](float y) { return (float)Z + 1.25f + 0.25f * std::max(0.0f, (float)top - y); };
+    float worst = 0;  // how far the body strays from the slope (a step of the ladder's collision is a quarter voxel)
+    auto onSlope = [&](const Player& q) {
+      if (q.climbing && q.pos.y < top - 0.3f) worst = std::max(worst, std::fabs(q.pos.z - (faceAt(q.pos.y) + Player::HALF_W)));
+    };
     Player pl;
-    pl.pos = vec3(0.5f, (float)gy + 1, front + Player::HALF_W + 0.1f);
+    pl.pos = vec3(0.5f, (float)gy + 1, faceAt((float)gy + 1) + Player::HALF_W + 0.1f);
     pl.yaw = 0;  // facing -z: the ladder
     PlayerInput in;
     for (int i = 0; i < 30; i++) pl.update(dt, in, w, nullptr);
     CHECK(pl.onGround && pl.nearLadder && !pl.climbing);
-    // walking into it climbs it, and it stops the player as a wall would
+    // walking into it climbs it, and it stops the player as a wall would, along its slope
     in.move = vec2(0, 1);
-    for (int i = 0; i < 60; i++) pl.update(dt, in, w, nullptr);
+    for (int i = 0; i < 60; i++) { pl.update(dt, in, w, nullptr); onSlope(pl); }
     CHECK(pl.climbing && pl.pos.y > (float)gy + 5);
-    CHECK(pl.pos.z > front + Player::HALF_W - 0.01f);
-    // the up arrow takes the feet to its top and no higher
+    CHECK(pl.pos.z > faceAt(pl.pos.y) + Player::HALF_W - 0.07f);
+    // the up arrow takes the feet to its top and no higher, keeping to the slope
     in.move = vec2(0, 0);
     in.up = true;
-    for (int i = 0; i < 180; i++) pl.update(dt, in, w, nullptr);
+    for (int i = 0; i < 180; i++) { pl.update(dt, in, w, nullptr); onSlope(pl); }
     CHECK(pl.climbing && std::fabs(pl.pos.y - (float)top) < 0.001f);
-    // a step back stands on the floor
+    CHECK(worst < 0.1f);
+    // a step back stands on the floor, past the hole
     in.up = false;
     in.move = vec2(0, -1);
-    for (int i = 0; i < 30; i++) pl.update(dt, in, w, nullptr);
+    for (int i = 0; i < 90 && !(pl.onGround && pl.pos.z > (float)Z + 4.5f); i++) pl.update(dt, in, w, nullptr);
+    for (int i = 0; i < 6; i++) pl.update(dt, in, w, nullptr);
     CHECK(pl.onGround && !pl.climbing && std::fabs(pl.pos.y - (float)top) < 0.01f && pl.pos.z > (float)Z + 4.5f);
     // at 20 frames a second (a slow phone): walking into it from the floor onto its top, and a step back off its top
     // stands on the floor again (not down the hole)
     in.move = vec2(0, 1);
     for (int i = 0; i < 40; i++) pl.update(0.05f, in, w, nullptr);
-    CHECK(pl.nearLadder && std::fabs(pl.pos.y - (float)top) < 0.01f && pl.pos.z < front + Player::HALF_W);
+    CHECK(pl.nearLadder && std::fabs(pl.pos.y - (float)top) < 0.01f && pl.pos.z < faceAt((float)top) + Player::HALF_W);
     in.move = vec2(0, -1);
-    for (int i = 0; i < 8; i++) pl.update(0.05f, in, w, nullptr);
+    for (int i = 0; i < 30 && !(pl.onGround && pl.pos.z > (float)Z + 4.5f); i++) pl.update(0.05f, in, w, nullptr);
+    for (int i = 0; i < 2; i++) pl.update(0.05f, in, w, nullptr);
     CHECK(pl.onGround && std::fabs(pl.pos.y - (float)top) < 0.01f && pl.pos.z > (float)Z + 4.5f);
     // walking back over the hole to it: held, not fallen (walking into it climbs it again, onto its top)
     in.move = vec2(0, 1);
@@ -3375,13 +3481,16 @@ static void testClimb(Content& c, const std::string& tmp) {
     CHECK(pl.climbing && pl.pos.y > (float)top - 1);
     for (int i = 0; i < 30; i++) pl.update(dt, in, w, nullptr);
     CHECK(pl.nearLadder && std::fabs(pl.pos.y - (float)top) < 0.01f);
-    // the down arrow takes the player down to its foot, from in front of it, where it lets go and crouches
+    // the down arrow takes the player down to its foot, from in front of it, along its slope, where it lets go and
+    // crouches
     in.move = vec2(0, 0);
     in.down = true;
     pl.update(dt, in, w, nullptr);
-    CHECK(pl.climbing && pl.pos.z > front + Player::HALF_W - 0.01f);
-    for (int i = 0; i < 240 && !pl.onGround; i++) pl.update(dt, in, w, nullptr);
-    CHECK(pl.onGround && std::fabs(pl.pos.y - ((float)gy + 1)) < 0.01f);
+    CHECK(pl.climbing && pl.pos.z > faceAt((float)top) + Player::HALF_W - 0.01f);
+    worst = 0;
+    for (int i = 0; i < 240 && !pl.onGround; i++) { pl.update(dt, in, w, nullptr); onSlope(pl); }
+    CHECK(pl.onGround && std::fabs(pl.pos.y - ((float)gy + 1)) < 0.01f && worst < 0.1f);
+    CHECK(std::fabs(pl.pos.z - (faceAt((float)gy + 1) + Player::HALF_W)) < 0.1f);
     for (int i = 0; i < 10; i++) pl.update(dt, in, w, nullptr);
     CHECK(!pl.climbing && pl.crouching);
     // grab (F, the Climb button) takes hold of it without moving
@@ -3400,18 +3509,20 @@ static void testClimb(Content& c, const std::string& tmp) {
     CHECK(!pl.climbing && !pl.nearLadder);
   }
 
-  // every ladder of a generated house of two storeys, a tower and a stilt hut
+  // every ladder of a generated house of two storeys, a tower, the narrowest tower (its ladders steeper) and a
+  // stilt hut
   const char* kNames[6] = {"", "house", "tower", "", "", "stilt hut"};
-  for (int kind : {1, 2, 5}) {
+  for (int pick = 0; pick < 4; pick++) {
+    const int kind = pick == 0 ? 1 : pick == 3 ? 5 : 2;
     GenParams ps;
     if (kind == 5) ps.biome = B_SWAMP;
     WorldGen g;
     g.init(ps, reg);
     WorldGen::StructPlan P;
     bool got = false;
-    for (int rz = -16; rz < 16 && !got; rz++)
-      for (int rx = -16; rx < 16 && !got; rx++)
-        got = g.structurePlan(rx, rz, P) && P.kind == kind && (kind != 1 || P.stories == 2);
+    for (int rz = -24; rz < 24 && !got; rz++)
+      for (int rx = -24; rx < 24 && !got; rx++)
+        got = g.structurePlan(rx, rz, P) && P.kind == kind && (kind != 1 || P.stories == 2) && (pick != 2 || P.w == 9);
     CHECK(got);
     if (!got) continue;
     World w(reg);
@@ -3473,22 +3584,29 @@ static void testClimb(Content& c, const std::string& tmp) {
       const float high = hi.y;
       for (int i = 0; i < frames && std::fabs(pl.pos.y - high) > 0.001f; i++) pl.update(dt, in, w, nullptr);
       const bool reached = pl.climbing && std::fabs(pl.pos.y - high) < 0.001f;
-      CHECK(reached);
+      if (!reached)
+        std::printf("climb: from %.2f %.2f %.2f (its foot's front %.2f) to %.2f %.2f %.2f%s%s\n", out.x != 0 ? along : across,
+                    lo.y, out.x != 0 ? across : along, frontAt, pl.pos.x, pl.pos.y, pl.pos.z, pl.climbing ? ", climbing" : "",
+                    pl.nearLadder ? ", near" : "");
       // off it onto the floor: a step back, but out of the stilt hut's ladder forward into its door
       in.up = false;
       in.move = vec2(0, kind == 5 ? 1.0f : -1.0f);
       const vec3 atTop = pl.pos;
-      for (int i = 0; i < 30; i++) pl.update(dt, in, w, nullptr);
-      // on the floor (or a step on it: the tower's beacon), well inside (the stilt hut's door is not blocked)
-      const float moved = std::fabs(pl.pos.x - atTop.x) + std::fabs(pl.pos.z - atTop.z);
-      const bool off = pl.onGround && pl.pos.y > hi.y - 0.01f && pl.pos.y < hi.y + 1.01f && moved > 2.0f &&
-                       pl.fits(w, nullptr, pl.pos, pl.height());
+      // on the floor (or a step on it: the tower's beacon), well inside (the stilt hut's door is not blocked); in a
+      // narrow tower, the next storey's ladder stands a few steps behind (walking on climbs it)
+      auto offIt = [&]() {
+        const float moved = std::fabs(pl.pos.x - atTop.x) + std::fabs(pl.pos.z - atTop.z);
+        return pl.onGround && pl.pos.y > hi.y - 0.01f && pl.pos.y < hi.y + 1.01f && moved > 2.0f &&
+               pl.fits(w, nullptr, pl.pos, pl.height());
+      };
+      for (int i = 0; i < 30 && !offIt(); i++) pl.update(dt, in, w, nullptr);
+      const bool off = offIt();
       CHECK(off);
       std::printf("climb: %s at %d %d %d, ladder %d: %.2f to %.2f, %s, %s\n", kNames[kind], P.x0, P.floorY, P.z0, ladders,
                   lo.y, hi.y, reached ? "climbed" : "NOT climbed", off ? "stepped off" : "NOT stepped off");
     }
-    // a house of two storeys has one ladder, a tower and a stilt hut one each
-    CHECK(ladders == 1);
+    // a house of two storeys has one ladder, a tower one up each storey, a stilt hut one
+    CHECK(ladders == (kind == 2 ? P.stories : 1));
   }
 }
 

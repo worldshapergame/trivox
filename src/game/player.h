@@ -45,14 +45,15 @@ class Player {
   void update(float dt, const PlayerInput& in, World& w, Bodies* bodies);
   bool fits(World& w, Bodies* bodies, vec3 p, float h) const;
   // The ladder the player's box touches (within `reach` across): false if none. What of it the box touches: its box
-  // (voxels; top = hi.y), and the way out of the wall it lies on (its model's +y). LADDER_REACH takes hold of one;
-  // at its top the hands keep hold within LADDER_HOLD, while a step goes to the floor beside it (a hole's far side
-  // is 3 voxels from its wall).
-  struct Ladder { vec3 lo{0, 0, 0}, hi{0, 0, 0}; ivec3 out{0, 0, 0}; };
-  bool ladderNear(World& w, float reach, Ladder& l) const;
+  // (voxels; top = hi.y), the way out of the wall it lies on (its model's +y) and how far it leans (its foot out per
+  // voxel up: see ModelDef::lean). LADDER_REACH takes hold of one; at its top the hands keep hold within LADDER_HOLD,
+  // while a step goes to the floor beside it (a hole's far side is 4 voxels from its wall). Pieces whose top is above
+  // maxTop are left out.
+  struct Ladder { vec3 lo{0, 0, 0}, hi{0, 0, 0}; ivec3 out{0, 0, 0}; float lean = 0; };
+  bool ladderNear(World& w, float reach, Ladder& l, float maxTop = 1e9f) const;
   // whether something under the feet holds the player up now (onGround is as it was before the last move across)
   bool standing(World& w, Bodies* bodies) const;
-  static constexpr float LADDER_REACH = 0.3f, LADDER_HOLD = 1.2f;
+  static constexpr float LADDER_REACH = 0.3f, LADDER_HOLD = 2.2f;
 
  private:
   void gather(World& w, Bodies* bodies, const AABB& area);

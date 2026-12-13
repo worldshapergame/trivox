@@ -218,6 +218,7 @@ class Game {
   bool placePieces(const std::vector<Piece>& pieces, bool inside, bool fixed = false);  // fixed: static blocks
   void buildArches(ivec3 cell);  // (a self-building arch's builder placed there)
   void buildColumns(ivec3 cell);  // (a self-building column's block placed there)
+  void buildLadders(ivec3 cell);  // (a ladder block placed there: see arch/ladderfit.h)
   void buildProfiles(ivec3 cell);  // (a self-building moulding's block placed there)
   bool thicken(const RayHit& hit, uint32_t item);
   bool breakLayer(ivec3 cell, int layer, bool whole);

@@ -320,35 +320,57 @@ Stage 2 comes in parts; this section grows with each.
 ### Ladders you climb
 
 A model says what it does when used: `use = "climb" | "sit" | "open" | "toggle"` in `game.model` (`ModelDef::use`).
-The base game's `ladder` is real size and climbable: 50 cm wide (1.5 voxels), stiles 4 x 6 cm, round rungs 3 cm thick
-and 33 cm apart (one a voxel, 31 cm above its foot). It stands against a wall as any attached block does, and colliding
-with it is its box (the player cannot pass through it).
+The base game's `ladder` (`data/base/ladders.lua`) is real size and climbable: 50 cm wide (1.5 voxels), stiles 6 x 8
+cm, round rungs 5 cm thick and 33 cm apart (one a voxel, 30 cm above its foot), 37.5 cm clear between the stiles: a
+rustic ladder, heavier than a bought one, so it reads from afar. Colliding with it is its box (the player cannot pass
+through it).
 
+- **It builds itself** (`src/arch/ladderfit.cpp`, `ladderBuild`): one ladder block placed on a wall stands upright
+  against it. Blocks of it stacked up the same wall (the same material, the same way, in one column) become one ladder
+  as tall as the stack, leaning on the wall: its top against the wall at the stack's top, its foot out a quarter of
+  its height (the 1 in 4 rule: one out for every four up, about 76 degrees), on the floor in front of the stack's
+  bottom. Where something stands in the way it leans steeper (a fifth, a sixth, an eighth, a twelfth, upright at
+  last). A block placed above or below builds it again, longer; breaking one builds again what is left (two ladders,
+  if it was a rung in the middle); breaking a whole ladder takes it all. A leaning ladder is one model,
+  `ladder_lean_<n>_<r>` (n voxels high, its foot r/16 voxel out: made when first needed, as `game.family` models
+  are), its pieces in the cells it reaches. Placing one where it would lean into the player steps the player back
+  out of its way, or says "Step back from the wall to let the ladder lean".
 - **Taking hold** (`Player::update`, `ladderNear`): within 0.3 voxel of a ladder, the up arrow (Space), walking into
   it (within 60 degrees of it) or the hold button (F; the Climb button on a phone, shown beside a ladder) takes hold.
   Off the ground beside a ladder, the player always holds it: walking off a floor into the hole a ladder goes through
   does not fall.
 - **On it** there is no gravity: the up and down arrows move along it at 2 m/s, and nothing else moves the player up
-  or down. The feet go no higher than its top. At its top the hands keep hold within 1.2 voxels, so a step to the floor
-  beside it (the far side of a 3 x 3 hole is 3 voxels from its wall) gets off without falling.
+  or down. On a leaning ladder the body follows its slope: in against it going up, out from it before each step down.
+  Its rungs are no stair (walking into one does not step up onto it). The feet go no higher than its top. At its top
+  the hands keep hold within 2.2 voxels (of that ladder, not another one's foot there), so a step to the floor beside
+  it (the far side of a hole is 4 voxels from its wall) gets off without falling.
 - **Letting go:** on the ground, the down arrow or a step away lets go (the down arrow then crouches). Flying passes a
   ladder by.
 - **Going down from the top:** standing on its top, the down arrow first moves the player out in front of it (the way
   out of its wall), holding it.
-- **Where the world puts them** (`ladderUp` in `src/gen/structures.cpp`): in a house of two storeys against the -X wall
-  at the far end, through a 3 x 3 hole in the floor above (the player is 0.6 m wide); in a tower against the wall
-  opposite the door, through a 3 x 3 opening in every floor and the platform, with a niche in the wall; up a stilt
-  hut's stilts, from the ground (or the water) to the door's sill. No window or arrow slit is left behind a ladder.
+- **Where the world puts them** (`ladderUp` in `src/gen/structures.cpp`, the same pieces a stack of blocks builds),
+  all leaning a quarter: in a house of two storeys against the -X wall at the far end, through a hole 3 wide and 4
+  deep in the floor above (the player is 0.6 m wide, and climbing a leaning ladder their back is further out than at
+  its top); in a tower one up each storey, the first against the wall opposite the door and each next one against the
+  other wall, through a hole 3 wide and 4 deep in every floor and the platform, with a niche in the wall (in the
+  narrowest towers, 3 m across, they lean an eighth through holes 3 deep, so that a step off one's top has room before
+  the next one's foot); up a stilt hut's stilts, from the ground (or the water) to the door's sill, its foot on a
+  landing of planks 3 wide, level with the highest ground in front of it (a swamp's ground is uneven). No window or
+  arrow slit is left behind a ladder.
 - Fixed with them: the chimney is built on the gable end where it belongs (x and z were swapped on houses whose ridge
   runs north-south), never on the door's wall, and a fireplace only under a chimney. A bed no longer stands in a door
   in the -X wall.
-- **Checks** (`testClimb`, `TRIVOX_TEST_ONLY=climb`): a wall, an upper floor with a 3 x 3 hole and a ladder in it:
-  walking into it climbs it and it stops the player as a wall; the up arrow stops at its top; a step back stands on the
-  floor; at 20 frames a second, walking onto its top and a step back off it stands on the floor (not down the hole,
-  which the picture tour first showed); walking back over the hole is held, not a fall; the down arrow reaches its foot, lets go and crouches; the
-  hold button holds without moving; flying ignores it. Then a generated house of two storeys, a tower and a stilt
-  hut: each has exactly one ladder, climbed to its top with the up arrow and stepped off onto the floor (into the
-  stilt hut's door).
+- **Checks** (`testClimb`, `TRIVOX_TEST_ONLY=climb`): blocks stacked up a wall one by one become one leaning ladder
+  each time (its foot on the floor, its top at the stack's top), a stone in front makes it steeper, breaking a rung in
+  the middle leaves two ladders, breaking it whole leaves nothing, and building it again works. A wall, an upper floor
+  with a hole 4 deep and a leaning ladder in it: walking into it climbs it along its slope (never more than 0.1 voxel
+  off it) and it stops the player as a wall; the up arrow stops at its top; a step back stands on the floor; at 20
+  frames a second, walking onto its top and a step back off it stands on the floor (not down the hole, which the
+  picture tour first showed); walking back over the hole is held, not a fall; the down arrow takes the player down
+  along its slope to its foot, lets go and crouches; the hold button holds without moving; flying ignores it. Then a
+  generated house of two storeys, a tower, the narrowest tower and a stilt hut: a house and a stilt hut have exactly
+  one ladder, a tower one a storey; each is climbed to its top with the up arrow and stepped off onto the floor (into
+  the stilt hut's door).
 
 ## What today's builder gets wrong
 

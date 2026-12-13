@@ -5,6 +5,7 @@
 #include "core/utf8.h"
 #include "arch/archfit.h"
 #include "arch/columnfit.h"
+#include "arch/ladderfit.h"
 #include "arch/profilefit.h"
 #include "build/place.h"
 #include "game/gamecmd.h"
@@ -880,6 +881,43 @@ void Game::buildColumns(ivec3 cell) {
   for (auto& e : sets) world->set(e.first, e.second);
 }
 
+// A ladder block just placed: its stack built into the leaning ladder it makes (see arch/ladderfit.h). A foot that
+// would come down where you stand moves you back from the wall, where there is room; if there is none, nothing builds.
+void Game::buildLadders(ivec3 cell) {
+  auto sets = ladderBuild(reg, [&](ivec3 c) { return world->get(c); }, cell, LadderChange::Placed);
+  if (sets.empty()) return;
+  ivec3 out(0, 0, 0);  // (the way out of the wall: the placed block's +y)
+  {
+    const BlockState& st = reg.state(world->get(cell));
+    for (int i = 0; i < st.n; i++)
+      if (ladderLayer(reg, st.l[i])) {
+        const Orientation& o = orientation(st.l[i].rot % 24);
+        out = ivec3(o.m[0][1], o.m[1][1], o.m[2][1]);
+      }
+  }
+  const int ax = out.x ? 0 : 2;
+  const float sg = (float)(out.x + out.z);
+  AABB pb = player.box();
+  std::vector<AABB> boxes;
+  float push = 0;
+  for (auto& e : sets) {
+    boxes.clear();
+    cellCollision(reg, e.second, e.first.f(), boxes);
+    for (auto& b : boxes)
+      if (b.overlaps(pb)) push = std::max(push, sg > 0 ? b.mx[ax] - pb.mn[ax] : pb.mx[ax] - b.mn[ax]);
+  }
+  if (push > 0) {
+    vec3 p = player.pos;
+    p[ax] += sg * (push + 0.01f);
+    if (!player.fits(*world, &bodies, p, player.height())) {
+      toast("Step back from the wall to let the ladder lean");
+      return;
+    }
+    player.pos = p;
+  }
+  for (auto& e : sets) world->set(e.first, e.second);
+}
+
 // A moulding's block just placed: its group built into the mouldings it makes (see arch/profilefit.h), unless one
 // would stand where you are
 void Game::buildProfiles(ivec3 cell) {
@@ -948,6 +986,9 @@ bool Game::breakLayer(ivec3 cell, int layer, bool whole) {
   else if (profileLayer(reg, L))  // (a moulding's piece: the same)
     sets = profileBuild(reg, [&](ivec3 c) { return world->get(c); }, cell,
                         whole ? ProfileChange::BrokeWhole : ProfileChange::Broke);
+  else if (ladderLayer(reg, L))  // (a ladder's piece: its row goes, or the whole ladder; what is left builds again)
+    sets = ladderBuild(reg, [&](ivec3 c) { return world->get(c); }, cell,
+                       whole ? LadderChange::BrokeWhole : LadderChange::Broke);
   const bool built = !sets.empty();
   if (!built) sets.push_back({cell, without(cur, layer)});
   if (!built && L.xf && whole) {
@@ -1034,6 +1075,7 @@ bool Game::placeAt(vec3 o, vec3 d, uint32_t item, ToolMode m) {
         buildColumns(t);
       if (const BlockState& ps = reg.state(item); ps.n && reg.model(ps.l[0].model).profPart == (uint8_t)ProfPart::Builder)
         buildProfiles(t);
+      if (const BlockState& ps = reg.state(item); ps.n && ladderLayer(reg, ps.l[0])) buildLadders(t);
       return true;
     }
     case ToolMode::Break: {

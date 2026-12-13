@@ -2,9 +2,10 @@
 // Every structure is a deterministic plan per region cell; each chunk builds the part that overlaps it.
 // Realism rules: foundations reach below the lowest ground under the footprint (footings, basements,
 // stilts driven into the ground), floors/ceilings per storey, gable roofs made of slope models, windows,
-// doors, chimneys, ladders between storeys (real size, through 3 x 3 holes the player passes), furniture and lights
-// inside.
+// doors, chimneys, ladders between storeys (real size, leaning on a wall, through holes 3 wide and 4 deep the player
+// passes), furniture and lights inside.
 #include "gen/worldgen.h"
+#include "arch/ladderfit.h"
 #include "world/chunk.h"
 #include "core/util.h"
 #include <cmath>
@@ -225,33 +226,22 @@ void WorldGen::buildStructure(const StructPlan& P, int bx, int by, int bz, uint3
     box(x0, y0, z0, x0, y1, z1, s); box(x1, y0, z0, x1, y1, z1, s);
   };
   auto st = [&](int model, int tex, int rot = 0) { return reg.simple(model, tex, rot); };
-  // A ladder at its real size (1.5 voxels wide: see models.lua), its blocks stacked from y0 to y1 (inclusive, so its
-  // top is at y1 + 1) in the column (x, z), its middle across over the column's, lying on the column's side away from
-  // `face` (the DIRS face pointing from the wall into the room). Each block's pieces go into the cells it reaches: into
-  // air, or as a layer of what is there where it fits (a plant).
-  auto ladderUp = [&](int x, int z, int face, int y0, int y1) {
-    if (S.mLadder < 0) return;
-    Layer base = reg.state(st(S.mLadder, S.tPlanksOak, orientationFrom(face, 2))).l[0];
-    Xform x0;
-    x0.setSz(reg.model(S.mLadder).natural);
-    Layer whole = base;
-    whole.xf = reg.internXform(x0);
-    ivec3 lo, hi;
-    reg.blockCells(whole, lo, hi);
-    for (int y = y0; y <= y1; y++)
-      for (int py = lo.y; py <= hi.y; py++)
-        for (int pz = lo.z; pz <= hi.z; pz++)
-          for (int px = lo.x; px <= hi.x; px++) {
-            if (!inChunk(x + px, y + py, z + pz)) continue;
-            Xform xp = x0;
-            xp.piece[0] = (int8_t)px; xp.piece[1] = (int8_t)py; xp.piece[2] = (int8_t)pz;
-            Layer P = base;
-            P.xf = reg.internXform(xp);
-            if (reg.shapeOf(P).empty) continue;
-            uint32_t& cell = out[cidx(x + px - bx, y + py - by, z + pz - bz)];
-            if (!cell) cell = reg.internLayers(&P, 1);
-            else if (reg.fits(cell, P)) cell = reg.withLayer(cell, P);
-          }
+  // A ladder at its real size (1.5 voxels wide: see ladders.lua) from row y0 to row y1 (inclusive, so its top is at
+  // y1 + 1), against the wall behind the column (x, z) on its side away from `face` (the DIRS face pointing from the
+  // wall into the room), its middle across over the column's: leaning on the wall with its foot r/16 voxel out (0:
+  // upright), as a stack of ladder blocks builds itself (arch/ladderfit.h). Its pieces go into the cells they reach:
+  // into air, or as a layer of what is there where it fits (a plant, water).
+  auto ladderUp = [&](int x, int z, int face, int y0, int y1, int r) {
+    if (S.mLadder < 0 || y1 < y0) return;
+    const Layer mat = reg.state(st(S.mLadder, S.tPlanksOak, orientationFrom(face, 2))).l[0];
+    for (const BuildPiece& p : ladderPieces(reg, mat, ivec3(x, y0, z), y0, y1 - y0 + 1, r)) {
+      if (!inChunk(p.cell.x, p.cell.y, p.cell.z)) continue;
+      uint32_t& cell = out[cidx(p.cell.x - bx, p.cell.y - by, p.cell.z - bz)];
+      for (int i = 0; i < p.n; i++) {
+        if (!cell) cell = reg.internLayers(&p.l[i], 1);
+        else if (!(reg.state(cell).flags & SF_COLLIDE) && reg.fits(cell, p.l[i])) cell = reg.withLayer(cell, p.l[i]);
+      }
+    }
   };
   auto mixed = [&](int ta, int tb, int mode, uint8_t a, uint8_t b2, uint8_t c, uint8_t d) {
     uint8_t p[4] = {a, b2, c, d};
@@ -308,7 +298,7 @@ void WorldGen::buildStructure(const StructPlan& P, int bx, int by, int bz, uint3
     uint32_t brick = mixed(S.tStoneBricks, S.tMossyCobble, MIX_NOISE, 60, 70, 60, (uint8_t)(P.seed & 255));
     uint32_t tile = st(full, S.tStoneBricks);
     auto inDisc = [&](int x, int z, float rr) { float dx = x - cxm, dz = z - czm; return dx * dx + dz * dz <= rr * rr; };
-    // the ladder's side: opposite the door (no slit behind it)
+    // the first ladder's side: opposite the door; the next storey's on the other side, and so on (no slit behind them)
     const float ladAng = std::atan2(P.doorSide == 2 ? -1.0f : P.doorSide == 3 ? 1.0f : 0.0f,
                                     P.doorSide == 0 ? -1.0f : P.doorSide == 1 ? 1.0f : 0.0f);
     for (int z = Z0 - 1; z <= Z1 + 1; z++)
@@ -326,8 +316,9 @@ void WorldGen::buildStructure(const StructPlan& P, int bx, int by, int bz, uint3
           int lvl = (y - F) % H;
           if (wallCell) {
             float ang = std::atan2(dz, dx);
+            const float la = ladAng + (((y - F) / H) & 1 ? PI : 0.0f);
             bool slit = (lvl >= 3 && lvl <= 5) && (std::fabs(std::fmod(ang + 2 * PI + 0.25f, PI / 2)) < 0.5f) &&
-                        std::fabs(std::remainder(ang - ladAng, 2 * PI)) > 0.5f;
+                        std::fabs(std::remainder(ang - la, 2 * PI)) > 0.5f;
             put(x, y, z, slit ? 0 : brick);
           } else {
             put(x, y, z, lvl == H - 1 ? floorS : 0);
@@ -347,29 +338,40 @@ void WorldGen::buildStructure(const StructPlan& P, int bx, int by, int bz, uint3
     for (int i = R - 1; i <= R; i++)
       for (int w = -1; w <= 1; w++)
         for (int y = F; y < F + 7; y++) put(cxm + ddx * i + (ddz != 0 ? w : 0), y, czm + ddz * i + (ddx != 0 ? w : 0), 0);
-    // a ladder against the wall opposite the door, from the ground floor to the top, through a 3 x 3 hole in each
-    // floor and the platform (the player is 0.6 m wide); the wall's inner face beside it is cut back to a flat niche
-    // as wide as the hole, and no merlon stands over it
+    // a ladder up each storey, leaning on the wall (its foot out a quarter of its height; an eighth in the narrowest
+    // towers, where the next storey's ladder stands across the room): the first against the wall opposite the door,
+    // each next one against the other wall, up through a hole in the floor above (3 wide, 4 deep from the wall, 3 in
+    // the narrowest: room for the player climbing it), the last through the platform. The wall's inner face behind each is cut back to a flat niche as wide as the hole, up through the
+    // storey above too (the climber's head and shoulders go up there before the feet), and no merlon stands over the
+    // last.
+    auto cellAt = [&](int a, int across, int& x, int& z) {  // a: out from the middle toward the first ladder's wall
+      x = cxm - ddx * a + (ddz != 0 ? across : 0);
+      z = czm - ddz * a + (ddx != 0 ? across : 0);
+    };
     {
-      const int face = ddx > 0 ? 0 : ddx < 0 ? 1 : ddz > 0 ? 4 : 5;
-      auto cellAt = [&](int a, int across, int& x, int& z) {  // a: out from the middle toward the ladder's wall
-        x = cxm - ddx * a + (ddz != 0 ? across : 0);
-        z = czm - ddz * a + (ddx != 0 ? across : 0);
-      };
-      for (int a = R - 3; a <= R - 1; a++)
-        for (int across = -1; across <= 1; across++) {
-          int x, z;
-          cellAt(a, across, x, z);
-          for (int y = F; y <= F + height; y++)
-            if (a == R - 1 || (y - F) % H == H - 1 || y == F + height - 1) put(x, y, z, 0);
-        }
-      int lx, lz;
-      cellAt(R - 1, 0, lx, lz);
-      ladderUp(lx, lz, face, F, F + height - 1);
+      const int face0 = ddx > 0 ? 0 : ddx < 0 ? 1 : ddz > 0 ? 4 : 5;
+      const int lean = ladderLean(H, R >= 5 ? 0 : 3), deep = R >= 5 ? 4 : 3;
+      for (int s = 0; s < P.stories; s++) {
+        const int sg = (s & 1) ? -1 : 1, yb = F + s * H;
+        for (int a = R - deep; a <= R - 1; a++)
+          for (int across = -1; across <= 1; across++) {
+            int x, z;
+            cellAt(sg * a, across, x, z);
+            for (int y = yb; y <= std::min(yb + 2 * H - 2, F + height); y++)
+              if (a == R - 1 || y == yb + H - 1) put(x, y, z, 0);
+          }
+        int lx, lz;
+        cellAt(sg * (R - 1), 0, lx, lz);
+        ladderUp(lx, lz, (s & 1) ? (face0 ^ 1) : face0, yb, yb + H - 1, lean);
+      }
     }
-    // lights: one lantern per floor and a beacon on top
-    for (int s = 0; s < P.stories; s++) put(cxm, F + s * H + H - 2, czm, lampHang);
-    put(cxm, F + height, czm, st(full, S.tLampWarm));
+    // lights: one lantern per floor and a beacon on top, beside the ladders' holes
+    {
+      int lx, lz;
+      cellAt(0, 2, lx, lz);
+      for (int s = 0; s < P.stories; s++) put(lx, F + s * H + H - 2, lz, lampHang);
+      put(lx, F + height, lz, st(full, S.tLampWarm));
+    }
     (void)inDisc;
     return;
   }
@@ -471,11 +473,32 @@ void WorldGen::buildStructure(const StructPlan& P, int bx, int by, int bz, uint3
         if (sy <= P.groundMin) break;
       }
     } else {
-      // a ladder from the ground (or the water) up to the door's sill, against the floor's edge under the door
+      // a ladder from the ground (or the water) up to the door's sill, against the floor's edge under the door. On
+      // land a landing of planks lies at its foot, level with the highest ground there, 3 wide and out past its foot
+      // by room to stand in front of it (the ground filled up to it): the ground in a swamp is uneven
       const int face = side == 0 ? 0 : side == 1 ? 1 : side == 2 ? 4 : 5;
       const int lx = dx + ox, lz = dz + oz;
-      const int y0 = std::max((int)std::floor(column(lx, lz).height) + 1, seaY_);
-      ladderUp(lx, lz, face, std::min(y0, F - 1), F - 1);
+      auto at = [&](int k, int w, int& x, int& z) { x = lx + ox * k + (oz != 0 ? w : 0); z = lz + oz * k + (ox != 0 ? w : 0); };
+      int y0 = seaY_;
+      for (int k = 0; k <= 2; k++) y0 = std::max(y0, surfaceY(lx + ox * k, lz + oz * k) + 1);
+      const int pad = (F - y0 + 3) / 4 + 2;  // (its foot out a quarter of its height, then 2 voxels to stand on)
+      for (int k = 0; k <= pad; k++)
+        for (int w = -1; w <= 1; w++) {
+          int x, z;
+          at(k, w, x, z);
+          y0 = std::max(y0, surfaceY(x, z) + 1);
+        }
+      y0 = std::min(y0, F - 1);
+      if (y0 > seaY_)
+        for (int k = 0; k <= pad; k++)
+          for (int w = -1; w <= 1; w++) {
+            int x, z;
+            at(k, w, x, z);
+            box(x, surfaceY(x, z) + 1, z, x, y0 - 2, z, fill);
+            put(x, y0 - 1, z, floorS);
+            clear(x, y0, z, x, y0 + 1, z);
+          }
+      ladderUp(lx, lz, face, y0, F - 1, ladderLean(F - y0, 0));
     }
   }
   if (ruin) {
@@ -587,11 +610,12 @@ void WorldGen::buildStructure(const StructPlan& P, int bx, int by, int bz, uint3
       for (int y = F + 2; y < F + H - 1; y++) put(hx, y, hz, br);
     }
   }
-  // ladders between storeys, against the -X wall at the far end, through a 3 x 3 hole in the floor above (the
-  // player is 0.6 m wide): up to the upper floor's top, where a step back off it stands on the floor
+  // ladders between storeys, leaning on the -X wall at the far end (the foot a quarter of its height out), through a
+  // hole in the floor above 3 wide and 4 deep from the wall (room for the player climbing it): up to the upper
+  // floor's top, where a step back off it stands on the floor
   for (int s = 0; s + 1 < floors; s++) {
     int yb = F + s * H;
-    box(fx0, yb + H - 1, fz1 - 2, fx0 + 2, yb + H - 1, fz1, 0);
-    ladderUp(fx0, fz1 - 1, 0, yb, yb + H - 1);
+    box(fx0, yb + H - 1, fz1 - 2, fx0 + 3, yb + H - 1, fz1, 0);
+    ladderUp(fx0, fz1 - 1, 0, yb, yb + H - 1, ladderLean(H, 0));
   }
 }
