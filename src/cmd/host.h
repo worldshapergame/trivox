@@ -511,6 +511,8 @@ class CommandHost {
   // the areas and places a parsed line names, worked out as if it ran now (nothing runs and nothing changes; areas
   // that would have to search the world, such as connected stone, are left out)
   void preview(const Script& sc, const Ctx& ctx, std::vector<PreviewShape>& out);
+  // one undo step of a session's: a command's, or a hand edit (a tap, a build tool's action)
+  void keepUndo(int session, std::shared_ptr<UndoRec> r);
   Session& session(int player) {
     Session& s = sessions_[player];
     s.player = player;

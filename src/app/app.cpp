@@ -404,6 +404,16 @@ bool App::event(const SDL_Event& e) {
     SDL_GetWindowSizeInPixels(window, &pw, &ph);
     if (ww > 0 && wh > 0) { sx = (float)pw / ww; sy = (float)ph / wh; }
   }
+  // a test script drives the game alone: someone using the computer meanwhile (a click on its window, a key) would
+  // change what it shows (a click turns on the PC controls), so real input is left out; closing the window still works
+  if (testMode_ && !script_.empty())
+    switch (e.type) {
+      case SDL_EVENT_FINGER_DOWN: case SDL_EVENT_FINGER_MOTION: case SDL_EVENT_FINGER_UP: case SDL_EVENT_FINGER_CANCELED:
+      case SDL_EVENT_MOUSE_BUTTON_DOWN: case SDL_EVENT_MOUSE_BUTTON_UP: case SDL_EVENT_MOUSE_MOTION:
+      case SDL_EVENT_MOUSE_WHEEL: case SDL_EVENT_KEY_DOWN: case SDL_EVENT_KEY_UP: case SDL_EVENT_TEXT_INPUT:
+        return true;
+      default: break;
+    }
   switch (e.type) {
     case SDL_EVENT_QUIT: return false;
     case SDL_EVENT_WILL_ENTER_BACKGROUND:

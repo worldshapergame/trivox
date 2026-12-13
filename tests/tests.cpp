@@ -9411,6 +9411,7 @@ static int imgDiff(const char* pa, const char* pb, const char* sheet) {
 }
 
 #include "arch_tests.h"
+#include "build_tests.h"
 
 int main(int argc, char** argv) {
   if (argc >= 4 && std::string(argv[1]) == "--imgdiff") return imgDiff(argv[2], argv[3], argc > 4 ? argv[4] : nullptr);
@@ -9504,6 +9505,10 @@ int main(int argc, char** argv) {
     testProfiles(c);
   } else if (c.ok && only && std::string(only) == "framed") {  // (arches, columns, mouldings turned and sized)
     testFramed(c);
+  } else if (c.ok && only && std::string(only) == "shaper") {  // (the build tools' core: moves, stamps, repeats, limits)
+    testShaper(c);
+  } else if (c.ok && only && std::string(only) == "buildundo") {  // (undo by hand: one step per action, per player)
+    testBuildUndo(c, tmp);
   } else if (c.ok && only && std::string(only) == "climb") {  // (ladders: climbing them, the houses' ladders)
     testClimb(c, tmp);
   } else if (c.ok && only && std::string(only) == "docs") {
@@ -9559,6 +9564,8 @@ int main(int argc, char** argv) {
     testColumns(c);
     testProfiles(c);
     testFramed(c);
+    testShaper(c);
+    testBuildUndo(c, tmp);
     testSlopes(c);
     testCommands(c, tmp);
     testArchLand(c, tmp);

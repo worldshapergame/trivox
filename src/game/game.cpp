@@ -177,6 +177,7 @@ bool Game::start(const std::string& d, const std::string& n, const GenParams& pa
     bool glow = (o && (reg.state(o).flags & SF_EMISSIVE)) || (nw && (reg.state(nw).flags & SF_EMISSIVE));
     lighting.onBlockChanged(p, glow);  // only the light near it is worked out again (all a lamp reaches)
     if (simulate) sim->wake(p);
+    if (hand_.depth > 0 && !(flags & World::SET_FROM_NET)) handSaw(p, o, nw);  // (kept for undo: see HandEdit)
     if (cmds) cmds->blocks.cellChanged(p, nw);  // (a command block broken loses its commands)
     if (onWorldEdit && !(flags & World::SET_FROM_NET)) onWorldEdit(p, nw);
   };
@@ -871,6 +872,81 @@ bool Game::commitPlace(std::vector<std::pair<ivec3, uint32_t>> sets, bool fixed)
   return any;
 }
 
+// ------------------------------------------------------------------ undo by hand
+// What one hand action changed is one undo step: "place stone", "break oak planks" (the history's words)
+static std::string handLabel(const Registry& reg, const std::vector<uint32_t>& was, const std::vector<uint32_t>& now) {
+  auto name = [&](uint32_t s) {
+    const BlockState& st = reg.state(s);
+    std::string n = st.n ? reg.tex(st.l[0].texA).name : std::string("block");
+    std::replace(n.begin(), n.end(), '_', ' ');
+    return n;
+  };
+  for (size_t i = 0; i < now.size(); i++)
+    if (now[i] && now[i] != was[i]) return "place " + name(now[i]);
+  for (size_t i = 0; i < was.size(); i++)
+    if (was[i]) return "break " + name(was[i]);
+  return "hand edit";
+}
+
+void Game::handSaw(ivec3 p, uint32_t was, uint32_t now) {
+  auto it = hand_.at.find(p);
+  if (it != hand_.at.end()) {  // (a cell changed twice: it was what it held first)
+    hand_.now[it->second] = now;
+    return;
+  }
+  hand_.at.emplace(p, hand_.cells.size());
+  hand_.cells.push_back(p);
+  hand_.was.push_back(was);
+  hand_.now.push_back(now);
+  if (cmds)
+    if (const cmd::CmdBlock* cb = cmds->blocks.get(p)) hand_.cbWas.push_back({p, std::make_shared<cmd::CmdBlock>(*cb)});
+}
+
+void Game::handEnd() {
+  if (--hand_.depth > 0) return;
+  HandEdit h = std::move(hand_);
+  hand_ = HandEdit();
+  bool any = false;
+  for (size_t i = 0; i < h.cells.size(); i++) any |= h.was[i] != h.now[i];
+  if (!any) return;
+  handAt = sessionTime;
+  if (!simulate) return;  // (a visitor's: the host keeps it when the edits reach it)
+  keepHand(0, h.cells, h.was, h.now, &h.cbWas);
+}
+
+void Game::keepHand(int session, const std::vector<ivec3>& cells, const std::vector<uint32_t>& was,
+                    const std::vector<uint32_t>& now, const std::vector<std::pair<ivec3, std::shared_ptr<const cmd::CmdBlock>>>* cbWas) {
+  if (!cmds) return;
+  auto r = std::make_shared<cmd::UndoRec>();
+  for (size_t i = 0; i < cells.size() && i < was.size() && i < now.size(); i++)
+    if (was[i] != now[i]) {
+      r->cells.push_back(cells[i]);
+      r->was.push_back(was[i]);
+      r->now.push_back(now[i]);
+    }
+  if (r->cells.empty()) return;
+  r->label = handLabel(reg, r->was, r->now);
+  static uint64_t seq = 0;
+  r->group = "\x01hand " + std::to_string(++seq);  // (each its own step: never joined to the last)
+  if (cbWas)  // (a command block broken by hand gets its commands back with undo)
+    for (auto& c : *cbWas) {
+      r->cbWas.push_back(c);
+      const cmd::CmdBlock* nowB = cmds->blocks.get(c.first);
+      r->cbNow.push_back({c.first, nowB ? std::make_shared<cmd::CmdBlock>(*nowB) : nullptr});
+    }
+  cmds->keepUndo(session, r);
+}
+
+void Game::undoHand(bool redo) {
+  undoShown_ = sessionTime;
+  const std::string line = redo ? "redo" : "undo";
+  if (!simulate) {  // (a visitor: the host keeps their steps, and runs it as them)
+    if (onCommandSend) onCommandSend(line);
+    return;
+  }
+  if (cmds) cmds->run(line, 0);
+}
+
 // A builder of a self-building arch just placed: its group built into the arch it makes (see arch/archfit.h), unless
 // that would close on you
 void Game::buildArches(ivec3 cell) {
@@ -1144,6 +1220,7 @@ bool Game::previewPlacement(vec3 o, vec3 d, uint32_t item, ToolMode m, std::vect
 }
 
 bool Game::placeAt(vec3 o, vec3 d, uint32_t item, ToolMode m) {
+  HandScope hand(*this);  // (all it changes is one undo step)
   d = normalize(d);
   RayHit wh = world->raycast(o, d, REACH);
   BodyHit bh = bodies.raycast(o, d, wh.hit ? wh.t : REACH);
@@ -1220,6 +1297,7 @@ bool Game::placeAt(vec3 o, vec3 d, uint32_t item, ToolMode m) {
 }
 
 bool Game::breakAt(vec3 o, vec3 d, bool whole) {
+  HandScope hand(*this);
   if (!whole) return placeAt(o, d, 0, ToolMode::Break);
   d = normalize(d);
   RayHit wh = world->raycast(o, d, REACH);
@@ -1275,7 +1353,11 @@ void Game::keyDown(int key, bool repeat) {
       }
       break;
     case SDLK_T: if (!repeat) openChat(""); break;
-    case SDLK_Z: keyZ_ = true; break;
+    case SDLK_Z:
+      if (keyCtrl_) undoHand(keyDown_);  // Ctrl+Z undo, Ctrl+Shift+Z redo (held: again and again)
+      else keyZ_ = true;
+      break;
+    case SDLK_Y: if (keyCtrl_) undoHand(true); break;  // Ctrl+Y redo
     case SDLK_F3: if (!repeat) g_settings.showStats = !g_settings.showStats; break;
     // the rotation pad: up and down tilt, left and right roll (with Ctrl held: turn about the upright axis),
     // , mirrors left-right, . mirrors up-down, Backspace straightens, R opens its settings; / starts a command
@@ -2461,6 +2543,37 @@ void Game::drawHUD(UI& ui) {
       // tapping anywhere else closes the dropdown
       for (auto& p : ui.pointers())
         if (p.justPressed && !menu.contains(p.sx, p.sy) && !mb.contains(p.sx, p.sy)) modeMenu = false;
+    }
+    // undo (and redo, once undo was used) left of the mode button, for a few seconds after each change by hand:
+    // the same steps as Ctrl+Z and the `undo` command
+    const double kUndoShow = 6.0;
+    bool showUndo = sessionTime - std::max(handAt, undoShown_) < kUndoShow;
+    bool showRedo = sessionTime - undoShown_ < kUndoShow;
+    if (!modeMenu && (showUndo || showRedo)) {
+      auto undoBtn = [&](Rect r, bool redo) {
+        WidgetId id = ui.id(redo ? "redo_btn" : "undo_btn");
+        ui.hit(id, r);
+        Pointer* p = ui.owned(id);
+        d.rect(r, Color(0, 0, 0, 120));
+        d.rectOutline(r, std::max(1.0f, s * 0.6f), Color(255, 255, 255, p ? 220 : 110));
+        // a hooked arrow: an arch over the top, its head pointing down at the start (undo: left; redo: right)
+        float k = r.h * 0.3f, t = std::max(1.0f, s * 0.9f), sx = redo ? -1.0f : 1.0f;
+        vec2 c(r.cx(), r.cy() + k * 0.3f);
+        const int seg = 10;
+        for (int i = 0; i < seg; i++) {
+          float a0 = PI * i / seg, a1 = PI * (i + 1) / seg;
+          d.line(c + vec2(sx * std::cos(a0) * k, -std::sin(a0) * k), c + vec2(sx * std::cos(a1) * k, -std::sin(a1) * k), t * 1.3f,
+                 Color(255, 255, 255, 230));
+        }
+        vec2 end = c + vec2(-sx * k, 0);
+        d.triangle(end + vec2(0, k * 0.75f), end + vec2(-k * 0.45f, -k * 0.05f), end + vec2(k * 0.45f, -k * 0.05f),
+                   Color(255, 255, 255, 230));
+        if (p && p->released && r.contains(p->x, p->y)) undoHand(redo);
+      };
+      Rect rb{mb.x - ui.u(40), mb.y, ui.u(34), mb.h};
+      Rect ub{rb.x - ui.u(38), mb.y, ui.u(34), mb.h};
+      if (showUndo) undoBtn(ub, false);
+      if (showRedo) undoBtn(rb, true);
     }
   }
 

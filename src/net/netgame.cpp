@@ -748,6 +748,10 @@ void NetGame::hostMessage(Client& c, const std::vector<uint8_t>& m) {
     case C_SETS: {
       auto edits = readEdits(r);
       int told = 0;
+      // what one message of a visitor's changes is one step of their undo (a visitor sends a frame's edits at once:
+      // one tap, or one build action)
+      std::vector<ivec3> cells;
+      std::vector<uint32_t> wasS, nowS;
       for (auto& e : edits) {
         ivec3 ch = chunkOf(e.first);
         if (g->world->chunkStage(ch) == ChunkStage::Ready) {
@@ -756,10 +760,14 @@ void NetGame::hostMessage(Client& c, const std::vector<uint8_t>& m) {
           if (g->cmds && was != e.second && told++ < 4)  // (behaviours, the game log: what they placed or broke)
             g->cmds->event(e.second ? "place" : "break", c.id, e.first, e.second ? e.second : was, "");
           outEdits_.push_back({e.first, e.second, c.id});
+          cells.push_back(e.first);
+          wasS.push_back(was);
+          nowS.push_back(e.second);
         } else {
           pending_.push_back({e.first, e.second, c.id, nowSeconds() + 30});
         }
       }
+      g->keepHand(c.id, cells, wasS, nowS);
       break;
     }
     case C_TIME: {

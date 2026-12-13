@@ -67,6 +67,15 @@ class Game {
   std::unique_ptr<cmd::CommandHost> cmds;
   void runCommand(const std::string& line);                 // typed here (a visitor's goes to the host)
   void runVisitorCommand(int id, const std::string& line);  // (host) a visitor's, run as that visitor
+  // Undo by hand: everything one action changes (a tap, a held break, a build tool's action) is one step of the same
+  // list as commands' (`undo`, `history`). Ctrl+Z / Ctrl+Y, or the phone's undo arrow. Where the world is not
+  // simulated (a visitor) the host keeps the step: each message of a visitor's edits is one (see keepHand).
+  void undoHand(bool redo);
+  // (the host) a hand edit kept for undo in a session: the cells, what they held before and what they hold now
+  void keepHand(int session, const std::vector<ivec3>& cells, const std::vector<uint32_t>& was,
+                const std::vector<uint32_t>& now,
+                const std::vector<std::pair<ivec3, std::shared_ptr<const cmd::CmdBlock>>>* cbWas = nullptr);
+  double handAt = -1e9;  // (sessionTime) when an action here last changed the world by hand
   // what a command did to a player (the host tells a visitor's game, which does it to its player)
   struct PlayerDo {
     enum : uint8_t { TP = 1, FLY, LOOK, GIVE } what = TP;
@@ -219,6 +228,22 @@ class Game {
   bool placePieces(const std::vector<Piece>& pieces, bool inside, bool fixed = false);  // fixed: static blocks
   // the cells' new states put into the world, unless one would be in the player or a mod says no
   bool commitPlace(std::vector<std::pair<ivec3, uint32_t>> sets, bool fixed);
+  // what one hand action changes while it runs (nested: the outermost one ends the step)
+  struct HandEdit {
+    int depth = 0;
+    std::unordered_map<ivec3, size_t, IVec3Hash> at;
+    std::vector<ivec3> cells;
+    std::vector<uint32_t> was, now;
+    std::vector<std::pair<ivec3, std::shared_ptr<const cmd::CmdBlock>>> cbWas;
+  } hand_;
+  struct HandScope {
+    Game& g;
+    explicit HandScope(Game& game) : g(game) { g.hand_.depth++; }
+    ~HandScope() { g.handEnd(); }
+  };
+  void handSaw(ivec3 p, uint32_t was, uint32_t now);
+  void handEnd();
+  double undoShown_ = -1e9;  // (sessionTime) the phone's undo arrows were last used: redo shows beside undo
   void buildArches(ivec3 cell);  // (a self-building arch's builder placed there)
   void buildColumns(ivec3 cell);  // (a self-building column's block placed there)
   void buildLadders(ivec3 cell);  // (a ladder block placed there: see arch/ladderfit.h)

@@ -2036,10 +2036,27 @@ void CommandHost::finishOp(EditOp& op) {
       t->changed += op.changed;
       if (!op.error.empty() && t->error.empty()) t->error = op.error;
     }
-  if (op.undo && op.changed > 0) {
-    Session& s = session(op.session);
+  if (op.undo && op.changed > 0) keepUndo(op.session, op.undo);
+  if (!op.error.empty()) {
+    op.tell(op.error + (op.changed ? " (" + fmtCount(op.changed) + " blocks changed; /undo takes them back)" : ""), 2);
+    return;
+  }
+  if (op.cancelled) {
+    op.tell("Cancelled after " + fmtCount(op.changed) + " blocks", 3);
+    return;
+  }
+  if (op.applied) op.applied(op);
+  if (op.done) op.done(op);
+}
+
+// One step for a session's undo (a command's, or a hand edit: a tap, a build tool's action). A record of the same
+// group as the last one joins it (one line of commands, or a mod's build), so one undo takes back both.
+void CommandHost::keepUndo(int sess, std::shared_ptr<UndoRec> rec) {
+  if (!rec || rec->cells.empty()) return;
+  {
+    Session& s = session(sess);
     UndoRec* back = s.undo.empty() ? nullptr : s.undo.back().get();
-    const UndoRec& r = *op.undo;
+    const UndoRec& r = *rec;
     if (back && back->group == r.group && !back->body && !r.body && !back->selMoved && !r.selMoved &&
         back->bytes() + r.bytes() <= undoBytesMax / 2) {
       // the same line (or mod build) as the last record: one undo takes back both
@@ -2057,8 +2074,8 @@ void CommandHost::finishOp(EditOp& op) {
       s.undoBytes += back->bytes() - before;
       s.redo.clear();
     } else {
-      s.undo.push_back(op.undo);
-      s.undoBytes += op.undo->bytes();
+      s.undo.push_back(rec);
+      s.undoBytes += rec->bytes();
       s.redo.clear();
     }
     while (!s.undo.empty() && (s.undo.size() > undoMax || (s.undoBytes > undoBytesMax && s.undo.size() > 1))) {
@@ -2066,16 +2083,6 @@ void CommandHost::finishOp(EditOp& op) {
       s.undo.pop_front();
     }
   }
-  if (!op.error.empty()) {
-    op.tell(op.error + (op.changed ? " (" + fmtCount(op.changed) + " blocks changed; /undo takes them back)" : ""), 2);
-    return;
-  }
-  if (op.cancelled) {
-    op.tell("Cancelled after " + fmtCount(op.changed) + " blocks", 3);
-    return;
-  }
-  if (op.applied) op.applied(op);
-  if (op.done) op.done(op);
 }
 
 // ------------------------------------------------------------------ command blocks
