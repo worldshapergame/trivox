@@ -19,6 +19,7 @@
 #include "arch/sweep.h"
 #include "arch/archfit.h"
 #include "arch/columnfit.h"
+#include "arch/framed.h"
 #include "arch/ladderfit.h"
 #include "arch/profilefit.h"
 #include <map>
@@ -1643,6 +1644,37 @@ static void testColumns(Content& c) {
     const Layer* l = layerOf(ivec3(100, 2, 0), ColPart::Shaft);
     CHECK(l && reg.model(l->model).name == "doric_column_shaft_2_6");
   }
+  // a column twice as thick whose first block was placed facing any way: its capital sits on the shaft, its middle
+  // on the column's axis (the cells' corner), and all of it in the column's cells
+  for (int i = 0; i < 24; i++) {
+    if (rotateDir(i, ivec3(0, 1, 0)) != ivec3(0, 1, 0)) continue;  // (a column's blocks stand upright)
+    const uint32_t builder = builderOf("corinthian", i);
+    const int x0 = 130 + 4 * i;
+    for (int y = 0; y < 6; y++)
+      for (int z = 0; z < 2; z++)
+        for (int x = 0; x < 2; x++) place(ivec3(x0 + x, y, z), builder);
+    int caps = 0;
+    bool centred = true, sameTurn = true;
+    for (int y = 0; y < 6; y++)
+      for (int z = 0; z < 2; z++)
+        for (int x = 0; x < 2; x++) {
+          const Layer* cl = layerOf(ivec3(x0 + x, y, z), ColPart::Capital);
+          if (!cl) continue;
+          caps++;
+          sameTurn = sameTurn && cl->rot == i;
+          const Xform xf = cl->xf ? reg.xform(cl->xf) : Xform();
+          const Affine A = layerAffine(cl->rot % 24, xf);
+          const ivec3 own = ivec3(x0 + x, y, z) - ivec3(xf.piece[0], xf.piece[1], xf.piece[2]);
+          const vec3 mid = (own.f() * 16.0f + vec3(A.m[0][0] * 8 + A.m[0][1] * 8 + A.m[0][2] * 8, 0,
+                                                    A.m[2][0] * 8 + A.m[2][1] * 8 + A.m[2][2] * 8) + A.t) / 16.0f;
+          centred = centred && std::fabs(mid.x - (x0 + 1)) < 1e-3f && std::fabs(mid.z - 1) < 1e-3f;
+        }
+    const Layer* ls = layerOf(ivec3(x0, 2, 0), ColPart::Shaft);
+    CHECK(ls && reg.model(ls->model).name == "corinthian_column_shaft_2_6");
+    CHECK(caps == 8 && centred && sameTurn);  // (2 x 2 x 2 cells: the capital as tall as the column is thick)
+    if (caps != 8 || !centred || !sameTurn)
+      std::printf("  2 x 2 Corinthian placed with turn %d: capital in %d cells, centred %d\n", i, caps, (int)centred);
+  }
   // the Ionic's capital faces the way its blocks were placed, and still does when the column is built again after
   // a break
   {
@@ -1665,6 +1697,556 @@ static void testColumns(Content& c) {
 // inside); runs built as blocks are placed (a line stays blocks; a k x k cross-section becomes one moulding k times
 // as big, its pieces at most 64 long), broken in the middle or whole; corners outer and inner, of one block and of
 // 2 x 2 x 2, the same whichever way the corner's block was placed; building again changes nothing
+// Self-building blocks turned and sized (arch/framed.h): builders laid against one another at a tilt, upside down or
+// bigger make what the same group upright makes, turned and sized, where they stand
+struct FramedWorld {
+  Registry& reg;
+  std::map<std::tuple<int, int, int>, uint32_t> cells;
+  uint32_t get(ivec3 p) const {
+    auto it = cells.find({p.x, p.y, p.z});
+    return it == cells.end() ? 0u : it->second;
+  }
+  std::function<uint32_t(ivec3)> getter() const {
+    return [this](ivec3 p) { return get(p); };
+  }
+  void set(ivec3 p, uint32_t s) {
+    if (s) cells[{p.x, p.y, p.z}] = s;
+    else cells.erase({p.x, p.y, p.z});
+  }
+  void apply(const std::vector<std::pair<ivec3, uint32_t>>& ch) {
+    for (auto& e : ch) set(e.first, e.second);
+  }
+  bool solid(vec3 p) const {
+    const ivec3 cl((int)std::floor(p.x), (int)std::floor(p.y), (int)std::floor(p.z));
+    const uint32_t s = get(cl);
+    return s && pointInCellLight(reg, s, cl.f(), p);
+  }
+  // each cell's layers in order of their bytes (cells that hold the same layers placed in another order alike)
+  std::map<std::tuple<int, int, int>, std::vector<std::string>> sorted() const {
+    std::map<std::tuple<int, int, int>, std::vector<std::string>> out;
+    for (auto& e : cells) {
+      const BlockState& st = reg.state(e.second);
+      std::vector<std::string> v;
+      for (int i = 0; i < st.n; i++) v.push_back(std::string((const char*)&st.l[i], sizeof(Layer)));
+      std::sort(v.begin(), v.end());
+      out[e.first] = v;
+    }
+    return out;
+  }
+  int count(Twin k) const {  // (layers of that kind; own pieces only for framed builders)
+    int n = 0;
+    for (auto& e : cells) {
+      const BlockState& st = reg.state(e.second);
+      for (int i = 0; i < st.n; i++) {
+        if (framedKind(reg, st.l[i]) != k) continue;
+        if (k == Twin::Framed && st.l[i].xf) {
+          const Xform& x = reg.xform(st.l[i].xf);
+          if (x.piece[0] || x.piece[1] || x.piece[2]) continue;
+        }
+        n++;
+      }
+    }
+    return n;
+  }
+  // a block placed as the game places it: its own piece alone into an empty cell, else as one more layer; the rest
+  // where there is room
+  bool put(const std::vector<BuildPiece>& ps) {
+    const auto sets = framedPut(reg, getter(), ps);
+    apply(sets);
+    return !sets.empty();
+  }
+};
+
+static void testFramed(Content& c) {
+  Registry& reg = c.reg;
+  const int stone = reg.textureId("stone");
+  const int arch = reg.modelId("roman_arch"), col = reg.modelId("doric_column"), cor = reg.modelId("cornice");
+  const int goth = reg.modelId("gothic_arch");
+  CHECK(stone >= 0 && arch >= 0 && col >= 0 && cor >= 0 && goth >= 0);
+  if (stone < 0 || arch < 0 || col < 0 || cor < 0 || goth < 0) return;
+
+  // the twins: made by name (files and messages carry names), the same model but no part of the upright builds
+  {
+    const int f = reg.modelOrMake("roman_arch~f"), m = reg.modelOrMake("roman_arch~m"), b5 = reg.modelOrMake("roman_arch_5~b");
+    const int a5 = reg.modelOrMake("roman_arch_5");
+    CHECK(f >= 0 && m >= 0 && b5 >= 0 && a5 >= 0);
+    if (f >= 0 && m >= 0 && b5 >= 0 && a5 >= 0) {
+      const ModelDef &F = reg.model(f), &M = reg.model(m), &B = reg.model(b5), &A = reg.model(arch), &A5 = reg.model(a5);
+      CHECK(F.twinOf == arch && F.twinKind == (uint8_t)Twin::Framed && F.archPart == 0 && F.hidden && F.generated);
+      CHECK(F.polys.size() == A.polys.size() && F.boxes.size() == A.boxes.size() && F.natural == A.natural && F.collide);
+      CHECK(M.twinOf == arch && M.boxes.empty() && M.polys.empty() && M.collision.empty() && !M.collide);
+      CHECK(B.twinOf == a5 && B.archPart == 0 && B.natural == A5.natural && B.cells[0] == A5.cells[0] &&
+            B.polys.size() == A5.polys.size());
+      // (kept in the cube as it was: the same points inside)
+      bool same = true;
+      for (float x = 0.5f; x < 16; x += 1.5f)
+        for (float y = 0.5f; y < 16; y += 1.5f) same = same && pointInModel(B, vec3(x, y, 8)) == pointInModel(A5, vec3(x, y, 8));
+      CHECK(same);
+      CHECK(reg.twin(arch, Twin::Framed) == f && reg.twin(f, Twin::Marker) == m && reg.twin(m, Twin::Framed) == f);
+      CHECK(reg.modelOrMake("roman_arch~x") < 0 && reg.modelOrMake("no_such_model~f") < 0);
+      Layer l;
+      l.model = (uint16_t)f;
+      CHECK(framedBase(reg, l) == arch && framedKind(reg, l) == Twin::Framed);
+      l.model = (uint16_t)b5;
+      CHECK(framedBase(reg, l) < 0 && framedKind(reg, l) == Twin::Built);
+      l.model = (uint16_t)arch;
+      CHECK(framedBase(reg, l) == arch && framedKind(reg, l) == Twin::None && !archPiece(F) && !archPiece(B));
+    }
+  }
+
+  // which builders are framed: anything but upright, one voxel, on its cell
+  auto layerOf = [&](int model, int rot, const float q[4], int size, int offY = 0, bool mir = false) {
+    Layer l;
+    l.model = (uint16_t)model;
+    l.texA = l.texB = (uint16_t)stone;
+    l.rot = (uint8_t)rot;
+    float R[3][3];
+    {
+      const float x = q[0], y = q[1], z = q[2], w = q[3];
+      R[0][0] = 1 - 2 * (y * y + z * z); R[0][1] = 2 * (x * y - z * w); R[0][2] = 2 * (x * z + y * w);
+      R[1][0] = 2 * (x * y + z * w); R[1][1] = 1 - 2 * (x * x + z * z); R[1][2] = 2 * (y * z - x * w);
+      R[2][0] = 2 * (x * z - y * w); R[2][1] = 2 * (y * z + x * w); R[2][2] = 1 - 2 * (x * x + y * y);
+    }
+    const int off[3] = {0, offY, 0};
+    const Xform x = PlacePad::build(R, mir, size, off, MAX_XFORM_SIZE, 127);
+    l.xf = x.identity() ? 0 : reg.internXform(x);
+    return reg.canonical(l);
+  };
+  const float qI[4] = {0, 0, 0, 1};
+  const float s15 = std::sin(15 * 3.14159265f / 180), c15 = std::cos(15 * 3.14159265f / 180);
+  const float qZ30[4] = {0, 0, s15, c15}, qX30[4] = {s15, 0, 0, c15}, qX180[4] = {1, 0, 0, 0};
+  const float qXm25[4] = {-std::sin(12.5f * 3.14159265f / 180), 0, 0, std::cos(12.5f * 3.14159265f / 180)};
+  const float qY90[4] = {0, std::sqrt(0.5f), 0, std::sqrt(0.5f)};
+  CHECK(!framedPlaced(reg, layerOf(arch, 0, qI, 16)) && !framedPlaced(reg, layerOf(arch, 2, qI, 16)) &&
+        !framedPlaced(reg, layerOf(arch, 0, qY90, 16)));
+  CHECK(framedPlaced(reg, layerOf(arch, 0, qX180, 16)) && framedPlaced(reg, layerOf(arch, 0, qZ30, 16)) &&
+        framedPlaced(reg, layerOf(arch, 0, qI, 32)) && framedPlaced(reg, layerOf(arch, 0, qI, 16, 4)) &&
+        framedPlaced(reg, layerOf(arch, 0, qI, 16, 0, true)) && framedPlaced(reg, layerOf(col, 0, qX30, 16)));
+  {
+    Layer stoneCube;
+    stoneCube.model = (uint16_t)reg.modelFull;
+    stoneCube.texA = stoneCube.texB = (uint16_t)stone;
+    CHECK(!framedPlaced(reg, stoneCube));
+  }
+
+  // laying a group: its first at the origin, each next one tapped onto the face of one laid before (its cell in the
+  // group's frame, one step from that one's)
+  using Pt = std::tuple<int, int, int>;
+  struct Laid {
+    std::map<Pt, ivec3> own;  // (each builder's own cell, and its layer there: two may share a cell when tilted)
+    std::map<Pt, Layer> layer;
+    bool ok = true;
+  };
+  // the same builder (as a framed builder or a marker; any piece of it)
+  auto sameBuilder = [&](const Layer& a, const Layer& b) {
+    if (a.rot != b.rot || !a.sameMaterial(b) || framedBase(reg, a) != framedBase(reg, b)) return false;
+    Xform x = a.xf ? reg.xform(a.xf) : Xform(), y = b.xf ? reg.xform(b.xf) : Xform();
+    memset(x.piece, 0, sizeof x.piece);
+    memset(y.piece, 0, sizeof y.piece);
+    return memcmp(&x, &y, sizeof x) == 0;
+  };
+  auto tapPoint = [&](const FramedWorld& w, ivec3 own, const Layer& who, ivec3 e, ivec3& cell, int& layer, vec3& pt,
+                      int* face = nullptr, vec3* way = nullptr) {
+    // the builder's own layer there, and where its face e is
+    const BlockState& st = reg.state(w.get(own));
+    const Layer* L = nullptr;
+    for (int i = 0; i < st.n; i++) {
+      const Twin k = framedKind(reg, st.l[i]);
+      const Xform* px = st.l[i].xf ? &reg.xform(st.l[i].xf) : nullptr;
+      if ((k == Twin::Framed || k == Twin::Marker) && (!px || !(px->piece[0] | px->piece[1] | px->piece[2])) &&
+          sameBuilder(st.l[i], who))
+        L = &st.l[i];
+    }
+    if (!L) return false;
+    const Xform x = L->xf ? reg.xform(L->xf) : Xform();
+    const Affine A = layerAffine(L->rot % 24, x);
+    const vec3 X = own.f() * 16.0f + vec3(A.m[0][0] * 8 + A.m[0][1] * 8 + A.m[0][2] * 8, A.m[1][0] * 8 + A.m[1][1] * 8 + A.m[1][2] * 8,
+                                          A.m[2][0] * 8 + A.m[2][1] * 8 + A.m[2][2] * 8) + A.t;
+    const vec3 d = vec3(A.m[0][0] * e.x + A.m[0][1] * e.y + A.m[0][2] * e.z, A.m[1][0] * e.x + A.m[1][1] * e.y + A.m[1][2] * e.z,
+                        A.m[2][0] * e.x + A.m[2][1] * e.y + A.m[2][2] * e.z) * 16.0f;  // (16 s along the face's way)
+    if (way) *way = normalize(d) * -1.0f;  // (the tap came that way, onto the face)
+    if (face) {  // (the world face most along it, as a ray would report)
+      float best = -1e30f;
+      for (int f = 0; f < 6; f++)
+        if (dot(DIRS[f].f(), d) > best) { best = dot(DIRS[f].f(), d); *face = f; }
+    }
+    for (float depth : {0.49f, 0.45f, 0.35f, 0.2f}) {
+      pt = (X + d * depth) / 16.0f;
+      cell = ivec3((int)std::floor(pt.x), (int)std::floor(pt.y), (int)std::floor(pt.z));
+      const BlockState& cs = reg.state(w.get(cell));
+      for (int i = 0; i < cs.n; i++) {  // (a piece of it; built into something, a piece of that)
+        const Layer& l = cs.l[i];
+        if (framedKind(reg, l) == Twin::Built && framedKind(reg, *L) == Twin::Marker) {
+          layer = i;
+          return true;
+        }
+        if (framedKind(reg, l) != Twin::Framed || !sameBuilder(l, *L)) continue;
+        const ivec3 pc = l.xf ? ivec3(reg.xform(l.xf).piece[0], reg.xform(l.xf).piece[1], reg.xform(l.xf).piece[2]) : ivec3(0, 0, 0);
+        if (cell - pc == own) {
+          layer = i;
+          return true;
+        }
+      }
+    }
+    return false;
+  };
+  auto lay = [&](FramedWorld& w, const Layer& first, const std::vector<Pt>& pts, std::string* why = nullptr,
+                 ivec3 origin = ivec3(0, 0, 0), int uprightRot = 0) {
+    const Orientation& O = orientation(uprightRot);  // (the points as the upright group stands: its builders turned so)
+    Laid L;
+    for (size_t k = 0; k < pts.size(); k++) {
+      const Pt q = pts[k];
+      ivec3 at, hc(0, 0, 0);
+      int hl = -1, hf = 2;
+      vec3 hp(0, 0, 0), hw(0, 0, 0);
+      if (k > 0) {
+        bool tapped = false;
+        for (auto& e : L.own) {
+          const ivec3 dw(std::get<0>(q) - std::get<0>(e.first), std::get<1>(q) - std::get<1>(e.first),
+                         std::get<2>(q) - std::get<2>(e.first));
+          if (std::abs(dw.x) + std::abs(dw.y) + std::abs(dw.z) != 1) continue;
+          const ivec3 d(O.m[0][0] * dw.x + O.m[1][0] * dw.y + O.m[2][0] * dw.z, O.m[0][1] * dw.x + O.m[1][1] * dw.y + O.m[2][1] * dw.z,
+                        O.m[0][2] * dw.x + O.m[1][2] * dw.y + O.m[2][2] * dw.z);  // (that way in the builder's own)
+          tapped = tapPoint(w, e.second, L.layer.at(e.first), d, hc, hl, hp, &hf, &hw);
+          if (tapped) break;
+        }
+        if (!tapped) {
+          std::printf("  framed: nothing to tap for point %zu\n", k);
+          L.ok = false;
+          return L;
+        }
+      }
+      std::vector<BuildPiece> ps = framedPlace(reg, w.getter(), first, origin, hc, hl, hp, hf, at, why, hw);
+      if (ps.empty() || !w.put(ps)) {
+        std::printf("  framed: point %zu could not go in (%s)\n", k, why ? why->c_str() : "");
+        L.ok = false;
+        return L;
+      }
+      L.own[q] = at;
+      L.layer[q] = ps[0].l[0];
+      const auto ch = framedBuild(reg, w.getter(), at, ps[0].l[0], FramedChange::Placed, why);
+      if (ch.empty() && framedKind(reg, ps[0].l[0]) == Twin::Marker) {  // (into a build that would not take it)
+        std::printf("  framed: point %zu not taken into the build (%s)\n", k, why ? why->c_str() : "");
+        L.ok = false;
+        return L;
+      }
+      w.apply(ch);
+    }
+    return L;
+  };
+  // the same group upright, one voxel each: its builder in the cell of each point (turned by rot)
+  auto upright = [&](FramedWorld& w, int model, int rot, const std::vector<Pt>& pts) {
+    Layer b;
+    b.model = (uint16_t)model;
+    b.texA = b.texB = (uint16_t)stone;
+    b.rot = (uint8_t)rot;
+    const uint32_t s = reg.internLayers(&b, 1);
+    const ModelDef& m = reg.model(model);
+    for (const Pt& q : pts) {
+      const ivec3 p(std::get<0>(q), std::get<1>(q), std::get<2>(q));
+      w.set(p, s);
+      if (m.archPart) w.apply(archBuild(reg, w.getter(), p));
+      else if (m.colPart) w.apply(columnBuild(reg, w.getter(), p, ColumnChange::Placed));
+      else w.apply(profileBuild(reg, w.getter(), p, ProfileChange::Placed));
+    }
+  };
+  // whether the framed build is the upright one turned and sized: a point Q of the upright world (voxels) is where
+  // the first builder's centre is plus s W (Q - its cell's centre), W the first builder's turn over its rot's. Points
+  // near the upright build's faces are left out; the share of those that agree
+  auto agree = [&](const FramedWorld& up, const FramedWorld& fr, ivec3 firstOwn, const Layer& who, int uprightRot, vec3 lo,
+                   vec3 hi, int& tried) {
+    const BlockState& st = reg.state(fr.get(firstOwn));
+    const Layer* L = nullptr;
+    for (int i = 0; i < st.n; i++)
+      if (framedKind(reg, st.l[i]) != Twin::None && framedKind(reg, st.l[i]) != Twin::Built && sameBuilder(st.l[i], who) &&
+          (!st.l[i].xf || !(reg.xform(st.l[i].xf).piece[0] | reg.xform(st.l[i].xf).piece[1] | reg.xform(st.l[i].xf).piece[2])))
+        L = &st.l[i];
+    tried = 0;
+    if (!L) return 0.0f;
+    Xform x = L->xf ? reg.xform(L->xf) : Xform();
+    const Affine A = layerAffine(L->rot % 24, x);
+    const float s = x.sz() / 16.0f;
+    const vec3 X = (firstOwn.f() * 16.0f + vec3(A.m[0][0] * 8 + A.m[0][1] * 8 + A.m[0][2] * 8,
+                                                A.m[1][0] * 8 + A.m[1][1] * 8 + A.m[1][2] * 8,
+                                                A.m[2][0] * 8 + A.m[2][1] * 8 + A.m[2][2] * 8) + A.t) / 16.0f;
+    const Orientation& O = orientation(uprightRot);
+    float M[3][3];  // (A.m O^T: the first builder's map over its upright turn; s W)
+    for (int i = 0; i < 3; i++)
+      for (int j = 0; j < 3; j++) M[i][j] = A.m[i][0] * O.m[j][0] + A.m[i][1] * O.m[j][1] + A.m[i][2] * O.m[j][2];
+    (void)s;
+    int ok = 0;
+    const float h = 0.06f;
+    for (float qx = lo.x + 0.0371f; qx < hi.x; qx += 0.1f)
+      for (float qy = lo.y + 0.0413f; qy < hi.y; qy += 0.1f)
+        for (float qz = lo.z + 0.0457f; qz < hi.z; qz += 0.25f) {
+          const vec3 Q(qx, qy, qz);
+          const bool u = up.solid(Q);
+          bool edge = false;
+          for (int f = 0; f < 6 && !edge; f++) edge = up.solid(Q + DIRS[f].f() * h) != u;
+          if (edge) continue;
+          const vec3 d = Q - vec3(0.5f, 0.5f, 0.5f);
+          const vec3 P = X + vec3(M[0][0] * d.x + M[0][1] * d.y + M[0][2] * d.z, M[1][0] * d.x + M[1][1] * d.y + M[1][2] * d.z,
+                                  M[2][0] * d.x + M[2][1] * d.y + M[2][2] * d.z);
+          tried++;
+          ok += fr.solid(P) == u;
+        }
+    return tried ? (float)ok / tried : 0.0f;
+  };
+  auto uShape = [](int legs, int span) {  // (an arch's builders: two legs, then the top row from both ends in)
+    std::vector<Pt> v;
+    for (int y = 0; y < legs; y++) v.push_back({0, y, 0});
+    for (int u = 0; u <= span + 1; u++) v.push_back({u, legs, 0});
+    for (int y = legs - 1; y >= 0; y--) v.push_back({span + 1, y, 0});
+    return v;
+  };
+  struct Case { const char* name; int model; const float* q; int size; float need; };
+  const Case cases[] = {
+      {"upside down", arch, qX180, 16, 1.0f}, {"tilted 30", arch, qZ30, 16, 0.995f}, {"twice the size", arch, qI, 32, 1.0f},
+      {"tilted and bigger", arch, qX30, 24, 0.99f}, {"gothic leaning back", goth, qXm25, 24, 0.99f},
+  };
+  const std::vector<Pt> U = uShape(5, 5);
+  for (const Case& k : cases) {
+    FramedWorld up{reg, {}}, fr{reg, {}};
+    upright(up, k.model, 0, U);
+    std::string why;
+    const Layer first = layerOf(k.model, 0, k.q, k.size);
+    const Laid L = lay(fr, first, U, &why);
+    CHECK(L.ok);
+    if (!L.ok) {
+      std::printf("  framed arch %s: could not lay it (%s)\n", k.name, why.c_str());
+      continue;
+    }
+    const int markers = fr.count(Twin::Marker), framed = fr.count(Twin::Framed), built = fr.count(Twin::Built);
+    CHECK(markers == (int)U.size() && framed == 0 && built > 0);
+    int tried = 0;
+    const float a = agree(up, fr, L.own.at(U[0]), L.layer.at(U[0]), 0, vec3(-1, -1, -0.5f), vec3(8, 8, 1.5f), tried);
+    CHECK(tried > 2000 && a >= k.need);
+    if (tried <= 2000 || a < k.need || markers != (int)U.size() || framed)
+      std::printf("  framed arch %s: %d markers, %d framed, %d built pieces; %.4f of %d points agree (%s)\n", k.name, markers,
+                  framed, built, a, tried, why.c_str());
+    // laid in another order (the top row from its first, then both legs down a block at a time), the same: alike
+    // layer for layer when nothing is tilted, else in what is solid (a sixteenth's rounding may differ)
+    {
+      std::vector<Pt> V;
+      for (int u = 0; u <= 6; u++) V.push_back({u, 5, 0});
+      for (int y = 4; y >= 0; y--) { V.push_back({0, y, 0}); V.push_back({6, y, 0}); }
+      FramedWorld f2{reg, {}};
+      const Laid L2 = lay(f2, L.layer.at(V[0]), V, nullptr, L.own.at(V[0]));
+      CHECK(L2.ok && f2.count(Twin::Marker) == markers && f2.count(Twin::Framed) == 0);
+      if (L2.ok && !(fr.sorted() == f2.sorted())) {
+        ivec3 lo(1 << 20, 1 << 20, 1 << 20), hi(-(1 << 20), -(1 << 20), -(1 << 20));
+        for (auto& e : fr.cells) {
+          const ivec3 c(std::get<0>(e.first), std::get<1>(e.first), std::get<2>(e.first));
+          lo = ivec3(std::min(lo.x, c.x), std::min(lo.y, c.y), std::min(lo.z, c.z));
+          hi = ivec3(std::max(hi.x, c.x), std::max(hi.y, c.y), std::max(hi.z, c.z));
+        }
+        int n = 0, same = 0;
+        for (float x = lo.x + 0.031f; x < hi.x + 1; x += 0.125f)
+          for (float y = lo.y + 0.047f; y < hi.y + 1; y += 0.125f)
+            for (float z = lo.z + 0.063f; z < hi.z + 1; z += 0.25f) {
+              const vec3 P(x, y, z);
+              const bool s = fr.solid(P);
+              bool edge = false;  // (a sixteenth from a face: rounding)
+              for (int f = 0; f < 6 && !edge; f++) edge = fr.solid(P + DIRS[f].f() * 0.07f) != s;
+              if (edge) continue;
+              n++;
+              same += f2.solid(P) == s;
+            }
+        CHECK(n > 1000 && same >= 0.997f * n && k.q != qX180 && k.q != qI);
+        if (!(n > 1000 && same >= 0.997f * n) || k.q == qX180 || k.q == qI)
+          std::printf("  framed arch %s laid in another order: %d of %d points alike\n", k.name, same, n);
+      }
+    }
+    // the second leg laid after the top row: the arch builds once that leg's first builder is in, hanging down past
+    // it; a tap on a side of what hangs there (where a player can reach it) puts the next builder into it, and the
+    // arch builds again with that leg longer, row by row down to the ground
+    {
+      const std::vector<Pt> U13(U.begin(), U.begin() + 13);  // (to (6,4))
+      FramedWorld f3{reg, {}};
+      const Laid L3 = lay(f3, first, U13);
+      CHECK(L3.ok && f3.count(Twin::Built) > 0 && f3.count(Twin::Marker) == 13);
+      // where an upright point is in f3: the first builder's centre plus s W (Q - its cell's centre)
+      const Layer& w0 = L3.layer.at(U[0]);
+      const Xform x0 = w0.xf ? reg.xform(w0.xf) : Xform();
+      const Affine A0 = layerAffine(w0.rot % 24, x0);
+      const ivec3 o0 = L3.own.at(U[0]);
+      const vec3 X0 = (o0.f() * 16.0f + vec3(A0.m[0][0] * 8 + A0.m[0][1] * 8 + A0.m[0][2] * 8, A0.m[1][0] * 8 + A0.m[1][1] * 8 + A0.m[1][2] * 8,
+                                             A0.m[2][0] * 8 + A0.m[2][1] * 8 + A0.m[2][2] * 8) + A0.t) / 16.0f;
+      auto map = [&](vec3 v) {
+        return vec3(A0.m[0][0] * v.x + A0.m[0][1] * v.y + A0.m[0][2] * v.z, A0.m[1][0] * v.x + A0.m[1][1] * v.y + A0.m[1][2] * v.z,
+                    A0.m[2][0] * v.x + A0.m[2][1] * v.y + A0.m[2][2] * v.z);
+      };
+      for (int row = 3; row >= 0; row--) {
+      const int n = 13 + (3 - row);  // (builders in before this tap)
+      FramedWorld un{reg, {}}, un1{reg, {}};
+      upright(un, k.model, 0, std::vector<Pt>(U.begin(), U.begin() + n));
+      upright(un1, k.model, 0, std::vector<Pt>(U.begin(), U.begin() + n + 1));
+      bool tapped = false;
+      // (a side of what hangs in the row, else the underside of the row above when nothing hangs there)
+      for (int t = 0; t < 5; t++) {
+        static const int faces[5] = {0, 1, 4, 5, 3};
+        const int f = faces[t];
+        const vec3 Q = vec3(6.5f, row + (t < 4 ? 0.5f : 1.5f), 0.5f) + DIRS[f].f() * 0.45f;
+        if (!un.solid(Q) || un.solid(Q + DIRS[f].f() * 0.1f)) continue;  // (solid, and open beyond)
+        const vec3 P = X0 + map(Q - vec3(0.5f, 0.5f, 0.5f));
+        const ivec3 hc((int)std::floor(P.x), (int)std::floor(P.y), (int)std::floor(P.z));
+        const BlockState& hs = reg.state(f3.get(hc));
+        int hl = -1;
+        for (int i = 0; i < hs.n; i++)
+          if (framedKind(reg, hs.l[i]) == Twin::Built) hl = i;
+        if (hl < 0) continue;
+        const vec3 nW = map(DIRS[f].f());
+        int hf = 0;
+        for (int g = 1; g < 6; g++)
+          if (dot(DIRS[g].f(), nW) > dot(DIRS[hf].f(), nW)) hf = g;
+        ivec3 at;
+        std::string w;
+        const auto ps = framedPlace(reg, f3.getter(), first, ivec3(0, 0, 0), hc, hl, P, hf, at, &w, normalize(nW) * -1.0f);
+        // (a marker where the cell holds only what was built, else a builder of its own)
+        const Twin pk = ps.empty() || !ps[0].n ? Twin::None : framedKind(reg, ps[0].l[0]);
+        CHECK((pk == Twin::Marker || pk == Twin::Framed) && f3.put(ps));
+        if (ps.empty()) {
+          std::printf("  framed arch %s: the leg's builder at row %d could not go in (%s)\n", k.name, row, w.c_str());
+          break;
+        }
+        const auto ch = framedBuild(reg, f3.getter(), at, ps[0].l[0], FramedChange::Placed, &w);
+        CHECK(!ch.empty());
+        f3.apply(ch);
+        tapped = true;
+        break;
+      }
+      CHECK(tapped && f3.count(Twin::Marker) == n + 1 && f3.count(Twin::Framed) == 0);
+      int tried = 0;
+      const float a = agree(un1, f3, o0, w0, 0, vec3(-1, -1, -0.5f), vec3(8, 8, 1.5f), tried);
+      CHECK(tried > 2000 && a >= k.need);
+      if (!tapped || tried <= 2000 || a < k.need || f3.count(Twin::Marker) != n + 1 || f3.count(Twin::Framed)) {
+        std::printf("  framed arch %s, leg row %d laid on after it built: tapped %d, %d markers, %d framed; %.4f of %d points agree\n",
+                    k.name, row, (int)tapped, f3.count(Twin::Marker), f3.count(Twin::Framed), a, tried);
+        break;
+      }
+      }
+    }
+    // breaking: a piece of the top row takes out the builder nearest it; the rest stays builders, and laid again it
+    // builds the same; the whole build goes with every builder in it
+    {
+      const auto before = fr.sorted();
+      const ivec3 topOwn = L.own.at(Pt{3, 5, 0});
+      const BlockState& st = reg.state(fr.get(topOwn));
+      int bi = -1;
+      for (int i = 0; i < st.n; i++)
+        if (framedKind(reg, st.l[i]) == Twin::Built) bi = i;
+      CHECK(bi >= 0);
+      if (bi >= 0) {
+        const Layer piece = st.l[bi];
+        fr.apply(framedBuild(reg, fr.getter(), topOwn, piece, FramedChange::Broke));
+        CHECK(fr.count(Twin::Built) == 0 && fr.count(Twin::Marker) == 0 && fr.count(Twin::Framed) == (int)U.size() - 1);
+        // laid again, onto its neighbour
+        ivec3 hc, at;
+        int hl = -1;
+        vec3 hp;
+        const bool t = tapPoint(fr, L.own.at(Pt{2, 5, 0}), L.layer.at(Pt{2, 5, 0}), ivec3(1, 0, 0), hc, hl, hp);
+        CHECK(t);
+        if (t) {
+          auto ps = framedPlace(reg, fr.getter(), first, ivec3(0, 0, 0), hc, hl, hp, 0, at);
+          CHECK(!ps.empty() && at == topOwn && fr.put(ps));
+          if (!ps.empty()) fr.apply(framedBuild(reg, fr.getter(), at, ps[0].l[0], FramedChange::Placed));
+          CHECK(fr.sorted() == before);
+        }
+        const BlockState& s2 = reg.state(fr.get(topOwn));
+        int b2 = -1;
+        for (int i = 0; i < s2.n; i++)
+          if (framedKind(reg, s2.l[i]) == Twin::Built) b2 = i;
+        if (b2 >= 0) fr.apply(framedBuild(reg, fr.getter(), topOwn, s2.l[b2], FramedChange::BrokeWhole));
+        CHECK(b2 >= 0 && fr.cells.empty());
+      }
+    }
+  }
+
+  // a column tilted 30 degrees, stacked a block at a time: built at two, and a block tapped onto its top makes it longer
+  {
+    const std::vector<Pt> S = {{0, 0, 0}, {0, 1, 0}, {0, 2, 0}, {0, 3, 0}};
+    FramedWorld up{reg, {}}, fr{reg, {}};
+    upright(up, col, 0, S);
+    const Layer first = layerOf(col, 0, qX30, 16);
+    const Laid L = lay(fr, first, {S[0], S[1]});
+    CHECK(L.ok && fr.count(Twin::Marker) == 2 && fr.count(Twin::Built) > 0);
+    // onto the top of what was built
+    const ivec3 o1 = L.own.at(S[1]);
+    const BlockState& st = reg.state(fr.get(o1));
+    const Layer* M = nullptr;
+    for (int i = 0; i < st.n; i++)
+      if (framedKind(reg, st.l[i]) == Twin::Marker) M = &st.l[i];
+    CHECK(M != nullptr);
+    if (M && L.ok) {
+      const Xform x = M->xf ? reg.xform(M->xf) : Xform();
+      const Affine A = layerAffine(M->rot % 24, x);
+      const vec3 X = o1.f() * 16.0f + vec3(A.m[0][0] * 8 + A.m[0][1] * 8 + A.m[0][2] * 8, A.m[1][0] * 8 + A.m[1][1] * 8 + A.m[1][2] * 8,
+                                           A.m[2][0] * 8 + A.m[2][1] * 8 + A.m[2][2] * 8) + A.t;
+      const vec3 up8(A.m[0][1] * 7.9f, A.m[1][1] * 7.9f, A.m[2][1] * 7.9f);  // (just under its top)
+      const vec3 hp = (X + up8) / 16.0f;
+      const ivec3 hc((int)std::floor(hp.x), (int)std::floor(hp.y), (int)std::floor(hp.z));
+      const BlockState& hs = reg.state(fr.get(hc));
+      int hl = -1;
+      for (int i = 0; i < hs.n; i++)
+        if (framedKind(reg, hs.l[i]) == Twin::Built) hl = i;
+      CHECK(hl >= 0);
+      ivec3 at;
+      std::vector<BuildPiece> ps;
+      if (hl >= 0) ps = framedPlace(reg, fr.getter(), first, ivec3(0, 0, 0), hc, hl, hp, 2, at);
+      CHECK(!ps.empty() && fr.put(ps));
+      if (!ps.empty()) fr.apply(framedBuild(reg, fr.getter(), at, ps[0].l[0], FramedChange::Placed));
+      CHECK(fr.count(Twin::Marker) == 3 && fr.count(Twin::Framed) == 0);
+      // a column of three, tilted
+      FramedWorld up3{reg, {}};
+      upright(up3, col, 0, {S[0], S[1], S[2]});
+      int tried = 0;
+      const float a = agree(up3, fr, L.own.at(S[0]), L.layer.at(S[0]), 0, vec3(-1, -1, -1), vec3(2, 4, 2), tried);
+      CHECK(tried > 1000 && a >= 0.99f);
+      if (tried <= 1000 || a < 0.99f) std::printf("  framed column: %.4f of %d points agree\n", a, tried);
+    }
+  }
+
+  // mouldings: a run one block thick stays the blocks it is (each a piece of moulding, turned as placed); blocks two
+  // high and two deep along a run become one moulding twice as big, here upside down, tilted and half as big again
+  {
+    const std::vector<Pt> R = {{0, 0, 0}, {1, 0, 0}, {2, 0, 0}, {3, 0, 0}};
+    const int faceZ = orientationFrom(2, 4);
+    FramedWorld fr{reg, {}};
+    const Laid L = lay(fr, layerOf(cor, faceZ, qX180, 32), R, nullptr, ivec3(0, 0, 0), faceZ);
+    CHECK(L.ok && fr.count(Twin::Framed) == 4 && fr.count(Twin::Marker) == 0 && fr.count(Twin::Built) == 0);
+  }
+  {
+    std::vector<Pt> R;
+    for (int x = 0; x < 3; x++)
+      for (int y = 0; y < 2; y++)
+        for (int z = 0; z < 2; z++) R.push_back({x, y, z});
+    const int faceZ = orientationFrom(2, 4);
+    float qT[4];  // (upside down, then 20 degrees about the run)
+    {
+      const float s10 = std::sin(10 * 3.14159265f / 180), c10 = std::cos(10 * 3.14159265f / 180);
+      const float a[4] = {s10, 0, 0, c10}, u[4] = {1, 0, 0, 0};  // (a u: x y z w)
+      qT[0] = a[3] * u[0] + a[0] * u[3] + a[1] * u[2] - a[2] * u[1];
+      qT[1] = a[3] * u[1] - a[0] * u[2] + a[1] * u[3] + a[2] * u[0];
+      qT[2] = a[3] * u[2] + a[0] * u[1] - a[1] * u[0] + a[2] * u[3];
+      qT[3] = a[3] * u[3] - a[0] * u[0] - a[1] * u[1] - a[2] * u[2];
+    }
+    FramedWorld up{reg, {}}, fr{reg, {}};
+    upright(up, cor, faceZ, R);
+    CHECK(up.cells.size() > 0);
+    std::string why;
+    const Laid L = lay(fr, layerOf(cor, faceZ, qT, 24), R, &why, ivec3(0, 0, 0), faceZ);
+    const int markers = fr.count(Twin::Marker), framed = fr.count(Twin::Framed), built = fr.count(Twin::Built);
+    CHECK(L.ok && markers == (int)R.size() && framed == 0 && built > 0);
+    int tried = 0;
+    const float a =
+        L.ok ? agree(up, fr, L.own.at(R[0]), L.layer.at(R[0]), faceZ, vec3(-0.5f, -0.5f, -0.5f), vec3(3.5f, 2.5f, 2.5f), tried) : 0;
+    CHECK(tried > 1000 && a >= 0.99f);
+    if (!L.ok || markers != (int)R.size() || tried <= 1000 || a < 0.99f)
+      std::printf("  framed moulding 2 x 2: %d markers, %d framed, %d built; %.4f of %d points agree (%s)\n", markers, framed,
+                  built, a, tried, why.c_str());
+  }
+}
+
 static void testProfiles(Content& c) {
   Registry& reg = c.reg;
   const int stone = reg.textureId("stone");
@@ -8920,6 +9502,8 @@ int main(int argc, char** argv) {
     testColumns(c);
   } else if (c.ok && only && std::string(only) == "mouldings") {  // (the self-building mouldings)
     testProfiles(c);
+  } else if (c.ok && only && std::string(only) == "framed") {  // (arches, columns, mouldings turned and sized)
+    testFramed(c);
   } else if (c.ok && only && std::string(only) == "climb") {  // (ladders: climbing them, the houses' ladders)
     testClimb(c, tmp);
   } else if (c.ok && only && std::string(only) == "docs") {
@@ -8974,6 +9558,7 @@ int main(int argc, char** argv) {
     testPolyTrees(c);
     testColumns(c);
     testProfiles(c);
+    testFramed(c);
     testSlopes(c);
     testCommands(c, tmp);
     testArchLand(c, tmp);

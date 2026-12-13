@@ -5,6 +5,7 @@
 #include "core/utf8.h"
 #include "arch/archfit.h"
 #include "arch/columnfit.h"
+#include "arch/framed.h"
 #include "arch/ladderfit.h"
 #include "arch/profilefit.h"
 #include "build/place.h"
@@ -43,6 +44,13 @@ bool replaceable(const Registry& reg, uint32_t s) {
   if (!s) return true;
   const BlockState& st = reg.state(s);
   return st.physics == Physics::Liquid || st.physics == Physics::Gas || st.physics == Physics::Fire || softPlant(reg, s);
+}
+// a cell holding nothing but markers of framed builders (arch/framed.h): nothing there to see or bump into
+bool markersOnly(const Registry& reg, uint32_t s) {
+  const BlockState& st = reg.state(s);
+  for (int i = 0; i < st.n; i++)
+    if (framedKind(reg, st.l[i]) != Twin::Marker) return false;
+  return st.n > 0;
 }
 }  // namespace
 
@@ -746,6 +754,22 @@ int Game::facingFace() const {
 }
 
 std::vector<Game::Piece> Game::placement(uint32_t item, const RayHit& h, ivec3 target, bool usePad) const {
+  std::vector<Piece> out = placementAsIs(item, h, target, usePad);
+  // a builder of an arch, a column or a moulding placed other than upright: a framed builder (arch/framed.h)
+  if (reg.state(item).n == 1)
+    for (const Piece& pc : out)
+      if (pc.n) {
+        if (framedPlaced(reg, pc.l[0])) {
+          const int fm = reg.twin(framedBase(reg, pc.l[0]), Twin::Framed);
+          for (Piece& q : out)
+            for (int i = 0; i < q.n && fm >= 0; i++) q.l[i].model = (uint16_t)fm;
+        }
+        break;
+      }
+  return out;
+}
+
+std::vector<Game::Piece> Game::placementAsIs(uint32_t item, const RayHit& h, ivec3 target, bool usePad) const {
   std::vector<Piece> out;
   const BlockState& st = reg.state(item);
   if (!st.n) return out;
@@ -804,6 +828,9 @@ bool Game::placePieces(const std::vector<Piece>& ps, bool inside, bool fixed) {
     if (k == 0 && !inside) {
       if (!pc.n) continue;
       res = reg.internLayers(pc.l, pc.n);
+      const BlockState& cs = reg.state(cur);  // (where a framed builder went into a build: it stays)
+      for (int i = 0; i < cs.n && res; i++)
+        if (framedKind(reg, cs.l[i]) == Twin::Marker && reg.fits(res, cs.l[i])) res = reg.withLayer(res, cs.l[i]);
     } else {
       if (!pc.n) continue;
       if (k > 0 && replaceable(reg, cur)) res = reg.internLayers(pc.l, pc.n);
@@ -817,10 +844,15 @@ bool Game::placePieces(const std::vector<Piece>& ps, bool inside, bool fixed) {
         }
       }
     }
-    if (fixed) res = reg.withFixed(res, true);  // (the pad's Static: it stays where it is put)
     sets.push_back({pc.cell, res});
   }
+  return commitPlace(sets, fixed);
+}
+
+bool Game::commitPlace(std::vector<std::pair<ivec3, uint32_t>> sets, bool fixed) {
   if (sets.empty()) return false;
+  if (fixed)
+    for (auto& e : sets) e.second = reg.withFixed(e.second, true);  // (the pad's Static: it stays where it is put)
   // never place into the player
   AABB pb = player.box();
   std::vector<AABB> boxes;
@@ -937,6 +969,58 @@ void Game::buildProfiles(ivec3 cell) {
   for (auto& e : sets) world->set(e.first, e.second);
 }
 
+// A framed builder: put where it goes in its group (against the framed builder or the built piece tapped), and its
+// group built (see arch/framed.h), unless the build would close on you
+bool Game::placeFramed(const Layer& l, ivec3 target, const RayHit& wh, vec3 dir) {
+  auto get = [&](ivec3 c) { return world->get(c); };
+  ivec3 at;
+  std::string why;
+  std::vector<Piece> ps = framedPlace(reg, get, l, target, wh.cell, wh.layer, wh.point, wh.face, at, &why, dir);
+  if (ps.empty()) {
+    if (!why.empty()) toast(why);
+    return false;
+  }
+  const bool marker = framedKind(reg, ps[0].l[0]) == Twin::Marker;
+  std::vector<std::pair<ivec3, uint32_t>> sets;
+  if (marker) {  // (inside a build: it goes in only with the build it makes)
+    const uint32_t withM = reg.withLayer(world->get(at), ps[0].l[0]);
+    auto getM = [&](ivec3 c) { return c == at ? withM : world->get(c); };
+    sets = framedBuild(reg, getM, at, ps[0].l[0], FramedChange::Placed, &why);
+    if (sets.empty()) {
+      toast(why.empty() ? "No room there" : why);
+      return false;
+    }
+    bool hasAt = false;
+    for (auto& e : sets) hasAt = hasAt || e.first == at;
+    if (!hasAt) sets.push_back({at, withM});
+  } else {
+    auto put = framedPut(reg, get, ps);
+    if (put.empty()) {
+      toast("No room there");
+      return false;
+    }
+    if (!commitPlace(std::move(put), pad.fixed)) return false;
+    sets = framedBuild(reg, get, at, ps[0].l[0], FramedChange::Placed, &why);
+    if (sets.empty()) {
+      if (!why.empty()) toast(why);
+      return true;
+    }
+  }
+  AABB pb = player.box();
+  std::vector<AABB> boxes;
+  for (auto& e : sets) {
+    boxes.clear();
+    cellCollision(reg, e.second, e.first.f(), boxes);
+    for (auto& b : boxes)
+      if (b.overlaps(pb)) {
+        toast("Step out of the way to let it build");
+        return !marker;
+      }
+  }
+  for (auto& e : sets) world->set(e.first, e.second);
+  return true;
+}
+
 // Tapping a slab, pane or pillar with one of its family in the same material, on a side it grows from, makes it
 // thicker (two slabs make a full block) instead of placing another beside it.
 bool Game::thicken(const RayHit& wh, uint32_t item) {
@@ -980,7 +1064,10 @@ bool Game::breakLayer(ivec3 cell, int layer, bool whole) {
   Layer L = st.l[layer];
   std::vector<std::pair<ivec3, uint32_t>> sets;
   auto without = [&](uint32_t s, int i) { return reg.state(s).n > 1 ? reg.withoutLayer(s, i) : 0u; };
-  if (columnLayer(reg, L))  // (a column's piece: the cell's column goes, and what is left builds again)
+  if (const Twin tk = framedKind(reg, L); tk == Twin::Framed || tk == Twin::Built)  // (a turned or sized build)
+    sets = framedBuild(reg, [&](ivec3 c) { return world->get(c); }, cell, L,
+                       whole ? FramedChange::BrokeWhole : FramedChange::Broke);
+  else if (columnLayer(reg, L))  // (a column's piece: the cell's column goes, and what is left builds again)
     sets = columnBuild(reg, [&](ivec3 c) { return world->get(c); }, cell,
                        whole ? ColumnChange::BrokeWhole : ColumnChange::Broke);
   else if (profileLayer(reg, L))  // (a moulding's piece: the same)
@@ -1038,6 +1125,21 @@ bool Game::previewPlacement(vec3 o, vec3 d, uint32_t item, ToolMode m, std::vect
   RayHit wt = wh;
   if (intoPlant) wt.face = 2;
   out = placement(item, wt, at);
+  for (const Piece& pc : out)
+    if (pc.n) {
+      if (framedKind(reg, pc.l[0]) == Twin::Framed) {  // (where it goes in its group)
+        const Layer l = pc.l[0];
+        out = framedPlace(reg, [&](ivec3 c) { return world->get(c); }, l, at, wt.cell, wt.layer, wt.point, wt.face, at, nullptr, d);
+        if (!out.empty() && out[0].n && framedKind(reg, out[0].l[0]) == Twin::Marker) {  // (shown as the builder)
+          Layer f = out[0].l[0];
+          f.model = l.model;
+          const Xform x = f.xf ? reg.xform(f.xf) : Xform();
+          f.xf = 0;
+          out = blockPieces(reg, &f, 1, x, at);
+        }
+      }
+      break;
+    }
   return !out.empty();
 }
 
@@ -1067,9 +1169,15 @@ bool Game::placeAt(vec3 o, vec3 d, uint32_t item, ToolMode m) {
       ivec3 t = intoPlant ? wh.cell : wh.cell + DIRS[wh.face];
       RayHit wt = wh;
       if (intoPlant) wt.face = 2;  // orient as if placed on the ground the plant stands on
+      std::vector<Piece> ps = placement(item, wt, t);
+      for (const Piece& pc : ps)
+        if (pc.n) {
+          if (framedKind(reg, pc.l[0]) == Twin::Framed) return placeFramed(pc.l[0], t, wt, d);
+          break;
+        }
       uint32_t cur = world->get(t);
-      if (!replaceable(reg, cur) && !archMayReplace(reg, cur, item)) return false;
-      if (!placePieces(placement(item, wt, t), false, pad.fixed)) return false;
+      if (!replaceable(reg, cur) && !archMayReplace(reg, cur, item) && !markersOnly(reg, cur)) return false;
+      if (!placePieces(ps, false, pad.fixed)) return false;
       buildArches(t);
       if (const BlockState& ps = reg.state(item); ps.n && reg.model(ps.l[0].model).colPart == (uint8_t)ColPart::Builder)
         buildColumns(t);

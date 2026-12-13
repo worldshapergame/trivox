@@ -182,7 +182,15 @@ struct ModelDef {
   // made the first time something needs it (a member of a family of sizes, see Registry::modelOrMake): hidden, and
   // kept out of the world's name table (files and messages carry its name)
   bool generated = false;
+  // a twin (Registry::twin, see arch/framed.h): the model it copies, and what it is (Twin); its name is the model's
+  // with "~f", "~m" or "~b" after it
+  int twinOf = -1;
+  uint8_t twinKind = 0;
 };
+// A model's twin for a self-building block turned or sized (arch/framed.h). Framed: a builder placed turned or sized,
+// drawn as it is (not a builder to the upright builds); Marker: where such a builder went into a build, drawn as
+// nothing and never in the way; Built: a piece the build made, drawn as it is (not a piece to the upright builds).
+enum class Twin : uint8_t { None = 0, Framed, Marker, Built };
 // (End: a built arch's end, over the outer half of an end leg)
 enum class ArchPart : uint8_t { None = 0, Builder, Built, Jamb, Impost, Half, End };
 // whether a model's polygons enclose a solid (not a lone sheet): more than a fiftieth of a voxel of it at its real
@@ -477,13 +485,16 @@ class Registry {
   Registry();
   // content (called while loading mods; not thread-safe)
   int addTexture(TextureDef t);
-  int addModel(ModelDef m);
+  int addModel(ModelDef m, bool sized = false);  // (sized: kept as it is, already in the cube)
   void finalizeModel(ModelDef& m);
   int textureId(const std::string& name) const;
   int modelId(const std::string& name) const;
   // A model by name, made now if it is not there yet and a family (game.family) makes it: the member of a family of
   // sizes a build needs (an arch of any span). Any thread; one model is made at a time. -1: no such model.
   int modelOrMake(const std::string& name);
+  // A model's twin of a kind (see Twin), made when first asked (any thread): the same model but not a part of a
+  // self-building block (a Marker: nothing drawn, nothing in the way), hidden. -1: no such model.
+  int twin(int model, Twin kind);
   // what makes a family's model by its name (set by the mods; true: it added the model)
   std::function<bool(const std::string& name)> modelMaker;
   // the families (game.family): names starting with the prefix are made by fn(name) of a Lua module of the mod

@@ -182,9 +182,12 @@ as a block of its own (`<order>_capital`). Building is done where blocks are pla
   curve; the apophyge and fillet at its top. Doric 20 flutes meeting in sharp arrises, Ionic, Corinthian and Composite
   24 with fillets, the Tuscan plain.
 - **Breaking** one block builds again what is left (two columns, each with its capital, where a column breaks in
-  the middle); holding breaks the whole column. The capital keeps the way it faced (the Ionic's volutes).
+  the middle); holding breaks the whole column. The capital keeps the way it faced (the Ionic's volutes). A capital's
+  offset (the half block that puts an even-width column's capital on the cells' corner) is in the frame of its turn,
+  so it is turned back first: the capital sits on the shaft whichever way the blocks were placed.
 - Tests: `TRIVOX_TEST_ONLY=columns` (each order's radius, flute count, taper and plinth, the abacus widths, merging,
-  breaking, facing). Pictures: `work/tours/columns5.txt` style tours (all five orders, 1 x 1 and 3 x 3).
+  breaking, facing; a 2 x 2 Corinthian placed facing each of the four ways, its capital in all 8 of its cells with
+  its middle on the column's axis). Pictures: `work/tours/columns5.txt` style tours (all five orders, 1 x 1 and 3 x 3).
 
 ### Mouldings
 
@@ -211,6 +214,36 @@ broken (`profileBuild`), over the blocks of one kind and material standing uprig
 - Tests: `TRIVOX_TEST_ONLY=mouldings` (the corners' shapes against the cross-section, runs of 1 and 2, a piece of 64
   and one of 6, breaking, outer and inner corners of 1 and 2 placed either way, building again changes nothing).
   Pictures: `work/tours/mouldings.txt` (the tour's `place X Y Z -z` puts a block against the wall on that side).
+
+### Turned and sized
+
+`src/arch/framed.h`. An arch, column or moulding block placed with a turn of the rotation pad other than upright
+(any angle, upside down, on its side) or at a size other than its own becomes a framed builder (`<model>~f`). It is
+drawn as the block it is, and builds with the others of its kind laid against it in the frame they share, not the
+grid's:
+
+- **Laying** (`framedPlace`). The first builder goes anywhere. Each next one is tapped onto a face of one laid
+  before and goes in beside it, a step of its size along its own turned axes, whatever the angle. The face is the
+  one the tap's line comes in by, so a slanting tap still picks the face it meets. The new builder's place is
+  snapped to the group's lattice, so a long run does not drift.
+- **Building** (`framedBuild`). The group (builders of one kind, turn, size and material, joined face to face along
+  their axes) is built as the same builders upright in the grid would build, then turned and sized back into the
+  world from the group's first cell: the same arch, column or moulding at any angle and size. The builders that
+  went into it become markers (`<model>~m`, nothing drawn: the built pieces show them); the pieces are `<part>~b`.
+  Builders that build nothing (a single line of moulding) stay as they are.
+- **Growing it.** A builder tapped onto what was built goes in beside the builder that built that piece, on the
+  side the tap comes in by. An arch built with one leg still short hangs that leg down past its builders: a tap on
+  the side or underside of what hangs puts the next builder under the leg's last, and the arch builds again with
+  the leg longer.
+- **Breaking** a built piece takes out the builder nearest it, and the rest go back to builders and build again;
+  holding breaks the whole build.
+- Tests: `TRIVOX_TEST_ONLY=framed`. Arches upside down, tilted 30 degrees, twice the size, tilted and half as big
+  again, and a Gothic leaning back 25 degrees and half as big again, laid as a player lays them: each agrees with
+  the upright arch, turned and sized, in at least 99% of the points sampled (upside down and twice the size in
+  all). Laid in another order they come out the same. The second leg is laid row by row after the arch built, by
+  side and underside taps. Also breaking and laying again, a tilted column stacked, and a moulding upside down and
+  tilted 20 degrees. Pictures: `work/tools/framed_tour.py` writes `work/tours/framed.txt` (six groups, every
+  builder after the first placed by a tap) and the same builders in grid cells for an older build.
 
 ### Models of any detail
 

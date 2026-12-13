@@ -475,10 +475,10 @@ static void scaleToCells(ModelDef& m) {
     for (int i = 0; i < p.n; i++) p.v[i] = map(p.v[i]);  // (a uniform scale: normals stay)
 }
 
-int Registry::addModel(ModelDef m) {
+int Registry::addModel(ModelDef m, bool sized) {
   if (m.generated) m.hidden = true;
   else contentVersion_++;  // (a family's member made later adds no name to commands or lists)
-  scaleToCells(m);
+  if (!sized) scaleToCells(m);
   finalizeModel(m);
   std::unique_lock<std::shared_mutex> lk(modelNameMu_);
   auto it = modelByName_.find(m.name);
@@ -491,12 +491,49 @@ int Registry::addModel(ModelDef m) {
 }
 int Registry::modelOrMake(const std::string& name) {
   int id = modelId(name);
-  if (id >= 0 || !modelMaker) return id;
+  if (id >= 0) return id;
+  if (name.size() > 2 && name[name.size() - 2] == '~') {  // (a twin: of the model named before the "~")
+    const char k = name.back();
+    const Twin kind = k == 'f' ? Twin::Framed : k == 'm' ? Twin::Marker : k == 'b' ? Twin::Built : Twin::None;
+    if (kind == Twin::None) return -1;
+    const int base = modelOrMake(name.substr(0, name.size() - 2));
+    return base < 0 ? -1 : twin(base, kind);
+  }
+  if (!modelMaker) return id;
   std::lock_guard<std::mutex> lk(makeMu_);
   if ((id = modelId(name)) >= 0 || notMade_.count(name)) return id;
   modelMaker(name);
   if ((id = modelId(name)) < 0) notMade_.insert(name);
   return id;
+}
+int Registry::twin(int model, Twin kind) {
+  if (model < 0 || model >= (int)models_.size() || kind == Twin::None) return -1;
+  const ModelDef& src = models_[(size_t)model];
+  if (src.twinKind) return src.twinKind == (uint8_t)kind ? model : twin(src.twinOf, kind);
+  const std::string name = src.name + (kind == Twin::Framed ? "~f" : kind == Twin::Marker ? "~m" : "~b");
+  int id = modelId(name);
+  if (id >= 0) return id;
+  std::lock_guard<std::mutex> lk(makeMu_);
+  if ((id = modelId(name)) >= 0) return id;
+  ModelDef m = src;  // (already in the cube: added as it is)
+  m.name = name;
+  m.aliases.clear();
+  m.family.clear();
+  m.archPart = m.colPart = m.profPart = 0;
+  m.generated = m.hidden = true;
+  m.twinOf = model;
+  m.twinKind = (uint8_t)kind;
+  if (kind == Twin::Marker) {
+    m.boxes.clear();
+    m.polys.clear();
+    m.collision.clear();
+    m.solid.clear();
+    m.exactSolid = true;  // (nothing: not sampled again)
+    m.collide = false;
+    m.use = Use::None;
+    m.lean = 0;
+  }
+  return addModel(std::move(m), true);
 }
 int Registry::thickerModel(int model, int added) const {
   if (model < 0 || added < 0 || model >= (int)models_.size() || added >= (int)models_.size()) return -1;

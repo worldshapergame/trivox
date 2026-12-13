@@ -197,6 +197,7 @@ class Game {
   // then turned, mirrored, sized and moved as the rotation pad says; one that reaches other cells comes in pieces.
   using Piece = BuildPiece;
   std::vector<Piece> placement(uint32_t item, const RayHit& h, ivec3 target, bool usePad = true) const;
+  std::vector<Piece> placementAsIs(uint32_t item, const RayHit& h, ivec3 target, bool usePad) const;  // (no twin)
   uint32_t orientedState(uint32_t item, const RayHit& h, vec3 lookDir, ivec3 target) const;  // the tapped cell's piece
   bool previewPlacement(vec3 origin, vec3 dir, uint32_t item, ToolMode m, std::vector<Piece>& out, ivec3& at);
   PlacePad pad;                 // the rotation pad (Place and Inside modes)
@@ -216,10 +217,15 @@ class Game {
   void updateInput(UI& ui, float dt);
   void mouseActions();  // PC controls: clicks and held buttons, at the crosshair
   bool placePieces(const std::vector<Piece>& pieces, bool inside, bool fixed = false);  // fixed: static blocks
+  // the cells' new states put into the world, unless one would be in the player or a mod says no
+  bool commitPlace(std::vector<std::pair<ivec3, uint32_t>> sets, bool fixed);
   void buildArches(ivec3 cell);  // (a self-building arch's builder placed there)
   void buildColumns(ivec3 cell);  // (a self-building column's block placed there)
   void buildLadders(ivec3 cell);  // (a ladder block placed there: see arch/ladderfit.h)
   void buildProfiles(ivec3 cell);  // (a self-building moulding's block placed there)
+  // a framed builder (arch/framed.h) placed on what was tapped (l: a piece of it as placed at target): put where it
+  // goes in its group, and its group built
+  bool placeFramed(const Layer& l, ivec3 target, const RayHit& wh, vec3 dir);  // (dir: the tap's way)
   bool thicken(const RayHit& hit, uint32_t item);
   bool breakLayer(ivec3 cell, int layer, bool whole);
   // the rotation pad: its buttons above the mode button (touch), its settings panel, keys (PC: no buttons), and

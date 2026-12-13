@@ -1704,6 +1704,18 @@ void App::testStep() {
         }
       continue;
     }
+    if (c == "tapray" && game) {  // tapray X Y Z DX DY DZ [inside]: the held item placed as a tap along that ray places it
+      // (from the point X Y Z, in blocks, the way DX DY DZ; the player kept out of the way): turned builders laid onto
+      // each other's faces
+      const vec3 o(f(1), f(2), f(3)), dv(f(4), f(5), f(6));
+      const bool inside = a.size() > 7 && a[7] == "inside";
+      game->toasts.clear();
+      const bool ok = game->placeAt(o, dv, game->hotbar[game->selected], inside ? ToolMode::Inside : ToolMode::Place);
+      const RayHit h = game->world->raycast(o, normalize(dv), 8.0f);
+      logInfo("[test] tapray %s: %s (hit %d %d %d face %d%s%s)", line.c_str() + 7, ok ? "placed" : "not placed", h.cell.x, h.cell.y,
+              h.cell.z, h.face, game->toasts.empty() ? "" : ": ", game->toasts.empty() ? "" : game->toasts.back().text.c_str());
+      continue;
+    }
     if (c == "view" && game) {  // view X Y Z YAW PITCH DIST: the eye DIST blocks from block X Y Z, looking at it
       float yaw = f(4) * PI / 180, pitch = f(5) * PI / 180;
       vec3 dir(std::cos(pitch) * std::sin(yaw), std::sin(pitch), -std::cos(pitch) * std::cos(yaw));

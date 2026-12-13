@@ -118,6 +118,12 @@ Every push to `main` is built for all three platforms. The files are on the [Lat
     other, become one moulding k times as big; where two runs of one size meet at a right angle the corner block
     turns the moulding round it, mitred, outside a building's corner or inside a room's. Each kind's two corners are
     also blocks of their own.
+  - **Arches, columns and mouldings at any angle and size.** Turned with the rotation pad (any angle, not only
+    quarter turns: tilted, leaning, upside down, lying on their back) or sized, these blocks still build themselves.
+    Place the first, then tap each next one onto a face of the one before (up one leg, across the top, down the
+    other; a column's blocks onto its top): each goes in beside the last, along its own slant, and the group builds
+    the same arch, column or moulding as upright, turned and sized as its blocks are. A leg still short when the
+    arch builds hangs down past its blocks: tap the side or underside of what hangs to make the leg longer.
   - **Models of any detail.** A model may have any number of polygons (a Composite capital has about 40,000): a tree
     of boxes over them keeps taps, collisions and light as quick as for a simple one. Mods can make a family of models
     on demand (`game.family{prefix = ..., module = ..., fn = ...}`: `data/base/columns.lua` makes each column's shaft

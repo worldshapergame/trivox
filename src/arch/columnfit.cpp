@@ -276,7 +276,15 @@ std::vector<std::pair<ivec3, uint32_t>> columnBuild(Registry& reg, const std::fu
       addLayer(layers, reg, ls, &xs, own);
       Layer lc = G.mat;
       lc.model = (uint16_t)G.order.capital;
-      addLayer(layers, reg, lc, c.k > 1 ? &big : nullptr, own + ivec3(0, c.n - c.k, 0));
+      // (a capital keeps the turn its blocks were placed with, and a transform's offset is in that turn's frame:
+      // turned back, the offset puts its middle on the shaft's axis whichever way it faces)
+      Xform bigC = big;
+      if (c.k > 1) {
+        const Orientation& O = orientation(lc.rot % 24);
+        for (int i = 0; i < 3; i += 2)
+          bigC.off[i] = (int8_t)(O.m[0][i] * big.off[0] + O.m[2][i] * big.off[2]);
+      }
+      addLayer(layers, reg, lc, c.k > 1 ? &bigC : nullptr, own + ivec3(0, c.n - c.k, 0));
     }
     l.rot = 0;
     addLayer(layers, reg, l, c.k > 1 ? &big : nullptr, own);
