@@ -1449,12 +1449,17 @@ void BuildTool::drawWheel(UI& ui, Rect padArea, bool touch) {
   }
   if (selectMode()) {  // Select's wheel: its actions and how a stamp lands in the middle, the repeats on the right
     wheelHover_ = -1;
-    ui.labelCentered({0, ui.u(10), W, ui.u(12)}, "Select", kWhite, 0.75f);
+    tag(ui, W * 0.5f, ui.u(8), "Select", 0.75f);
     const float rw = std::min(ui.u(150), W * 0.3f), rx = right - rw;
     if (rw > ui.u(60)) drawRepeats(ui, Rect{rx, ui.u(8), rw, H - ui.u(16)}, touch);
     const float x0 = ui.u(8), x1 = rw > ui.u(60) ? rx - ui.u(8) : W - ui.u(8);
     const float bw = std::min(ui.u(420), x1 - x0), bh = 3 * ui.u(26) + 2 * ui.u(2);
-    drawSelectBar(ui, Rect{x0 + (x1 - x0 - bw) * 0.5f, H * 0.5f - bh * 0.5f, bw, bh}, false);
+    const Rect bar{x0 + (x1 - x0 - bw) * 0.5f, H * 0.5f - bh * 0.5f, bw, bh};
+    // (a dark backing as the right panel has: the selection's lines do not show through its buttons)
+    const Rect back{bar.x - ui.u(4), bar.y - ui.u(4), bar.w + ui.u(8), bar.h + ui.u(8)};
+    ui.d.rect(back, Color(0, 0, 0, 170));
+    ui.d.rectOutline(back, std::max(1.0f, ui.s * 0.5f), kDim);
+    drawSelectBar(ui, bar, false);
     return;
   }
   const float cx = W * 0.5f, cy = H * 0.5f;
@@ -1817,7 +1822,9 @@ void BuildTool::drawRepeats(UI& ui, Rect r, bool touch) {
       if (surv) fitLabel(ui, row(), "Survival: 15 away, 32 a side, 1024 blocks, 8 copies", kDim, 0.42f);
     }
   }
-  if (!touch) ui.paragraph(panel.x + pad, y, panel.w - 2 * pad, "Let go of Alt over a shape to pick it", kDim, 0.42f);
+  if (!touch)
+    ui.paragraph(panel.x + pad, y, panel.w - 2 * pad, selectMode() ? "Let go of Alt to close" : "Let go of Alt over a shape to pick it",
+                 kDim, 0.42f);
   if (changed) ghostKey_ = 0;
 }
 

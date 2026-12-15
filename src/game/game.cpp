@@ -2816,7 +2816,7 @@ void Game::drawHUD(UI& ui) {
 
   // ---------------------------------------------------------- mode button + dropdown (right, above arrows)
   if (touchHud) {
-    Rect mb{W - ui.u(70), H - ui.u(146), ui.u(58), ui.u(26)};
+    Rect mb{W - ui.u(80), H - ui.u(146), ui.u(68), ui.u(26)};  // (wide enough for "Select" beside its glyph)
     auto drawGlyph = [&](Rect r, int m, Color c) {
       float cx = r.cx(), cy = r.cy(), k = r.h * 0.28f, t = std::max(1.0f, s * 0.8f);
       switch (m) {
@@ -2877,9 +2877,14 @@ void Game::drawHUD(UI& ui) {
     if (clicked) modeMenu = !modeMenu;
     d.rect(mb, Color(0, 0, 0, 120));
     d.rectOutline(mb, std::max(1.0f, s * 0.6f), modeMenu ? ui.theme.accent : Color(255, 255, 255, 110));
-    Rect gl{mb.x + ui.u(2), mb.y, mb.h, mb.h};
+    Rect gl{mb.x + ui.u(2), mb.y, ui.u(20), mb.h};
     drawGlyph(gl, (int)mode, Color(255, 255, 255));
-    d.text(gl.r() + ui.u(1), mb.cy() - 4 * ui.textPx(0.5f), kModeNames[(int)mode], ui.textPx(0.5f), ui.theme.text);
+    {  // (the name in smaller type when it would run past the caret)
+      float px = ui.textPx(0.5f);
+      const float room = mb.r() - ui.u(8) - (gl.r() + ui.u(1));
+      while (px > 1 && d.textWidth(kModeNames[(int)mode], px) > room) px -= 1;
+      d.text(gl.r() + ui.u(1), mb.cy() - 4 * px, kModeNames[(int)mode], px, ui.theme.text);
+    }
     if (mp && !mp->released && !mp->moved && !modeHeldOpened_ && modeHeld > 0.12)  // (holding: the wheel is coming)
       holdRing(d, vec2(mb.cx(), mb.y - ui.u(16)), ui.u(11), std::max(2.0f, ui.s * 1.2f), (float)((modeHeld - 0.12) / (kPadHold - 0.12)));
     // caret
@@ -3102,7 +3107,7 @@ void Game::drawHUD(UI& ui) {
       vec4 c = cam.viewProj * vec4(rel.x, rel.y, rel.z, 1);
       if (c.w > 0.1f && length(rel) < 600) {
         float x = (c.x / c.w * 0.5f + 0.5f) * (float)ui.fw - ui.ox, y = (0.5f - c.y / c.w * 0.5f) * (float)ui.fh - ui.oy;
-        std::string t = std::to_string(sz.x) + "\xC3\x97" + std::to_string(sz.y) + "\xC3\x97" + std::to_string(sz.z) + " = " +
+        std::string t = std::to_string(sz.x) + " \xC3\x97 " + std::to_string(sz.y) + " \xC3\x97 " + std::to_string(sz.z) + " = " +
                         cmd::fmtCount((int64_t)sz.x * sz.y * sz.z) + " blocks";
         float px = ui.textPx(0.75f), tw = d.textWidth(t, px);
         Rect r{x - tw * 0.5f - ui.u(3), y - ui.u(12), tw + ui.u(6), ui.u(11)};
@@ -3289,7 +3294,7 @@ void Game::drawHUD(UI& ui) {
   if (tool && ready && !creative->open) {
     float c = std::min(ui.u(32), std::max(ui.u(20), (H - ui.u(150) - ui.u(40)) / 3));
     Rect area{W - ui.u(12) - 3 * c, H - ui.u(150) - 3 * c, 3 * c, 3 * c};
-    tool->drawHUD(ui, area, Rect{W - ui.u(70), H - ui.u(146), ui.u(58), ui.u(26)}, touchHud);
+    tool->drawHUD(ui, area, Rect{W - ui.u(80), H - ui.u(146), ui.u(68), ui.u(26)}, touchHud);
   }
 
   // ---------------------------------------------------------- toasts, stats
