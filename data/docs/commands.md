@@ -1766,7 +1766,7 @@ cut all lanterns in selection
 
 puts what was copied where you look (or at a place): turned any way, sized, in copies, or carved out (makes blocks).
 
-    paste [at <place>] [rotated <angle>] [around <axis>] [mirrored <axis>] [sized <how many times as big (1/16 to 8)>] [copies <+N from where it was copied to here, -N steps on>] [skip air|stepped|carved|exact|force|static]
+    paste [at <place>] [rotated <angle>] [around <axis>] [mirrored <axis>] [sized <how many times as big (1/16 to 8)>] [copies <+N from where it was copied to here, -N steps on>] [skip air|stepped|carved|smeared|exact|force|static]
 
 - `at`, `on` or `onto`: a place, place (the keyword may be left out)
 - `rotated` or `turned`: an angle, angle
@@ -1777,6 +1777,7 @@ puts what was copied where you look (or at a place): turned any way, sized, in c
 - flag `skip air`, `ignore air`, `no air`, `without air` or `keep what is there`
 - flag `stepped`, `blocky` or `whole blocks`
 - flag `carved` or `carving`
+- flag `smeared` or `trailing`
 - flag `exact`
 - flag `force`
 - flag `static`, `anchored` or `pinned`
@@ -1799,7 +1800,7 @@ quarter turns and mirrors land cell for cell, air and command blocks too. Any ot
 
 copies blocks to a place in one go, as paste lands them (turned, sized, copies, carved), the clipboard untouched (makes blocks). Also: `stamp copy`.
 
-    stamp [<what blocks or area>] [at <place>] [rotated <angle>] [around <axis>] [mirrored <axis>] [sized <how many times as big (1/16 to 8)>] [copies <+N from where it is to the place, -N steps on>] [skip air|stepped|carved|exact|force|static]
+    stamp [<what blocks or area>] [at <place>] [rotated <angle>] [around <axis>] [mirrored <axis>] [sized <how many times as big (1/16 to 8)>] [copies <+N from where it is to the place, -N steps on>] [skip air|stepped|carved|smeared|exact|force|static]
 
 - the words right after it: what (blocks or an area) (what blocks or area), may be left out
 - `at`, `on`, `onto` or `into`: a place, place (the keyword may be left out)
@@ -1811,6 +1812,7 @@ copies blocks to a place in one go, as paste lands them (turned, sized, copies, 
 - flag `skip air`, `ignore air`, `no air`, `without air` or `keep what is there`
 - flag `stepped`, `blocky` or `whole blocks`
 - flag `carved` or `carving`
+- flag `smeared` or `trailing`
 - flag `exact`
 - flag `force`
 - flag `static`, `anchored` or `pinned`
@@ -1853,6 +1855,34 @@ push face at there by 4 border with stone overwrite
 ```
 
 the face is every block joined to that one in its plane with the same side open (within 48 blocks of it), never round a corner. edges: only the cells beside an open side or a hole; inside: the rest; border: all of it and a ring a block wide round it. Pushed out, it fills only air, water and the like unless overwrite is said
+
+### smear
+
+copies blocks to a place and at every block of the way there, turning and sizing along it (a smear) (makes blocks). Also: `smear copy`.
+
+    smear [<what blocks or area>] [at <place>] [rotated <angle>] [around <axis>] [mirrored <axis>] [sized <how many times as big at the end (1/16 to 8)>] [skip air|stepped|carved|exact|force|static]
+
+- the words right after it: what (blocks or an area) (what blocks or area), may be left out
+- `at`, `on`, `onto` or `into`: a place, place (the keyword may be left out)
+- `rotated` or `turned`: an angle, angle
+- `around` or `about`: an axis, axis
+- `mirrored` or `flipped`: an axis, axis
+- `sized` or `scaled`: a size, how many times as big at the end (1/16 to 8)
+- flag `skip air`, `ignore air`, `no air`, `without air` or `keep what is there`
+- flag `stepped`, `blocky` or `whole blocks`
+- flag `carved` or `carving`
+- flag `exact`
+- flag `force`
+- flag `static`, `anchored` or `pinned`
+
+```cmd
+smear selection at there + 10 north
+smear selection at there + 12 up turned 90
+smear from 0 40 0 to 2 42 2 at 20 40 0 sized 2
+smear selection at there + 8 east carved
+```
+
+as many copies as the longest side of the way (256 at most), each a step further, turned and sized a step more: a twisting column, a tapering horn, or a smooth tunnel when carved. paste and stamp do the same with the flag smeared
 
 ### move
 

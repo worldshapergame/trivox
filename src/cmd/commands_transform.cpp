@@ -220,7 +220,7 @@ struct PastePlan {
   bool grid = true;
   GridMap M;                       // (on the grid)
   std::vector<build::Move> moves;  // (off it: each copy's, from the copy's cells, relative to its anchor)
-  bool carve = false, stepped = false;
+  bool carve = false, stepped = false, smear = false;
   int copies = 1;
   std::string words;               // what it was told, for the report ("turned 30, sized 2, 3 copies")
 };
@@ -284,13 +284,20 @@ bool pastePlan(Exec& ex, const Clipboard& clip, ivec3 at, PastePlan& p) {
       say(std::to_string(std::abs(p.copies)) + (p.copies > 0 ? " copies" : " steps"));
     }
   }
+  // smeared: a copy at every block of the way from where it was copied to here (the smear command, or the flag)
+  p.smear = ex.flag("smeared") || (ex.st.cmd && ex.st.cmd->name() == "smear");
+  if (p.smear) {
+    if (!clip.hasFrom) return ex.fail("a smear runs from where it was copied: copy it again"), false;
+    p.grid = false;
+    say("smeared");
+  }
   p.carve = ex.flag("carving");
   p.stepped = ex.flag("stepped");
   if (p.carve) p.grid = false;
   if (p.grid) return true;
   const double I[3][3] = {{1, 0, 0}, {0, 1, 0}, {0, 0, 1}};
   const build::Move to = build::anchorMove(at, R, size);
-  p.moves = build::floatMoves(build::anchorMove(clip.from, I, 1), to, p.copies, false);
+  p.moves = build::floatMoves(build::anchorMove(clip.from, I, 1), to, p.copies, p.smear);
   return true;
 }
 // the cells a move takes the box lo..hi (cells, both in) to
@@ -1282,7 +1289,7 @@ void addTransformCommands(std::vector<CmdDef>& out) {
                  P("around|about", K_AXIS, false, false, "axis"), P("mirrored|flipped", K_AXIS, false, false, "axis"),
                  P("sized|scaled", K_SIZE, false, false, "how many times as big (1/16 to 8)"),
                  P("copies", K_NUM, false, false, "+N from where it was copied to here, -N steps on")};
-    c.flags = {skip, "stepped|blocky|whole blocks", "carved|carving", "exact", "force"};
+    c.flags = {skip, "stepped|blocky|whole blocks", "carved|carving", "smeared|trailing", "exact", "force"};
     c.examples = {"paste", "paste on there", "paste at ~ ~ ~5", "paste rotated 90", "paste mirrored left-right skip air",
                   "paste turned 30", "paste sized 2", "paste turned 15 copies 6",
                   "paste carved"};
@@ -1307,7 +1314,7 @@ void addTransformCommands(std::vector<CmdDef>& out) {
                  P("around|about", K_AXIS, false, false, "axis"), P("mirrored|flipped", K_AXIS, false, false, "axis"),
                  P("sized|scaled", K_SIZE, false, false, "how many times as big (1/16 to 8)"),
                  P("copies", K_NUM, false, false, "+N from where it is to the place, -N steps on")};
-    c.flags = {skip, "stepped|blocky|whole blocks", "carved|carving", "exact", "force"};
+    c.flags = {skip, "stepped|blocky|whole blocks", "carved|carving", "smeared|trailing", "exact", "force"};
     c.examples = {"stamp selection at there", "stamp selection at there turned 30",
                   "stamp from 0 40 0 to 4 44 4 at 20 40 0 sized 2", "stamp selection at there + 8 up turned 90 copies 8",
                   "stamp selection at there carved"};
@@ -1335,6 +1342,27 @@ void addTransformCommands(std::vector<CmdDef>& out) {
              "border: all of it and a ring a block wide round it. Pushed out, it fills only air, water and the like "
              "unless overwrite is said";
     c.run = runExtrude;
+    add(c);
+  }
+  {
+    CmdDef c;
+    c.names = "smear|smear copy";
+    c.group = "Copy & transform";
+    c.effect = O_CREATES;
+    c.help = "copies blocks to a place and at every block of the way there, turning and sizing along it (a smear)";
+    c.object = K_TARGET;
+    c.objectHelp = "what blocks or area";
+    c.phrases = {P("at|on|onto|into", K_POS, false, true, "place"), P("rotated|turned", K_ANGLE, false, false, "angle"),
+                 P("around|about", K_AXIS, false, false, "axis"), P("mirrored|flipped", K_AXIS, false, false, "axis"),
+                 P("sized|scaled", K_SIZE, false, false, "how many times as big at the end (1/16 to 8)")};
+    c.flags = {skip, "stepped|blocky|whole blocks", "carved|carving", "exact", "force"};
+    c.examples = {"smear selection at there + 10 north", "smear selection at there + 12 up turned 90",
+                  "smear from 0 40 0 to 2 42 2 at 20 40 0 sized 2", "smear selection at there + 8 east carved"};
+    c.more = "as many copies as the longest side of the way (256 at most), each a step further, turned and sized a "
+             "step more: a twisting column, a tapering horn, or a smooth tunnel when carved. paste and stamp do the "
+             "same with the flag smeared";
+    c.run = runStamp;
+    c.preview = previewStamp;
     add(c);
   }
   {

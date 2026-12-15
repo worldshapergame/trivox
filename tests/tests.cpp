@@ -7382,6 +7382,19 @@ static void testTransformCommands(Content& c, World& w, TestCmdEnv& env, cmd::Co
     run("extrude face at " + at(61, y1 + 5, 61) + " facing up by 1");
     CHECK(env.failed());
     run("delete " + box(ivec3(59, y1, 59), ivec3(63, y1, 63)) + " force");
+    // smeared: a copy at every block of the way (stamp's flag, and the smear command)
+    run("delete " + box(ivec3(64, y1, 28), ivec3(73, y1 + 6, 32)) + " force");
+    run("place stone at " + at(66, y1, 30));
+    run("stamp from " + at(66, y1, 30) + " to " + at(66, y1, 30) + " at " + at(71, y1, 30) + " smeared");
+    CHECK(!env.failed() && countIn(ivec3(66, y1, 30), ivec3(71, y1, 30), isStone) == 6);
+    CHECK(countIn(ivec3(64, y1, 28), ivec3(73, y1 + 6, 32), notAir) == 6);
+    run("undo");
+    CHECK(countIn(ivec3(64, y1, 28), ivec3(73, y1 + 6, 32), notAir) == 1);
+    run("smear from " + at(66, y1, 30) + " to " + at(66, y1, 30) + " at " + at(66, y1 + 4, 30));
+    CHECK(!env.failed() && countIn(ivec3(66, y1, 30), ivec3(66, y1 + 4, 30), isStone) == 5);
+    run("undo");
+    CHECK(countIn(ivec3(64, y1, 28), ivec3(73, y1 + 6, 32), notAir) == 1);
+    run("delete " + box(ivec3(66, y1, 30), ivec3(66, y1, 30)) + " force");
   }
   run("cut selection");
   CHECK(countIn(A, B, notAir) == 0);
