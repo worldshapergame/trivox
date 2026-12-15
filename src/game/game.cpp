@@ -2743,8 +2743,9 @@ void Game::drawHUD(UI& ui) {
     arrowUp_ = arrowDown_ = false;
     modeMenu = false;
   }
-  // crosshair: PC controls act where it points
-  if (pcControls && !creative->open && ready) {
+  // crosshair: PC controls act where it points (not while the Build wheel is open: the mouse is free then, and the
+  // crosshair would show through the wheel's panels)
+  if (pcControls && !creative->open && ready && !(tool && tool->wheelOpen())) {
     float k = ui.u(6), t = std::max(1.0f, std::round(s * 0.7f));
     float cx = std::round(W * 0.5f), cy = std::round(H * 0.5f);
     Color sh(0, 0, 0, 120), c(255, 255, 255, 220);
