@@ -250,6 +250,53 @@ static void testCarve(Content& c) {
     }
   }
 
+  // ---- two blocks that meet, turned 30 degrees (a build carved with): where they meet nothing is left between them,
+  // no paper-thin wall (their numbers rounded to a 64th of a unit left one), and together they take two blocks
+  {
+    Cut a, b;
+    const Layer l0 = reg.state(sStone).l[0];
+    CHECK(layerCut(reg, l0, ivec3(0, 0, 0), a) && layerCut(reg, l0, ivec3(1, 0, 0), b));
+    const Move mv = Move::turnAbout(D3(1, 0.5, 0.5), D3(0, 1, 0), 30).then(Move::by(D3(29.3, 20.25, 30.2)));
+    a = movedCut(a, mv), b = movedCut(b, mv);
+    cutSteps(a), cutSteps(b);
+    const D3 mid = mv.apply(D3(1, 0.5, 0.5)), n = mv.turn(D3(1, 0, 0)), e = mv.turn(D3(0, 0, 1));
+    ivec3 lo, hi, lo2, hi2;
+    cutCells(reg, a, lo, hi);
+    cutCells(reg, b, lo2, hi2);
+    lo = ivec3(std::min(lo.x, lo2.x), std::min(lo.y, lo2.y), std::min(lo.z, lo2.z));
+    hi = ivec3(std::max(hi.x, hi2.x), std::max(hi.y, hi2.y), std::max(hi.z, hi2.z));
+    double removed = 0;
+    int between = 0, open = 0;
+    for (int z = lo.z; z <= hi.z; z++)
+      for (int y = lo.y; y <= hi.y; y++)
+        for (int x = lo.x; x <= hi.x; x++) {
+          const ivec3 cell(x, y, z);
+          uint32_t s = sStone, out = 0;
+          if (carveState(reg, s, cell, a, out)) s = out;
+          if (s && carveState(reg, s, cell, b, out)) s = out;
+          if (s == sStone) continue;
+          if (!s) {
+            removed += 1;
+            continue;
+          }
+          const Layer& l = reg.state(s).l[0];
+          const ModelDef& m = reg.model(l.model);
+          if (!closed(m.polys)) open++;
+          removed += 1 - polyVolume(m.polys) / 4096;
+          for (const ModelPoly& p : m.polys) {  // (a polygon lying where the two meet, inside their shared face)
+            bool on = true;
+            for (int i = 0; i < p.n && on; i++) {
+              const D3 w = worldOf(reg, l, cell, D3(p.v[i]));
+              on = std::fabs(dot(n, w - mid)) < 0.02 && std::fabs(w.y - mid.y) < 0.48 && std::fabs(dot(e, w - mid)) < 0.48;
+            }
+            between += on;
+          }
+        }
+    std::printf("  carve: two blocks turned 30 degrees: removed %.4f blocks, %d polygons between them\n", removed, between);
+    CHECK(open == 0 && between == 0);
+    CHECK(std::fabs(removed - 2) < 0.002);
+  }
+
   // ---- one recipe, one model: a level cut through a row of cells
   {
     std::unordered_set<int> ids;

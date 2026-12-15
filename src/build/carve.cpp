@@ -19,7 +19,10 @@ namespace {
 
 constexpr double kPi = 3.14159265358979323846;
 constexpr double kEps = 1e-5;  // (1/16 voxel units: a hundred-thousandth of a voxel's sixteenth)
-constexpr double kQ = 64;      // numbers in names: in 1/64 of the model frame's units
+// numbers in names: in 2^-24 of the model frame's units. Fine, so that cutters that meet (the blocks of a build carved
+// with, turned 30 degrees) meet within kEps once rounded: their faces then go where they touch. Rounded coarser (a
+// 64th), each turned cutter's faces moved by up to a 30th of a unit, leaving a paper-thin wall between them.
+constexpr double kQ = 16777216;
 
 // ---------------------------------------------------------------- 3x3 helpers
 void inv3(const double a[3][3], double o[3][3]) {
@@ -1383,7 +1386,8 @@ struct Carved {
   std::vector<CP> solid, sheets;
   double vol0 = 0, area0 = 0;
   bool same() const { return std::fabs(signedVolume(solid) - vol0) < 1e-3 && std::fabs(sheetArea(sheets) - area0) < 1e-3; }
-  bool none() const { return signedVolume(solid) < 1e-4 && sheetArea(sheets) < 1e-4; }
+  // (a sliver where two cutters meet, as thin as their numbers' rounding, is nothing)
+  bool none() const { return signedVolume(solid) < 0.01 && sheetArea(sheets) < 0.01; }
 };
 Carved carveCPs(Registry& reg, const ModelDef& base, const std::vector<Cut>& cuts) {
   Carved r;
@@ -1455,6 +1459,7 @@ static bool buildCarved(Registry& reg, const std::string& name, const std::strin
   Carved r = carveCPs(reg, b, cuts);
   none = r.none();
   same = !none && r.same();
+  if (none) r.solid.clear(), r.sheets.clear();  // (made from its name: empty, as carveLayer takes it)
   m = b;
   m.name = name;
   m.aliases.clear();
