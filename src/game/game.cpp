@@ -3112,6 +3112,9 @@ void Game::drawHUD(UI& ui) {
         float px = ui.textPx(0.75f), tw = d.textWidth(t, px);
         Rect r{x - tw * 0.5f - ui.u(3), y - ui.u(12), tw + ui.u(6), ui.u(11)};
         if (r.r() > 0 && r.x < W && r.b() > 0 && r.y < H) {
+          // (kept whole on the screen when its middle is near an edge)
+          r.x = std::clamp(r.x, ui.u(4), std::max(ui.u(4), W - r.w - ui.u(4)));
+          r.y = std::clamp(r.y, ui.u(4), std::max(ui.u(4), H - r.h - ui.u(4)));
           d.rect(r, Color(0, 0, 0, 130));
           d.text(r.x + ui.u(3), std::floor(r.cy() - 4 * px), t, px, Color(255, 255, 255), true);
         }

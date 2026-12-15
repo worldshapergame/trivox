@@ -1530,7 +1530,7 @@ void BuildTool::drawRepeats(UI& ui, Rect r, bool touch) {
   int rows = 1 + (int)repeats.size() + (repeats.empty() ? 0 : 1) + ((int)repeats.size() < kMaxRepeats ? 1 : 0) + 1;
   if (repSel_ >= 0 && repSel_ < (int)repeats.size()) rows += rowsOf(repeats[repSel_]);
   if (randomOn) rows += 2;
-  rows += 1 + (powersOpen_ ? 2 + (g_.powers.air ? 1 : 0) + (g_.buildSurvival ? 1 : 0) : 0);  // (Powers)
+  rows += 1 + (powersOpen_ ? (touch ? 3 : 2) + (g_.powers.air ? 1 : 0) + (g_.buildSurvival ? 2 : 0) : 0);  // (Powers)
   if (!touch) rows++;
   Rect panel{r.x, r.y, r.w, pad * 2 + rows * (rh + gap)};
   panel.y = std::max(r.y, r.cy() - panel.h * 0.5f);
@@ -1556,7 +1556,7 @@ void BuildTool::drawRepeats(UI& ui, Rect r, bool touch) {
     int got = 0;
     if (toolButton(ui, ui.id(idn, salt * 2), {rr.x, rr.y, bw, rr.h}, "-")) got = -1;
     if (toolButton(ui, ui.id(idn, salt * 2 + 1), {rr.r() - bw, rr.y, bw, rr.h}, "+")) got = 1;
-    ui.labelCentered({rr.x + bw, rr.y, rr.w - 2 * bw, rr.h}, text, kWhite, 0.42f);
+    fitLabel(ui, {rr.x + bw, rr.y, rr.w - 2 * bw, rr.h}, text, kWhite, 0.42f);  // (smaller type when it would not fit)
     return got;
   };
   auto num = [](double v) {
@@ -1805,21 +1805,32 @@ void BuildTool::drawRepeats(UI& ui, Rect r, bool touch) {
         }
         if (!may) d.rect(bb, Color(0, 0, 0, 130));  // (dimmed)
       };
-      Rect a = row();
-      float w3 = a.w / 3;
-      sw({a.x, a.y, w3 - ui.u(1), a.h}, "bt_p_air", "Air", pw.air, true);
-      sw({a.x + w3, a.y, w3 - ui.u(1), a.h}, "bt_p_rep", "Replace", pw.replace, true);
-      sw({a.x + 2 * w3, a.y, w3 - ui.u(1), a.h}, "bt_p_fast", "Fast", pw.fast, true);
-      a = row();
-      sw({a.x, a.y, w3 - ui.u(1), a.h}, "bt_p_static", "Static", g_.pad.fixed, true);
-      sw({a.x + w3, a.y, w3 - ui.u(1), a.h}, "bt_p_far", "Far reach", pw.farReach, !surv);
-      sw({a.x + 2 * w3, a.y, w3 - ui.u(1), a.h}, "bt_p_clip", "No clip", pw.noClip, !surv);
+      // (three to a row; two on a phone, where the panel is narrow, so the words stay readable)
+      struct Sw {
+        const char* id;
+        const char* label;
+        bool* v;
+        bool may;
+      };
+      const Sw sws[6] = {{"bt_p_air", "Air", &pw.air, true},          {"bt_p_rep", "Replace", &pw.replace, true},
+                         {"bt_p_fast", "Fast", &pw.fast, true},       {"bt_p_static", "Static", &g_.pad.fixed, true},
+                         {"bt_p_far", "Far reach", &pw.farReach, !surv}, {"bt_p_clip", "No clip", &pw.noClip, !surv}};
+      const int per = touch ? 2 : 3;
+      Rect a;
+      for (int i = 0; i < 6; i++) {
+        if (i % per == 0) a = row();
+        const float wc = a.w / per;
+        sw({a.x + (i % per) * wc, a.y, wc - ui.u(1), a.h}, sws[i].id, sws[i].label, *sws[i].v, sws[i].may);
+      }
       if (pw.air)
         if (int s2 = stepper(row(), "Air distance " + num(std::round(g_.airDistance())), "bt_p_dist", 0)) {
           pw.airDist = std::clamp(pw.airDist + s2 * 3, 3, 48);
           changed = true;
         }
-      if (surv) fitLabel(ui, row(), "Survival: 15 away, 32 a side, 1024 blocks, 8 copies", kDim, 0.42f);
+      if (surv) {  // (two lines: one would not fit the panel)
+        fitLabel(ui, row(), "Survival: 15 away, 32 a side,", kDim, 0.42f);
+        fitLabel(ui, row(), "1024 blocks, 8 copies at most", kDim, 0.42f);
+      }
     }
   }
   if (!touch)
