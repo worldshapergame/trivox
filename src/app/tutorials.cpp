@@ -13,7 +13,7 @@
 #include "world/registry.h"
 
 const std::vector<std::string>& tutorialDiagrams() {
-  static const std::vector<std::string> v = {"directions", "relative", "units", "colours", "keys", "phone", "chain"};
+  static const std::vector<std::string> v = {"directions", "relative", "units", "colours", "keys", "phone", "chain", "buildkeys"};
   return v;
 }
 
@@ -547,9 +547,23 @@ float Tutorials::diagram(UI& ui, Renderer& ren, Registry& reg, const std::string
     }
     return h;
   }
-  if (name == "keys") {
+  if (name == "keys" || name == "buildkeys") {  // (the chat's keys; the build tools' keys)
     struct K { std::vector<const char*> keys; const char* what; };
-    static const K rows[] = {
+    static const std::vector<K> buildRows = {
+        {{"hold Left Alt"}, "the Build wheel: shapes, Carve, repeats, powers"},
+        {{"right button"}, "a shape's next point (the last one builds; in Break: the left)"},
+        {{"wheel"}, "moves the point being placed nearer or further"},
+        {{"X"}, "an extra point at the crosshair"},
+        {{"C"}, "clears the extra points"},
+        {{"Esc"}, "drops the shape (Select: the floating copy, then the box)"},
+        {{"B"}, "Select and back"},
+        {{"Ctrl+C", "Ctrl+X"}, "copy, cut what is selected"},
+        {{"Ctrl+V", "Ctrl+D"}, "paste, duplicate it (a floating copy)"},
+        {{"Delete"}, "erases what is selected"},
+        {{"Enter"}, "stamps the floating copy"},
+        {{"Ctrl+Z", "Ctrl+Y"}, "undo, redo (by hand too)"},
+    };
+    static const std::vector<K> chatRows = {
         {{"/"}, "opens the chat with / typed"},
         {{"T"}, "opens the chat empty"},
         {{"\xE2\x86\x91", "\xE2\x86\x93"}, "pick a suggestion (on an empty line: lines sent before)"},
@@ -559,8 +573,9 @@ float Tutorials::diagram(UI& ui, Renderer& ren, Registry& reg, const std::string
         {{"I"}, "inspects the block you look at (the command that makes it)"},
         {{"hold right button"}, "on a command block: opens its commands"},
     };
+    const std::vector<K>& rows = name == "keys" ? chatRows : buildRows;
     const float kh = px * 14, rowH = kh + px * 4;
-    float h = (sizeof(rows) / sizeof(rows[0])) * rowH + px * 6;
+    float h = rows.size() * rowH + px * 6;
     if (!draw) return h;
     Rect r{x, y, w, h};
     d.rect(r, frame);

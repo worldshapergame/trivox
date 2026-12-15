@@ -266,6 +266,69 @@ and nobody has to change router settings.
   - **Remove** (host only) takes them out of the game. They can come back with the code unless blocked.
   Names are what players call themselves, so blocking keeps a name out, not a person.
 
+## Building tools
+
+Shapes, carving, copies and the switches of a world editor are part of the ordinary Place and Break, on a phone as
+on a PC. What you hold shows first as a see-through preview (a ghost), the rotation pad turns, mirrors and sizes
+whatever it is, and each action is one step of undo, shared with the commands' `undo`.
+
+- **The Build wheel** picks a shape and its settings: hold Left Alt on a PC (let go over a shape to pick it; a tap
+  of Alt flips between Single and the last shape), hold the mode button on a phone, or tap the shape chip left of
+  the rotation pad.
+- **Shapes:** Single (a tap, as always), Line, Wall, Floor, Box, Ball, Prism (3 to 64 sides, a top size that makes a
+  cone or a pyramid, a star), Circle, and Face. Filled, hollow (1 to 5 thick) or frame; equal sides on or off.
+  - **Smooth** (the default): slanted lines, walls and floors are made of blocks turned to follow them (a diagonal
+    beam is planks laid along it), and round shapes trim their edge blocks to the exact surface. **Stepped** is the
+    classic block look.
+  - Each block goes in as a tap would put it, at the held block's size: a wall of 2-voxel stones is laid stone by
+    stone, and arches, columns and mouldings in a shape build themselves.
+  - Break takes the same shapes away: a smooth Ball in Break leaves a round hole.
+  - **Extra points** bend and stretch a shape: a line becomes a curve through them, a wall follows the curve, a
+    floor takes them as its corners, a box or a ball grows to take them in, a prism's top leans to them, a circle
+    goes through three at any tilt.
+- **Face** (WorldShaper's truder): aim at a face and the flat surface it belongs to is picked, across different
+  blocks. Place pushes it out a layer at a time, Break pulls it in. Options: depth, the whole face, its edges, its
+  inside or a border round it, overwrite, the held block or the face's own blocks, corners joined or not.
+- **Carving:** switch Break from Cells to Carve and the held block becomes the cutting tool, at the pad's turn, size
+  and offset. A ball 2 voxels wide makes a round dent, a turned slab a slanted notch, an arch an arched doorway;
+  a Line of balls cuts a smooth groove. Every model is cut exactly, including arches, columns, ladders and loose
+  bodies, and a carved ladder can still be climbed. A copied build can carve too (see Select).
+- **Repeats** (the wheel's right panel), up to 4 chained, on taps, shapes, Face, carving and stamps: **Mirror** (up
+  to three planes, or one through three points at any tilt), **Array** (a count and a step, straight or along a
+  curve through points, turning with it), **Radial** (slices round an axis), and **Random** (each block from the
+  hotbar slots you tick, at random or in turn). Their planes and axes show as fine drifting lines.
+- **Select** (a mode: B on a PC, or a tap on the mode button's list): two corners make a box, a double tap (Ctrl+click)
+  takes the joined blocks of one kind, and the box's sides can be dragged. Then Copy, Cut, Paste, Duplicate, Move,
+  Stack, Smear, Erase, Fill, Replace, Mirror and Extrude.
+  - A pasted copy floats as a ghost with handles: move it, turn it to any angle and size it with the pad (a phone:
+    drag it, pinch to size, twist to turn). It stays for more stamps until Done.
+  - **Copies:** +N spreads N copies from where it was copied up to the ghost, sharing out its turn and size, so a
+    row twists and tapers; -N repeats the whole move N times, for spirals and coiling stairs.
+  - **How it lands:** Exact (every block keeps its own turn, size and offset), Stepped (a block per cell), Loose (one
+    body that rests on what is under it) or Carve (its shape is cut out of what is there). It overwrites everything,
+    only solid blocks or only air.
+- **Powers** (the wheel's right panel; a chip beside the hotbar shows each one on):
+  - **Air:** with nothing nearer, a tap places in the air at a set distance (3 to 48 voxels).
+  - **Replace:** placing swaps the block you aim at for the one you hold.
+  - **Fast:** a held button keeps placing or breaking wherever the aim sweeps (a phone: hold still a moment, then
+    drag), never on what that hold just placed and never through what it just dug.
+  - **Static:** what you place never falls (the pad's Static).
+  - **Far reach:** 256 voxels instead of 96.
+  - **No clip:** flying passes through blocks (off: flying bumps into them).
+- **Survival building** (Pause > World, `building survival`, or `rule survival building on`): every tool and power
+  stays, limited in reach. One action reaches 15 voxels from the eye, 32 voxels a side, 1,024 blocks and 8 copies
+  and repeats multiplied together; a selection is 32 voxels a side at most; Far reach and No clip are off. A preview
+  past a limit fades, its box is crossed and it says why. In a shared game it is the host's setting, and the host
+  checks what visitors build.
+- **The look says what will happen**, not a colour: a thin solid outline and a soft shimmer to place, a marching
+  dashed outline and sliding stripes to break or carve, a double outline and a slow breathing for a stamp, corner
+  brackets for a selection. Colours stay for what belongs to commands. Settings > *Reduce motion* stills them.
+- **Playing together:** everyone sees what the others are about to build (their ghosts, shapes, selections,
+  floating copies and repeat planes), fainter, with their name. Settings > *Show what others are about to build*
+  hides them. A visitor's undo takes back only their own actions.
+- **Undo:** Ctrl+Z and Ctrl+Y on a PC; on a phone an undo arrow shows for a few seconds after each action, and the
+  wheel has Undo and Redo.
+
 ## Controls
 
 Phones use touch controls. On a PC the mouse and keyboard work like in other block games; touching a touchscreen
@@ -274,7 +337,7 @@ switches to the touch controls, and clicking the mouse switches back.
 | Action | Touch | PC |
 |---|---|---|
 | Move | joystick, bottom left | WASD |
-| Jump / fly up | ▲ (double-tap to toggle flying: you then pass through everything) | Space (double-tap to fly) |
+| Jump / fly up | ▲ (double-tap to toggle flying: you then pass through everything, unless the No clip power is off) | Space (double-tap to fly) |
 | Crouch (1 m, the view glides down) / fly down | ▼ | Shift |
 | Climb a ladder | walk into it or ▲; ▼ goes down; the Climb button (shown beside a ladder) holds on | walk into it or Space; Shift goes down; F holds on |
 | Look | drag anywhere | move the mouse |
@@ -286,6 +349,11 @@ switches to the touch controls, and clicking the mouse switches back.
 | Turn / mirror the next block | the rotation pad above the mode button | Up/Down tilt, Left/Right roll, Ctrl + Left/Right turn, `,` mirror sideways, `.` mirror upside down |
 | Straighten it / pad settings | tap / hold the pad's middle | Backspace / R |
 | Hotbar | tap a slot | 1-9 or the mouse wheel |
+| Build wheel (shapes, Carve, repeats, powers) | hold the mode button, or tap the shape chip left of the pad | hold Left Alt |
+| Draw a shape | hold a block a moment, then drag (or tap the start, then the end); handles adjust it, â builds | right click each point (left click in Break), the last one builds; the wheel moves the point nearer or further; Esc drops it |
+| Extra point for a shape | + Point, then tap | X (C clears them) |
+| Select | Select mode: tap two corners, double-tap for joined blocks, the bar over the hotbar | B; left click, then right click; Ctrl+click for joined blocks; Ctrl+C / X / V / D, Delete, Enter |
+| Undo / redo | the arrow shown after each action, or the wheel | Ctrl+Z / Ctrl+Y |
 | Creative menu | + at the end of the hotbar | E |
 | Pause / chat / a command | buttons at the top left | Esc / T / `/` |
 | A block's panel (a command block's commands, or what any block is) | Tweak mode, tap the block | hold right click on a command block; I for the block at the crosshair |

@@ -271,7 +271,9 @@ are made of; `unmix` takes a mix apart. `inspect` (or I on a PC) says what the b
 
 ## Shapes
 
-A shape puts a block wherever its middle is inside the shape, so even small ones are as round as blocks allow.
+Round shapes (balls, domes, cylinders, discs, cones, pyramids, prisms) and turned boxes are smooth: the blocks their
+surface crosses are trimmed to it exactly, so even small ones are round. `stepped` keeps whole blocks, wherever a
+block's middle is inside the shape.
 Every shape takes `at` (without it, it stands on the block you look at), `of <block>` (without it, what you hold),
 `hollow` or `thickness N` (only a shell), `open` (no ends), `keep` (only fills air), `replacing <what>`,
 `pointing <direction>` (which way its top points), `turned` and `tilted`.
@@ -687,6 +689,54 @@ cancel
   blocks back to everyone; the host can turn "Visitors can use commands" off on the Multiplayer screen. Command
   blocks run on the host only, and every player sees what they build.
 - What a world was taught (definitions, aliases, global variables, rules, command blocks) is saved with it.
+
+## Building by hand
+
+Everything commands build, you can also build by hand in Place and Break, on a phone as on a PC. What you hold shows
+first as a see-through ghost, the rotation pad turns, mirrors and sizes whatever it is, and each action is one step
+of `undo`, the same list commands use.
+
+- **The Build wheel** (hold Left Alt on a PC; hold the mode button on a phone, or tap the shape chip left of the pad)
+  picks a shape: Single (a tap), Line, Wall, Floor, Box, Ball, Prism, Circle or Face, filled, hollow or a frame.
+- **Points:** a PC sets a shape's points with the right button (in Break the left), the last one builds. On a phone,
+  hold a block a moment and drag, or tap the start and then the end; handles move the points and the tick builds.
+  Extra points (X on a PC, + Point on a phone) bend a line into a curve, curve a wall, give a floor its corners.
+- **Smooth or Stepped:** smooth shapes trim their edge blocks to the exact surface and lay slanted lines and walls
+  from turned blocks, as the shape commands do; stepped keeps whole blocks.
+
+![scene: sphere of stone radius 4]
+
+![scene: sphere of stone radius 4 stepped]
+
+- **Face** pushes the flat face you aim at out a layer at a time (Place), or pulls it in (Break).
+- **Carve** (the wheel, for Break): the held block, turned and sized by the pad, is the tool, and its exact shape is
+  cut out of what you aim at. A copied build carves too, as `carve` does with a shape:
+
+![scene: box of stone 7 by 4 by 7 => carve sphere radius 3 at there + 4 up]
+
+- **Repeats** do each action again: Mirror, Array, Radial (4 at most, chained), and Random takes the blocks from
+  the hotbar slots you tick.
+- **Select** (B on a PC, or the mode list): two corners make a box. Copy, cut, paste, duplicate, move, stack, smear,
+  erase, fill, replace, mirror or extrude it. A pasted copy floats as a ghost the pad turns and sizes, and lands
+  exactly (every block keeps its turn, size and offset), stepped, loose, or carved out of what is there.
+- **Powers:** Air (place in the air), Replace (swap the block you aim at), Fast (keep placing or breaking where the
+  aim sweeps), Static, Far reach and No clip.
+
+On a PC:
+
+![diagram: buildkeys]
+
+**Survival building** keeps every tool and power but limits what one action reaches: 15 voxels from you, 32 a side,
+1,024 blocks and 8 copies at once, and a selection of 32 a side; Far reach and No clip are off. A ghost past a limit
+fades, crossed, and says why. In a shared game it is the host's setting, and the host checks everyone's building.
+
+```cmd
+building survival
+building creative
+rule survival building off
+carve sphere radius 3
+sphere of stone radius 6 stepped
+```
 
 <!-- REFERENCE BEGINS: made by the game (trivox_tests --docs data/docs/commands.md); do not edit by hand -->
 
