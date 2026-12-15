@@ -7,15 +7,23 @@
 //    turns it.
 //  * Resizing by a whole number makes every block that many times bigger (exact); other sizes take the nearest
 //    block (shrinking: what most of the blocks it covers are).
+//  * paste turned by any angle, sized or in copies lands as the Select tool stamps a floating copy (build/select.h):
+//    Exact (every block keeps its exact turn, size and offset) unless stepped, or carved out of what is there.
 // Turning conventions: an angle is clockwise seen from the axis's end (rotate: from above, like a compass; tilt: from
 // your right, so the top goes away from you; roll: as you see it).
 #include "cmd/cmdutil.h"
 #include "cmd/transform.h"
 #include "world/world.h"
+#include "build/carve.h"
 #include "build/place.h"
+#include "build/select.h"
+#include "build/shaper.h"
 #include <algorithm>
+#include <climits>
 #include <cmath>
 #include <cstring>
+#include <unordered_map>
+#include <unordered_set>
 
 namespace cmd {
 namespace {
@@ -198,27 +206,113 @@ int runCut(Exec& ex, const Stmt& st) { return copyOrCut(ex, st, true); }
 // clockwise seen from the axis's end: a right-handed turn about the other way
 GridMap clockwise(ivec3 axis, int quarters) { return GridMap::turn(ivec3(0, 0, 0) - axis, quarters); }
 
-// the turn and mirror a paste is given (quarter turns only)
-bool pasteMap(Exec& ex, GridMap& M) {
-  M = GridMap();
+// How a paste lands. On the grid (quarter turns and mirrors, its own size, one copy): cell for cell, exactly as
+// copied, its air and command blocks too. Any other turn, a size, copies or carving: as the Select tool stamps a
+// floating copy (the same moves: build::anchorMove, floatMoves), each block Exact (its exact turn, size and offset)
+// unless stepped; carving cuts the copy's shape out of what is there. Air and command blocks stay behind then.
+constexpr int kPasteCopiesMost = 64;
+constexpr size_t kPasteCutsMost = 16384;      // block shapes a carving paste cuts with (as the Select tool's Carve)
+constexpr int64_t kPasteBlocksMost = 1000000;  // blocks all its copies hold
+constexpr size_t kPasteCarveCells = 4000000;   // cells a carving paste looks at
+struct PastePlan {
+  bool grid = true;
+  GridMap M;                       // (on the grid)
+  std::vector<build::Move> moves;  // (off it: each copy's, from the copy's cells, relative to its anchor)
+  bool carve = false, stepped = false;
+  int copies = 1;
+  std::string words;               // what it was told, for the report ("turned 30, sized 2, 3 copies")
+};
+void mul3(const double A[3][3], const double B[3][3], double O[3][3]) {
+  double T[3][3];
+  for (int i = 0; i < 3; i++)
+    for (int j = 0; j < 3; j++) T[i][j] = A[i][0] * B[0][j] + A[i][1] * B[1][j] + A[i][2] * B[2][j];
+  std::memcpy(O, T, sizeof T);
+}
+bool pastePlan(Exec& ex, const Clipboard& clip, ivec3 at, PastePlan& p) {
+  p = PastePlan();
+  auto say = [&](const std::string& w) { p.words += (p.words.empty() ? "" : ", ") + w; };
+  double R[3][3] = {{1, 0, 0}, {0, 1, 0}, {0, 0, 1}};
   if (NodeP r = ex.ph("rotated")) {
     double deg;
     if (!ex.degrees(r, deg)) return false;
-    double q = deg / 90.0;
-    if (std::fabs(q - std::round(q)) > 1e-6)
-      return ex.fail("paste turns by quarter turns (90, 180, 270): paste it, then rotate it " + num1(deg)), false;
     ivec3 axis(0, 1, 0);
     if (NodeP a = ex.ph("around"))
       if (!ex.axis(a, axis)) return false;
-    M = clockwise(axis, (int)std::lround(q));
+    const double q = deg / 90.0;
+    if (std::fabs(q - std::round(q)) <= 1e-6) p.M = clockwise(axis, (int)std::lround(q));
+    else p.grid = false;
+    // clockwise seen from the axis's end: a right-handed turn about the other way (as clockwise() turns)
+    const build::Move t = build::Move::turnAbout(build::D3(), build::D3(0 - axis.x, 0 - axis.y, 0 - axis.z), deg);
+    std::memcpy(R, t.R, sizeof R);
+    say("turned " + num1(deg));
   }
   if (NodeP m = ex.ph("mirrored")) {
     ivec3 axis;
     if (!ex.axis(m, axis)) return false;
-    M = GridMap::mirror(axisIndex(axis)) * M;
+    p.M = GridMap::mirror(axisIndex(axis)) * p.M;
+    const build::Move f = build::Move::mirrorAcross(build::D3(), build::D3(axis.x, axis.y, axis.z));
+    mul3(f.R, R, R);
+    say("mirrored");
   }
+  double size = 1;
+  if (NodeP n = ex.ph("sized")) {
+    double v[3];
+    int cnt;
+    if (!ex.size(n, v, cnt)) return false;
+    for (int k = 1; k < cnt; k++)
+      if (std::fabs(v[k] - v[0]) > 1e-9) return ex.fail("paste sizes it the same every way: one number (paste sized 2)"), false;
+    size = v[0];
+    if (!(size >= 1.0 / 16 - 1e-9 && size <= 8 + 1e-9)) return ex.fail("paste sized from 1/16 to 8 times"), false;
+    if (std::fabs(size - 1) > 1e-9) {
+      p.grid = false;
+      say("sized " + num1(size));
+    }
+  }
+  if (NodeP n = ex.ph("copies")) {
+    double c;
+    if (!ex.num(n, c)) return false;
+    if (std::fabs(c - std::round(c)) > 1e-9 || std::fabs(c) > kPasteCopiesMost)
+      return ex.fail("copies: a whole number from -" + std::to_string(kPasteCopiesMost) + " to " + std::to_string(kPasteCopiesMost) +
+                     " (+5: five copies from where it was copied to here, -5: five steps on from here)"), false;
+    p.copies = (int)std::lround(c);
+    if (p.copies == 0 || p.copies == -1) p.copies = 1;
+    if (p.copies != 1) {
+      if (!clip.hasFrom) return ex.fail("copies spread from where it was copied: copy it again"), false;
+      p.grid = false;
+      say(std::to_string(std::abs(p.copies)) + (p.copies > 0 ? " copies" : " steps"));
+    }
+  }
+  p.carve = ex.flag("carving");
+  p.stepped = ex.flag("stepped");
+  if (p.carve) p.grid = false;
+  if (p.grid) return true;
+  const double I[3][3] = {{1, 0, 0}, {0, 1, 0}, {0, 0, 1}};
+  const build::Move to = build::anchorMove(at, R, size);
+  p.moves = build::floatMoves(build::anchorMove(clip.from, I, 1), to, p.copies, false);
   return true;
 }
+// the cells a move takes the box lo..hi (cells, both in) to
+void movedBox(const build::Move& m, ivec3 lo, ivec3 hi, ivec3& a, ivec3& b) {
+  double mn[3] = {1e300, 1e300, 1e300}, mx[3] = {-1e300, -1e300, -1e300};
+  for (int k = 0; k < 8; k++) {
+    const build::D3 q = m.apply(build::D3((k & 1) ? hi.x + 1 : lo.x, (k & 2) ? hi.y + 1 : lo.y, (k & 4) ? hi.z + 1 : lo.z));
+    for (int i = 0; i < 3; i++) mn[i] = std::min(mn[i], q[i]), mx[i] = std::max(mx[i], q[i]);
+  }
+  a = ivec3((int)std::floor(mn[0] + 1e-6), (int)std::floor(mn[1] + 1e-6), (int)std::floor(mn[2] + 1e-6));
+  b = ivec3((int)std::ceil(mx[0] - 1e-6) - 1, (int)std::ceil(mx[1] - 1e-6) - 1, (int)std::ceil(mx[2] - 1e-6) - 1);
+}
+uint64_t cutKey(const build::Cut& c) {
+  uint64_t h = 1469598103934665603ull;
+  auto add = [&](uint64_t v) { h = (h ^ v) * 1099511628211ull; };
+  auto addd = [&](double v) { add((uint64_t)(int64_t)std::llround(v * 1e6)); };
+  add((uint64_t)c.kind + 1);
+  for (char ch : c.model) add((uint8_t)ch);
+  for (int i = 0; i < 3; i++) addd(c.t[i]);
+  for (auto& row : c.m)
+    for (double v : row) addd(v);
+  return h;
+}
+
 bool pasteAt(Exec& ex, Anchor& at) {
   if (NodeP a = ex.ph("at")) return ex.pos1(a, at);
   Anchor t;
@@ -226,36 +320,130 @@ bool pasteAt(Exec& ex, Anchor& at) {
   at = Anchor::at(t.cell + DIRS[t.face >= 0 ? t.face : 2]);  // on the face looked at, as a block is placed
   return true;
 }
+// carving with the copy: each of its blocks' shapes, under each move, cut out of what is there (smooth: the blocks
+// they cross are carved to them exactly; stepped: whole blocks whose middle is inside)
+int pasteCarve(Exec& ex, const Clipboard& clip, const PastePlan& p, const std::string& where) {
+  Registry* reg = &ex.reg;
+  std::vector<build::Cut> base;
+  std::unordered_set<uint64_t> seen;
+  for (auto& e : clip.cells) {
+    if (!e.second) continue;
+    const BlockState& bs = reg->state(e.second);
+    for (int i = 0; i < bs.n; i++) {
+      build::Cut c;
+      if (build::layerCut(*reg, bs.l[i], e.first, c) && seen.insert(cutKey(c)).second) base.push_back(c);
+    }
+  }
+  if (base.empty()) return ex.fail("nothing in the copy can carve (markers and carved blocks do not)"), RES_ERR;
+  if (base.size() * p.moves.size() > kPasteCutsMost)
+    return ex.fail("too big to carve with: " + std::to_string(kPasteCutsMost) + " block shapes at most (a smaller copy, or fewer copies)"), RES_ERR;
+  auto cuts = std::make_shared<std::vector<build::Cut>>();
+  cuts->reserve(base.size() * p.moves.size());
+  for (const build::Move& m : p.moves)
+    for (const build::Cut& b0 : base) {
+      build::Cut c = build::movedCut(b0, m);
+      c.keep = false;
+      build::cutSteps(c);
+      cuts->push_back(c);
+    }
+  // which cuts reach each cell (in the order they were made)
+  auto reach = std::make_shared<std::unordered_map<ivec3, std::vector<uint32_t>, IVec3Hash>>();
+  std::vector<ivec3> cells;
+  for (size_t i = 0; i < cuts->size(); i++) {
+    ivec3 lo, hi;
+    build::cutCells(*reg, (*cuts)[i], lo, hi);
+    for (int y = lo.y; y <= hi.y; y++)
+      for (int z = lo.z; z <= hi.z; z++)
+        for (int x = lo.x; x <= hi.x; x++) {
+          const ivec3 q(x, y, z);
+          if (build::cutCellSide((*cuts)[i], q) < 0) continue;
+          auto& v = (*reach)[q];
+          if (v.empty()) cells.push_back(q);
+          v.push_back((uint32_t)i);
+        }
+    if (cells.size() > kPasteCarveCells) return ex.fail("too big to carve with (" + std::to_string(kPasteCarveCells) + " cells at most)"), RES_ERR;
+  }
+  if (cells.empty()) return ex.fail("nothing to carve there"), RES_ERR;
+  const bool stepped = p.stepped;
+  auto fn = [cuts, reach, reg, stepped](ivec3 q, uint32_t cur, uint32_t& out) {
+    if (!cur) return false;
+    auto it = reach->find(q);
+    if (it == reach->end()) return false;
+    uint32_t s = cur;
+    for (uint32_t i : it->second) {
+      const build::Cut& c = (*cuts)[i];
+      if (stepped) {
+        if (build::insideCut(*reg, c, build::D3(q.x + 0.5, q.y + 0.5, q.z + 0.5))) s = 0;
+      } else {
+        uint32_t o = s;
+        if (build::carveState(*reg, s, q, c, o)) s = o;
+      }
+      if (!s) break;
+    }
+    if (s == cur) return false;
+    out = s;
+    return true;
+  };
+  return startArea(ex, cellsRegion(cells), fn, reporter(ex, "Carved", " out with the copy" + where));
+}
 int runPaste(Exec& ex, const Stmt& st) {
   (void)st;
   auto clip = ex.session().clip;
   if (!clip) return ex.fail("nothing is copied yet (copy selection, cut there...)"), RES_ERR;
   Anchor at;
-  GridMap M;
-  if (!pasteAt(ex, at) || !pasteMap(ex, M)) return RES_ERR;
-  bool skipAir = ex.flag("skip air");
-  StateMap sm(ex.reg, M);
-  Edits list;
-  list.reserve(clip->cells.size());
-  for (auto& c : clip->cells) {
-    if (!c.second && skipAir) continue;
-    list.push_back({at.cell + M.apply(c.first), sm(c.second)});
-  }
-  Carry carry;
-  for (auto& c : clip->cmds) carry[at.cell + M.apply(c.first)] = c.second;
+  PastePlan p;
+  if (!pasteAt(ex, at) || !pastePlan(ex, *clip, at.cell, p)) return RES_ERR;
   std::string where = " at " + fmtPos(at.cell);
-  int64_t n = clip->blocks;
-  return startList(ex, std::move(list), movedReport(ex, "Pasted", plural(n, "block", "blocks") + where), true, std::move(carry));
+  if (!p.words.empty()) where += " (" + p.words + ")";
+  if (p.grid) {
+    bool skipAir = ex.flag("skip air");
+    StateMap sm(ex.reg, p.M);
+    Edits list;
+    list.reserve(clip->cells.size());
+    for (auto& c : clip->cells) {
+      if (!c.second && skipAir) continue;
+      list.push_back({at.cell + p.M.apply(c.first), sm(c.second)});
+    }
+    Carry carry;
+    for (auto& c : clip->cmds) carry[at.cell + p.M.apply(c.first)] = c.second;
+    int64_t n = clip->blocks;
+    return startList(ex, std::move(list), movedReport(ex, "Pasted", plural(n, "block", "blocks") + where), true, std::move(carry));
+  }
+  if (p.moves.empty()) return ex.fail("too many copies"), RES_ERR;
+  if (clip->blocks * (int64_t)p.moves.size() > kPasteBlocksMost)
+    return ex.fail("that is more than " + std::to_string(kPasteBlocksMost) + " blocks: fewer copies, or a smaller copy"), RES_ERR;
+  if (p.carve) return pasteCarve(ex, *clip, p, where);
+  build::Cells src;
+  src.reserve((size_t)clip->blocks);
+  for (auto& c : clip->cells)
+    if (c.second) src.push_back(c);
+  if (src.empty()) return ex.fail("the copy holds only air"), RES_ERR;
+  build::Cells cells;
+  build::Report rep;
+  build::stamp(ex.reg, src, p.moves, p.stepped ? build::How::Stepped : build::How::Exact, cells, &rep);
+  Edits list(cells.begin(), cells.end());
+  std::string note;
+  if (rep.merged) note += ", " + plural(rep.merged, "piece", "pieces") + " merged (more than 4 blocks in a cell)";
+  if (rep.tooBig) note += ", " + plural(rep.tooBig, "block", "blocks") + " at their biggest";
+  return startList(ex, std::move(list), movedReport(ex, "Pasted", plural(clip->blocks * (int64_t)p.moves.size(), "block", "blocks") + where + note));
 }
 void previewPaste(Exec& ex, const Stmt& st, std::vector<PreviewShape>& out) {
   (void)st;
   auto clip = ex.session().clip;
   Anchor at;
-  GridMap M;
-  if (!clip || !pasteAt(ex, at) || !pasteMap(ex, M)) return;
-  ivec3 a = M.apply(clip->lo), b = M.apply(clip->hi);
-  boxLines(at.cell + ivec3(std::min(a.x, b.x), std::min(a.y, b.y), std::min(a.z, b.z)),
-           at.cell + ivec3(std::max(a.x, b.x), std::max(a.y, b.y), std::max(a.z, b.z)), out);
+  PastePlan p;
+  if (!clip || !pasteAt(ex, at) || !pastePlan(ex, *clip, at.cell, p)) return;
+  if (p.grid) {
+    ivec3 a = p.M.apply(clip->lo), b = p.M.apply(clip->hi);
+    boxLines(at.cell + ivec3(std::min(a.x, b.x), std::min(a.y, b.y), std::min(a.z, b.z)),
+             at.cell + ivec3(std::max(a.x, b.x), std::max(a.y, b.y), std::max(a.z, b.z)), out);
+    return;
+  }
+  for (size_t k = 0; k < p.moves.size() && k < 32; k++) {
+    ivec3 a, b;
+    movedBox(p.moves[k], clip->lo, clip->hi, a, b);
+    boxLines(a, b, out);
+  }
 }
 
 // ------------------------------------------------------------------ move, clone, stack
@@ -823,11 +1011,20 @@ void addTransformCommands(std::vector<CmdDef>& out) {
     c.names = "paste";
     c.group = "Copy & transform";
     c.effect = O_CREATES;
-    c.help = "puts what was copied where you look (or at a place), turned or mirrored if you like";
-    c.phrases = {P("at|on|onto", K_POS, false, true, "place"), P("rotated|turned", K_ANGLE, false, false, "a quarter turn"),
-                 P("around|about", K_AXIS, false, false, "axis"), P("mirrored|flipped", K_AXIS, false, false, "axis")};
-    c.flags = {skip, "force"};
-    c.examples = {"paste", "paste on there", "paste at ~ ~ ~5", "paste rotated 90", "paste mirrored left-right skip air"};
+    c.help = "puts what was copied where you look (or at a place): turned any way, sized, in copies, or carved out";
+    c.phrases = {P("at|on|onto", K_POS, false, true, "place"), P("rotated|turned", K_ANGLE, false, false, "angle"),
+                 P("around|about", K_AXIS, false, false, "axis"), P("mirrored|flipped", K_AXIS, false, false, "axis"),
+                 P("sized|scaled", K_SIZE, false, false, "how many times as big (1/16 to 8)"),
+                 P("copies", K_NUM, false, false, "+N from where it was copied to here, -N steps on")};
+    c.flags = {skip, "stepped|blocky|whole blocks", "carved|carving", "exact", "force"};
+    c.examples = {"paste", "paste on there", "paste at ~ ~ ~5", "paste rotated 90", "paste mirrored left-right skip air",
+                  "paste turned 30", "paste sized 2", "paste turned 15 copies 6",
+                  "paste carved"};
+    c.more = "quarter turns and mirrors land cell for cell, air and command blocks too. Any other angle, a size or "
+             "copies land as the Select tool stamps: every block keeps its exact turn, size and offset (stepped: one "
+             "block per cell), and the copy's air stays behind. copies +N puts N copies from where it was copied up to "
+             "here, sharing out the turn and size (a twisting tower); -N repeats the step from there to here N times "
+             "(a spiral). carved cuts the copy's shape out of what is there";
     c.run = runPaste;
     c.preview = previewPaste;
     add(c);

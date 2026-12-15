@@ -718,7 +718,9 @@ of `undo`, the same list commands use.
   the hotbar slots you tick.
 - **Select** (B on a PC, or the mode list): two corners make a box. Copy, cut, paste, duplicate, move, stack, smear,
   erase, fill, replace, mirror or extrude it. A pasted copy floats as a ghost the pad turns and sizes, and lands
-  exactly (every block keeps its turn, size and offset), stepped, loose, or carved out of what is there.
+  exactly (every block keeps its turn, size and offset), stepped, loose, or carved out of what is there. `paste`
+  does the same: `paste turned 30`, `paste sized 2`, `paste turned 15 copies 6` (a twisting row from where it was
+  copied to here) and `paste carved`.
 - **Powers:** Air (place in the air), Replace (swap the block you aim at), Fast (keep placing or breaking where the
   aim sweeps), Static, Far reach and No clip.
 
@@ -1752,15 +1754,20 @@ cut all lanterns in selection
 
 ### paste
 
-puts what was copied where you look (or at a place), turned or mirrored if you like (makes blocks).
+puts what was copied where you look (or at a place): turned any way, sized, in copies, or carved out (makes blocks).
 
-    paste [at <place>] [rotated <a quarter turn>] [around <axis>] [mirrored <axis>] [skip air|force|static]
+    paste [at <place>] [rotated <angle>] [around <axis>] [mirrored <axis>] [sized <how many times as big (1/16 to 8)>] [copies <+N from where it was copied to here, -N steps on>] [skip air|stepped|carved|exact|force|static]
 
 - `at`, `on` or `onto`: a place, place (the keyword may be left out)
-- `rotated` or `turned`: an angle, a quarter turn
+- `rotated` or `turned`: an angle, angle
 - `around` or `about`: an axis, axis
 - `mirrored` or `flipped`: an axis, axis
+- `sized` or `scaled`: a size, how many times as big (1/16 to 8)
+- `copies`: a number, +N from where it was copied to here, -N steps on
 - flag `skip air`, `ignore air`, `no air`, `without air` or `keep what is there`
+- flag `stepped`, `blocky` or `whole blocks`
+- flag `carved` or `carving`
+- flag `exact`
 - flag `force`
 - flag `static`, `anchored` or `pinned`
 
@@ -1770,7 +1777,13 @@ paste on there
 paste at ~ ~ ~5
 paste rotated 90
 paste mirrored left-right skip air
+paste turned 30
+paste sized 2
+paste turned 15 copies 6
+paste carved
 ```
+
+quarter turns and mirrors land cell for cell, air and command blocks too. Any other angle, a size or copies land as the Select tool stamps: every block keeps its exact turn, size and offset (stepped: one block per cell), and the copy's air stays behind. copies +N puts N copies from where it was copied up to here, sharing out the turn and size (a twisting tower); -N repeats the step from there to here N times (a spiral). carved cuts the copy's shape out of what is there
 
 ### move
 

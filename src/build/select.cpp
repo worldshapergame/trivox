@@ -86,8 +86,11 @@ Move anchorMove(ivec3 at, const double R[3][3], double size) {
   for (int i = 0; i < 3; i++)
     for (int j = 0; j < 3; j++) m.R[i][j] = R[i][j];
   m.size = size;
-  m.pivot = D3(0.5, 0, 0.5);
-  m.shift = D3(at);
+  // turned about the anchor cell's middle c (a quarter turn about any axis keeps every cell on the grid), then sized
+  // about its low corner (a whole-number size keeps every block on the grid, and its bottom stays where it is):
+  // p goes to at + size c + size R (p - c)
+  m.pivot = D3(0.5, 0.5, 0.5);
+  m.shift = D3(at) + D3(0.5, 0.5, 0.5) * (size - 1);
   return m;
 }
 

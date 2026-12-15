@@ -32,7 +32,8 @@ constexpr int kSmearMax = 256;
 std::vector<Move> floatMoves(const Move& from, const Move& to, int copies, bool smear);
 
 // the move that puts a copy's cells (relative to its anchor cell, kept from its bottom middle) with its anchor at
-// cell `at`, turned by R (a turn or mirror in world axes) and sized by size about that bottom middle
+// cell `at`, turned by R (a turn or mirror in world axes) about the anchor cell's middle (so quarter turns and
+// mirrors stay on the grid) and sized by size about its low corner (so whole-number sizes stay on the grid)
 Move anchorMove(ivec3 at, const double R[3][3], double size);
 
 }  // namespace build

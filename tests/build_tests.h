@@ -425,9 +425,27 @@ static void testSelect() {
     const Move tw = Move::turnAbout(D3(), D3(0, 1, 0), 30);
     const Move from = anchorMove(ivec3(0, 0, 0), I, 1);
     const Move to = anchorMove(ivec3(10, 2, -3), tw.R, 1.5);
-    // the anchor cell's bottom middle stays put whatever the turn and size
-    CHECK(length(to.apply(D3(0.5, 0, 0.5)) - D3(10.5, 2, -2.5)) < 1e-9);
+    // turned about up: its bottom stays at the anchor's height whatever the size (the anchor cell's low corner sized
+    // about: at + 1.5 (0.5, 0.5, 0.5) + 1.5 R (0, -0.5, 0))
+    CHECK(length(to.apply(D3(0.5, 0, 0.5)) - D3(10.75, 2, -2.25)) < 1e-9);
     CHECK(length(from.apply(D3(0.5, 0, 0.5)) - D3(0.5, 0, 0.5)) < 1e-9);
+    // a quarter tilt (or a mirror) keeps every cell on the grid: cell middles land on cell middles
+    for (const Move& q : {Move::turnAbout(D3(), D3(1, 0, 0), 90), Move::turnAbout(D3(), D3(0, 0, -1), 270),
+                          Move::mirrorAcross(D3(), D3(0, 1, 0))}) {
+      int M[3][3];
+      ivec3 o;
+      CHECK(anchorMove(ivec3(4, -2, 7), q.R, 1).onGrid(M, o));
+    }
+    // sized 2: the anchor cell's low corner stays put, and every cell's middle lands on the middle of a 2-voxel block
+    // on the grid (an odd number: whole cells from the corner)
+    {
+      const Move s2 = anchorMove(ivec3(4, -2, 7), I, 2);
+      CHECK(length(s2.apply(D3(0, 0, 0)) - D3(4, -2, 7)) < 1e-9);
+      CHECK(length(s2.apply(D3(3.5, 0.5, -1.5)) - D3(11, -1, 4)) < 1e-9);
+      const Move s3 = anchorMove(ivec3(0, 0, 0), Move::turnAbout(D3(), D3(0, 1, 0), 90).R, 3);
+      const D3 q = s3.apply(D3(1.5, 0.5, 0.5));  // (a 3-voxel block's middle: 1.5 past a multiple of 3)
+      for (int i = 0; i < 3; i++) CHECK(std::fabs(std::fmod(q[i] + 300, 3.0) - 1.5) < 1e-9);
+    }
     for (int n : {-1, 0, 1}) {
       std::vector<Move> m = floatMoves(from, to, n, false);
       CHECK(m.size() == 1 && sameMove(m[0], to));

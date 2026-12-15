@@ -7305,8 +7305,62 @@ static void testTransformCommands(Content& c, World& w, TestCmdEnv& env, cmd::Co
   run("paste at " + at(61, y1, 61) + " rotated 90");
   CHECK(countIn(ivec3(60, y1, 60), ivec3(62, y1 + 1, 62), notAir) == blocks0 && snap(ivec3(60, y1, 60), ivec3(62, y1 + 1, 62)) != orig);
   run("undo");
-  run("paste at " + at(61, y1, 61) + " rotated 30");
-  CHECK(env.failed());
+  // any other angle, a size, copies: landed as the Select tool stamps a floating copy (Exact: blocks turned exactly)
+  {
+    const ivec3 lo(55, y1, 55), hi(67, y1 + 8, 67);  // (above the ground)
+    run("paste at " + at(61, y1, 61) + " rotated 30");
+    CHECK(!env.failed() && env.said("Pasted") && env.said("turned 30"));
+    int turned = 0;
+    for (int y = lo.y; y <= hi.y; y++)
+      for (int z = lo.z; z <= hi.z; z++)
+        for (int x = lo.x; x <= hi.x; x++)
+          if (uint32_t s = w.get(x, y, z))
+            for (int i = 0; i < reg.state(s).n; i++) turned += reg.state(s).l[i].xf != 0;
+    CHECK(countIn(lo, hi, notAir) >= blocks0 && turned >= blocks0);
+    run("undo");
+    CHECK(countIn(lo, hi, notAir) == 0);
+    // a hair off a quarter turn (stamped Exact) fills the very cells the quarter turn does (cell for cell): the same
+    // way round, about the same middle, upright and tilted
+    auto filled = [&]() {
+      std::vector<uint32_t> v = snap(lo, hi);
+      for (uint32_t& s : v) s = s != 0;
+      return v;
+    };
+    for (const char* axis : {"", " around x", " around z"}) {
+      run("paste at " + at(61, y1 + 3, 61) + " rotated 90" + axis);  // (tilted: clear of the ground)
+      const std::vector<uint32_t> quarter = filled();
+      run("undo");
+      run("paste at " + at(61, y1 + 3, 61) + " rotated 89.9999" + axis);
+      CHECK(!env.failed() && env.said("turned") && filled() == quarter);
+      run("undo");
+    }
+    // sized 2: every block twice as big (a block's pieces fill 8 cells)
+    run("paste at " + at(61, y1, 61) + " sized 2");
+    CHECK(!env.failed() && countIn(lo, hi, notAir) >= 8 * (blocks0 - 1));
+    run("undo");
+    CHECK(countIn(lo, hi, notAir) == 0);
+    run("paste at " + at(61, y1, 61) + " sized 2 1 1");
+    CHECK(env.failed());
+    // copies +2 from where it was copied (51) to 61: at 56 and 61, as copied
+    run("paste at " + at(61, y1, 51) + " copies 2");
+    CHECK(!env.failed() && snap(A + ivec3(5, 0, 0), B + ivec3(5, 0, 0)) == orig && snap(A + ivec3(10, 0, 0), B + ivec3(10, 0, 0)) == orig);
+    run("undo");
+    CHECK(countIn(A + ivec3(5, 0, 0), B + ivec3(10, 0, 0), notAir) == 0);
+    // -2: the step from 51 to 56 twice (56, 61)
+    run("paste at " + at(56, y1, 51) + " copies -2");
+    CHECK(!env.failed() && snap(A + ivec3(5, 0, 0), B + ivec3(5, 0, 0)) == orig && snap(A + ivec3(10, 0, 0), B + ivec3(10, 0, 0)) == orig);
+    run("undo");
+    // carved: its cubes cut out of a stone block where it lands; the stone around it stays
+    run("fill " + box(ivec3(59, y1, 59), ivec3(63, y1 + 2, 63)) + " with stone");
+    const int stone0 = countIn(ivec3(59, y1, 59), ivec3(63, y1 + 2, 63), notAir);
+    run("paste at " + at(61, y1, 61) + " carved");
+    CHECK(!env.failed() && env.said("Carved"));
+    CHECK(w.get(60, y1, 60) == 0 && w.get(61, y1, 60) == 0 && w.get(62, y1, 62) == 0 && w.get(60, y1, 62) == 0);
+    CHECK(w.get(59, y1, 59) == stone && w.get(63, y1 + 2, 63) == stone && w.get(62, y1 + 2, 60) == stone);
+    run("undo");
+    CHECK(countIn(ivec3(59, y1, 59), ivec3(63, y1 + 2, 63), notAir) == stone0);
+    run("delete " + box(ivec3(59, y1, 59), ivec3(63, y1 + 2, 63)) + " force");
+  }
   run("cut selection");
   CHECK(countIn(A, B, notAir) == 0);
   run("paste at " + at(51, y1, 51));
