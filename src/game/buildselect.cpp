@@ -1407,7 +1407,15 @@ void BuildTool::drawSelectBar(UI& ui, Rect r, bool compact) {
   if (settings) {  // how it lands, what it overwrites, its copies (and on a phone: stamp, done)
     const int cols = fl_.on && compact ? 8 : 5;
     const float bw = (r.w - gap * (cols - 1)) / cols;
-    auto at = [&](int i) { return Rect{r.x + i * (bw + gap), y, bw, rh}; };
+    // (a phone's row of eight: "Overwrite" takes a little from the "-" and "+" beside the copies, so its word is as
+    // big as its neighbours'; the widths add up to eight)
+    static const float kWide8[8] = {1, 1.3f, 0.85f, 1, 0.85f, 1, 1, 1};
+    auto at = [&](int i) {
+      if (cols != 8) return Rect{r.x + i * (bw + gap), y, bw, rh};
+      float x = r.x;
+      for (int k = 0; k < i; k++) x += kWide8[k] * bw + gap;
+      return Rect{x, y, kWide8[i] * bw, rh};
+    };
     if (button(ui, ui.id("sel_how"), at(0), std::string("How: ") + stampHowName(stampHow), false, 0.42f)) {
       stampHow = (StampHow)(((int)stampHow + 1) % 4);
       floatKey_ = 0;
