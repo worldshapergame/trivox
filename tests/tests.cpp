@@ -7308,6 +7308,10 @@ static void testTransformCommands(Content& c, World& w, TestCmdEnv& env, cmd::Co
   // any other angle, a size, copies: landed as the Select tool stamps a floating copy (Exact: blocks turned exactly)
   {
     const ivec3 lo(55, y1, 55), hi(67, y1 + 8, 67);  // (above the ground)
+    // (empty first: the oak stairs placed at 60 for the mirror check are still there, and a copy landed off the grid
+    // leaves its air behind, so they would stay through each undo)
+    run("delete " + box(lo, hi) + " force");
+    CHECK(countIn(lo, hi, notAir) == 0);
     run("paste at " + at(61, y1, 61) + " rotated 30");
     CHECK(!env.failed() && env.said("Pasted") && env.said("turned 30"));
     int turned = 0;
