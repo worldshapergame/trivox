@@ -1,0 +1,86 @@
+error: XDG_RUNTIME_DIR is invalid or not set in the environment.
+ALSA lib confmisc.c:855:(parse_card) cannot find card '0'
+ALSA lib conf.c:5208:(_snd_config_evaluate) function snd_func_card_inum returned error: No such file or directory
+ALSA lib confmisc.c:422:(snd_func_concat) error evaluating strings
+ALSA lib conf.c:5208:(_snd_config_evaluate) function snd_func_concat returned error: No such file or directory
+ALSA lib confmisc.c:1342:(snd_func_refer) error evaluating name
+ALSA lib conf.c:5208:(_snd_config_evaluate) function snd_func_refer returned error: No such file or directory
+ALSA lib conf.c:5731:(snd_config_expand) Evaluate error: No such file or directory
+ALSA lib pcm.c:2721:(snd_pcm_open_noupdate) Unknown PCM default
+[audio] no output device: ALSA: Couldn't open audio device: No such file or directory
+GL: 4.5 (Core Profile) Mesa 25.2.8-0ubuntu0.24.04.5 / llvmpipe (LLVM 20.1.2, 256 bits) (GPU timing)
+content: 155 textures, 152 models
+[test] name Alice
+[test] setting distance 5
+[test] setting lodkm 4
+[test] setting loddetail 2
+[test] setting quality 2
+[test] create 42 4
+[test] waitready 240
+GPU light tracing on (llvmpipe (LLVM 20.1.2, 256 bits), storage buffers up to 128 MB)
+[test] tp 0.5 5 0.5
+[test] fly on
+[test] wait 20
+[test] controls touch
+[test] mode place
+[test] item 0 full stone_bricks
+[test] slot 0
+[test] host /home/user/bench/mp2/work_multiplayer_build/code.txt
+[net] router: no port forwarding
+[net] network: UDP works, mapping open, IPv6 no, STUN via 127.0.0.2:18842
+[net] hosting, room S62Y-9SM2
+[test] room S62Y-9SM2
+[test] netwait players 1 300
+13:53:08 WARN    UDP socket creation failed, errno=97
+[net] Bob wants to join (network: open)
+13:53:08 ERROR   Send while ICE is not connected
+[net] Bob (Linux, 0.1.0) connected via a direct connection
+13:53:08 ERROR   Send while ICE is not connected
+13:53:08 ERROR   Send while ICE is not connected
+13:53:08 ERROR   Send while ICE is not connected
+13:53:08 ERROR   Send while ICE is not connected
+[test] waitchat 120 Bob ready
+[test] shape box stepped
+[test] point 10.5 30 0.5 0 -1 0
+[test] point: set, 1 points: 
+[test] point 12.5 30 2.5 0 -1 0
+[test] point: set, 3 points: 
+[test] waitchat 120 Bob sees the box
+[test] build
+[test] build: built: Box: 27 blocks
+[test] waitfor 30 game.get(10, 13, 0) ~= 0 and game.get(12, 13, 2) ~= 0
+[test] shape single
+[test] say box built
+[test] waitchat 120 wall drawn
+[test] waitghost 1 60
+[test] ghost of player 1: look 1, 25 cells
+[test] say I see the wall
+[test] waitfor 120 game.get(20, 13, 0) ~= 0 and game.get(24, 13, 0) ~= 0
+[test] lua wallcell = game.get(22, 13, 0)
+[test] say wall here
+[test] waitfor 120 game.get(22, 13, 0) ~= wallcell and game.get(22, 13, 0) ~= 0
+[test] lua game.log("mpbuild carved: " .. #game.layers(game.get(22, 13, 0)) .. " layers, model " .. game.layers(game.get(22, 13, 0))[1].model)
+[mod ] mpbuild carved: 1 layers, model full~c-mslab!@d-16777216,16777216,-16777216,268435456,0,268435456
+[test] say carve seen
+[test] waitfor 120 game.get(10, 13, 10) ~= 0 and game.get(12, 13, 12) ~= 0
+[test] say stamp seen
+[test] waitfor 120 game.get(10, 13, 10) == 0 and game.get(12, 13, 12) == 0
+[test] check game.get(10, 13, 0) ~= 0 and game.get(20, 13, 0) ~= 0 and game.get(22, 13, 0) ~= wallcell
+[test] lua game.log("mpbuild undo: only the stamp")
+[mod ] mpbuild undo: only the stamp
+[test] survival on
+[test] survival: on, reach 15.0
+[test] say survival on
+[test] waitfor 120 game.get(30, 13, 12) ~= 0
+[test] waitchat 120 far edit sent
+[net] survival: 1 cells from player 1 refused (out of reach: 21 voxels at most; seen at 30.0 13.0 15.0, nearest 54.3 away)
+[test] sleep 5
+[test] check game.get(60, 13, 60) == 0
+[test] lua game.log("mpbuild survival: near tap taken, far edit refused")
+[mod ] mpbuild survival: near tap taken, far edit refused
+[test] survival off
+[test] survival: off, reach 96.0
+[test] say all done
+[test] waitchat 120 Bob done
+[test] sleep 3
+[test] quit

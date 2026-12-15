@@ -1,0 +1,101 @@
+error: XDG_RUNTIME_DIR is invalid or not set in the environment.
+ALSA lib confmisc.c:855:(parse_card) cannot find card '0'
+ALSA lib conf.c:5208:(_snd_config_evaluate) function snd_func_card_inum returned error: No such file or directory
+ALSA lib confmisc.c:422:(snd_func_concat) error evaluating strings
+ALSA lib conf.c:5208:(_snd_config_evaluate) function snd_func_concat returned error: No such file or directory
+ALSA lib confmisc.c:1342:(snd_func_refer) error evaluating name
+ALSA lib conf.c:5208:(_snd_config_evaluate) function snd_func_refer returned error: No such file or directory
+ALSA lib conf.c:5731:(snd_config_expand) Evaluate error: No such file or directory
+ALSA lib pcm.c:2721:(snd_pcm_open_noupdate) Unknown PCM default
+[audio] no output device: ALSA: Couldn't open audio device: No such file or directory
+GL: OpenGL ES 3.2 Mesa 25.2.8-0ubuntu0.24.04.5 / llvmpipe (LLVM 20.1.2, 256 bits) (GPU timing)
+content: 155 textures, 152 models
+[test] name Bob
+[test] setting distance 5
+[test] setting lodkm 4
+[test] setting loddetail 2
+[test] setting quality 2
+[test] join /home/user/bench/mp2/work_multiplayer_build/code.txt
+[net] router: no port forwarding
+13:53:08 WARN    UDP socket creation failed, errno=97
+[net] network: UDP works, mapping open, IPv6 no, STUN via 127.0.0.2:18842
+[net] joining S62Y-9SM2
+[test] netwait playing 300
+13:53:08 WARN    ICE role conflict (both controlling)
+[net] the host answered (networks: ours open, the host's open)
+[net] connected via 192.0.2.2:43799 <-> 192.0.2.2:55952
+[net] welcome to Test (1 mods, all here)
+content: 155 textures, 152 models
+GPU light tracing is not available here: the CPU traces light
+[net] in the game: 0 changed chunks, 0 bodies, 1 others
+[test] waitready 180
+[test] wait 10
+[test] tp 10 4.3334 5
+[test] wait 10
+[test] controls touch
+[test] mode place
+[test] item 0 full stone
+[test] item 1 slab stone
+[test] slot 0
+[test] say Bob ready
+[test] waitghost 1 120
+[test] ghost of player 0: look 1, 27 cells
+[test] say Bob sees the box
+[test] waitchat 120 box built
+[test] waitfor 60 game.get(10, 13, 0) ~= 0
+[test] shape wall stepped
+[test] point 20.5 30 0.5 0 -1 0
+[test] point: set, 1 points: 
+[test] point 24.5 30 0.5 0 -1 0
+[test] point: set, 3 points: 
+[test] say wall drawn
+[test] waitchat 120 I see the wall
+[test] build
+[test] build: built: Wall: 25 blocks
+[test] shape single
+[test] waitchat 120 wall here
+[test] mode break
+[test] slot 1
+[test] shape single carve
+[test] carve 22.5 13.5 -5 0 0 1
+[test] carve: carved: Carved 1 block
+[test] shape single
+[test] mode place
+[test] slot 0
+[test] waitchat 120 carve seen
+[test] mode select
+[test] select 10 13 0 12 13 2
+[test] select 10: selected, box 10 13 0 .. 12 13 2, 0 joined: Carved 1 block
+[test] selact copy
+[test] selact copy: done, floating 0: Copied 9 blocks
+[test] selact paste
+[test] selact paste: done, floating 1: Paste: 9 blocks
+[test] float 11 13 11
+[test] float: done, floating 1
+[test] stamp
+[test] stamp: stamped, floating 1: Stamped: 9 cells
+[test] float drop
+[test] float: done, floating 0
+[test] mode place
+[test] waitchat 120 stamp seen
+[test] cmd /undo
+[test] waitfor 60 game.get(10, 13, 10) == 0
+[test] waitchat 120 survival on
+[test] sleep 3
+[test] power far on
+[test] power far on: reach 15.0, air 0 (9.0), replace 0, fast 0, far 1, noclip 1
+[test] power far off
+[test] power far off: reach 15.0, air 0 (9.0), replace 0, fast 0, far 0, noclip 1
+[test] tapray 30.5 18 12.5 0 -1 0
+[test] tapray 30.5 18 12.5 0 -1 0: placed (hit 30 13 12 face 2)
+[test] waitfor 60 game.get(30, 13, 12) ~= 0
+[test] sleep 1
+[test] lua game.set(60, 13, 60, game.state({model="full", tex="stone"}))
+[test] sleep 1
+[test] say far edit sent
+[test] waitfor 60 game.get(60, 13, 60) == 0
+[test] waitchat 120 all done
+[test] say Bob done
+[test] sleep 3
+[test] quit
+content: 155 textures, 152 models

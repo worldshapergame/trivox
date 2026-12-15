@@ -1,0 +1,56 @@
+name Alice
+setting distance 5
+setting lodkm 4
+setting loddetail 2
+setting quality 2
+create 42 4
+waitready 240
+tp 0.5 5 0.5
+fly on
+wait 20
+controls touch
+mode place
+item 0 full stone_bricks
+slot 0
+host /home/user/bench/mp2/work_multiplayer_build/code.txt
+netwait players 1 300
+waitchat 120 Bob ready
+# A: the host's box, drawn: the visitor sees its ghost; then it is built
+shape box stepped
+point 10.5 30 0.5 0 -1 0
+point 12.5 30 2.5 0 -1 0
+waitchat 120 Bob sees the box
+build
+waitfor 30 game.get(10, 13, 0) ~= 0 and game.get(12, 13, 2) ~= 0
+shape single
+say box built
+# B: the visitor's wall, drawn: its ghost shows here; then it is built
+waitchat 120 wall drawn
+waitghost 1 60
+say I see the wall
+waitfor 120 game.get(20, 13, 0) ~= 0 and game.get(24, 13, 0) ~= 0
+lua wallcell = game.get(22, 13, 0)
+say wall here
+# C: the visitor carves a notch into it with a slab (a carved model, made here from its recipe)
+waitfor 120 game.get(22, 13, 0) ~= wallcell and game.get(22, 13, 0) ~= 0
+lua game.log("mpbuild carved: " .. #game.layers(game.get(22, 13, 0)) .. " layers, model " .. game.layers(game.get(22, 13, 0))[1].model)
+say carve seen
+# D: the visitor stamps a copy of the host's box 10 south; E: its undo takes back only that
+waitfor 120 game.get(10, 13, 10) ~= 0 and game.get(12, 13, 12) ~= 0
+say stamp seen
+waitfor 120 game.get(10, 13, 10) == 0 and game.get(12, 13, 12) == 0
+check game.get(10, 13, 0) ~= 0 and game.get(20, 13, 0) ~= 0 and game.get(22, 13, 0) ~= wallcell
+lua game.log("mpbuild undo: only the stamp")
+# F: survival building: the visitor learns it; a tap near them is taken, an edit 40 away is refused here
+survival on
+say survival on
+waitfor 120 game.get(30, 13, 12) ~= 0
+waitchat 120 far edit sent
+sleep 5
+check game.get(60, 13, 60) == 0
+lua game.log("mpbuild survival: near tap taken, far edit refused")
+survival off
+say all done
+waitchat 120 Bob done
+sleep 3
+quit

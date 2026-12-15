@@ -1,0 +1,71 @@
+name Bob
+setting distance 5
+setting lodkm 4
+setting loddetail 2
+setting quality 2
+join /home/user/bench/mp2/work_multiplayer_build/code.txt
+netwait playing 300
+# (once the world is ready: a visitor is set down beside the host then, which would undo an earlier tp)
+waitready 180
+wait 10
+tp 10 4.3334 5
+wait 10
+controls touch
+mode place
+item 0 full stone
+item 1 slab stone
+slot 0
+say Bob ready
+# A: the host's box being drawn
+waitghost 1 120
+say Bob sees the box
+waitchat 120 box built
+waitfor 60 game.get(10, 13, 0) ~= 0
+# B: a wall, drawn (the host sees its ghost), then built
+shape wall stepped
+point 20.5 30 0.5 0 -1 0
+point 24.5 30 0.5 0 -1 0
+say wall drawn
+waitchat 120 I see the wall
+build
+shape single
+waitchat 120 wall here
+# C: a slab's notch carved into the wall
+mode break
+slot 1
+shape single carve
+carve 22.5 13.5 -5 0 0 1
+shape single
+mode place
+slot 0
+waitchat 120 carve seen
+# D: a copy of the host's box, stamped 10 south
+mode select
+select 10 13 0 12 13 2
+selact copy
+selact paste
+float 11 13 11
+stamp
+float drop
+mode place
+waitchat 120 stamp seen
+# E: undo (the host runs it): only the stamp goes
+cmd /undo
+waitfor 60 game.get(10, 13, 10) == 0
+# F: survival building, from the host: reach 15; a tap near here is taken, an edit far away is given back
+waitchat 120 survival on
+sleep 3
+power far on
+power far off
+tapray 30.5 18 12.5 0 -1 0
+waitfor 60 game.get(30, 13, 12) ~= 0
+# (apart: a frame's edits go to the host as one message, judged as one)
+sleep 1
+lua game.set(60, 13, 60, game.state({model="full", tex="stone"}))
+sleep 1
+say far edit sent
+waitfor 60 game.get(60, 13, 60) == 0
+waitchat 120 all done
+say Bob done
+sleep 3
+quit
