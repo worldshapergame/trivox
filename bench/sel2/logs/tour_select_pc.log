@@ -1,0 +1,192 @@
+   0.07 error: XDG_RUNTIME_DIR is invalid or not set in the environment.
+   0.08 ALSA lib confmisc.c:855:(parse_card) cannot find card '0'
+   0.08 ALSA lib conf.c:5208:(_snd_config_evaluate) function snd_func_card_inum returned error: No such file or directory
+   0.08 ALSA lib confmisc.c:422:(snd_func_concat) error evaluating strings
+   0.08 ALSA lib conf.c:5208:(_snd_config_evaluate) function snd_func_concat returned error: No such file or directory
+   0.08 ALSA lib confmisc.c:1342:(snd_func_refer) error evaluating name
+   0.08 ALSA lib conf.c:5208:(_snd_config_evaluate) function snd_func_refer returned error: No such file or directory
+   0.08 ALSA lib conf.c:5731:(snd_config_expand) Evaluate error: No such file or directory
+   0.08 ALSA lib pcm.c:2721:(snd_pcm_open_noupdate) Unknown PCM default
+   0.08 [audio] no output device: ALSA: Couldn't open audio device: No such file or directory
+   0.14 GL: 4.5 (Core Profile) Mesa 25.2.8-0ubuntu0.24.04.5 / llvmpipe (LLVM 20.1.2, 256 bits) (GPU timing)
+   1.28 content: 155 textures, 152 models
+   1.28 [test] setting daycycle 0
+   1.28 [test] setting resauto 0
+   1.28 [test] setting distance 5
+   1.28 [test] setting lodkm 4
+   1.28 [test] create 42 4
+   1.30 [test] waitready 180
+   1.36 GPU light tracing on (llvmpipe (LLVM 20.1.2, 256 bits), storage buffers up to 128 MB)
+   7.94 [test] controls pc
+   7.94 [test] time 0.4
+   7.94 [test] tp 1 6 -1
+   7.94 [test] look 0 -25
+   7.94 [test] waitworld 120
+ 127.94 [test] world still busy at the wait's limit: distant terrain: 1 jobs, 475 queued, settling 0, 0 exact tiles waiting
+ 127.94 [test] world settled: 88 chunks
+ 127.94 [test] distant terrain: 5 levels to 4.0 km, 724 columns, 496 tiles (124 drawn, 303 quads), 64.2 ms per column, GPU 14.7 MB, CPU 20.6 MB, 0 columns coarser for lack of memory, light 13.6 MB in 1 pages of 32.0 MB, voxels up to 3.9 px, budget step 0, 248 columns made so far, re-lighting 0 ms a second
+ 127.94 [test] exact tiles: levels 1 to 2, 0 columns, 0 to make, 0 ms per column
+ 127.94 [test] item 0 full stone
+ 127.94 [test] item 1 full planks_oak
+ 127.94 [test] item 2 full marble
+ 127.94 [test] item 3 full plaster
+ 127.94 [test] slot 1
+ 127.94 [test] pad reset
+ 127.94 [test] cmd fill from -4 12 -64 to 48 12 -8 with stone
+ 127.95 [test] the command took 2.59 ms of the frame it was sent in
+ 127.95 [test] waitcmds
+ 127.95 [test] cmd fill from -4 13 -64 to 48 40 -8 with air
+ 127.95 [test] the command took 1.69 ms of the frame it was sent in
+ 127.95 [test] waitcmds
+ 128.01 [test] cmd fill from 2 13 -20 to 4 15 -18 with planks_oak
+ 128.01 [test] waitcmds
+ 128.01 [test] cmd fill from 3 16 -19 to 3 16 -19 with marble
+ 128.01 [test] waitcmds
+ 128.01 [test] mode select
+ 128.01 [test] look 0 80
+ 128.01 [test] wait 1
+ 128.04 [test] select 2 13 -20 4 16 -18
+ 128.04 [test] select 2: selected, box 2 13 -20 .. 4 16 -18, 0 joined: 
+ 128.04 [test] selact copy
+ 128.04 [test] selact copy: done, floating 0: Copied 28 blocks
+ 128.04 [test] selact paste
+ 128.04 [test] selact paste: done, floating 1: Paste: 28 blocks (right click or Enter stamps)
+ 128.04 [test] float 11 13 -19
+ 128.04 [test] float: done, floating 1
+ 128.04 [test] stamp
+ 128.04 [test] stamp: stamped, floating 1: Stamped: 28 cells
+ 128.04 [test] waitfor 10 game.get(10, 13, -20) ~= 0 and game.get(11, 16, -19) ~= 0 and game.get(13, 13, -19) == 0
+ 128.04 [test] pad turn 0 1 0 45
+ 128.04 [test] float 20 13 -19
+ 128.04 [test] float: done, floating 1
+ 128.04 [test] stamp
+ 128.05 [test] stamp: stamped, floating 1: Stamped: 68 cells, 3 pieces merged
+ 128.05 [test] waitfor 10 game.get(20, 13, -19) ~= 0
+ 128.05 [test] float drop
+ 128.05 [test] float: done, floating 0
+ 128.05 [test] select 2 13 -20 4 16 -18
+ 128.05 [test] select 2: selected, box 2 13 -20 .. 4 16 -18, 0 joined: Stamped: 68 cells, 3 pieces merged
+ 128.05 [test] selact stack
+ 128.05 [test] selact stack: done, floating 1: Stack: 28 blocks (right click or Enter stamps)
+ 128.05 [test] stamp
+ 128.05 [test] stamp: stamped, floating 1: Stamped: 84 cells (3 copies)
+ 128.05 [test] waitfor 10 game.get(3, 28, -19) ~= 0 and game.get(2, 17, -20) ~= 0 and game.get(2, 29, -20) == 0
+ 128.05 [test] float drop
+ 128.05 [test] float: done, floating 0
+ 128.05 [test] select 10 13 -20 12 16 -18
+ 128.05 [test] select 10: selected, box 10 13 -20 .. 12 16 -18, 0 joined: Stamped: 84 cells (3 copies)
+ 128.05 [test] selact move
+ 128.05 [test] selact move: done, floating 1: Move: 28 blocks (right click or Enter stamps)
+ 128.05 [test] float 30 13 -19
+ 128.05 [test] float: done, floating 1
+ 128.05 [test] stamp
+ 128.05 [test] stamp: stamped, floating 0: Moved: 56 cells
+ 128.05 [test] waitfor 10 game.get(30, 16, -19) ~= 0 and game.get(11, 16, -19) == 0 and game.get(10, 13, -20) == 0
+ 128.05 [test] select 2 13 -20 4 16 -18
+ 128.05 [test] select 2: selected, box 2 13 -20 .. 4 16 -18, 0 joined: Moved: 56 cells
+ 128.05 [test] selact copy
+ 128.05 [test] selact copy: done, floating 0: Copied 28 blocks
+ 128.05 [test] selact paste
+ 128.05 [test] selact paste: done, floating 1: Paste: 28 blocks (right click or Enter stamps)
+ 128.05 [test] copies 4
+ 128.05 [test] copies: 4
+ 128.05 [test] pad turn 0 1 0 90
+ 128.05 [test] float 40 13 -40
+ 128.05 [test] float: done, floating 1
+ 128.05 [test] stamp
+ 128.07 [test] stamp: stamped, floating 1: Stamped: 220 cells (4 copies), 30 pieces merged
+ 128.07 [test] waitfor 10 game.get(40, 13, -40) ~= 0 and (game.get(12, 13, -24) ~= 0 or game.get(13, 13, -24) ~= 0 or game.get(12, 13, -23) ~= 0 or game.get(13, 13, -23) ~= 0) and (game.get(21, 13, -30) ~= 0 or game.get(22, 13, -30) ~= 0 or game.get(21, 13, -29) ~= 0 or game.get(22, 13, -29) ~= 0) and (game.get(30, 13, -35) ~= 0 or game.get(31, 13, -35) ~= 0 or game.get(30, 13, -34) ~= 0 or game.get(31, 13, -34) ~= 0)
+ 128.07 [test] float drop
+ 128.07 [test] float: done, floating 0
+ 128.07 [test] cmd fill from 2 13 -50 to 12 18 -48 with stone
+ 128.07 [test] waitcmds
+ 128.07 [test] stamphow carve
+ 128.07 [test] selact paste
+ 128.07 [test] selact paste: done, floating 1: Paste: 28 blocks (right click or Enter stamps)
+ 128.07 [test] float 7 13 -49
+ 128.07 [test] float: done, floating 1
+ 128.07 [test] stamp
+ 128.07 [test] stamp: stamped, floating 1: Carved 28 blocks
+ 128.07 [test] waitfor 10 game.get(7, 14, -49) == 0 and game.get(7, 14, -48) == 0 and game.get(2, 14, -49) ~= 0 and game.get(7, 18, -49) ~= 0
+ 128.07 [test] float drop
+ 128.07 [test] float: done, floating 0
+ 128.07 [test] stamphow exact
+ 128.07 [test] select connected -3 13.5 -19.5 1 0 0
+ 128.07 [test] select connected: selected, box 2 13 -20 .. 4 15 -18, 0 joined: Selected 27 joined blocks of planks oak
+ 128.07 [test] slot 2
+ 128.07 [test] selact fill
+ 128.07 [test] selact fill: done, floating 0: Filled 27 blocks
+ 128.07 [test] waitfor 10 game.get(2, 13, -20) == game.get(3, 28, -19) and game.get(2, 17, -20) ~= game.get(3, 28, -19)
+ 128.07 [test] cmd undo
+ 128.07 [test] waitcmds
+ 128.07 [test] waitfor 10 game.get(2, 13, -20) ~= game.get(3, 28, -19)
+ 128.07 [test] slot 1
+ 128.07 [test] look 0 -80
+ 128.07 [test] wait 1
+ 128.16 [test] select 30 13 -20 30 15 -18
+ 128.16 [test] select 30: selected, box 30 13 -20 .. 30 15 -18, 0 joined: Filled 27 blocks
+ 128.16 [test] selact extrude
+ 128.16 [test] selact extrude: done, floating 0: Extruded 2 blocks
+ 128.16 [test] waitfor 10 game.get(30, 16, -18) ~= 0 and game.get(30, 16, -20) ~= 0 and game.get(30, 16, -19) == game.get(3, 28, -19)
+ 128.16 [test] look 90 -30
+ 128.16 [test] wait 1
+ 128.33 [test] select 18 13 -21 22 16 -17
+ 128.33 [test] select 18: selected, box 18 13 -21 .. 22 16 -17, 0 joined: Extruded 2 blocks
+ 128.33 [test] selact mirror
+ 128.35 [test] selact mirror: done, floating 0: Mirrored (68 cells)
+ 128.35 [test] select 2 13 -20 4 16 -18
+ 128.35 [test] select 2: selected, box 2 13 -20 .. 4 16 -18, 0 joined: Mirrored (68 cells)
+ 128.35 [test] selact copy
+ 128.35 [test] selact copy: done, floating 0: Copied 28 blocks
+ 128.35 [test] selact paste
+ 128.35 [test] selact paste: done, floating 1: Paste: 28 blocks (right click or Enter stamps)
+ 128.35 [test] pad turn 0 1 0 30
+ 128.35 [test] float 24 13 -30
+ 128.35 [test] float: done, floating 1
+ 128.35 [test] fly on
+ 128.35 [test] waitworld 60
+ 188.35 [test] world still busy at the wait's limit: distant terrain: 1 jobs, 457 queued, settling 0, 0 exact tiles waiting
+ 188.35 [test] world settled: 88 chunks
+ 188.35 [test] distant terrain: 5 levels to 4.0 km, 724 columns, 532 tiles (4 drawn, 2 quads), 61.2 ms per column, GPU 15.9 MB, CPU 22.1 MB, 0 columns coarser for lack of memory, light 14.6 MB in 1 pages of 32.0 MB, voxels up to 3.9 px, budget step 0, 266 columns made so far, re-lighting 0 ms a second
+ 188.35 [test] exact tiles: levels 1 to 2, 0 columns, 0 to make, 0 ms per column
+ 188.35 [test] wait 10
+ 188.88 [test] view 20 14 -24 25 -35 26
+ 188.88 [test] wait 11
+ 189.53 [test] shot a_rows.png
+ 189.80 [test] screenshot /home/user/bench/sel2/shots_select_pc/a_rows.png: ok
+ 189.80 [test] view 6 18 -20 30 -20 30
+ 189.80 [test] wait 11
+ 199.53 [test] shot b_stack.png
+ 199.72 [test] screenshot /home/user/bench/sel2/shots_select_pc/b_stack.png: ok
+ 199.72 [test] view 24 13 -30 20 -35 14
+ 199.72 [test] wait 3
+ 200.03 [test] shot c_float.png
+ 200.24 [test] screenshot /home/user/bench/sel2/shots_select_pc/c_float.png: ok
+ 200.24 [test] stamphow carve
+ 200.24 [test] wait 3
+ 200.62 [test] shot c_float_carve.png
+ 200.88 [test] screenshot /home/user/bench/sel2/shots_select_pc/c_float_carve.png: ok
+ 200.88 [test] stamphow exact
+ 200.88 [test] float drop
+ 200.88 [test] float: done, floating 0
+ 200.88 [test] view 7 15 -49 0 -10 12
+ 200.88 [test] wait 11
+ 201.43 [test] shot e_carve.png
+ 201.59 [test] screenshot /home/user/bench/sel2/shots_select_pc/e_carve.png: ok
+ 201.59 [test] view 26 13 -32 0 -50 44
+ 201.59 [test] wait 11
+ 202.21 [test] shot d_twist.png
+ 202.46 [test] screenshot /home/user/bench/sel2/shots_select_pc/d_twist.png: ok
+ 202.46 [test] select 2 13 -20 4 16 -18
+ 202.46 [test] select 2: selected, box 2 13 -20 .. 4 16 -18, 0 joined: Paste: 28 blocks (right click or Enter stamps)
+ 202.46 [test] view 3 14 -19 20 -30 12
+ 202.46 [test] wait 3
+ 207.63 [test] shot f_select.png
+ 207.89 [test] screenshot /home/user/bench/sel2/shots_select_pc/f_select.png: ok
+ 207.89 [test] wheel open
+ 207.89 [test] wait 4
+ 208.39 [test] shot g_wheel.png
+ 208.66 [test] screenshot /home/user/bench/sel2/shots_select_pc/g_wheel.png: ok
+ 208.66 [test] wheel close
+ 208.66 [test] quit
+ 208.77 EXIT 0

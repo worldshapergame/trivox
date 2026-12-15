@@ -1,0 +1,98 @@
+   0.06 error: XDG_RUNTIME_DIR is invalid or not set in the environment.
+   0.07 ALSA lib confmisc.c:855:(parse_card) cannot find card '0'
+   0.07 ALSA lib conf.c:5208:(_snd_config_evaluate) function snd_func_card_inum returned error: No such file or directory
+   0.07 ALSA lib confmisc.c:422:(snd_func_concat) error evaluating strings
+   0.07 ALSA lib conf.c:5208:(_snd_config_evaluate) function snd_func_concat returned error: No such file or directory
+   0.07 ALSA lib confmisc.c:1342:(snd_func_refer) error evaluating name
+   0.07 ALSA lib conf.c:5208:(_snd_config_evaluate) function snd_func_refer returned error: No such file or directory
+   0.07 ALSA lib conf.c:5731:(snd_config_expand) Evaluate error: No such file or directory
+   0.07 ALSA lib pcm.c:2721:(snd_pcm_open_noupdate) Unknown PCM default
+   0.07 [audio] no output device: ALSA: Couldn't open audio device: No such file or directory
+   0.13 GL: OpenGL ES 3.2 Mesa 25.2.8-0ubuntu0.24.04.5 / llvmpipe (LLVM 20.1.2, 256 bits) (GPU timing)
+   1.20 content: 155 textures, 152 models
+   1.20 [test] setting daycycle 0
+   1.20 [test] setting resauto 0
+   1.20 [test] setting distance 5
+   1.20 [test] setting lodkm 4
+   1.20 [test] create 42 4
+   1.22 [test] waitready 180
+   1.22 GPU light tracing is not available here: the CPU traces light
+   3.63 [test] controls touch
+   3.63 [test] time 0.4
+   3.63 [test] tp 1 6 -1
+   3.63 [test] look 0 -25
+   3.63 [test] waitworld 120
+ 123.70 [test] world still busy at the wait's limit: distant terrain: 1 jobs, 639 queued, settling 0, 0 exact tiles waiting
+ 123.70 [test] world settled: 80 chunks
+ 123.70 [test] distant terrain: 5 levels to 4.0 km, 1236 columns, 1181 tiles (272 drawn, 897 quads), 131.1 ms per column, GPU 36.4 MB, CPU 49.0 MB, 0 columns coarser for lack of memory, light 32.2 MB in 2 pages of 32.0 MB, voxels up to 4.1 px, budget step 1, 596 columns made so far, re-lighting 0 ms a second
+ 123.70 [test] exact tiles: levels 1 to 2, 0 columns, 0 to make, 0 ms per column
+ 123.70 [test] item 0 full stone
+ 123.70 [test] item 1 full planks_oak
+ 123.70 [test] item 2 full marble
+ 123.70 [test] slot 1
+ 123.70 [test] pad reset
+ 123.70 [test] cmd fill from -4 12 -64 to 48 12 -8 with stone
+ 123.70 [test] the command took 3.38 ms of the frame it was sent in
+ 123.70 [test] waitcmds
+ 123.70 [test] cmd fill from -4 13 -64 to 48 40 -8 with air
+ 123.71 [test] the command took 1.57 ms of the frame it was sent in
+ 123.71 [test] waitcmds
+ 123.80 [test] tp 10 4.3334 -10
+ 123.80 [test] mode place
+ 123.80 [test] shape single
+ 123.80 [test] look 0 -50
+ 123.80 [test] wait 2
+ 124.16 [test] power fast on
+ 124.16 [test] power fast on: reach 96.0, air 0 (9.0), replace 0, fast 1, far 0, noclip 1
+ 124.16 [test] holddrag 0.3 0.62 0.7 0.62 0.6 30
+ 124.16 [test] waitfingers 30
+ 128.49 [test] waitfor 10 (function() local n = 0 for x = 18, 42 do for z = -40, -29 do if game.get(x, 13, z) ~= 0 then n = n + 1 end end end return n >= 3 end)()
+ 128.49 [test] shot a_fast_row.png
+ 128.77 [test] screenshot /home/user/bench/sel2/shots_pow_phone/a_fast_row.png: ok
+ 128.77 [test] mode break
+ 128.77 [test] holddrag 0.3 0.62 0.7 0.62 0.6 30
+ 128.77 [test] waitfingers 30
+ 132.54 [test] waitfor 10 (function() local n = 0 for x = 18, 42 do for z = -40, -29 do if game.get(x, 13, z) ~= 0 then n = n + 1 end end end return n <= 1 end)()
+ 132.54 [test] mode place
+ 132.54 [test] power fast off
+ 132.54 [test] power fast off: reach 96.0, air 0 (9.0), replace 0, fast 0, far 0, noclip 1
+ 132.54 [test] survival on
+ 132.54 [test] survival: on, reach 15.0
+ 132.54 [test] look 0 -25
+ 132.54 [test] shape wall stepped
+ 132.54 [test] point 8.5 24.5 -35.5 0 -1 0
+ 132.54 [test] point: set, 1 points: 
+ 132.54 [test] point 46.5 24.5 -35.5 0 -1 0
+ 132.54 [test] point: set, 3 points: 
+ 132.54 [test] waitworld 60
+ 192.55 [test] world still busy at the wait's limit: distant terrain: 1 jobs, 298 queued, settling 0, 248 exact tiles waiting
+ 192.55 [test] world settled: 80 chunks
+ 192.55 [test] distant terrain: 5 levels to 4.0 km, 1238 columns, 1605 tiles (346 drawn, 1312 quads), 124.7 ms per column, GPU 47.3 MB, CPU 65.9 MB, 0 columns coarser for lack of memory, light 42.8 MB in 2 pages of 32.0 MB, voxels up to 4.1 px, budget step 1, 932 columns made so far, re-lighting 0 ms a second
+ 192.55 [test] exact tiles: levels 1 to 2, 0 columns, 248 to make, 0 ms per column
+ 192.55 [test] sleep 5
+ 197.56 [test] wait 10
+ 198.80 [test] wait 3
+ 199.25 [test] shot b_over_wall.png
+ 199.61 [test] screenshot /home/user/bench/sel2/shots_pow_phone/b_over_wall.png: ok
+ 199.61 [test] shape single
+ 199.61 [test] power air on
+ 199.61 [test] power air on: reach 15.0, air 1 (9.0), replace 0, fast 0, far 0, noclip 1
+ 199.61 [test] power replace on
+ 199.61 [test] power replace on: reach 15.0, air 1 (9.0), replace 1, fast 0, far 0, noclip 1
+ 199.61 [test] wheel open powers
+ 199.61 [test] wait 4
+ 200.08 [test] shot c_powers_survival.png
+ 200.44 [test] screenshot /home/user/bench/sel2/shots_pow_phone/c_powers_survival.png: ok
+ 200.44 [test] wheel close
+ 200.44 [test] wait 2
+ 200.70 [test] shot d_chips.png
+ 201.00 [test] screenshot /home/user/bench/sel2/shots_pow_phone/d_chips.png: ok
+ 201.00 [test] pause world
+ 201.00 [test] wait 3
+ 201.40 [test] shot e_world_tab.png
+ 201.73 [test] screenshot /home/user/bench/sel2/shots_pow_phone/e_world_tab.png: ok
+ 201.73 [test] pause off
+ 201.73 [test] survival off
+ 201.73 [test] survival: off, reach 96.0
+ 201.73 [test] quit
+ 201.83 EXIT 0

@@ -1,0 +1,121 @@
+setting daycycle 0
+setting resauto 0
+setting distance 5
+setting lodkm 4
+create 42 4
+waitready 180
+controls pc
+time 0.4
+tp 1 6 -1
+look 0 -25
+waitworld 120
+item 0 full stone
+item 1 full planks_oak
+item 2 full marble
+item 3 full plaster
+slot 1
+pad reset
+cmd fill from -4 12 -64 to 48 12 -8 with stone
+waitcmds
+cmd fill from -4 13 -64 to 48 40 -8 with air
+waitcmds
+cmd fill from 2 13 -20 to 4 15 -18 with planks_oak
+waitcmds
+cmd fill from 3 16 -19 to 3 16 -19 with marble
+waitcmds
+mode select
+look 0 80
+wait 1
+select 2 13 -20 4 16 -18
+selact copy
+selact paste
+float 11 13 -19
+stamp
+waitfor 10 game.get(10, 13, -20) ~= 0 and game.get(11, 16, -19) ~= 0 and game.get(13, 13, -19) == 0
+pad turn 0 1 0 45
+float 20 13 -19
+stamp
+waitfor 10 game.get(20, 13, -19) ~= 0
+float drop
+select 2 13 -20 4 16 -18
+selact stack
+stamp
+waitfor 10 game.get(3, 28, -19) ~= 0 and game.get(2, 17, -20) ~= 0 and game.get(2, 29, -20) == 0
+float drop
+select 10 13 -20 12 16 -18
+selact move
+float 30 13 -19
+stamp
+waitfor 10 game.get(30, 16, -19) ~= 0 and game.get(11, 16, -19) == 0 and game.get(10, 13, -20) == 0
+select 2 13 -20 4 16 -18
+selact copy
+selact paste
+copies 4
+pad turn 0 1 0 90
+float 40 13 -40
+stamp
+waitfor 10 game.get(40, 13, -40) ~= 0 and (game.get(12, 13, -24) ~= 0 or game.get(13, 13, -24) ~= 0 or game.get(12, 13, -23) ~= 0 or game.get(13, 13, -23) ~= 0) and (game.get(21, 13, -30) ~= 0 or game.get(22, 13, -30) ~= 0 or game.get(21, 13, -29) ~= 0 or game.get(22, 13, -29) ~= 0) and (game.get(30, 13, -35) ~= 0 or game.get(31, 13, -35) ~= 0 or game.get(30, 13, -34) ~= 0 or game.get(31, 13, -34) ~= 0)
+float drop
+cmd fill from 2 13 -50 to 12 18 -48 with stone
+waitcmds
+stamphow carve
+selact paste
+float 7 13 -49
+stamp
+waitfor 10 game.get(7, 14, -49) == 0 and game.get(7, 14, -48) == 0 and game.get(2, 14, -49) ~= 0 and game.get(7, 18, -49) ~= 0
+float drop
+stamphow exact
+select connected -3 13.5 -19.5 1 0 0
+slot 2
+selact fill
+waitfor 10 game.get(2, 13, -20) == game.get(3, 28, -19) and game.get(2, 17, -20) ~= game.get(3, 28, -19)
+cmd undo
+waitcmds
+waitfor 10 game.get(2, 13, -20) ~= game.get(3, 28, -19)
+slot 1
+look 0 -80
+wait 1
+select 30 13 -20 30 15 -18
+selact extrude
+waitfor 10 game.get(30, 16, -18) ~= 0 and game.get(30, 16, -20) ~= 0 and game.get(30, 16, -19) == game.get(3, 28, -19)
+look 90 -30
+wait 1
+select 18 13 -21 22 16 -17
+selact mirror
+select 2 13 -20 4 16 -18
+selact copy
+selact paste
+pad turn 0 1 0 30
+float 24 13 -30
+fly on
+waitworld 60
+wait 10
+view 20 14 -24 25 -35 26
+wait 11
+shot a_rows.png
+view 6 18 -20 30 -20 30
+wait 11
+shot b_stack.png
+view 24 13 -30 20 -35 14
+wait 3
+shot c_float.png
+stamphow carve
+wait 3
+shot c_float_carve.png
+stamphow exact
+float drop
+view 7 15 -49 0 -10 12
+wait 11
+shot e_carve.png
+view 26 13 -32 0 -50 44
+wait 11
+shot d_twist.png
+select 2 13 -20 4 16 -18
+view 3 14 -19 20 -30 12
+wait 3
+shot f_select.png
+wheel open
+wait 4
+shot g_wheel.png
+wheel close
+quit

@@ -1,0 +1,7 @@
+commit 09dbb67
+build exit 0 in 205 s, warnings 0
+select_pc wall 208.790813766 s, EXIT 0
+rep_phone wall 189.449329005 s, EXIT 0
+pow_phone wall 201.844054216 s, EXIT 0
+pow_pc wall 197.591586655 s, EXIT 0
+ALL DONE

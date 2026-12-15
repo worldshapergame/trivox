@@ -1,0 +1,54 @@
+setting daycycle 0
+setting resauto 0
+setting distance 5
+setting lodkm 4
+create 42 4
+waitready 180
+controls touch
+time 0.4
+tp 1 6 -1
+look 0 -25
+waitworld 120
+item 0 full stone
+item 1 full planks_oak
+item 2 full marble
+item 3 full plaster
+slot 1
+pad reset
+mode place
+cmd fill from -4 12 -40 to 40 12 -8 with stone
+waitcmds
+cmd fill from -4 13 -40 to 40 30 -8 with air
+waitcmds
+repeat mirror 6 13 -20 x z
+tapray 2.5 20 -16.5 0 -1 0
+tapray 2.5 20 -16.5 0 -1 0
+shape line
+point 1.5 20 -13.5 0 -1 0
+point 4.5 20 -13.5 0 -1 0
+build
+shape single
+repeat clear
+repeat radial 26 13 -24 5 y
+slot 2
+shape line
+point 28.5 20 -23.5 0 -1 0
+point 31.5 20 -23.5 0 -1 0
+build
+shape single
+random any 0 1 2 3
+waitworld 60
+wait 15
+view 6 13 -20 20 -45 22
+wait 8
+shot p_mirror.png
+view 26 13 -24 0 -60 18
+wait 8
+shot p_radial.png
+wheel open
+wait 4
+shot p_wheel.png
+wheel close
+random off
+repeat clear
+quit

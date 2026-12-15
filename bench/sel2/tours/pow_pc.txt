@@ -1,0 +1,109 @@
+setting daycycle 0
+setting resauto 0
+setting distance 5
+setting lodkm 4
+create 42 4
+waitready 180
+controls pc
+time 0.4
+tp 1 6 -1
+look 0 -25
+waitworld 120
+item 0 full stone
+item 1 full planks_oak
+item 2 full marble
+slot 1
+pad reset
+cmd fill from -4 12 -64 to 48 12 -8 with stone
+waitcmds
+cmd fill from -4 13 -64 to 48 40 -8 with air
+waitcmds
+# a wall to sweep along (z -40)
+cmd fill from 20 13 -40 to 44 20 -40 with stone
+waitcmds
+tp 10 4.3334 -10
+look 0 -25
+wait 1
+# ---- A: Air place: 9 away along a level ray with nothing nearer; with the floor nearer, a tap as always
+power air on
+airdist 9
+tapray 10.5 30.5 -20.5 0 0 -1
+waitfor 10 game.get(10, 30, -30) ~= 0 and game.get(10, 30, -31) == 0 and game.get(10, 30, -29) == 0
+tapray 10.5 14.5 -36.5 0 -1 0
+waitfor 10 game.get(10, 13, -37) ~= 0
+power air off
+# ---- B: Replace: the floor block under the ray becomes marble, nothing goes on top
+slot 2
+power replace on
+tapray 14.5 16.5 -20.5 0 -1 0
+waitfor 10 game.get(14, 12, -21) ~= game.get(15, 12, -21) and game.get(14, 13, -21) == 0
+power replace off
+slot 1
+# ---- C: Fast: a held button swept along the wall places a row (never on itself), then breaks it (never through)
+power fast on
+fastsweep 30.5 15.5 -32.5 0 0 -1 0.6 0 -1 16 place
+waitfor 10 game.get(30, 15, -39) ~= 0 and game.get(33, 15, -39) ~= 0 and game.get(30, 15, -38) == 0 and game.get(33, 15, -38) == 0
+fastsweep 30.5 15.5 -32.5 0 0 -1 0.6 0 -1 16 break
+waitfor 10 game.get(30, 15, -39) == 0 and game.get(33, 15, -39) == 0 and game.get(30, 15, -40) ~= 0 and game.get(33, 15, -40) ~= 0
+power fast off
+# ---- D: survival building (the player stands at 30 13 -30): Far reach stays off, a tap 20 away does nothing
+survival on
+power far on
+power far off
+tapray 30.5 15.5 -10.5 0 0 -1
+# a line to 16 away is refused (out of reach), one near is built
+shape line stepped
+point 20.5 24.5 -29.5 0 -1 0
+point 46.5 24.5 -29.5 0 -1 0
+waitfor 5 game.get(35, 13, -30) == 0 and game.get(40, 13, -30) == 0
+point 25.5 24.5 -32.5 0 -1 0
+point 35.5 24.5 -32.5 0 -1 0
+waitfor 5 game.get(30, 13, -33) ~= 0 and game.get(25, 13, -33) ~= 0 and game.get(35, 13, -33) ~= 0
+shape single
+# a copy with 12 copies is past the limit (8): its stamp is refused
+mode select
+select 25 13 -33 27 13 -33
+selact copy
+selact paste
+copies 12
+float 30 13 -36
+wait 1
+stamp
+waitfor 5 game.get(30, 13, -36) == 0
+# ---- pictures: the crossed float ghost (survival), a crossed line ghost following the crosshair, the Powers row
+# (survival: Far reach and No clip dimmed), the power chips beside the hotbar, the World tab's switch
+waitworld 60
+wait 5
+look 0 -35
+sleep 5
+wait 10
+wait 3
+shot a_over_float.png
+float drop
+mode place
+shape line stepped
+look 90 -25
+point 47.5 24.5 -29.5 0 -1 0
+wait 3
+shot b_over_line.png
+shape single
+power air on
+power replace on
+power fast on
+look 0 -25
+wheel open powers
+wait 4
+shot c_powers_survival.png
+wheel close
+survival off
+wheel open powers
+wait 4
+shot d_powers_creative.png
+wheel close
+wait 2
+shot e_chips.png
+pause world
+wait 3
+shot f_world_tab.png
+pause off
+quit
