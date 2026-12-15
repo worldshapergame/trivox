@@ -334,7 +334,7 @@ class BuildTool {
   void drawSelect(UI& ui, Rect padArea, bool touch);
   void drawSelectBar(UI& ui, Rect r, bool touch);
   void drawRepeats(UI& ui, Rect r, bool touch);
-  void drawWheel(UI& ui, bool touch);
+  void drawWheel(UI& ui, Rect padArea, bool touch);
   void drawShapeIcon(UI& ui, Rect r, build::Shape s, Color c) const;
   void drawOptions(UI& ui, Rect r);
   bool toScreen(UI& ui, vec3 p, vec2& out) const;

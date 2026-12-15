@@ -913,60 +913,90 @@ std::vector<CP> cutterSolid(Registry& reg, const Cut& c, const Box3& box) {
 // is cut into wedges whose sides meet the hole's facets part way), the corner is not a corner of the side, and the
 // drawing (its corners rounded to its own grid) leaves a hairline there that the inside shows through. Every corner
 // lying on another polygon's side is put into that side.
+// (Fast for the many small facets of a groove: corners kept in buckets 1 unit across, a side looks only in the
+// buckets its line passes near, and a side two polygons share is worked out once.)
 void closeCracks(std::vector<CP>& ps) {
-  constexpr double kOn = 2e-4;  // (1/16 units: how near a side a corner counts as on it)
-  constexpr double kB = 2;      // (the buckets corners are kept in: 2 units across)
+  constexpr double kOn = 2e-4, kOn2 = kOn * kOn;  // (1/16 units: how near a side a corner counts as on it)
+  constexpr double kB = 1;                        // (the buckets corners are kept in: 1 unit across)
+  constexpr double kNear = 0.8661 * kB + kOn;     // (a bucket whose middle is further from the line holds none)
   std::vector<D3> pts;
   std::unordered_map<long long, std::vector<int>> grid;
   auto bucket = [](double v) { return (int)std::floor(v / kB); };
   auto key = [](int x, int y, int z) {
     return ((long long)(x + 4096) << 26) | ((long long)(y + 4096) << 13) | (long long)(z + 4096);
   };
-  for (const CP& p : ps)
-    for (const CV& c : p.v) {
+  auto d2 = [](const D3& a, const D3& b) { const D3 e = a - b; return dot(e, e); };
+  std::vector<std::vector<int>> idx(ps.size());  // (each corner's place in pts)
+  for (size_t pi = 0; pi < ps.size(); pi++)
+    for (const CV& c : ps[pi].v) {
       std::vector<int>& l = grid[key(bucket(c.p.x), bucket(c.p.y), bucket(c.p.z))];
-      bool dup = false;
-      for (int i : l) dup = dup || length(pts[(size_t)i] - c.p) < kOn;
-      if (!dup) {
-        l.push_back((int)pts.size());
+      int at = -1;
+      for (int i : l)
+        if (d2(pts[(size_t)i], c.p) < kOn2) {
+          at = i;
+          break;
+        }
+      if (at < 0) {
+        at = (int)pts.size();
+        l.push_back(at);
         pts.push_back(c.p);
       }
+      idx[pi].push_back(at);
     }
+  // the corners on each side, by its two ends (low index first), as t from the low end
+  std::unordered_map<unsigned long long, std::vector<std::pair<double, int>>> sides;
   std::vector<std::pair<double, int>> on;
-  for (CP& p : ps) {
+  for (size_t pi = 0; pi < ps.size(); pi++) {
+    CP& p = ps[pi];
     const size_t k = p.v.size();
     std::vector<CV> out;
     bool added = false;
     for (size_t i = 0; i < k; i++) {
       const CV a = p.v[i], b = p.v[(i + 1) % k];
       out.push_back(a);
-      const D3 d = b.p - a.p;
-      const double L2 = dot(d, d);
-      if (L2 < 1e-12) continue;
-      on.clear();
-      const int x0 = bucket(std::min(a.p.x, b.p.x) - kOn), x1 = bucket(std::max(a.p.x, b.p.x) + kOn);
-      const int y0 = bucket(std::min(a.p.y, b.p.y) - kOn), y1 = bucket(std::max(a.p.y, b.p.y) + kOn);
-      const int z0 = bucket(std::min(a.p.z, b.p.z) - kOn), z1 = bucket(std::max(a.p.z, b.p.z) + kOn);
-      for (int bx = x0; bx <= x1; bx++)
-        for (int by = y0; by <= y1; by++)
-          for (int bz = z0; bz <= z1; bz++) {
-            auto it = grid.find(key(bx, by, bz));
-            if (it == grid.end()) continue;
-            for (int j : it->second) {
-              const D3& q = pts[(size_t)j];
-              const double t = dot(q - a.p, d) / L2;
-              if (t <= 0 || t >= 1) continue;
-              if (length(q - (a.p + d * t)) > kOn || length(q - a.p) < kOn || length(q - b.p) < kOn) continue;
-              on.push_back({t, j});
-            }
-          }
-      if (on.empty()) continue;
-      std::sort(on.begin(), on.end());
+      const int ia = idx[pi][i], ib = idx[pi][(i + 1) % k];
+      if (ia == ib) continue;
+      const bool fwd = ia < ib;
+      const unsigned long long sk = ((unsigned long long)(unsigned)std::min(ia, ib) << 32) | (unsigned)std::max(ia, ib);
+      auto found = sides.find(sk);
+      if (found == sides.end()) {
+        // worked out from the low end to the high one
+        const D3 lo = fwd ? a.p : b.p, hi = fwd ? b.p : a.p, d = hi - lo;
+        const double L2 = dot(d, d);
+        on.clear();
+        if (L2 >= 1e-12) {
+          const int x0 = bucket(std::min(lo.x, hi.x) - kOn), x1 = bucket(std::max(lo.x, hi.x) + kOn);
+          const int y0 = bucket(std::min(lo.y, hi.y) - kOn), y1 = bucket(std::max(lo.y, hi.y) + kOn);
+          const int z0 = bucket(std::min(lo.z, hi.z) - kOn), z1 = bucket(std::max(lo.z, hi.z) + kOn);
+          for (int bx = x0; bx <= x1; bx++)
+            for (int by = y0; by <= y1; by++)
+              for (int bz = z0; bz <= z1; bz++) {
+                const D3 mid((bx + 0.5) * kB, (by + 0.5) * kB, (bz + 0.5) * kB);
+                const double tm = std::clamp(dot(mid - lo, d) / L2, 0.0, 1.0);
+                if (d2(mid, lo + d * tm) > kNear * kNear) continue;
+                auto it = grid.find(key(bx, by, bz));
+                if (it == grid.end()) continue;
+                for (int j : it->second) {
+                  const D3& q = pts[(size_t)j];
+                  const double t = dot(q - lo, d) / L2;
+                  if (t <= 0 || t >= 1) continue;
+                  if (d2(q, lo + d * t) > kOn2 || d2(q, lo) < kOn2 || d2(q, hi) < kOn2) continue;
+                  on.push_back({t, j});
+                }
+              }
+          std::sort(on.begin(), on.end());
+        }
+        found = sides.emplace(sk, on).first;
+      }
+      const auto& got = found->second;
+      if (got.empty()) continue;
       const bool smooth = length(a.n) > 1e-9 && length(b.n) > 1e-9;
-      for (const auto& e : on) {
+      for (size_t m = 0; m < got.size(); m++) {
+        const auto& e = got[fwd ? m : got.size() - 1 - m];
+        const double t = fwd ? e.first : 1 - e.first;  // (from a)
         CV c;
         c.p = pts[(size_t)e.second];
-        if (smooth) c.n = normalize(a.n * (1 - e.first) + b.n * e.first);
+        if (smooth) c.n = normalize(a.n * (1 - t) + b.n * t);
         out.push_back(c);
       }
       added = true;

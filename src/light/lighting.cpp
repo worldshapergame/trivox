@@ -362,8 +362,10 @@ constexpr long kUploadBudget = 131072;      // light texels uploaded per frame a
 constexpr long long kRaiseBudget = 262144;  // detail texels newly given out per balance tick
 #if defined(__ANDROID__)
 constexpr long long kCpuDetailTexels = 3LL << 20;  // texels of detail held in memory at most (18 bytes each)
+constexpr long long kPolyDetailTexels = 1LL << 18;  // detail texels of one chunk's model polygons at most
 #else
 constexpr long long kCpuDetailTexels = 12LL << 20;
+constexpr long long kPolyDetailTexels = 1LL << 20;
 #endif
 // the axes across each face direction (as the mesher and the shader use them): x faces z,y; y faces x,z; z faces x,y
 constexpr int kAxU[6] = {2, 2, 0, 0, 0, 0};
@@ -710,6 +712,11 @@ void Lighting::balanceDetail(const std::vector<std::shared_ptr<LightChunk>>& lis
     } else {
       e.cap = lc->dist <= 96.0f ? kMaxDetail : 1;
     }
+    // A chunk of many model polygons (carved blocks, round models) gets coarser light: their light faces are
+    // small (an eighth of a cell at most), and N x N texels on each of thousands of them would keep that one chunk
+    // lighting for minutes while the rest of the view waits.
+    if (const long long poly = (long long)lc->faces.size() - (long long)lc->greedy; poly > 0)
+      e.cap = std::min(e.cap, std::max(1, (int)std::sqrt((double)kPolyDetailTexels / (double)poly)));
     for (int b = 1; b < 64; b++) {
       if (!lc->dirCount[b]) continue;
       if (b & v) e.seen += lc->dirCount[b];

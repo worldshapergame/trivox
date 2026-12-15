@@ -1435,9 +1435,11 @@ void BuildTool::drawOptions(UI& ui, Rect r) {
   }
 }
 
-void BuildTool::drawWheel(UI& ui, bool touch) {
+void BuildTool::drawWheel(UI& ui, Rect padArea, bool touch) {
   auto& d = ui.d;
   const float W = (float)ui.sw, H = (float)ui.sh;
+  // (on a phone the panels stay left of the pad, which stays where it is under the wheel)
+  const float right = touch && padArea.w > 0 && padArea.x > W * 0.5f ? padArea.x - ui.u(6) : W - ui.u(8);
   d.rect(ui.full(), Color(0, 0, 0, 110));
   WidgetId bg = ui.id("bt_wheel_bg");
   ui.hit(bg, ui.full());
@@ -1448,7 +1450,7 @@ void BuildTool::drawWheel(UI& ui, bool touch) {
   if (selectMode()) {  // Select's wheel: its actions and how a stamp lands in the middle, the repeats on the right
     wheelHover_ = -1;
     ui.labelCentered({0, ui.u(10), W, ui.u(12)}, "Select", kWhite, 0.75f);
-    const float rw = std::min(ui.u(150), W * 0.3f), rx = W - rw - ui.u(8);
+    const float rw = std::min(ui.u(150), W * 0.3f), rx = right - rw;
     if (rw > ui.u(60)) drawRepeats(ui, Rect{rx, ui.u(8), rw, H - ui.u(16)}, touch);
     const float x0 = ui.u(8), x1 = rw > ui.u(60) ? rx - ui.u(8) : W - ui.u(8);
     const float bw = std::min(ui.u(420), x1 - x0), bh = 3 * ui.u(26) + 2 * ui.u(2);
@@ -1502,7 +1504,7 @@ void BuildTool::drawWheel(UI& ui, bool touch) {
   const float lw = std::min(ui.u(150), cx - R - r - ui.u(18));
   if (lw > ui.u(60)) drawOptions(ui, Rect{cx - R - r - ui.u(10) - lw, ui.u(8), lw, H - ui.u(16)});
   // right: undo, redo, (phone) close; the repeats and Random
-  const float rx = cx + R + r + ui.u(10), rw = std::min(ui.u(150), W - rx - ui.u(8));
+  const float rx = cx + R + r + ui.u(10), rw = std::min(ui.u(150), right - rx);
   if (rw > ui.u(60)) drawRepeats(ui, Rect{rx, ui.u(8), rw, H - ui.u(16)}, touch);
 }
 
@@ -1822,7 +1824,7 @@ void BuildTool::drawRepeats(UI& ui, Rect r, bool touch) {
 void BuildTool::drawHUD(UI& ui, Rect padArea, Rect modeBtn, bool touch) {
   (void)modeBtn;
   if (wheelOpen_) {
-    drawWheel(ui, touch);
+    drawWheel(ui, padArea, touch);
     return;
   }
   Game& g = g_;
