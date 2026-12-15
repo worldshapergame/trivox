@@ -1,0 +1,50 @@
+setting daycycle 0
+setting resauto 0
+setting distance 5
+setting lodkm 4
+create 42 4
+waitready 180
+controls touch
+time 0.4
+tp 1 6 -1
+look 0 -25
+waitworld 120
+item 0 full stone
+item 1 sphere stone
+cmd fill from 0 13 -30 to 16 21 -26 with stone
+waitcmds
+slot 1
+pad reset
+pad size 32
+shape single carve
+carve 3.5 17.5 -15 0 0 -1
+carve 6.5 17.5 -15 0 0 -1
+mode break
+shape line carve
+point 9.5 15.5 -15 0 0 -1 break
+point 14.5 19.5 -15 0 0 -1 break
+view 8 17 -26 10 -10 16
+wait 10
+shot q1_pending.png
+wheel open
+wait 5
+shot q2_wheel.png
+wheel close
+wait 3
+build
+waitcmds
+wait 10
+shot q3_carved.png
+pad reset
+slot 0
+shape ball smooth equal
+point 10.5 40 -26.5 0 -1 0 break
+point 13.5 40 -29.5 0 -1 0 break
+build
+waitcmds
+wait 10
+view 12 26 -28 20 -50 12
+wait 8
+shot q4_bowl.png
+mode place
+quit
