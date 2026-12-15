@@ -1407,9 +1407,9 @@ void BuildTool::drawSelectBar(UI& ui, Rect r, bool compact) {
   if (settings) {  // how it lands, what it overwrites, its copies (and on a phone: stamp, done)
     const int cols = fl_.on && compact ? 8 : 5;
     const float bw = (r.w - gap * (cols - 1)) / cols;
-    // (a phone's row of eight: "Overwrite" takes a little from the "-" and "+" beside the copies, so its word is as
-    // big as its neighbours'; the widths add up to eight)
-    static const float kWide8[8] = {1, 1.3f, 0.85f, 1, 0.85f, 1, 1, 1};
+    // (a phone's row of eight: "Overwrite" and the copies take room from the "-" and "+" beside the copies and a
+    // little from Stamp and Done, so their words are as big as their neighbours'; the widths add up to eight)
+    static const float kWide8[8] = {1, 1.5f, 0.7f, 1.2f, 0.7f, 1, 0.95f, 0.95f};
     auto at = [&](int i) {
       if (cols != 8) return Rect{r.x + i * (bw + gap), y, bw, rh};
       float x = r.x;
@@ -1427,7 +1427,10 @@ void BuildTool::drawSelectBar(UI& ui, Rect r, bool compact) {
     {
       Rect c = at(3);
       ui.d.rect(c, kBack);
-      ui.labelCentered(c, fl_.smear ? "smear" : fl_.copies == 1 ? "1 copy" : count(fl_.copies, "copy", "copies"), canCopies ? kWhite : kDim, 0.42f);
+      const std::string t = fl_.smear ? "smear" : fl_.copies == 1 ? "1 copy" : count(fl_.copies, "copy", "copies");
+      float px = ui.textPx(0.42f);
+      while (px > 1 && ui.d.textWidth(t, px) > c.w - ui.u(3)) px -= 1;  // (smaller type when it would not fit)
+      ui.d.textCentered(c, t, px, canCopies ? kWhite : kDim);
     }
     if (button(ui, ui.id("sel_cplus"), at(4), "+", false, 0.6f, !canCopies)) setFloatCopies(fl_.copies == -2 ? 1 : fl_.copies + 1);
     if (fl_.on && compact) {
