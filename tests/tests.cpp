@@ -8192,8 +8192,12 @@ static void testModCommands(Content& c, World& w, TestCmdEnv& env, cmd::CommandH
                 " 40 turned 90', 'stamp line: ' .. tostring(J.st.line) .. ' ' .. tostring(J.st.error))"));
       host.finishAll(120, pump);
       c.mods.lua.tick(0.01f);
-      // (its bottom middle, 40, goes to 50; turned clockwise from above, the glass east of it ends up south of it)
-      CHECK(w.get(50, y1 + 25, 40) == stone && w.get(50, y1 + 25, 41) == glass && w.get(51, y1 + 25, 40) == 0);
+      // (its bottom middle, 40, goes to 50; turned clockwise from above, the glass east of it ends up south of it;
+      // each block turned with it, as a grid paste turns them: a stone cube turned a quarter, not the plain one)
+      auto cube = [&](uint32_t s, const char* tex) {
+        return s && reg.state(s).n == 1 && reg.state(s).l[0].model == reg.modelFull && reg.state(s).l[0].texA == reg.textureId(tex);
+      };
+      CHECK(cube(w.get(50, y1 + 25, 40), "stone") && cube(w.get(50, y1 + 25, 41), "glass") && w.get(51, y1 + 25, 40) == 0);
       CHECK(w.get(40, y1 + 25, 40) == stone && w.get(41, y1 + 25, 40) == glass);  // (the original stays)
       CHECK(lua("J.s2 = game.stamp{from = {40, " + Y + ", 40}, to = {41, " + Y + ", 40}, at = {60, " + Y + ", 40}, sized = 2, undo = 'st'}\n"
                 "assert(J.s2.ok, 'stamp sized: ' .. tostring(J.s2.error))"));
