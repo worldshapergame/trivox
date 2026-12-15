@@ -1,0 +1,95 @@
+[test] select 2 13 -20 4 16 -18
+[test] select 2: selected, box 2 13 -20 .. 4 16 -18, 0 joined: 
+[test] selact copy
+[test] selact copy: done, floating 0: Copied 28 blocks
+[test] selact paste
+[test] selact paste: done, floating 1: Paste: 28 blocks (right click or Enter stamps)
+[test] float 11 13 -19
+[test] float: done, floating 1
+[test] stamp
+[test] stamp: stamped, floating 1: Stamped: 28 cells
+[test] waitfor 10 game.get(10, 13, -20) ~= 0 and game.get(11, 16, -19) ~= 0 and game.get(13, 13, -19) == 0
+[test] float 20 13 -19
+[test] float: done, floating 1
+[test] stamp
+[test] stamp: stamped, floating 1: Stamped: 68 cells, 3 pieces merged
+[test] waitfor 10 game.get(20, 13, -19) ~= 0
+[test] float drop
+[test] float: done, floating 0
+[test] select 2 13 -20 4 16 -18
+[test] select 2: selected, box 2 13 -20 .. 4 16 -18, 0 joined: Stamped: 68 cells, 3 pieces merged
+[test] selact stack
+[test] selact stack: done, floating 1: Stack: 28 blocks (right click or Enter stamps)
+[test] stamp
+[test] stamp: stamped, floating 1: Stamped: 84 cells (3 copies)
+[test] waitfor 10 game.get(3, 28, -19) ~= 0 and game.get(2, 17, -20) ~= 0 and game.get(2, 29, -20) == 0
+[test] float drop
+[test] float: done, floating 0
+[test] select 10 13 -20 12 16 -18
+[test] select 10: selected, box 10 13 -20 .. 12 16 -18, 0 joined: Stamped: 84 cells (3 copies)
+[test] selact move
+[test] selact move: done, floating 1: Move: 28 blocks (right click or Enter stamps)
+[test] float 30 13 -19
+[test] float: done, floating 1
+[test] stamp
+[test] stamp: stamped, floating 0: Moved: 56 cells
+[test] waitfor 10 game.get(30, 16, -19) ~= 0 and game.get(11, 16, -19) == 0 and game.get(10, 13, -20) == 0
+[test] select 2 13 -20 4 16 -18
+[test] select 2: selected, box 2 13 -20 .. 4 16 -18, 0 joined: Moved: 56 cells
+[test] selact copy
+[test] selact copy: done, floating 0: Copied 28 blocks
+[test] selact paste
+[test] selact paste: done, floating 1: Paste: 28 blocks (right click or Enter stamps)
+[test] copies 4
+[test] copies: 4
+[test] float 40 13 -40
+[test] float: done, floating 1
+[test] stamp
+[test] stamp: stamped, floating 1: Stamped: 220 cells (4 copies), 30 pieces merged
+[test] waitfor 10 game.get(40, 13, -40) ~= 0
+[test] float drop
+[test] float: done, floating 0
+[test] stamphow carve
+[test] selact paste
+[test] selact paste: done, floating 1: Paste: 28 blocks (right click or Enter stamps)
+[test] float 7 13 -49
+[test] float: done, floating 1
+[test] stamp
+[test] stamp: stamped, floating 1: Carved 28 blocks
+[test] waitfor 10 game.get(7, 14, -49) == 0 and game.get(7, 14, -48) == 0 and game.get(2, 14, -49) ~= 0 and game.get(7, 18, -49) ~= 0
+[test] float drop
+[test] float: done, floating 0
+[test] stamphow exact
+[test] select connected -3 13.5 -19.5 1 0 0
+[test] select connected: selected, box 2 13 -20 .. 4 15 -18, 0 joined: Selected 27 joined blocks of planks oak
+[test] selact fill
+[test] selact fill: done, floating 0: Filled 27 blocks
+[test] waitfor 10 game.get(2, 13, -20) == game.get(3, 28, -19) and game.get(2, 17, -20) ~= game.get(3, 28, -19)
+[test] waitfor 10 game.get(2, 13, -20) ~= game.get(3, 28, -19)
+[test] select 30 13 -20 30 15 -18
+[test] select 30: selected, box 30 13 -20 .. 30 15 -18, 0 joined: Filled 27 blocks
+[test] selact extrude
+[test] selact extrude: done, floating 0: Extruded 2 blocks
+[test] waitfor 10 game.get(30, 16, -18) ~= 0 and game.get(30, 16, -20) ~= 0 and game.get(30, 16, -19) == game.get(3, 28, -19)
+[test] select 18 13 -21 22 16 -17
+[test] select 18: selected, box 18 13 -21 .. 22 16 -17, 0 joined: Extruded 2 blocks
+[test] selact mirror
+[test] selact mirror: done, floating 0: Mirrored (68 cells)
+[test] select 2 13 -20 4 16 -18
+[test] select 2: selected, box 2 13 -20 .. 4 16 -18, 0 joined: Mirrored (68 cells)
+[test] selact copy
+[test] selact copy: done, floating 0: Copied 28 blocks
+[test] selact paste
+[test] selact paste: done, floating 1: Paste: 28 blocks (right click or Enter stamps)
+[test] float 24 13 -30
+[test] float: done, floating 1
+ERROR: [test] FAILED: waitlit 45 (6 in view not settled
+ERROR: [test] FAILED: waitlit 45 (4 in view not settled
+[test] stamphow carve
+[test] stamphow exact
+[test] float drop
+[test] float: done, floating 0
+ERROR: [test] FAILED: waitlit 45 (2 in view not settled
+ERROR: [test] FAILED: waitlit 45 (4 in view not settled
+[test] select 2 13 -20 4 16 -18
+[test] select 2: selected, box 2 13 -20 .. 4 16 -18, 0 joined: Paste: 28 blocks (right click or Enter stamps)

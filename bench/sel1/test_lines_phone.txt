@@ -1,0 +1,40 @@
+[test] select 2 13 -20 4 16 -18
+[test] select 2: selected, box 2 13 -20 .. 4 16 -18, 0 joined: 
+[test] selact duplicate
+[test] selact duplicate: done, floating 1: Duplicate: 28 blocks
+[test] stamp
+[test] stamp: stamped, floating 1: Stamped: 28 cells
+[test] waitfor 10 game.get(3, 20, -19) ~= 0 and game.get(2, 17, -20) ~= 0
+[test] float drop
+[test] float: done, floating 0
+[test] selact copy
+[test] selact copy: done, floating 0: Copied 28 blocks
+[test] selact paste
+[test] selact paste: done, floating 1: Paste: 28 blocks
+[test] float 12 13 -19
+[test] float: done, floating 1
+[test] stamp
+[test] stamp: stamped, floating 1: Stamped: 28 cells
+[test] stamphow stepped
+[test] float 20 13 -19
+[test] float: done, floating 1
+[test] stamp
+[test] stamp: stamped, floating 1: Stamped: 28 cells
+[test] waitfor 10 game.get(12, 13, -19) ~= 0 and game.get(20, 13, -19) ~= 0
+[test] float drop
+[test] float: done, floating 0
+[test] stamphow exact
+[test] select 17 13 -22 23 17 -16
+[test] select 17: selected, box 17 13 -22 .. 23 17 -16, 0 joined: Stamped: 28 cells
+[test] selact erase
+[test] selact erase: done, floating 0: Erased 28 blocks
+[test] waitfor 10 game.get(20, 13, -19) == 0
+[test] select 2 13 -20 4 20 -18
+[test] select 2: selected, box 2 13 -20 .. 4 20 -18, 0 joined: Erased 28 blocks
+ERROR: [test] FAILED: waitlit 45 (5 in view not settled
+[test] selact paste
+[test] selact paste: done, floating 1: Paste: 28 blocks
+[test] float 12 13 -26
+[test] float: done, floating 1
+[test] float drop
+[test] float: done, floating 0
