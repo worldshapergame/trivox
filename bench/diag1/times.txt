@@ -1,0 +1,4 @@
+build trivox_tests exit 0 in 46 s
+unit_commands_diag exit 1 wall 3.203000433 s
+revert + rebuild trivox_tests exit 0 in 45 s; tests.cpp diff lines: 0
+ALL DONE
