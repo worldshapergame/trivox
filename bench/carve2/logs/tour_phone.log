@@ -1,0 +1,79 @@
+   0.05 error: XDG_RUNTIME_DIR is invalid or not set in the environment.
+   0.06 ALSA lib confmisc.c:855:(parse_card) cannot find card '0'
+   0.06 ALSA lib conf.c:5208:(_snd_config_evaluate) function snd_func_card_inum returned error: No such file or directory
+   0.06 ALSA lib confmisc.c:422:(snd_func_concat) error evaluating strings
+   0.06 ALSA lib conf.c:5208:(_snd_config_evaluate) function snd_func_concat returned error: No such file or directory
+   0.06 ALSA lib confmisc.c:1342:(snd_func_refer) error evaluating name
+   0.06 ALSA lib conf.c:5208:(_snd_config_evaluate) function snd_func_refer returned error: No such file or directory
+   0.06 ALSA lib conf.c:5731:(snd_config_expand) Evaluate error: No such file or directory
+   0.06 ALSA lib pcm.c:2721:(snd_pcm_open_noupdate) Unknown PCM default
+   0.06 [audio] no output device: ALSA: Couldn't open audio device: No such file or directory
+   0.12 GL: OpenGL ES 3.2 Mesa 25.2.8-0ubuntu0.24.04.5 / llvmpipe (LLVM 20.1.2, 256 bits) (GPU timing)
+   3.60 content: 155 textures, 152 models
+   3.60 [test] setting daycycle 0
+   3.60 [test] setting resauto 0
+   3.60 [test] setting distance 5
+   3.60 [test] setting lodkm 4
+   3.60 [test] create 42 4
+   3.62 [test] waitready 180
+   3.62 GPU light tracing is not available here: the CPU traces light
+  16.02 [test] controls touch
+  16.02 [test] time 0.4
+  16.02 [test] tp 1 6 -1
+  16.02 [test] look 0 -25
+  16.02 [test] waitworld 120
+ 136.09 [test] world still busy at the wait's limit: chunks or distant tiles changing (88 chunks, 1446 tiles) distant terrain: 1 jobs, 470 queued, settling 0, 81 exact tiles waiting
+ 136.09 [test] world settled: 88 chunks
+ 136.09 [test] distant terrain: 5 levels to 4.0 km, 1236 columns, 1446 tiles (321 drawn, 1131 quads), 105.3 ms per column, GPU 43.9 MB, CPU 59.9 MB, 0 columns coarser for lack of memory, light 39.2 MB in 2 pages of 32.0 MB, voxels up to 4.1 px, budget step 1, 766 columns made so far, re-lighting 0 ms a second
+ 136.09 [test] exact tiles: levels 1 to 2, 0 columns, 81 to make, 0 ms per column
+ 136.09 [test] item 0 full stone
+ 136.09 [test] item 1 sphere stone
+ 136.09 [test] cmd fill from 0 13 -30 to 16 21 -26 with stone
+ 136.09 [test] the command took 2.84 ms of the frame it was sent in
+ 136.09 [test] waitcmds
+ 136.09 [test] slot 1
+ 136.09 [test] pad reset
+ 136.09 [test] pad size 32
+ 136.09 [test] shape single carve
+ 136.09 [test] carve 3.5 17.5 -15 0 0 -1
+ 136.12 [test] carve: carved: Carved 14 blocks
+ 136.12 [test] carve 6.5 17.5 -15 0 0 -1
+ 136.13 [test] carve: carved: Carved 14 blocks
+ 136.13 [test] shape line carve
+ 136.13 [test] point 9.5 15.5 -15 0 0 -1 break
+ 136.13 [test] point: set, 1 points: Carved 14 blocks
+ 136.13 [test] point 14.5 19.5 -15 0 0 -1 break
+ 136.13 [test] point: set, 2 points: Carved 14 blocks
+ 136.13 [test] view 8 17 -26 10 -10 16
+ 136.13 [test] wait 10
+ 137.24 [test] shot q1_pending.png
+ 137.58 [test] screenshot /home/user/bench/carve2/shots_phone/q1_pending.png: ok
+ 137.58 [test] wheel open
+ 137.58 [test] wait 5
+ 138.23 [test] shot q2_wheel.png
+ 138.61 [test] screenshot /home/user/bench/carve2/shots_phone/q2_wheel.png: ok
+ 138.61 [test] wheel close
+ 138.61 [test] wait 3
+ 139.02 [test] build
+ 139.02 [test] build: nothing: Carved 14 blocks
+ 139.02 [test] waitcmds
+ 139.02 [test] wait 10
+ 140.14 [test] shot q3_carved.png
+ 140.60 [test] screenshot /home/user/bench/carve2/shots_phone/q3_carved.png: ok
+ 140.60 [test] pad reset
+ 140.60 [test] slot 0
+ 140.60 [test] shape ball smooth equal
+ 140.60 [test] point 10.5 40 -26.5 0 -1 0 break
+ 140.60 [test] point: set, 1 points: Carved 14 blocks
+ 140.60 [test] point 13.5 40 -29.5 0 -1 0 break
+ 140.60 [test] point: set, 2 points: Carved 14 blocks
+ 140.60 [test] build
+ 140.82 [test] build: built: Ball: broke 64 blocks
+ 140.82 [test] waitcmds
+ 140.82 [test] wait 10
+ 142.41 [test] view 12 20 -28 20 -50 10
+ 142.41 [test] wait 8
+ 144.36 [test] shot q4_bowl.png
+ 144.74 [test] screenshot /home/user/bench/carve2/shots_phone/q4_bowl.png: ok
+ 144.74 [test] quit
+ 144.84 EXIT 0
