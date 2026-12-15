@@ -7360,6 +7360,28 @@ static void testTransformCommands(Content& c, World& w, TestCmdEnv& env, cmd::Co
     run("undo");
     CHECK(countIn(ivec3(59, y1, 59), ivec3(63, y1 + 2, 63), notAir) == stone0);
     run("delete " + box(ivec3(59, y1, 59), ivec3(63, y1 + 2, 63)) + " force");
+    // extrude: a stone slab's top pushed up 2 layers (its own blocks), its edges with ice, pulled in, each undone
+    run("fill " + box(ivec3(59, y1, 59), ivec3(63, y1, 63)) + " with stone");
+    auto isStone = [&](uint32_t s) { return s == stone; };
+    run("extrude face at " + at(61, y1, 61) + " facing up by 2");
+    CHECK(!env.failed() && env.said("Pushed"));
+    CHECK(countIn(ivec3(59, y1 + 1, 59), ivec3(63, y1 + 2, 63), isStone) == 50);
+    CHECK(countIn(ivec3(58, y1 + 1, 58), ivec3(64, y1 + 3, 64), notAir) == 50);
+    run("undo");
+    CHECK(countIn(ivec3(58, y1 + 1, 58), ivec3(64, y1 + 3, 64), notAir) == 0);
+    run("extrude face at " + at(61, y1, 61) + " facing up by 1 edges with ice");
+    CHECK(!env.failed() && countIn(ivec3(59, y1 + 1, 59), ivec3(63, y1 + 1, 63), [&](uint32_t s) { return s == ice; }) == 16);
+    CHECK(w.get(61, y1 + 1, 61) == 0);
+    run("undo");
+    run("pull face at " + at(61, y1, 61) + " facing up by 1");
+    CHECK(!env.failed() && countIn(ivec3(59, y1, 59), ivec3(63, y1, 63), notAir) == 0);
+    run("undo");
+    CHECK(countIn(ivec3(59, y1, 59), ivec3(63, y1, 63), isStone) == 25);
+    run("extrude face at " + at(61, y1, 61) + " facing up by 40");
+    CHECK(env.failed());
+    run("extrude face at " + at(61, y1 + 5, 61) + " facing up by 1");
+    CHECK(env.failed());
+    run("delete " + box(ivec3(59, y1, 59), ivec3(63, y1, 63)) + " force");
   }
   run("cut selection");
   CHECK(countIn(A, B, notAir) == 0);

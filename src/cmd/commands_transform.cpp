@@ -18,9 +18,11 @@
 #include "build/place.h"
 #include "build/select.h"
 #include "build/shaper.h"
+#include "build/truder.h"
 #include <algorithm>
 #include <climits>
 #include <cmath>
+#include <cstdlib>
 #include <cstring>
 #include <unordered_map>
 #include <unordered_set>
@@ -599,6 +601,115 @@ void previewStamp(Exec& ex, const Stmt& st, std::vector<PreviewShape>& out) {
     movedBox(p.moves[k], shape.lo, shape.hi, a, c);
     boxLines(a, c, out);
   }
+}
+
+// ------------------------------------------------------------------ extrude (WorldShaper's truder, as Face does it)
+constexpr int kExtrudeReach = 48;     // the face is looked for this far round the place, in its plane
+constexpr int kExtrudeDepthMost = 32;  // layers at most
+// what a pushed face may fill without overwrite, and what is no part of a face: air, liquids, gas, fire
+bool extrudeSoft(const Registry& reg, uint32_t s) {
+  if (!s) return true;
+  const BlockState& b = reg.state(s);
+  return b.physics == Physics::Liquid || b.physics == Physics::Gas || b.physics == Physics::Fire;
+}
+int runExtrude(Exec& ex, const Stmt& st) {
+  std::string typed = st.verb;
+  for (auto& ch : typed) ch = (char)std::tolower((unsigned char)ch);
+  bool pull = typed.rfind("pull", 0) == 0 || ex.flag("inward");
+  // where, and which side of it
+  Anchor at;
+  if (NodeP a = ex.ph("at")) {
+    if (!ex.pos1(a, at)) return RES_ERR;
+  } else if (!ex.there(at, true)) {
+    return ex.fail("look at a face, or say where: extrude face at there by 2, extrude face at 0 40 0 facing up");
+  }
+  int face = at.face;
+  if (NodeP f = ex.ph("facing")) {
+    ivec3 d;
+    if (!ex.dir(f, d)) return RES_ERR;
+    face = -1;
+    for (int i = 0; i < 6; i++)
+      if (DIRS[i].x == d.x && DIRS[i].y == d.y && DIRS[i].z == d.z) face = i;
+    if (face < 0) return ex.fail("facing one way: up, down, north, south, east or west");
+  }
+  if (face < 0) return ex.fail("which side of it: extrude face at 0 40 0 facing up");
+  double depthD = 1;
+  if (NodeP b = ex.ph("by")) {
+    if (!ex.num(b, depthD)) return RES_ERR;
+    if (depthD < 0) {
+      pull = !pull;
+      depthD = -depthD;
+    }
+  }
+  const int depth = (int)std::lround(depthD);
+  if (depth < 1 || depth > kExtrudeDepthMost) return ex.fail("from 1 to " + std::to_string(kExtrudeDepthMost) + " layers");
+  build::FacePart part = build::FacePart::Whole;
+  if (ex.flag("edges")) part = build::FacePart::Edges;
+  else if (ex.flag("inside")) part = build::FacePart::Inside;
+  else if (ex.flag("border")) part = build::FacePart::Border;
+  const bool diagonal = ex.flag("diagonal"), overwrite = ex.flag("overwrite");
+  BlockP blk;
+  if (NodeP w = ex.ph("with")) {
+    if (!ex.block(w, blk)) return RES_ERR;
+    if (blk->air) return ex.fail("push it out with a block (pull face takes blocks away)");
+  }
+  const bool copying = !blk || ex.flag("copying");  // (no block named: each cell's own block)
+  // the box it reads: the face's plane round the place, a cell more for a border, and depth layers either way
+  const ivec3 c0 = at.cell;
+  const int ax = face / 2;
+  ivec3 lo = c0 - ivec3(kExtrudeReach + 1, kExtrudeReach + 1, kExtrudeReach + 1);
+  ivec3 hi = c0 + ivec3(kExtrudeReach + 1, kExtrudeReach + 1, kExtrudeReach + 1);
+  (ax == 0 ? lo.x : ax == 1 ? lo.y : lo.z) = (ax == 0 ? c0.x : ax == 1 ? c0.y : c0.z) - depth;
+  (ax == 0 ? hi.x : ax == 1 ? hi.y : hi.z) = (ax == 0 ? c0.x : ax == 1 ? c0.y : c0.z) + depth;
+  auto op = std::make_unique<EditOp>();
+  op->area = boxRegion(lo, hi);
+  op->readAir = false;
+  Registry* reg = &ex.reg;
+  op->plan = [reg, lo, hi, c0, face, ax, depth, part, diagonal, overwrite, copying, pull, blk](EditOp& o) {
+    std::unordered_map<ivec3, uint32_t, IVec3Hash> now;
+    for (auto& c : o.read) now[c.first] = c.second;
+    auto get = [&](ivec3 c) {
+      auto it = now.find(c);
+      return it == now.end() ? 0u : it->second;
+    };
+    auto inPlane = [&](ivec3 c) {  // (within reach of the place, in its plane)
+      const ivec3 d = c - c0;
+      return (ax == 0 || std::abs(d.x) <= kExtrudeReach) && (ax == 1 || std::abs(d.y) <= kExtrudeReach) &&
+             (ax == 2 || std::abs(d.z) <= kExtrudeReach) && c.x >= lo.x && c.y >= lo.y && c.z >= lo.z && c.x <= hi.x &&
+             c.y <= hi.y && c.z <= hi.z;
+    };
+    auto solid = [&](ivec3 c) { return inPlane(c) && !extrudeSoft(*reg, get(c)); };
+    build::FaceRegion r;
+    std::string why;
+    const size_t cap = (size_t)(2 * kExtrudeReach + 1) * (size_t)(2 * kExtrudeReach + 1);
+    if (!solid(c0) || !build::findFace(solid, c0, face, diagonal, cap, r, &why)) {
+      o.error = !solid(c0) ? "there is no block there to push or pull" : why.empty() ? "that side is not open" : why;
+      return;
+    }
+    const std::vector<ivec3> cells = build::facePart(r, part, diagonal);
+    if (cells.empty()) {
+      o.error = "that part of the face has no cells";
+      return;
+    }
+    if (pull) {
+      for (ivec3 c : build::pullIn(r, cells, depth)) {
+        const uint32_t s = get(c);
+        if (s && !extrudeSoft(*reg, s)) o.list.push_back({c, 0});
+      }
+      return;
+    }
+    const build::Push p = build::pushOut(r, cells, depth);
+    for (size_t i = 0; i < p.cells.size(); i++) {
+      const ivec3 c = p.cells[i];
+      if (!overwrite && !extrudeSoft(*reg, get(c))) continue;
+      uint32_t s = copying ? get(p.from[i]) : blk->stateAt(*reg, c, lo, hi);
+      if (!s || s == BlockVal::KEEP) continue;
+      o.list.push_back({c, s});
+    }
+  };
+  std::string what = std::string(pull ? "in " : "out ") + plural(depth, "layer", "layers") + " at " + fmtPos(c0);
+  op->done = movedReport(ex, pull ? "Pulled the face" : "Pushed the face", what);
+  return ex.edit(std::move(op));
 }
 
 // ------------------------------------------------------------------ move, clone, stack
@@ -1204,6 +1315,26 @@ void addTransformCommands(std::vector<CmdDef>& out) {
              "anyone's clipboard (game.stamp{...})";
     c.run = runStamp;
     c.preview = previewStamp;
+    add(c);
+  }
+  {
+    CmdDef c;
+    c.names = "extrude|extrude face|push face|pull face";
+    c.group = "Copy & transform";
+    c.effect = O_CREATES;
+    c.help = "pushes the flat face of blocks at a place out (or pulls it in) by layers, as the Face tool does";
+    c.phrases = {P("at|on", K_POS, false, true, "place"), P("facing|side", K_DIR, false, false, "which side of it (at there: the side you look at)"),
+                 P("by|depth", K_NUM, false, false, "how many layers, 1 to 32 (below 0: pulled in)"),
+                 P("with|using", K_BLOCK, false, false, "block (not given: each cell's own)")};
+    c.flags = {"edges|edge|rim", "inside|middle", "border|bordered", "copying|same blocks", "diagonal|diagonally",
+               "overwrite|over everything", "inward|inwards"};
+    c.examples = {"extrude face at there by 2", "extrude face at there by 3 edges with stone", "pull face at there by 1",
+                  "extrude face at 0 40 0 facing up by 2", "push face at there by 4 border with stone overwrite"};
+    c.more = "the face is every block joined to that one in its plane with the same side open (within 48 blocks of "
+             "it), never round a corner. edges: only the cells beside an open side or a hole; inside: the rest; "
+             "border: all of it and a ring a block wide round it. Pushed out, it fills only air, water and the like "
+             "unless overwrite is said";
+    c.run = runExtrude;
     add(c);
   }
   {

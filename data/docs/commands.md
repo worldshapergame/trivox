@@ -717,7 +717,8 @@ of `undo`, the same list commands use.
 
 ![scene: sphere of stone radius 4 stepped]
 
-- **Face** pushes the flat face you aim at out a layer at a time (Place), or pulls it in (Break).
+- **Face** pushes the flat face you aim at out a layer at a time (Place), or pulls it in (Break). Commands do
+  the same: `extrude face at there by 3`, `pull face at there by 1`.
 - **Carve** (the wheel, for Break): the held block, turned and sized by the pad, is the tool, and its exact shape is
   cut out of what you aim at. A copied build carves too, as `carve` does with a shape:
 
@@ -1823,6 +1824,35 @@ stamp selection at there carved
 ```
 
 its bottom middle goes to the place. Command blocks and mods use it to build a copy without touching anyone's clipboard (game.stamp{...})
+
+### extrude
+
+pushes the flat face of blocks at a place out (or pulls it in) by layers, as the Face tool does (makes blocks). Also: `extrude face`, `push face` or `pull face`.
+
+    extrude [at <place>] [facing <which side of it (at there: the side you look at)>] [by <how many layers, 1 to 32 (below 0: pulled in)>] [with <block (not given: each cell's own)>] [edges|inside|border|copying|diagonal|overwrite|inward|static]
+
+- `at` or `on`: a place, place (the keyword may be left out)
+- `facing` or `side`: a direction, which side of it (at there: the side you look at)
+- `by` or `depth`: a number, how many layers, 1 to 32 (below 0: pulled in)
+- `with` or `using`: a block, block (not given: each cell's own)
+- flag `edges`, `edge` or `rim`
+- flag `inside` or `middle`
+- flag `border` or `bordered`
+- flag `copying` or `same blocks`
+- flag `diagonal` or `diagonally`
+- flag `overwrite` or `over everything`
+- flag `inward` or `inwards`
+- flag `static`, `anchored` or `pinned`
+
+```cmd
+extrude face at there by 2
+extrude face at there by 3 edges with stone
+pull face at there by 1
+extrude face at 0 40 0 facing up by 2
+push face at there by 4 border with stone overwrite
+```
+
+the face is every block joined to that one in its plane with the same side open (within 48 blocks of it), never round a corner. edges: only the cells beside an open side or a hole; inside: the rest; border: all of it and a ring a block wide round it. Pushed out, it fills only air, water and the like unless overwrite is said
 
 ### move
 
