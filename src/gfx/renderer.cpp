@@ -675,12 +675,17 @@ bool Renderer::recompileWorld() {
   GLuint lc = glCompileProgram("lod_flat_clip", lfv.c_str(), lodFlatFS(true, texDebug_).c_str());
   // (crossed cards: cut out, with the discard of coarse tiles too)
   GLuint lk = glCompileProgram("lod_cards", lodFlatVS(relief_ > 0, kLodGlossA2, kLodShareStep, true).c_str(), lodFlatFS(true, texDebug_, true).c_str());
-  if (!q || !o || (relief_ >= 2 && !os) || !t || !lq || !lf || !lc || !lk) {
-    for (GLuint id : {q, o, os, t, lq, lf, lc, lk})
+  // the ghost: lit flat (no parallax, no reflections, as icons), with its pattern
+  const std::string fsg = "#define GHOST 1\n" + fs1;
+  GLuint gq = glCompileProgram("ghost_quads", worldQuadVS().c_str(), fsg.c_str());
+  GLuint gt = glCompileProgram("ghost_tris", worldTriVS().c_str(), ("#define TRI_SHADE 1\n" + fsg).c_str());
+  if (!q || !o || (relief_ >= 2 && !os) || !t || !lq || !lf || !lc || !lk || !gq || !gt) {
+    for (GLuint id : {q, o, os, t, lq, lf, lc, lk, gq, gt})
       if (id) glDeleteProgram(id);
     return false;
   }
-  for (Prog* p : {&quadProg_, &opaqueProg_, &opaqueShadedProg_, &triProg_, &lodProg_, &lodFlatProg_, &lodFlatClipProg_, &lodCardProg_})
+  for (Prog* p : {&quadProg_, &opaqueProg_, &opaqueShadedProg_, &triProg_, &lodProg_, &lodFlatProg_, &lodFlatClipProg_, &lodCardProg_,
+                  &ghostQuadProg_, &ghostTriProg_})
     if (p->id) glDeleteProgram(p->id);
   loadProg(quadProg_, q);
   loadProg(opaqueProg_, o);
@@ -691,6 +696,8 @@ bool Renderer::recompileWorld() {
   loadProg(lodFlatProg_, lf);
   loadProg(lodFlatClipProg_, lc);
   loadProg(lodCardProg_, lk);
+  loadProg(ghostQuadProg_, gq);
+  loadProg(ghostTriProg_, gt);
   clearIconCache();
   return true;
 }
@@ -2033,20 +2040,16 @@ void Renderer::drawGhost(const Camera& cam, const CellList& list, ivec3 at, floa
     glEnable(GL_POLYGON_OFFSET_FILL);
     glPolygonOffset(-1.0f, -4.0f);
   }
-  drawWith(quadProg_, 2);
+  drawWith(ghostQuadProg_, 2);
   for (int i = 0; i < 3; i++)
     if (m.count[i]) { glBindVertexArray(m.vao[i]); glDrawArraysInstanced(GL_TRIANGLE_STRIP, 0, 4, m.count[i]); }
   glDisable(GL_CULL_FACE);
   if (m.nTris) {
-    drawWith(triProg_, 2);
+    drawWith(ghostTriProg_, 2);
     glBindVertexArray(m.triVao);
     glDrawArrays(GL_TRIANGLES, 0, m.nTris);
   }
   glDisable(GL_POLYGON_OFFSET_FILL);
-  for (Prog* p : {&quadProg_, &triProg_}) {  // (the world's own drawing has no pattern)
-    glUseProgram(p->id);
-    glUniform1i(p->uGhostKind, 0);
-  }
   glBindVertexArray(0);
   glDisable(GL_BLEND);
   glEnable(GL_CULL_FACE);

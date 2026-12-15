@@ -129,10 +129,24 @@ bool button(UI& ui, WidgetId id, Rect r, const std::string& text, bool on = fals
   auto& d = ui.d;
   d.rect(r, on ? Color(255, 255, 255, 64) : kBack);
   d.rectOutline(r, std::max(1.0f, ui.s * (on ? 1.0f : 0.6f)), Color(255, 255, 255, off ? 50 : on || p ? 235 : 110));
-  if (!text.empty()) {  // (in smaller type when it would not fit)
-    float px = ui.textPx(scale);
-    while (px > 1 && ui.d.textWidth(text, px) > r.w - ui.u(3)) px -= 1;
-    ui.d.textCentered(r, text, px, off ? Color(255, 255, 255, 90) : kWhite);
+  if (!text.empty()) {  // (in smaller type when it would not fit; "Name: value" on two lines when that is bigger)
+    const Color c = off ? Color(255, 255, 255, 90) : kWhite;
+    const float room = r.w - ui.u(3), px0 = ui.textPx(scale);
+    float px = px0;
+    while (px > 1 && ui.d.textWidth(text, px) > room) px -= 1;
+    const size_t colon = text.find(": ");
+    if (px < px0 && colon != std::string::npos) {
+      const std::string a = text.substr(0, colon), b = text.substr(colon + 2);
+      float p2 = std::min(px0, std::floor((r.h - ui.u(2)) / 17));  // (a line is 8 px of the font, and one between)
+      while (p2 > 1 && std::max(ui.d.textWidth(a, p2), ui.d.textWidth(b, p2)) > room) p2 -= 1;
+      if (p2 > px) {
+        const float mid = r.y + r.h * 0.5f;
+        ui.d.textCentered({r.x, mid - 8.5f * p2, r.w, 8 * p2}, a, p2, c);
+        ui.d.textCentered({r.x, mid + 0.5f * p2, r.w, 8 * p2}, b, p2, c);
+        return !off && p && p->released && r.contains(p->x, p->y);
+      }
+    }
+    ui.d.textCentered(r, text, px, c);
   }
   return !off && p && p->released && r.contains(p->x, p->y);
 }

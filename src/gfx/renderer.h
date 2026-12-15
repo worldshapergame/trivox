@@ -310,6 +310,8 @@ class Renderer {
   int lightBound_ = 0;  // the page of `light` on texture unit 2 (-1: something else)
   void loadProg(Prog& p, GLuint id);
   Prog quadProg_, triProg_;
+  // the ghost's (drawGhost): the same, with its pattern (GHOST), which the world's programs leave out
+  Prog ghostQuadProg_, ghostTriProg_;
   Prog opaqueProg_;  // quads of the opaque pass: the world shader without discard, so early depth tests work
   // At Parallax, the same for chunks where nothing stands out (no texture with a height shape within its reach): its
   // code alone makes the whole program hold more registers (Mali spills them to memory), which every pixel paid for

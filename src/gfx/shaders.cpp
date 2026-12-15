@@ -1257,7 +1257,12 @@ uniform uint uGreedy;        // faces below this index are block faces, then mod
 uniform float uExposure;     // auto exposure
 uniform vec3 uFogColor; uniform float uFogStart; uniform float uFogEnd;
 uniform int uPass;           // 0 opaque, 1 cutout, 2 translucent
+#ifdef GHOST
+// (the ghost is lit flat, always, as drawGhost sets it: what lights the world is then left out of its programs)
+const float uFlatLight = 1.1;
+#else
 uniform float uFlatLight;    // >0: ignore light atlas (icons)
+#endif
 uniform vec3 uFlatDir;
 uniform vec3 uCamWorld;      // camera world position (for mixing world coords)
 uniform vec2 uScale;         // y: local units to voxels (LOD tiles: the coarse voxel size)
@@ -1266,7 +1271,9 @@ uniform vec3 uSunDir; uniform vec3 uSunCol; uniform vec3 uAmb;
 uniform vec3 uCamFwd; uniform float uZMin;  // translucent: nothing nearer than uZMin along the view (depth split)
 uniform vec4 uClip;          // coarse LOD tiles: nothing inside x = radius^2 (xz) and y..z (height) around the camera
 uniform float uGhost;        // > 0: a see-through preview of a block about to be placed (this much opacity)
+#ifdef GHOST
 uniform int uGhostKind;      // the ghost's pattern: 1 place (light rising), 2 break (stripes sliding), 3 stamp (breathing)
+#endif
 uniform vec4 uBodyQ;         // a turned body (see the vertex shader)
 uniform vec3 uPivot;
 #define bodyTurn(v) ((v) + 2.0 * cross(uBodyQ.xyz, cross(uBodyQ.xyz, (v)) + uBodyQ.w * (v)))
@@ -1857,7 +1864,9 @@ void main(){
   float fog = clamp((dist - uFogStart) / max(1.0, uFogEnd - uFogStart), 0.0, 1.0);
   col = mix(col, uFogColor, fog * fog);
   // a ghost says what will happen by its pattern, never by a colour (the commands own the colours); uTime stands
-  // still with Reduce motion. In the ghost's own voxels, so the pattern goes with it.
+  // still with Reduce motion. In the ghost's own voxels, so the pattern goes with it. Only in the ghost's programs
+  // (GHOST): in the world's, its code alone made Mali spill registers that every world pixel paid for.
+#ifdef GHOST
   if (uGhost > 0.0 && uGhostKind > 0) {
     vec3 gq = vLocal;
     if (uGhostKind == 1) {  // place: a soft band of light rising through it
@@ -1876,6 +1885,7 @@ void main(){
       alpha *= 0.7 + 0.3 * br;
     }
   }
+#endif
   oColor = vec4(col, alpha);
 }
 )";
