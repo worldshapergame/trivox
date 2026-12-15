@@ -1,0 +1,10 @@
+commit 8e88136
+build exit 0 in 189 s, warnings 0
+unit_select exit 0 wall .535867980 s
+smoke_pc exit 0 wall 153.386580332 s
+smoke_gles exit 0 wall 135.982613812 s, shader files 0
+ghostlook2 wall 131.697139340 s, EXIT 0
+ghostlook_phone2 wall 133.246157671 s, EXIT 0
+ghostb1 wall 371.037524383 s, EXIT 0
+ghostb2 wall 371.745251384 s, EXIT 0
+ALL DONE

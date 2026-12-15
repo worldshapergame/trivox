@@ -1,0 +1,60 @@
+   0.06 error: XDG_RUNTIME_DIR is invalid or not set in the environment.
+   0.07 ALSA lib confmisc.c:855:(parse_card) cannot find card '0'
+   0.07 ALSA lib conf.c:5208:(_snd_config_evaluate) function snd_func_card_inum returned error: No such file or directory
+   0.07 ALSA lib confmisc.c:422:(snd_func_concat) error evaluating strings
+   0.07 ALSA lib conf.c:5208:(_snd_config_evaluate) function snd_func_concat returned error: No such file or directory
+   0.07 ALSA lib confmisc.c:1342:(snd_func_refer) error evaluating name
+   0.07 ALSA lib conf.c:5208:(_snd_config_evaluate) function snd_func_refer returned error: No such file or directory
+   0.07 ALSA lib conf.c:5731:(snd_config_expand) Evaluate error: No such file or directory
+   0.07 ALSA lib pcm.c:2721:(snd_pcm_open_noupdate) Unknown PCM default
+   0.07 [audio] no output device: ALSA: Couldn't open audio device: No such file or directory
+   0.12 GL: 4.5 (Core Profile) Mesa 25.2.8-0ubuntu0.24.04.5 / llvmpipe (LLVM 20.1.2, 256 bits) (GPU timing)
+   1.14 content: 155 textures, 152 models
+   1.14 [test] setting daycycle 0
+   1.14 [test] setting resauto 0
+   1.14 [test] setting distance 4
+   1.14 [test] create 42 4
+   1.16 [test] waitready 180
+   1.21 GPU light tracing on (llvmpipe (LLVM 20.1.2, 256 bits), storage buffers up to 128 MB)
+   5.26 [test] fly on
+   5.26 [test] controls pc
+   5.26 [test] time 0.4
+   5.26 [test] tp 1 6 -1
+   5.26 [test] look 0 -25
+   5.26 [test] waitworld 120
+ 125.27 [test] world still busy at the wait's limit: distant terrain: 1 jobs, 1386 queued, settling 0, 0 exact tiles waiting
+ 125.27 [test] world settled: 56 chunks
+ 125.27 [test] distant terrain: 11 levels to 256.0 km, 1612 columns, 225 tiles (58 drawn, 221 quads), 144.1 ms per column, GPU 4.5 MB, CPU 7.5 MB, 0 columns coarser for lack of memory, light 4.4 MB in 1 pages of 32.0 MB, voxels up to 3.9 px, budget step 0, 261 columns made so far, re-lighting 0 ms a second
+ 125.27 [test] exact tiles: levels 1 to 2, 0 columns, 0 to make, 0 ms per column
+ 125.27 [test] item 0 full stone
+ 125.27 [test] slot 0
+ 125.27 [test] pad reset
+ 125.27 [test] cmd fill from -8 13 -22 to -5 15 -20 with stone
+ 125.27 [test] the command took 1.57 ms of the frame it was sent in
+ 125.27 [test] cmd fill from 6 13 -22 to 9 15 -20 with planks_oak
+ 125.27 [test] waitcmds
+ 125.27 [test] ghost place -2 13 -21 1 15 -19
+ 125.27 [test] wait 10
+ 127.32 [test] shot g1_place.png
+ 127.51 [test] screenshot /home/user/bench/phone2/shots_ghostlook2/g1_place.png: ok
+ 127.51 [test] ghost break -8 13 -22 -5 15 -20
+ 127.51 [test] wait 10
+ 128.06 [test] shot g2_break.png
+ 128.27 [test] screenshot /home/user/bench/phone2/shots_ghostlook2/g2_break.png: ok
+ 128.27 [test] sleep 1
+ 129.29 [test] wait 2
+ 129.41 [test] shot g2_break_b.png
+ 129.62 [test] screenshot /home/user/bench/phone2/shots_ghostlook2/g2_break_b.png: ok
+ 129.62 [test] ghost stamp 6 16 -22 9 18 -20
+ 129.62 [test] wait 10
+ 130.12 [test] shot g3_stamp.png
+ 130.32 [test] screenshot /home/user/bench/phone2/shots_ghostlook2/g3_stamp.png: ok
+ 130.32 [test] ghost off
+ 130.32 [test] cmd pos1 -3 13 -30
+ 130.32 [test] cmd pos2 4 18 -26
+ 130.32 [test] waitcmds
+ 130.32 [test] wait 10
+ 130.99 [test] shot g4_selection.png
+ 131.21 [test] screenshot /home/user/bench/phone2/shots_ghostlook2/g4_selection.png: ok
+ 131.21 [test] quit
+ 131.68 EXIT 0

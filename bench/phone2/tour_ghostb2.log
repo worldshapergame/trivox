@@ -1,0 +1,181 @@
+   0.06 error: XDG_RUNTIME_DIR is invalid or not set in the environment.
+   0.08 ALSA lib confmisc.c:855:(parse_card) cannot find card '0'
+   0.08 ALSA lib conf.c:5208:(_snd_config_evaluate) function snd_func_card_inum returned error: No such file or directory
+   0.08 ALSA lib confmisc.c:422:(snd_func_concat) error evaluating strings
+   0.08 ALSA lib conf.c:5208:(_snd_config_evaluate) function snd_func_concat returned error: No such file or directory
+   0.08 ALSA lib confmisc.c:1342:(snd_func_refer) error evaluating name
+   0.08 ALSA lib conf.c:5208:(_snd_config_evaluate) function snd_func_refer returned error: No such file or directory
+   0.08 ALSA lib conf.c:5731:(snd_config_expand) Evaluate error: No such file or directory
+   0.08 ALSA lib pcm.c:2721:(snd_pcm_open_noupdate) Unknown PCM default
+   0.08 [audio] no output device: ALSA: Couldn't open audio device: No such file or directory
+   0.14 GL: OpenGL ES 3.2 Mesa 25.2.8-0ubuntu0.24.04.5 / llvmpipe (LLVM 20.1.2, 256 bits) (GPU timing)
+   1.21 content: 155 textures, 152 models
+   1.21 [test] setting daycycle 0
+   1.21 [test] setting resauto 0
+   1.21 [test] setting distance 5
+   1.21 [test] setting lodkm 4
+   1.21 [test] create 42 4
+   1.23 [test] waitready 180
+   1.23 GPU light tracing is not available here: the CPU traces light
+   3.16 [test] controls touch
+   3.16 [test] time 0.4
+   3.16 [test] tp 1 6 -1
+   3.16 [test] look 0 -25
+   3.16 [test] waitworld 120
+ 123.22 [test] world still busy at the wait's limit: chunks or distant tiles changing (80 chunks, 1343 tiles) distant terrain: 1 jobs, 555 queued, settling 0, 0 exact tiles waiting
+ 123.22 [test] world settled: 80 chunks
+ 123.22 [test] distant terrain: 5 levels to 4.0 km, 1236 columns, 1343 tiles (308 drawn, 972 quads), 111.8 ms per column, GPU 41.4 MB, CPU 55.7 MB, 0 columns coarser for lack of memory, light 36.6 MB in 2 pages of 32.0 MB, voxels up to 4.1 px, budget step 1, 681 columns made so far, re-lighting 0 ms a second
+ 123.22 [test] exact tiles: levels 1 to 2, 0 columns, 0 to make, 0 ms per column
+ 123.22 [test] item 0 full stone
+ 123.22 [test] item 1 full planks_oak
+ 123.22 [test] slot 0
+ 123.22 [test] pad reset
+ 123.22 [test] cmd fill from -4 12 -64 to 60 12 -8 with stone
+ 123.22 [test] the command took 2.43 ms of the frame it was sent in
+ 123.22 [test] waitcmds
+ 123.22 [test] cmd fill from -4 13 -64 to 60 40 -8 with air
+ 123.22 [test] the command took 1.57 ms of the frame it was sent in
+ 123.22 [test] waitcmds
+ 123.31 [test] cmd fill from 30 13 -40 to 45 20 -25 with planks_oak
+ 123.31 [test] waitcmds
+ 123.31 [test] cmd fill from 33 14 -37 to 42 18 -28 with stone
+ 123.31 [test] waitcmds
+ 123.31 [test] fly on
+ 123.31 [test] view 25 14 -32 20 -30 30
+ 123.31 [test] waitworld 60
+ 183.33 [test] world still busy at the wait's limit: chunks or distant tiles changing (80 chunks, 1672 tiles) distant terrain: 1 jobs, 228 queued, settling 0, 310 exact tiles waiting
+ 183.33 [test] world settled: 80 chunks
+ 183.33 [test] distant terrain: 5 levels to 4.0 km, 1236 columns, 1672 tiles (11 drawn, 41 quads), 112.5 ms per column, GPU 48.7 MB, CPU 68.5 MB, 0 columns coarser for lack of memory, light 44.3 MB in 2 pages of 32.0 MB, voxels up to 4.1 px, budget step 1, 1007 columns made so far, re-lighting 0 ms a second
+ 183.33 [test] exact tiles: levels 1 to 2, 0 columns, 310 to make, 0 ms per column
+ 183.33 [test] lightbench settle 60 all
+ 243.37 [bench] settle: TIMEOUT at 60.04 s | texel evals 10705k rays 8.2M uploaded 14.94 MB | frame avg 89.07 ms p95 103.08 ms max 122.34 ms, 673/673 over 16.7 ms | detail 1, in view 31 chunks (0 detailed), 32000 faces in view, detail texels 0k, jobs<=2, rate 394k/s
+ 243.37 [bench] settle: 3 in view not settled
+ 243.37   (3 0 -3) faces 1024 conv 1 stamp 1 busy 0 upload 1 sub 1/1 passes 1024 cursor 0 events 0 reset -1 low 0 priors 0
+ 243.37   (2 0 -4) faces 1024 conv 1 stamp 1 busy 0 upload 1 sub 1/1 passes 1024 cursor 0 events 0 reset -1 low 0 priors 0
+ 243.37   (3 0 -4) faces 1024 conv 0 stamp 1 busy 0 upload 1 sub 1/1 passes 903 cursor 0 events 0 reset -1 low 1024 priors 0
+ 243.37 [bench] settle: drawn 30 chunks, 39 draw calls, 0k quads, 0k tris | cave culling on: 0 hidden, search 175 chunks 0.132 ms
+ 243.37 [bench] settle: distant terrain 10 tile draws in 9 draw calls of 29 runs, 89 quads
+ 243.37 [bench] settle: 3D view 2400x1080 (100% fixed), GPU 8.11 ms avg over 674 frames
+ 243.37 [test] wait 3
+ 243.71 [test] framebench none 8
+ 251.77 [bench] none: measured 8.05 s | texel evals 1524k rays 0.9M uploaded 2.07 MB | frame avg 85.75 ms p95 102.12 ms max 110.53 ms, 93/93 over 16.7 ms | detail 1, in view 31 chunks (0 detailed), 32000 faces in view, detail texels 0k, jobs<=2, rate 615k/s
+ 251.77 [bench] none: 5 in view not settled
+ 251.77   (-1 0 -6) faces 1024 conv 1 stamp 1 busy 0 upload 1 sub 1/1 passes 512 cursor 0 events 0 reset -1 low 0 priors 0
+ 251.77   (-2 0 -5) faces 1024 conv 1 stamp 1 busy 0 upload 1 sub 1/1 passes 512 cursor 0 events 0 reset -1 low 0 priors 0
+ 251.77   (-1 0 -5) faces 1024 conv 0 stamp 1 busy 0 upload 1 sub 1/1 passes 944 cursor 0 events 0 reset -1 low 1024 priors 0
+ 251.77   (-1 0 -4) faces 1024 conv 1 stamp 1 busy 0 upload 1 sub 1/1 passes 1024 cursor 0 events 0 reset -1 low 0 priors 0
+ 251.77   (0 0 -5) faces 1024 conv 1 stamp 1 busy 0 upload 1 sub 1/1 passes 1024 cursor 0 events 0 reset -1 low 0 priors 0
+ 251.77 [bench] none: drawn 30 chunks, 39 draw calls, 0k quads, 0k tris | cave culling on: 0 hidden, search 175 chunks 0.138 ms
+ 251.77 [bench] none: distant terrain 10 tile draws in 9 draw calls of 29 runs, 89 quads
+ 251.77 [bench] none: 3D view 2400x1080 (100% fixed), GPU 0.74 ms avg over 94 frames
+ 251.77 [test] mode place
+ 251.77 [test] shape wall stepped
+ 251.77 [test] point 2.5 40 -20.5 0 -1 0
+ 251.77 [test] point: set, 1 points: 
+ 251.77 [test] point 44.5 40 -20.5 0 -1 0
+ 251.77 [test] point: set, 3 points: 
+ 251.77 [test] wait 2
+ 252.18 [test] framebench wall 8
+ 260.31 [bench] wall: measured 8.13 s | texel evals 1086k rays 0.6M uploaded 1.32 MB | frame avg 133.25 ms p95 148.15 ms max 155.29 ms, 60/60 over 16.7 ms | detail 1, in view 31 chunks (0 detailed), 32000 faces in view, detail texels 0k, jobs<=2, rate 328k/s
+ 260.31 [bench] wall: 4 in view not settled
+ 260.31   (-1 0 -6) faces 1024 conv 1 stamp 1 busy 0 upload 1 sub 1/1 passes 512 cursor 0 events 0 reset -1 low 0 priors 0
+ 260.31   (1 0 -6) faces 1024 conv 1 stamp 1 busy 0 upload 1 sub 1/1 passes 512 cursor 0 events 0 reset -1 low 0 priors 0
+ 260.31   (0 0 -6) faces 1024 conv 0 stamp 1 busy 0 upload 1 sub 1/1 passes 1017 cursor 0 events 0 reset -1 low 1024 priors 0
+ 260.31   (0 0 -5) faces 1024 conv 1 stamp 1 busy 0 upload 1 sub 1/1 passes 1024 cursor 0 events 0 reset -1 low 0 priors 0
+ 260.31 [bench] wall: drawn 30 chunks, 39 draw calls, 0k quads, 0k tris | cave culling on: 0 hidden, search 175 chunks 0.110 ms
+ 260.31 [bench] wall: distant terrain 10 tile draws in 9 draw calls of 29 runs, 89 quads
+ 260.31 [bench] wall: 3D view 2400x1080 (100% fixed), GPU 0.99 ms avg over 61 frames
+ 260.31 [test] shape single
+ 260.31 [test] shape box smooth
+ 260.31 [test] point 2.5 40 -50.5 0 -1 0
+ 260.31 [test] point: set, 1 points: 
+ 260.31 [test] point 26.5 40 -26.5 0 -1 0
+ 260.31 [test] point: set, 3 points: 
+ 260.31 [test] wait 2
+ 260.60 [test] framebench box 8
+ 268.72 [bench] box: measured 8.11 s | texel evals 919k rays 0.4M uploaded 1.57 MB | frame avg 112.86 ms p95 129.87 ms max 131.19 ms, 71/71 over 16.7 ms | detail 1, in view 31 chunks (0 detailed), 32000 faces in view, detail texels 0k, jobs<=2, rate 197k/s
+ 268.72 [bench] box: 4 in view not settled
+ 268.72   (-2 0 -6) faces 1024 conv 1 stamp 1 busy 0 upload 1 sub 1/1 passes 512 cursor 0 events 0 reset -1 low 0 priors 0
+ 268.72   (-1 0 -6) faces 1024 conv 0 stamp 1 busy 0 upload 1 sub 1/1 passes 955 cursor 0 events 0 reset -1 low 1024 priors 0
+ 268.72   (-1 0 -5) faces 1024 conv 1 stamp 1 busy 0 upload 1 sub 1/1 passes 1024 cursor 0 events 0 reset -1 low 0 priors 0
+ 268.72   (0 0 -6) faces 1024 conv 1 stamp 1 busy 0 upload 1 sub 1/1 passes 1024 cursor 0 events 0 reset -1 low 0 priors 0
+ 268.72 [bench] box: drawn 30 chunks, 39 draw calls, 0k quads, 0k tris | cave culling on: 0 hidden, search 175 chunks 0.120 ms
+ 268.72 [bench] box: distant terrain 10 tile draws in 9 draw calls of 29 runs, 89 quads
+ 268.72 [bench] box: 3D view 2400x1080 (100% fixed), GPU 0.84 ms avg over 72 frames
+ 268.72 [test] shape single
+ 268.72 [test] mode select
+ 268.72 [test] select 30 13 -40 45 20 -25
+ 268.72 [test] select 30: selected, box 30 13 -40 .. 45 20 -25, 0 joined: 
+ 268.72 [test] selact copy
+ 268.72 [test] selact copy: done, floating 0: Copied 2048 blocks
+ 268.72 [test] selact paste
+ 268.72 [test] selact paste: done, floating 1: Paste: 2048 blocks
+ 268.72 [test] float 20 13 -55
+ 268.72 [test] float: done, floating 1
+ 268.72 [test] wait 2
+ 269.02 [test] framebench float 8
+ 277.08 [bench] float: measured 8.05 s | texel evals 1060k rays 2.3M uploaded 1.79 MB | frame avg 101.95 ms p95 123.14 ms max 135.97 ms, 78/78 over 16.7 ms | detail 1, in view 31 chunks (0 detailed), 32000 faces in view, detail texels 0k, jobs<=2, rate 346k/s
+ 277.08 [bench] float: 5 in view not settled
+ 277.08   (1 0 -1) faces 1200 conv 1 stamp 1 busy 0 upload 1 sub 1/1 passes 1981 cursor 0 events 0 reset -1 low 0 priors 0
+ 277.08   (0 0 0) faces 1024 conv 1 stamp 1 busy 0 upload 1 sub 1/1 passes 2006 cursor 0 events 0 reset -1 low 0 priors 0
+ 277.08   (0 0 -2) faces 1104 conv 1 stamp 1 busy 0 upload 1 sub 1/1 passes 1967 cursor 0 events 0 reset -1 low 0 priors 0
+ 277.08   (-1 0 -1) faces 1024 conv 1 stamp 1 busy 0 upload 1 sub 1/1 passes 1963 cursor 0 events 0 reset -1 low 0 priors 0
+ 277.08   (0 0 -1) faces 1104 conv 0 stamp 1 busy 0 upload 1 sub 1/1 passes 2420 cursor 0 events 0 reset -1 low 1104 priors 0
+ 277.08 [bench] float: drawn 30 chunks, 39 draw calls, 0k quads, 0k tris | cave culling on: 0 hidden, search 175 chunks 0.121 ms
+ 277.08 [bench] float: distant terrain 10 tile draws in 9 draw calls of 29 runs, 89 quads
+ 277.08 [bench] float: 3D view 2400x1080 (100% fixed), GPU 26.30 ms avg over 79 frames
+ 277.08 [test] copies 4
+ 277.08 [test] copies: 4
+ 277.08 [test] wait 2
+ 277.55 [test] framebench float4 8
+ 285.64 [bench] float4: measured 8.09 s | texel evals 1406k rays 3.1M uploaded 1.32 MB | frame avg 144.37 ms p95 166.93 ms max 182.65 ms, 55/55 over 16.7 ms | detail 1, in view 31 chunks (0 detailed), 32000 faces in view, detail texels 0k, jobs<=2, rate 530k/s
+ 285.64 [bench] float4: 2 in view not settled
+ 285.64   (0 0 0) faces 1024 conv 0 stamp 1 busy 0 upload 1 sub 1/1 passes 2787 cursor 0 events 0 reset -1 low 1024 priors 0
+ 285.64   (0 0 -1) faces 1104 conv 1 stamp 1 busy 0 upload 1 sub 1/1 passes 3008 cursor 0 events 0 reset -1 low 0 priors 0
+ 285.64 [bench] float4: drawn 30 chunks, 39 draw calls, 0k quads, 0k tris | cave culling on: 0 hidden, search 175 chunks 0.095 ms
+ 285.64 [bench] float4: distant terrain 10 tile draws in 9 draw calls of 29 runs, 89 quads
+ 285.64 [bench] float4: 3D view 2400x1080 (100% fixed), GPU 96.69 ms avg over 56 frames
+ 285.64 [test] shot float4.png
+ 286.38 [test] screenshot /home/user/bench/phone2/shots_ghostb2/float4.png: ok
+ 286.38 [test] setting reducemotion 1
+ 286.38 [test] wait 2
+ 286.88 [test] framebench float4_still 8
+ 295.05 [bench] float4_still: measured 8.16 s | texel evals 1078k rays 3.7M uploaded 1.31 MB | frame avg 160.28 ms p95 190.36 ms max 226.74 ms, 50/50 over 16.7 ms | detail 1, in view 31 chunks (0 detailed), 32000 faces in view, detail texels 0k, jobs<=2, rate 308k/s
+ 295.05 [bench] float4_still: 4 in view not settled
+ 295.05   (1 0 -1) faces 1200 conv 0 stamp 1 busy 0 upload 1 sub 1/1 passes 2798 cursor 0 events 0 reset -1 low 1200 priors 0
+ 295.05   (2 0 -1) faces 1024 conv 1 stamp 1 busy 0 upload 1 sub 1/1 passes 1055 cursor 0 events 0 reset -1 low 0 priors 0
+ 295.05   (1 0 -2) faces 1200 conv 1 stamp 1 busy 0 upload 1 sub 1/1 passes 1535 cursor 0 events 0 reset -1 low 0 priors 0
+ 295.05   (0 0 -1) faces 1104 conv 1 stamp 1 busy 0 upload 1 sub 1/1 passes 3008 cursor 0 events 0 reset -1 low 0 priors 0
+ 295.05 [bench] float4_still: drawn 30 chunks, 39 draw calls, 0k quads, 0k tris | cave culling on: 0 hidden, search 175 chunks 0.117 ms
+ 295.05 [bench] float4_still: distant terrain 10 tile draws in 9 draw calls of 29 runs, 89 quads
+ 295.05 [bench] float4_still: 3D view 2400x1080 (100% fixed), GPU 101.35 ms avg over 51 frames
+ 295.05 [test] setting reducemotion 0
+ 295.05 [test] float drop
+ 295.05 [test] float: done, floating 0
+ 295.05 [test] mode place
+ 295.05 [test] wait 2
+ 295.37 [test] framebench none_again 8
+ 303.43 [bench] none_again: measured 8.06 s | texel evals 1336k rays 1.8M uploaded 1.87 MB | frame avg 103.36 ms p95 130.26 ms max 147.44 ms, 77/77 over 16.7 ms | detail 1, in view 31 chunks (0 detailed), 32000 faces in view, detail texels 0k, jobs<=2, rate 522k/s
+ 303.43 [bench] none_again: 5 in view not settled
+ 303.43   (-1 0 -2) faces 1024 conv 1 stamp 1 busy 0 upload 1 sub 1/1 passes 1505 cursor 0 events 0 reset -1 low 0 priors 0
+ 303.43   (0 0 -2) faces 1104 conv 0 stamp 1 busy 0 upload 1 sub 1/1 passes 2019 cursor 0 events 0 reset -1 low 1104 priors 0
+ 303.43   (0 0 -3) faces 1024 conv 1 stamp 1 busy 0 upload 1 sub 1/1 passes 1535 cursor 0 events 0 reset -1 low 0 priors 0
+ 303.43   (1 0 -2) faces 1200 conv 1 stamp 1 busy 0 upload 1 sub 1/1 passes 1535 cursor 0 events 0 reset -1 low 0 priors 0
+ 303.43   (0 0 -1) faces 1104 conv 1 stamp 1 busy 0 upload 1 sub 1/1 passes 3008 cursor 0 events 0 reset -1 low 0 priors 0
+ 303.43 [bench] none_again: drawn 30 chunks, 39 draw calls, 0k quads, 0k tris | cave culling on: 0 hidden, search 175 chunks 0.094 ms
+ 303.43 [bench] none_again: distant terrain 10 tile draws in 9 draw calls of 29 runs, 89 quads
+ 303.43 [bench] none_again: 3D view 2400x1080 (100% fixed), GPU 52.16 ms avg over 78 frames
+ 303.43 [test] sleep 60
+ 363.53 [test] framebench none_late 8
+ 371.57 [bench] none_late: measured 8.04 s | texel evals 1260k rays 0.8M uploaded 1.89 MB | frame avg 96.88 ms p95 113.64 ms max 145.62 ms, 82/82 over 16.7 ms | detail 1, in view 31 chunks (0 detailed), 32000 faces in view, detail texels 0k, jobs<=2, rate 476k/s
+ 371.57 [bench] none_late: 5 in view not settled
+ 371.57   (2 0 -3) faces 1024 conv 0 stamp 1 busy 0 upload 1 sub 1/1 passes 2352 cursor 0 events 0 reset -1 low 1024 priors 0
+ 371.57   (1 0 -3) faces 1024 conv 1 stamp 1 busy 0 upload 1 sub 1/1 passes 2559 cursor 0 events 0 reset -1 low 0 priors 0
+ 371.57   (2 0 -2) faces 1024 conv 1 stamp 1 busy 0 upload 1 sub 1/1 passes 2559 cursor 0 events 0 reset -1 low 0 priors 0
+ 371.57   (3 0 -3) faces 1024 conv 1 stamp 1 busy 0 upload 1 sub 1/1 passes 1024 cursor 0 events 0 reset -1 low 0 priors 0
+ 371.57   (2 0 -4) faces 1024 conv 1 stamp 1 busy 0 upload 1 sub 1/1 passes 1024 cursor 0 events 0 reset -1 low 0 priors 0
+ 371.57 [bench] none_late: drawn 30 chunks, 39 draw calls, 0k quads, 0k tris | cave culling on: 0 hidden, search 175 chunks 0.122 ms
+ 371.57 [bench] none_late: distant terrain 10 tile draws in 9 draw calls of 29 runs, 89 quads
+ 371.57 [bench] none_late: 3D view 2400x1080 (100% fixed), GPU 6.09 ms avg over 83 frames
+ 371.57 [test] quit
+ 371.72 EXIT 0
