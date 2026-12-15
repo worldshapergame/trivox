@@ -1,0 +1,68 @@
+[test] power air on
+[test] power air on: reach 96.0, air 1 (9.0), replace 0, fast 0, far 0, noclip 1
+[test] airdist 9
+[test] airdist: 9.0
+[test] tapray 10.5 30.5 -20.5 0 0 -1
+[test] tapray 10.5 30.5 -20.5 0 0 -1: placed (hit 0 0 0 face 2)
+[test] waitfor 10 game.get(10, 30, -30) ~= 0 and game.get(10, 30, -31) == 0 and game.get(10, 30, -29) == 0
+[test] tapray 10.5 14.5 -36.5 0 -1 0
+[test] tapray 10.5 14.5 -36.5 0 -1 0: placed (hit 10 13 -37 face 2)
+[test] waitfor 10 game.get(10, 13, -37) ~= 0
+[test] power air off
+[test] power air off: reach 96.0, air 0 (9.0), replace 0, fast 0, far 0, noclip 1
+[test] power replace on
+[test] power replace on: reach 96.0, air 0 (9.0), replace 1, fast 0, far 0, noclip 1
+[test] tapray 14.5 16.5 -20.5 0 -1 0
+[test] tapray 14.5 16.5 -20.5 0 -1 0: placed (hit 14 12 -21 face 2)
+[test] waitfor 10 game.get(14, 12, -20) ~= game.get(15, 12, -20) and game.get(14, 13, -20) == 0
+ERROR: [test] FAILED: waitfor 10 game.get(14, 12, -20) ~= game.get(15, 12, -20) and game.get(14, 13, -20) == 0 (false)
+[test] power replace off
+[test] power replace off: reach 96.0, air 0 (9.0), replace 0, fast 0, far 0, noclip 1
+[test] power fast on
+[test] power fast on: reach 96.0, air 0 (9.0), replace 0, fast 1, far 0, noclip 1
+[test] fastsweep 30.5 15.5 -32.5 0 0 -1 0.6 0 -1 16 place
+[test] fastsweep: 4 placed
+[test] waitfor 10 game.get(30, 15, -39) ~= 0 and game.get(33, 15, -39) ~= 0 and game.get(30, 15, -38) == 0 and game.get(33, 15, -38) == 0
+[test] fastsweep 30.5 15.5 -32.5 0 0 -1 0.6 0 -1 16 break
+[test] fastsweep: 5 broken
+[test] waitfor 10 game.get(30, 15, -39) == 0 and game.get(33, 15, -39) == 0 and game.get(30, 15, -40) ~= 0 and game.get(33, 15, -40) ~= 0
+[test] power fast off
+[test] power fast off: reach 96.0, air 0 (9.0), replace 0, fast 0, far 0, noclip 1
+[test] survival on
+[test] survival: on, reach 15.0
+[test] power far on
+[test] power far on: reach 15.0, air 0 (9.0), replace 0, fast 0, far 1, noclip 1
+[test] power far off
+[test] power far off: reach 15.0, air 0 (9.0), replace 0, fast 0, far 0, noclip 1
+[test] tapray 30.5 15.5 -10.5 0 0 -1
+[test] tapray 30.5 15.5 -10.5 0 0 -1: not placed (hit 0 0 0 face 2)
+[test] point 20.5 24.5 -29.5 0 -1 0
+[test] point: set, 1 points: 
+[test] point 46.5 24.5 -29.5 0 -1 0
+[test] point: set, 0 points: Survival: out of reach: 15 voxels at most
+[test] waitfor 5 game.get(35, 13, -30) == 0 and game.get(40, 13, -30) == 0
+[test] point 25.5 24.5 -32.5 0 -1 0
+[test] point: set, 1 points: Survival: out of reach: 15 voxels at most
+[test] point 35.5 24.5 -32.5 0 -1 0
+[test] point: set, 0 points: Line: 11 blocks
+[test] waitfor 5 game.get(30, 13, -33) ~= 0 and game.get(25, 13, -33) ~= 0 and game.get(35, 13, -33) ~= 0
+[test] copies 12
+[test] copies: 12
+[test] float 30 13 -36
+[test] float: done, floating 1
+[test] stamp
+[test] stamp: nothing, floating 1: Survival: 8 copies at most
+[test] waitfor 5 game.get(30, 13, -36) == 0
+ERROR: [test] FAILED: waitlit 45 (4 in view not settled
+[test] float drop
+[test] float: done, floating 0
+[test] point 47.5 24.5 -29.5 0 -1 0
+[test] point: set, 1 points: Survival: 8 copies at most
+[test] power air on
+[test] power air on: reach 15.0, air 1 (9.0), replace 0, fast 0, far 0, noclip 1
+[test] power replace on
+[test] power replace on: reach 15.0, air 1 (9.0), replace 1, fast 0, far 0, noclip 1
+[test] power fast on
+[test] power fast on: reach 15.0, air 1 (9.0), replace 1, fast 1, far 0, noclip 1
+[test] survival off
+[test] survival: off, reach 96.0

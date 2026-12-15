@@ -1,0 +1,167 @@
+   0.05 error: XDG_RUNTIME_DIR is invalid or not set in the environment.
+   0.07 ALSA lib confmisc.c:855:(parse_card) cannot find card '0'
+   0.07 ALSA lib conf.c:5208:(_snd_config_evaluate) function snd_func_card_inum returned error: No such file or directory
+   0.07 ALSA lib confmisc.c:422:(snd_func_concat) error evaluating strings
+   0.07 ALSA lib conf.c:5208:(_snd_config_evaluate) function snd_func_concat returned error: No such file or directory
+   0.07 ALSA lib confmisc.c:1342:(snd_func_refer) error evaluating name
+   0.07 ALSA lib conf.c:5208:(_snd_config_evaluate) function snd_func_refer returned error: No such file or directory
+   0.07 ALSA lib conf.c:5731:(snd_config_expand) Evaluate error: No such file or directory
+   0.07 ALSA lib pcm.c:2721:(snd_pcm_open_noupdate) Unknown PCM default
+   0.07 [audio] no output device: ALSA: Couldn't open audio device: No such file or directory
+   0.12 GL: 4.5 (Core Profile) Mesa 25.2.8-0ubuntu0.24.04.5 / llvmpipe (LLVM 20.1.2, 256 bits) (GPU timing)
+   1.11 content: 155 textures, 152 models
+   1.11 [test] setting daycycle 0
+   1.11 [test] setting resauto 0
+   1.11 [test] setting distance 5
+   1.11 [test] setting lodkm 4
+   1.11 [test] create 42 4
+   1.13 [test] waitready 180
+   1.18 GPU light tracing on (llvmpipe (LLVM 20.1.2, 256 bits), storage buffers up to 128 MB)
+   2.87 [test] controls pc
+   2.87 [test] time 0.4
+   2.87 [test] tp 1 6 -1
+   2.87 [test] look 0 -25
+   2.87 [test] waitworld 120
+ 122.92 [test] world still busy at the wait's limit: distant terrain: 1 jobs, 469 queued, settling 0, 0 exact tiles waiting
+ 122.92 [test] world settled: 80 chunks
+ 122.92 [test] distant terrain: 5 levels to 4.0 km, 724 columns, 508 tiles (124 drawn, 310 quads), 60.6 ms per column, GPU 15.1 MB, CPU 21.1 MB, 0 columns coarser for lack of memory, light 13.9 MB in 1 pages of 32.0 MB, voxels up to 3.9 px, budget step 0, 254 columns made so far, re-lighting 0 ms a second
+ 122.92 [test] exact tiles: levels 1 to 2, 0 columns, 0 to make, 0 ms per column
+ 122.92 [test] item 0 full stone
+ 122.92 [test] item 1 full planks_oak
+ 122.92 [test] item 2 full marble
+ 122.92 [test] slot 1
+ 122.92 [test] pad reset
+ 122.92 [test] cmd fill from -4 12 -64 to 48 12 -8 with stone
+ 122.92 [test] the command took 3.55 ms of the frame it was sent in
+ 122.92 [test] waitcmds
+ 122.92 [test] cmd fill from -4 13 -64 to 48 40 -8 with air
+ 122.92 [test] the command took 1.63 ms of the frame it was sent in
+ 122.92 [test] waitcmds
+ 122.96 [test] cmd fill from 20 13 -40 to 44 20 -40 with stone
+ 122.96 [test] waitcmds
+ 122.96 [test] tp 10 4.3334 -10
+ 122.96 [test] look 0 -25
+ 122.96 [test] wait 1
+ 123.06 [test] power air on
+ 123.06 [test] power air on: reach 96.0, air 1 (9.0), replace 0, fast 0, far 0, noclip 1
+ 123.06 [test] airdist 9
+ 123.06 [test] airdist: 9.0
+ 123.06 [test] tapray 10.5 30.5 -20.5 0 0 -1
+ 123.06 [test] tapray 10.5 30.5 -20.5 0 0 -1: placed (hit 0 0 0 face 2)
+ 123.06 [test] waitfor 10 game.get(10, 30, -30) ~= 0 and game.get(10, 30, -31) == 0 and game.get(10, 30, -29) == 0
+ 123.06 [test] tapray 10.5 14.5 -36.5 0 -1 0
+ 123.06 [test] tapray 10.5 14.5 -36.5 0 -1 0: placed (hit 10 13 -37 face 2)
+ 123.06 [test] waitfor 10 game.get(10, 13, -37) ~= 0
+ 123.06 [test] power air off
+ 123.06 [test] power air off: reach 96.0, air 0 (9.0), replace 0, fast 0, far 0, noclip 1
+ 123.06 [test] slot 2
+ 123.06 [test] power replace on
+ 123.06 [test] power replace on: reach 96.0, air 0 (9.0), replace 1, fast 0, far 0, noclip 1
+ 123.06 [test] tapray 14.5 16.5 -20.5 0 -1 0
+ 123.06 [test] tapray 14.5 16.5 -20.5 0 -1 0: placed (hit 14 12 -21 face 2)
+ 123.06 [test] waitfor 10 game.get(14, 12, -20) ~= game.get(15, 12, -20) and game.get(14, 13, -20) == 0
+ 133.08 ERROR: [test] FAILED: waitfor 10 game.get(14, 12, -20) ~= game.get(15, 12, -20) and game.get(14, 13, -20) == 0 (false)
+ 133.08 [test] power replace off
+ 133.08 [test] power replace off: reach 96.0, air 0 (9.0), replace 0, fast 0, far 0, noclip 1
+ 133.08 [test] slot 1
+ 133.08 [test] power fast on
+ 133.08 [test] power fast on: reach 96.0, air 0 (9.0), replace 0, fast 1, far 0, noclip 1
+ 133.08 [test] fastsweep 30.5 15.5 -32.5 0 0 -1 0.6 0 -1 16 place
+ 133.08 [test] fastsweep: 4 placed
+ 133.08 [test] waitfor 10 game.get(30, 15, -39) ~= 0 and game.get(33, 15, -39) ~= 0 and game.get(30, 15, -38) == 0 and game.get(33, 15, -38) == 0
+ 133.08 [test] fastsweep 30.5 15.5 -32.5 0 0 -1 0.6 0 -1 16 break
+ 133.08 [test] fastsweep: 5 broken
+ 133.08 [test] waitfor 10 game.get(30, 15, -39) == 0 and game.get(33, 15, -39) == 0 and game.get(30, 15, -40) ~= 0 and game.get(33, 15, -40) ~= 0
+ 133.08 [test] power fast off
+ 133.08 [test] power fast off: reach 96.0, air 0 (9.0), replace 0, fast 0, far 0, noclip 1
+ 133.08 [test] survival on
+ 133.08 [test] survival: on, reach 15.0
+ 133.08 [test] power far on
+ 133.08 [test] power far on: reach 15.0, air 0 (9.0), replace 0, fast 0, far 1, noclip 1
+ 133.08 [test] power far off
+ 133.08 [test] power far off: reach 15.0, air 0 (9.0), replace 0, fast 0, far 0, noclip 1
+ 133.08 [test] tapray 30.5 15.5 -10.5 0 0 -1
+ 133.08 [test] tapray 30.5 15.5 -10.5 0 0 -1: not placed (hit 0 0 0 face 2)
+ 133.08 [test] shape line stepped
+ 133.08 [test] point 20.5 24.5 -29.5 0 -1 0
+ 133.08 [test] point: set, 1 points: 
+ 133.08 [test] point 46.5 24.5 -29.5 0 -1 0
+ 133.08 [test] point: set, 0 points: Survival: out of reach: 15 voxels at most
+ 133.08 [test] waitfor 5 game.get(35, 13, -30) == 0 and game.get(40, 13, -30) == 0
+ 133.08 [test] point 25.5 24.5 -32.5 0 -1 0
+ 133.08 [test] point: set, 1 points: Survival: out of reach: 15 voxels at most
+ 133.08 [test] point 35.5 24.5 -32.5 0 -1 0
+ 133.08 [test] point: set, 0 points: Line: 11 blocks
+ 133.08 [test] waitfor 5 game.get(30, 13, -33) ~= 0 and game.get(25, 13, -33) ~= 0 and game.get(35, 13, -33) ~= 0
+ 133.08 [test] shape single
+ 133.08 [test] mode select
+ 133.08 [test] select 25 13 -33 27 13 -33
+ 133.08 [test] select 25: selected, box 25 13 -33 .. 27 13 -33, 0 joined: Line: 11 blocks
+ 133.08 [test] selact copy
+ 133.08 [test] selact copy: done, floating 0: Copied 3 blocks
+ 133.08 [test] selact paste
+ 133.08 [test] selact paste: done, floating 1: Paste: 3 blocks (right click or Enter stamps)
+ 133.08 [test] copies 12
+ 133.08 [test] copies: 12
+ 133.08 [test] float 30 13 -36
+ 133.08 [test] float: done, floating 1
+ 133.08 [test] wait 1
+ 133.26 [test] stamp
+ 133.26 [test] stamp: nothing, floating 1: Survival: 8 copies at most
+ 133.26 [test] waitfor 5 game.get(30, 13, -36) == 0
+ 133.26 [test] waitworld 60
+ 193.27 [test] world still busy at the wait's limit: distant terrain: 1 jobs, 356 queued, settling 0, 0 exact tiles waiting
+ 193.27 [test] world settled: 80 chunks
+ 193.27 [test] distant terrain: 5 levels to 4.0 km, 728 columns, 718 tiles (162 drawn, 551 quads), 51.6 ms per column, GPU 21.7 MB, CPU 29.8 MB, 0 columns coarser for lack of memory, light 19.6 MB in 1 pages of 32.0 MB, voxels up to 3.9 px, budget step 0, 359 columns made so far, re-lighting 0 ms a second
+ 193.27 [test] exact tiles: levels 1 to 2, 0 columns, 0 to make, 0 ms per column
+ 193.27 [test] wait 5
+ 193.70 [test] look 0 -35
+ 193.70 [test] waitlit 45
+ 238.75 ERROR: [test] FAILED: waitlit 45 (4 in view not settled
+ 238.75   (1 0 -1) faces 1024 conv 0 stamp 1 busy 1 upload 0 sub 32/32 passes 26 cursor 16 events 0 reset -1 low 1048576 priors 815
+ 238.75   (0 0 -2) faces 1243 conv 0 stamp 1 busy 1 upload 0 sub 32/32 passes 24 cursor 1008 events 0 reset -1 low 1272832 priors 1169
+ 238.75   (1 0 -2) faces 1251 conv 1 stamp 1 busy 0 upload 0 sub 4/32 passes 80 cursor 0 events 0 reset -1 low 1872 priors 0
+ 238.75   (0 0 -1) faces 1024 conv 0 stamp 1 busy 1 upload 0 sub 32/32 passes 10 cursor 1008 events 0 reset -1 low 1048576 priors 1024)
+ 238.75 [test] wait 3
+ 238.97 [test] shot a_over_float.png
+ 239.13 [test] screenshot /home/user/bench/pow1/shots_pow_pc/a_over_float.png: ok
+ 239.13 [test] float drop
+ 239.13 [test] float: done, floating 0
+ 239.13 [test] mode place
+ 239.13 [test] shape line stepped
+ 239.13 [test] look 90 -25
+ 239.13 [test] point 47.5 24.5 -29.5 0 -1 0
+ 239.13 [test] point: set, 1 points: Survival: 8 copies at most
+ 239.13 [test] wait 3
+ 240.27 [test] shot b_over_line.png
+ 240.47 [test] screenshot /home/user/bench/pow1/shots_pow_pc/b_over_line.png: ok
+ 240.47 [test] shape single
+ 240.47 [test] power air on
+ 240.47 [test] power air on: reach 15.0, air 1 (9.0), replace 0, fast 0, far 0, noclip 1
+ 240.47 [test] power replace on
+ 240.47 [test] power replace on: reach 15.0, air 1 (9.0), replace 1, fast 0, far 0, noclip 1
+ 240.47 [test] power fast on
+ 240.47 [test] power fast on: reach 15.0, air 1 (9.0), replace 1, fast 1, far 0, noclip 1
+ 240.47 [test] look 0 -25
+ 240.47 [test] wheel open powers
+ 240.47 [test] wait 4
+ 240.81 [test] shot c_powers_survival.png
+ 240.99 [test] screenshot /home/user/bench/pow1/shots_pow_pc/c_powers_survival.png: ok
+ 240.99 [test] wheel close
+ 240.99 [test] survival off
+ 240.99 [test] survival: off, reach 96.0
+ 240.99 [test] wheel open powers
+ 240.99 [test] wait 4
+ 241.32 [test] shot d_powers_creative.png
+ 241.47 [test] screenshot /home/user/bench/pow1/shots_pow_pc/d_powers_creative.png: ok
+ 241.47 [test] wheel close
+ 241.47 [test] wait 2
+ 241.66 [test] shot e_chips.png
+ 241.82 [test] screenshot /home/user/bench/pow1/shots_pow_pc/e_chips.png: ok
+ 241.82 [test] pause world
+ 241.82 [test] wait 3
+ 242.12 [test] shot f_world_tab.png
+ 242.26 [test] screenshot /home/user/bench/pow1/shots_pow_pc/f_world_tab.png: ok
+ 242.26 [test] pause off
+ 242.26 [test] quit
+ 242.64 EXIT 1

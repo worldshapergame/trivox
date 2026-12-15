@@ -1,0 +1,1315 @@
+-- The C compiler identification is GNU 13.3.0
+-- The CXX compiler identification is GNU 13.3.0
+-- Detecting C compiler ABI info
+-- Detecting C compiler ABI info - done
+-- Check for working C compiler: /usr/bin/cc - skipped
+-- Detecting C compile features
+-- Detecting C compile features - done
+-- Detecting CXX compiler ABI info
+-- Detecting CXX compiler ABI info - done
+-- Check for working CXX compiler: /usr/bin/c++ - skipped
+-- Detecting CXX compile features
+-- Detecting CXX compile features - done
+-- Found PkgConfig: /usr/bin/pkg-config (found version "1.8.1") 
+-- Detecting Target CPU Architecture
+-- Detecting Target CPU Architecture - X64
+-- Performing Test HAVE_GCC_WALL
+-- Performing Test HAVE_GCC_WALL - Success
+-- Performing Test HAVE_GCC_WUNDEF
+-- Performing Test HAVE_GCC_WUNDEF - Success
+-- Performing Test HAVE_GCC_WFLOAT_CONVERSION
+-- Performing Test HAVE_GCC_WFLOAT_CONVERSION - Success
+-- Performing Test HAVE_GCC_NO_STRICT_ALIASING
+-- Performing Test HAVE_GCC_NO_STRICT_ALIASING - Success
+-- Performing Test HAVE_GCC_WDOCUMENTATION
+-- Performing Test HAVE_GCC_WDOCUMENTATION - Failed
+-- Performing Test HAVE_GCC_WDOCUMENTATION_UNKNOWN_COMMAND
+-- Performing Test HAVE_GCC_WDOCUMENTATION_UNKNOWN_COMMAND - Failed
+-- Performing Test HAVE_GCC_COMMENT_BLOCK_COMMANDS
+-- Performing Test HAVE_GCC_COMMENT_BLOCK_COMMANDS - Failed
+-- Performing Test HAVE_CLANG_COMMENT_BLOCK_COMMANDS
+-- Performing Test HAVE_CLANG_COMMENT_BLOCK_COMMANDS - Failed
+-- Performing Test HAVE_GCC_WSHADOW
+-- Performing Test HAVE_GCC_WSHADOW - Success
+-- Performing Test HAVE_GCC_WUNUSED_LOCAL_TYPEDEFS
+-- Performing Test HAVE_GCC_WUNUSED_LOCAL_TYPEDEFS - Success
+-- Performing Test HAVE_GCC_WIMPLICIT_FALLTHROUGH
+-- Performing Test HAVE_GCC_WIMPLICIT_FALLTHROUGH - Success
+-- Performing Test COMPILER_SUPPORTS_FDIAGNOSTICS_COLOR_ALWAYS
+-- Performing Test COMPILER_SUPPORTS_FDIAGNOSTICS_COLOR_ALWAYS - Success
+-- Looking for __GLIBC__
+-- Looking for __GLIBC__ - found
+-- Linker identification: GNUlike
+-- Performing Test HAVE_WL_VERSION_SCRIPT
+-- Performing Test HAVE_WL_VERSION_SCRIPT - Success
+-- Performing Test COMPILER_SUPPORTS_GCC_ATOMICS
+-- Performing Test COMPILER_SUPPORTS_GCC_ATOMICS - Success
+-- Performing Test HAVE_GCC_FVISIBILITY
+-- Performing Test HAVE_GCC_FVISIBILITY - Success
+-- Performing Test LINKER_SUPPORTS_WL_NO_UNDEFINED
+-- Performing Test LINKER_SUPPORTS_WL_NO_UNDEFINED - Success
+-- Performing Test COMPILER_SUPPORTS_MMX
+-- Performing Test COMPILER_SUPPORTS_MMX - Success
+-- Performing Test COMPILER_SUPPORTS_SSE
+-- Performing Test COMPILER_SUPPORTS_SSE - Success
+-- Performing Test COMPILER_SUPPORTS_SSE2
+-- Performing Test COMPILER_SUPPORTS_SSE2 - Success
+-- Performing Test COMPILER_SUPPORTS_SSE3
+-- Performing Test COMPILER_SUPPORTS_SSE3 - Success
+-- Performing Test COMPILER_SUPPORTS_SSE4_1
+-- Performing Test COMPILER_SUPPORTS_SSE4_1 - Success
+-- Performing Test COMPILER_SUPPORTS_SSE4_2
+-- Performing Test COMPILER_SUPPORTS_SSE4_2 - Success
+-- Performing Test COMPILER_SUPPORTS_AVX
+-- Performing Test COMPILER_SUPPORTS_AVX - Success
+-- Performing Test COMPILER_SUPPORTS_AVX2
+-- Performing Test COMPILER_SUPPORTS_AVX2 - Success
+-- Performing Test COMPILER_SUPPORTS_AVX512F
+-- Performing Test COMPILER_SUPPORTS_AVX512F - Success
+-- Looking for alloca.h
+-- Looking for alloca.h - found
+-- Looking for float.h
+-- Looking for float.h - found
+-- Looking for iconv.h
+-- Looking for iconv.h - found
+-- Looking for inttypes.h
+-- Looking for inttypes.h - found
+-- Looking for limits.h
+-- Looking for limits.h - found
+-- Looking for malloc.h
+-- Looking for malloc.h - found
+-- Looking for math.h
+-- Looking for math.h - found
+-- Looking for memory.h
+-- Looking for memory.h - found
+-- Looking for signal.h
+-- Looking for signal.h - found
+-- Looking for stdarg.h
+-- Looking for stdarg.h - found
+-- Looking for stdbool.h
+-- Looking for stdbool.h - found
+-- Looking for stddef.h
+-- Looking for stddef.h - found
+-- Looking for stdint.h
+-- Looking for stdint.h - found
+-- Looking for stdio.h
+-- Looking for stdio.h - found
+-- Looking for stdlib.h
+-- Looking for stdlib.h - found
+-- Looking for string.h
+-- Looking for string.h - found
+-- Looking for strings.h
+-- Looking for strings.h - found
+-- Looking for sys/types.h
+-- Looking for sys/types.h - found
+-- Looking for time.h
+-- Looking for time.h - found
+-- Looking for wchar.h
+-- Looking for wchar.h - found
+-- Looking for pow in m
+-- Looking for pow in m - found
+-- Looking for abs
+-- Looking for abs - found
+-- Looking for acos
+-- Looking for acos - found
+-- Looking for acosf
+-- Looking for acosf - found
+-- Looking for asin
+-- Looking for asin - found
+-- Looking for asinf
+-- Looking for asinf - found
+-- Looking for atan
+-- Looking for atan - found
+-- Looking for atan2
+-- Looking for atan2 - found
+-- Looking for atan2f
+-- Looking for atan2f - found
+-- Looking for atanf
+-- Looking for atanf - found
+-- Looking for atof
+-- Looking for atof - found
+-- Looking for atoi
+-- Looking for atoi - found
+-- Looking for bcopy
+-- Looking for bcopy - found
+-- Looking for ceil
+-- Looking for ceil - found
+-- Looking for ceilf
+-- Looking for ceilf - found
+-- Looking for copysign
+-- Looking for copysign - found
+-- Looking for copysignf
+-- Looking for copysignf - found
+-- Looking for cos
+-- Looking for cos - found
+-- Looking for cosf
+-- Looking for cosf - found
+-- Looking for _Exit
+-- Looking for _Exit - found
+-- Looking for exp
+-- Looking for exp - found
+-- Looking for expf
+-- Looking for expf - found
+-- Looking for fabs
+-- Looking for fabs - found
+-- Looking for fabsf
+-- Looking for fabsf - found
+-- Looking for floor
+-- Looking for floor - found
+-- Looking for floorf
+-- Looking for floorf - found
+-- Looking for fmod
+-- Looking for fmod - found
+-- Looking for fmodf
+-- Looking for fmodf - found
+-- Looking for fopen64
+-- Looking for fopen64 - found
+-- Looking for fseeko
+-- Looking for fseeko - found
+-- Looking for fseeko64
+-- Looking for fseeko64 - found
+-- Looking for getenv
+-- Looking for getenv - found
+-- Looking for _i64toa
+-- Looking for _i64toa - not found
+-- Looking for index
+-- Looking for index - found
+-- Looking for itoa
+-- Looking for itoa - not found
+-- Looking for log
+-- Looking for log - found
+-- Looking for log10
+-- Looking for log10 - found
+-- Looking for log10f
+-- Looking for log10f - found
+-- Looking for logf
+-- Looking for logf - found
+-- Looking for lround
+-- Looking for lround - found
+-- Looking for lroundf
+-- Looking for lroundf - found
+-- Looking for _ltoa
+-- Looking for _ltoa - not found
+-- Looking for malloc
+-- Looking for malloc - found
+-- Looking for memcmp
+-- Looking for memcmp - found
+-- Looking for memcpy
+-- Looking for memcpy - found
+-- Looking for memmove
+-- Looking for memmove - found
+-- Looking for memset
+-- Looking for memset - found
+-- Looking for modf
+-- Looking for modf - found
+-- Looking for modff
+-- Looking for modff - found
+-- Looking for pow
+-- Looking for pow - found
+-- Looking for powf
+-- Looking for powf - found
+-- Looking for putenv
+-- Looking for putenv - found
+-- Looking for rindex
+-- Looking for rindex - found
+-- Looking for round
+-- Looking for round - found
+-- Looking for roundf
+-- Looking for roundf - found
+-- Looking for scalbn
+-- Looking for scalbn - found
+-- Looking for scalbnf
+-- Looking for scalbnf - found
+-- Looking for setenv
+-- Looking for setenv - found
+-- Looking for sin
+-- Looking for sin - found
+-- Looking for sinf
+-- Looking for sinf - found
+-- Looking for sqr
+-- Looking for sqr - not found
+-- Looking for sqrt
+-- Looking for sqrt - found
+-- Looking for sqrtf
+-- Looking for sqrtf - found
+-- Looking for sscanf
+-- Looking for sscanf - found
+-- Looking for strchr
+-- Looking for strchr - found
+-- Looking for strcmp
+-- Looking for strcmp - found
+-- Looking for strlcat
+-- Looking for strlcat - found
+-- Looking for strlcpy
+-- Looking for strlcpy - found
+-- Looking for strlen
+-- Looking for strlen - found
+-- Looking for strncmp
+-- Looking for strncmp - found
+-- Looking for strnlen
+-- Looking for strnlen - found
+-- Looking for strpbrk
+-- Looking for strpbrk - found
+-- Looking for strrchr
+-- Looking for strrchr - found
+-- Looking for strstr
+-- Looking for strstr - found
+-- Looking for strnstr
+-- Looking for strnstr - not found
+-- Looking for strtod
+-- Looking for strtod - found
+-- Looking for strtok_r
+-- Looking for strtok_r - found
+-- Looking for strtol
+-- Looking for strtol - found
+-- Looking for strtoll
+-- Looking for strtoll - found
+-- Looking for strtoul
+-- Looking for strtoul - found
+-- Looking for strtoull
+-- Looking for strtoull - found
+-- Looking for tan
+-- Looking for tan - found
+-- Looking for tanf
+-- Looking for tanf - found
+-- Looking for trunc
+-- Looking for trunc - found
+-- Looking for truncf
+-- Looking for truncf - found
+-- Looking for unsetenv
+-- Looking for unsetenv - found
+-- Looking for vsnprintf
+-- Looking for vsnprintf - found
+-- Looking for vsscanf
+-- Looking for vsscanf - found
+-- Looking for wcsnlen
+-- Looking for wcsnlen - found
+-- Looking for wcscmp
+-- Looking for wcscmp - found
+-- Looking for wcsdup
+-- Looking for wcsdup - found
+-- Looking for wcslcat
+-- Looking for wcslcat - found
+-- Looking for wcslcpy
+-- Looking for wcslcpy - found
+-- Looking for wcslen
+-- Looking for wcslen - found
+-- Looking for wcsncmp
+-- Looking for wcsncmp - found
+-- Looking for wcsstr
+-- Looking for wcsstr - found
+-- Looking for wcstol
+-- Looking for wcstol - found
+-- Looking for strcasestr
+-- Looking for strcasestr - found
+-- Performing Test LIBC_HAS_ISINF
+-- Performing Test LIBC_HAS_ISINF - Success
+-- Performing Test LIBC_ISINF_HANDLES_FLOAT
+-- Performing Test LIBC_ISINF_HANDLES_FLOAT - Success
+-- Performing Test LIBC_HAS_ISINFF
+-- Performing Test LIBC_HAS_ISINFF - Success
+-- Performing Test LIBC_HAS_ISNAN
+-- Performing Test LIBC_HAS_ISNAN - Success
+-- Performing Test LIBC_ISNAN_HANDLES_FLOAT
+-- Performing Test LIBC_ISNAN_HANDLES_FLOAT - Success
+-- Performing Test LIBC_HAS_ISNANF
+-- Performing Test LIBC_HAS_ISNANF - Success
+-- Looking for fdatasync
+-- Looking for fdatasync - found
+-- Looking for gethostname
+-- Looking for gethostname - found
+-- Looking for getpagesize
+-- Looking for getpagesize - found
+-- Looking for getresgid
+-- Looking for getresgid - found
+-- Looking for getresuid
+-- Looking for getresuid - found
+-- Looking for sigaction
+-- Looking for sigaction - found
+-- Looking for sigtimedwait
+-- Looking for sigtimedwait - found
+-- Looking for setjmp
+-- Looking for setjmp - found
+-- Looking for nanosleep
+-- Looking for nanosleep - found
+-- Looking for gmtime_r
+-- Looking for gmtime_r - found
+-- Looking for localtime_r
+-- Looking for localtime_r - found
+-- Looking for nl_langinfo
+-- Looking for nl_langinfo - found
+-- Looking for sysconf
+-- Looking for sysconf - found
+-- Looking for sysctlbyname
+-- Looking for sysctlbyname - not found
+-- Looking for getauxval
+-- Looking for getauxval - found
+-- Looking for elf_aux_info
+-- Looking for elf_aux_info - not found
+-- Looking for ppoll
+-- Looking for ppoll - found
+-- Looking for memfd_create
+-- Looking for memfd_create - found
+-- Looking for posix_fallocate
+-- Looking for posix_fallocate - found
+-- Looking for posix_spawn_file_actions_addchdir
+-- Looking for posix_spawn_file_actions_addchdir - not found
+-- Looking for posix_spawn_file_actions_addchdir_np
+-- Looking for posix_spawn_file_actions_addchdir_np - found
+-- Performing Test ICONV_IN_LIBC
+-- Performing Test ICONV_IN_LIBC - Success
+-- Performing Test ICONV_IN_LIBICONV
+-- Performing Test ICONV_IN_LIBICONV - Failed
+-- Performing Test HAVE_SA_SIGACTION
+-- Performing Test HAVE_SA_SIGACTION - Success
+-- Performing Test HAVE_ST_MTIM
+-- Performing Test HAVE_ST_MTIM - Success
+-- Looking for dlopen
+-- Looking for dlopen - found
+-- Performing Test HAVE_O_CLOEXEC
+-- Performing Test HAVE_O_CLOEXEC - Success
+-- Performing Test COMPILER_SUPPORTS_ELFNOTES
+-- Performing Test COMPILER_SUPPORTS_ELFNOTES - Success
+-- Found ALSA: /usr/lib/x86_64-linux-gnu/libasound.so (found version "1.2.11") 
+-- dynamic libasound -> libasound.so.2
+-- Checking for module 'jack'
+--   Package 'jack', required by 'virtual:world', not found
+-- Checking for module 'libpipewire-0.3>=0.3.44'
+--   Package 'libpipewire-0.3', required by 'virtual:world', not found
+-- Checking for module 'libpulse>=0.9.15'
+--   Found libpulse, version 16.1
+-- dynamic libpulse -> libpulse.so.0
+-- Checking for module 'sndio'
+--   Package 'sndio', required by 'virtual:world', not found
+-- Found X11: /usr/include   
+-- Looking for XOpenDisplay in /usr/lib/x86_64-linux-gnu/libX11.so;/usr/lib/x86_64-linux-gnu/libXext.so
+-- Looking for XOpenDisplay in /usr/lib/x86_64-linux-gnu/libX11.so;/usr/lib/x86_64-linux-gnu/libXext.so - found
+-- Looking for gethostbyname
+-- Looking for gethostbyname - found
+-- Looking for connect
+-- Looking for connect - found
+-- Looking for remove
+-- Looking for remove - found
+-- Looking for shmat
+-- Looking for shmat - found
+-- Looking for IceConnectionNumber in ICE
+-- Looking for IceConnectionNumber in ICE - found
+-- dynamic libX11 -> libX11.so.6
+-- dynamic libXext -> libXext.so.6
+-- dynamic libXcursor -> libXcursor.so.1
+-- dynamic libXi -> libXi.so.6
+-- dynamic libXfixes -> libXfixes.so.3
+-- dynamic libXrandr -> libXrandr.so.2
+-- dynamic libXrender -> libXrender.so.1
+-- dynamic libXss -> libXss.so.1
+-- dynamic libXtst -> libXtst.so.6
+-- Looking for shmat
+-- Looking for shmat - found
+-- Performing Test HAVE_XGENERICEVENT
+-- Performing Test HAVE_XGENERICEVENT - Success
+-- Looking for X11/XKBlib.h
+-- Looking for X11/XKBlib.h - found
+-- Performing Test HAVE_XINPUT2_SCROLLINFO
+-- Performing Test HAVE_XINPUT2_SCROLLINFO - Success
+-- Performing Test HAVE_XINPUT2_MULTITOUCH
+-- Performing Test HAVE_XINPUT2_MULTITOUCH - Success
+-- Performing Test HAVE_XINPUT2_GESTURE
+-- Performing Test HAVE_XINPUT2_GESTURE - Success
+-- Performing Test HAVE_XFIXES_H
+-- Performing Test HAVE_XFIXES_H - Success
+-- Checking for module 'fribidi'
+--   Package 'fribidi', required by 'virtual:world', not found
+-- Checking for module 'libthai'
+--   Package 'libthai', required by 'virtual:world', not found
+-- Found OpenGL: /usr/lib/x86_64-linux-gnu/libOpenGL.so   
+-- Performing Test HAVE_OPENGL_EGL
+-- Performing Test HAVE_OPENGL_EGL - Success
+-- Checking for module 'libdrm'
+--   Package 'libdrm', required by 'virtual:world', not found
+-- Checking for module 'gbm'
+--   Package 'gbm', required by 'virtual:world', not found
+-- Performing Test HAVE_OPENGL_GLX
+-- Performing Test HAVE_OPENGL_GLX - Success
+-- Performing Test HAVE_OPENGL
+-- Performing Test HAVE_OPENGL - Success
+-- Performing Test HAVE_OPENGLES_V1
+-- Performing Test HAVE_OPENGLES_V1 - Success
+-- Performing Test HAVE_OPENGLES_V2
+-- Performing Test HAVE_OPENGLES_V2 - Success
+-- Checking for modules 'wayland-client>=1.18;wayland-egl;wayland-cursor;egl;xkbcommon>=0.5.0'
+--   Found wayland-client, version 1.22.0
+--   Found wayland-egl, version 18.1.0
+--   Found wayland-cursor, version 1.22.0
+--   Found egl, version 1.5
+--   Found xkbcommon, version 1.6.0
+-- dynamic libwayland-client -> libwayland-client.so.0
+-- dynamic libwayland-egl -> libwayland-egl.so.1
+-- dynamic libwayland-cursor -> libwayland-cursor.so.0
+-- dynamic libxkbcommon -> libxkbcommon.so.0
+-- Checking for module 'libdecor-0'
+--   Package 'libdecor-0', required by 'virtual:world', not found
+CMake Warning at third_party/SDL3/cmake/sdlchecks.cmake:756 (message):
+  Unable to find the libdecor development library (required for window
+  decorations on GNOME and Weston)
+Call Stack (most recent call first):
+  third_party/SDL3/CMakeLists.txt:1844 (CheckWayland)
+
+
+-- Performing Test HAVE_LINUX_INPUT_H
+-- Performing Test HAVE_LINUX_INPUT_H - Success
+-- Performing Test HAVE_INPUT_KD
+-- Performing Test HAVE_INPUT_KD - Success
+-- Performing Test HAVE_LINUX_VIDEODEV2_H
+-- Performing Test HAVE_LINUX_VIDEODEV2_H - Success
+-- Looking for libudev.h
+-- Looking for libudev.h - found
+-- dynamic libudev -> libudev.so.1
+-- Looking for sys/inotify.h
+-- Looking for sys/inotify.h - found
+-- Looking for inotify_init
+-- Looking for inotify_init - found
+-- Looking for inotify_init1
+-- Looking for inotify_init1 - found
+-- Checking for one of the modules 'dbus-1;dbus'
+-- Checking for one of the modules 'ibus-1.0;ibus'
+-- Checking for one of the modules 'liburing-ffi'
+-- Performing Test HAVE_PTHREADS
+-- Performing Test HAVE_PTHREADS - Success
+-- Performing Test HAVE_RECURSIVE_MUTEXES
+-- Performing Test HAVE_RECURSIVE_MUTEXES - Success
+-- Performing Test HAVE_PTHREADS_SEM
+-- Performing Test HAVE_PTHREADS_SEM - Success
+-- Performing Test COMPILER_HAS_SEM_CLOCKWAIT
+-- Performing Test COMPILER_HAS_SEM_CLOCKWAIT - Success
+-- Looking for pthread.h
+-- Looking for pthread.h - found
+-- Looking for pthread_np.h
+-- Looking for pthread_np.h - not found
+-- Looking for pthread_condattr_setclock
+-- Looking for pthread_condattr_setclock - found
+-- Performing Test HAVE_PTHREAD_SETNAME_NP
+-- Performing Test HAVE_PTHREAD_SETNAME_NP - Success
+-- Looking for clock_gettime in c
+-- Looking for clock_gettime in c - found
+-- Performing Test HAVE_POSIX_SPAWN
+-- Performing Test HAVE_POSIX_SPAWN - Success
+-- Looking for vfork
+-- Looking for vfork - found
+-- 
+-- SDL3 was configured with the following options:
+-- 
+-- Platform: Linux-6.18.44-fc-v1782
+-- 64-bit:   TRUE
+-- Compiler: /usr/bin/cc
+-- Revision: SDL-3.4.22-4efb4a0
+-- Vendor:   
+-- 
+-- Subsystems:
+--   Audio:    ON
+--   Video:    ON
+--   GPU:      OFF
+--   Render:   OFF
+--   Camera:   OFF
+--   Joystick: ON
+--   Haptic:   OFF
+--   Hidapi:   OFF
+--   Power:    OFF
+--   Sensor:   OFF
+--   Dialog:   ON
+--   Tray:     ON
+-- 
+-- Options:
+--   SDL_ALSA                    (Wanted: ON): ON
+--   SDL_ALSA_SHARED             (Wanted: ON): ON
+--   SDL_ALTIVEC                 (Wanted: OFF): OFF
+--   SDL_ARMNEON                 (Wanted: OFF): OFF
+--   SDL_ASAN                    (Wanted: OFF): OFF
+--   SDL_ASSEMBLY                (Wanted: ON): ON
+--   SDL_ASSERTIONS              (Wanted: auto): auto
+--   SDL_AVX                     (Wanted: ON): ON
+--   SDL_AVX2                    (Wanted: ON): ON
+--   SDL_AVX512F                 (Wanted: ON): ON
+--   SDL_BACKGROUNDING_SIGNAL    (Wanted: OFF): OFF
+--   SDL_CCACHE                  (Wanted: OFF): OFF
+--   SDL_CLANG_TIDY              (Wanted: OFF): OFF
+--   SDL_CLOCK_GETTIME           (Wanted: ON): ON
+--   SDL_COCOA                   (Wanted: OFF): OFF
+--   SDL_DBUS                    (Wanted: ON): ON
+--   SDL_DEPS_SHARED             (Wanted: ON): OFF
+--   SDL_DIRECTX                 (Wanted: OFF): OFF
+--   SDL_DISKAUDIO               (Wanted: ON): ON
+--   SDL_DLOPEN_NOTES            (Wanted: ON): ON
+--   SDL_DUMMYAUDIO              (Wanted: ON): ON
+--   SDL_DUMMYCAMERA             (Wanted: OFF): OFF
+--   SDL_DUMMYVIDEO              (Wanted: ON): ON
+--   SDL_EXAMPLES                (Wanted: OFF): OFF
+--   SDL_EXAMPLES_LINK_SHARED    (Wanted: OFF): OFF
+--   SDL_FOREGROUNDING_SIGNAL    (Wanted: OFF): OFF
+--   SDL_FRIBIDI                 (Wanted: ON): OFF
+--   SDL_FRIBIDI_SHARED          (Wanted: ON): OFF
+--   SDL_GCC_ATOMICS             (Wanted: ON): ON
+--   SDL_HIDAPI                  (Wanted: OFF): OFF
+--   SDL_HIDAPI_JOYSTICK         (Wanted: OFF): OFF
+--   SDL_HIDAPI_LIBUSB           (Wanted: OFF): OFF
+--   SDL_HIDAPI_LIBUSB_SHARED    (Wanted: OFF): OFF
+--   SDL_IBUS                    (Wanted: ON): OFF
+--   SDL_INSTALL                 (Wanted: OFF): OFF
+--   SDL_INSTALL_TESTS           (Wanted: OFF): OFF
+--   SDL_JACK                    (Wanted: ON): OFF
+--   SDL_JACK_SHARED             (Wanted: ON): OFF
+--   SDL_KMSDRM                  (Wanted: ON): OFF
+--   SDL_KMSDRM_SHARED           (Wanted: ON): OFF
+--   SDL_LASX                    (Wanted: OFF): OFF
+--   SDL_LIBC                    (Wanted: ON): ON
+--   SDL_LIBICONV                (Wanted: OFF): OFF
+--   SDL_LIBTHAI                 (Wanted: ON): OFF
+--   SDL_LIBTHAI_SHARED          (Wanted: ON): OFF
+--   SDL_LIBUDEV                 (Wanted: ON): ON
+--   SDL_LIBURING                (Wanted: ON): OFF
+--   SDL_LSX                     (Wanted: OFF): OFF
+--   SDL_METAL                   (Wanted: OFF): OFF
+--   SDL_MMX                     (Wanted: ON): ON
+--   SDL_OFFSCREEN               (Wanted: ON): ON
+--   SDL_OPENGL                  (Wanted: ON): ON
+--   SDL_OPENGLES                (Wanted: ON): ON
+--   SDL_OPENVR                  (Wanted: OFF): OFF
+--   SDL_OSS                     (Wanted: OFF): OFF
+--   SDL_PIPEWIRE                (Wanted: ON): OFF
+--   SDL_PIPEWIRE_SHARED         (Wanted: ON): OFF
+--   SDL_PTHREADS                (Wanted: ON): ON
+--   SDL_PTHREADS_SEM            (Wanted: ON): ON
+--   SDL_PULSEAUDIO              (Wanted: ON): ON
+--   SDL_PULSEAUDIO_SHARED       (Wanted: ON): ON
+--   SDL_RENDER_D3D              (Wanted: OFF): OFF
+--   SDL_RENDER_D3D11            (Wanted: OFF): OFF
+--   SDL_RENDER_D3D12            (Wanted: OFF): OFF
+--   SDL_RENDER_GPU              (Wanted: OFF): OFF
+--   SDL_RENDER_METAL            (Wanted: OFF): OFF
+--   SDL_RENDER_VULKAN           (Wanted: OFF): OFF
+--   SDL_ROCKCHIP                (Wanted: OFF): OFF
+--   SDL_RPATH                   (Wanted: ON): OFF
+--   SDL_RPI                     (Wanted: OFF): OFF
+--   SDL_SNDIO                   (Wanted: ON): OFF
+--   SDL_SNDIO_SHARED            (Wanted: ON): OFF
+--   SDL_SSE                     (Wanted: ON): ON
+--   SDL_SSE2                    (Wanted: ON): ON
+--   SDL_SSE3                    (Wanted: ON): ON
+--   SDL_SSE4_1                  (Wanted: ON): ON
+--   SDL_SSE4_2                  (Wanted: ON): ON
+--   SDL_SYSTEM_ICONV            (Wanted: ON): ON
+--   SDL_TESTS                   (Wanted: OFF): OFF
+--   SDL_TESTS_LINK_SHARED       (Wanted: OFF): OFF
+--   SDL_UNINSTALL               (Wanted: OFF): OFF
+--   SDL_VIRTUAL_JOYSTICK        (Wanted: OFF): OFF
+--   SDL_VIVANTE                 (Wanted: OFF): OFF
+--   SDL_VULKAN                  (Wanted: OFF): OFF
+--   SDL_WASAPI                  (Wanted: OFF): OFF
+--   SDL_WAYLAND                 (Wanted: ON): ON
+--   SDL_WAYLAND_LIBDECOR        (Wanted: ON): OFF
+--   SDL_WAYLAND_LIBDECOR_SHARED (Wanted: ON): OFF
+--   SDL_WAYLAND_SHARED          (Wanted: ON): ON
+--   SDL_X11                     (Wanted: ON): ON
+--   SDL_X11_SHARED              (Wanted: ON): ON
+--   SDL_X11_XCURSOR             (Wanted: ON): ON
+--   SDL_X11_XDBE                (Wanted: ON): ON
+--   SDL_X11_XFIXES              (Wanted: ON): ON
+--   SDL_X11_XINPUT              (Wanted: ON): ON
+--   SDL_X11_XRANDR              (Wanted: ON): ON
+--   SDL_X11_XSCRNSAVER          (Wanted: ON): ON
+--   SDL_X11_XSHAPE              (Wanted: ON): ON
+--   SDL_X11_XSYNC               (Wanted: ON): ON
+--   SDL_X11_XTEST               (Wanted: OFF): OFF
+--   SDL_XINPUT                  (Wanted: OFF): OFF
+-- 
+--  Build Shared Library: OFF
+--  Build Static Library: ON
+-- 
+-- Enabled backends:
+--   Video drivers: dummy offscreen wayland(dynamic) x11(dynamic)
+--   X11 libraries: xcursor xdbe xfixes xinput2 xrandr xscrnsaver xshape xsync
+--   Render drivers: ogl ogl_es2
+--   GPU drivers: disabled
+--   Audio drivers: alsa(dynamic) disk dummy pulseaudio(dynamic)
+--   Joystick drivers: linux
+--   Camera drivers: dummy
+-- 
+-- If something was not detected, although the libraries
+-- were installed, then make sure you have set the
+-- CMAKE_C_FLAGS and CMAKE_PREFIX_PATH CMake variables correctly.
+-- 
+-- Performing Test CMAKE_HAVE_LIBC_PTHREAD
+-- Performing Test CMAKE_HAVE_LIBC_PTHREAD - Success
+-- Found Threads: TRUE  
+-- Configuring done (20.9s)
+-- Generating done (0.0s)
+-- Build files have been written to: /home/user/bench/PW1/build
+[0/2] Re-checking globbed directories...
+[1/630] Building C object CMakeFiles/lua54.dir/third_party/lua/lctype.c.o
+[2/630] Building C object CMakeFiles/lua54.dir/third_party/lua/lcorolib.c.o
+[3/630] Building C object CMakeFiles/lua54.dir/third_party/lua/ldblib.c.o
+[4/630] Building C object CMakeFiles/lua54.dir/third_party/lua/lbaselib.c.o
+[5/630] Building C object CMakeFiles/lua54.dir/third_party/lua/lauxlib.c.o
+[6/630] Building C object CMakeFiles/lua54.dir/third_party/lua/ldump.c.o
+[7/630] Building C object CMakeFiles/lua54.dir/third_party/lua/lcode.c.o
+[8/630] Building C object CMakeFiles/lua54.dir/third_party/lua/lfunc.c.o
+[9/630] Building C object CMakeFiles/lua54.dir/third_party/lua/ldebug.c.o
+[10/630] Building C object CMakeFiles/lua54.dir/third_party/lua/linit.c.o
+[11/630] Building C object CMakeFiles/lua54.dir/third_party/lua/liolib.c.o
+[12/630] Building C object CMakeFiles/lua54.dir/third_party/lua/lmathlib.c.o
+[13/630] Building C object CMakeFiles/lua54.dir/third_party/lua/ldo.c.o
+[14/630] Building C object CMakeFiles/lua54.dir/third_party/lua/lapi.c.o
+[15/630] Building C object CMakeFiles/lua54.dir/third_party/lua/lopcodes.c.o
+[16/630] Building C object CMakeFiles/lua54.dir/third_party/lua/lmem.c.o
+[17/630] Building C object CMakeFiles/lua54.dir/third_party/lua/lgc.c.o
+[18/630] Building C object CMakeFiles/lua54.dir/third_party/lua/llex.c.o
+[19/630] Building C object CMakeFiles/lua54.dir/third_party/lua/loslib.c.o
+[20/630] Building C object CMakeFiles/lua54.dir/third_party/lua/loadlib.c.o
+[21/630] Building C object CMakeFiles/lua54.dir/third_party/lua/lobject.c.o
+[22/630] Building C object CMakeFiles/lua54.dir/third_party/lua/lstate.c.o
+[23/630] Building C object CMakeFiles/lua54.dir/third_party/lua/lstring.c.o
+[24/630] Building C object CMakeFiles/lua54.dir/third_party/lua/ltable.c.o
+[25/630] Building C object CMakeFiles/lua54.dir/third_party/lua/ltablib.c.o
+[26/630] Building C object CMakeFiles/lua54.dir/third_party/lua/ltm.c.o
+[27/630] Building C object CMakeFiles/lua54.dir/third_party/lua/lzio.c.o
+[28/630] Building C object CMakeFiles/lua54.dir/third_party/lua/lundump.c.o
+[29/630] Building C object CMakeFiles/lua54.dir/third_party/lua/lutf8lib.c.o
+[30/630] Building C object CMakeFiles/miniz.dir/third_party/miniz/miniz.c.o
+[31/630] Building C object CMakeFiles/lua54.dir/third_party/lua/lparser.c.o
+[32/630] Building C object CMakeFiles/lua54.dir/third_party/lua/lstrlib.c.o
+[33/630] Building C object CMakeFiles/kcp.dir/third_party/kcp/ikcp.c.o
+[34/630] Linking C static library libkcp.a
+[35/630] Building C object CMakeFiles/miniz.dir/third_party/miniz/miniz_tdef.c.o
+[36/630] Building C object CMakeFiles/mbedtls_all.dir/third_party/mbedtls/library/aesce.c.o
+[37/630] Building C object CMakeFiles/mbedtls_all.dir/third_party/mbedtls/library/aesni.c.o
+[38/630] Building C object CMakeFiles/miniz.dir/third_party/miniz/miniz_tinfl.c.o
+[39/630] Building C object CMakeFiles/mbedtls_all.dir/third_party/mbedtls/library/aes.c.o
+[40/630] Building C object CMakeFiles/mbedtls_all.dir/third_party/mbedtls/library/base64.c.o
+[41/630] Building C object CMakeFiles/mbedtls_all.dir/third_party/mbedtls/library/aria.c.o
+[42/630] Building C object CMakeFiles/mbedtls_all.dir/third_party/mbedtls/library/asn1parse.c.o
+[43/630] Building C object CMakeFiles/mbedtls_all.dir/third_party/mbedtls/library/asn1write.c.o
+[44/630] Building C object CMakeFiles/mbedtls_all.dir/third_party/mbedtls/library/bignum_mod.c.o
+[45/630] Building C object CMakeFiles/mbedtls_all.dir/third_party/mbedtls/library/bignum_mod_raw.c.o
+[46/630] Building C object CMakeFiles/mbedtls_all.dir/third_party/mbedtls/library/block_cipher.c.o
+[47/630] Building C object CMakeFiles/mbedtls_all.dir/third_party/mbedtls/library/bignum_core.c.o
+[48/630] Building C object CMakeFiles/mbedtls_all.dir/third_party/mbedtls/library/ccm.c.o
+[49/630] Building C object CMakeFiles/lua54.dir/third_party/lua/lvm.c.o
+[50/630] Building C object CMakeFiles/mbedtls_all.dir/third_party/mbedtls/library/camellia.c.o
+[51/630] Building C object CMakeFiles/mbedtls_all.dir/third_party/mbedtls/library/chachapoly.c.o
+[52/630] Building C object CMakeFiles/mbedtls_all.dir/third_party/mbedtls/library/chacha20.c.o
+[53/630] Linking C static library liblua54.a
+[54/630] Building C object CMakeFiles/mbedtls_all.dir/third_party/mbedtls/library/cipher_wrap.c.o
+[55/630] Building C object CMakeFiles/miniz.dir/third_party/miniz/miniz_zip.c.o
+/home/user/bench/PW1/third_party/miniz/miniz_zip.c:165:9: note: '#pragma message: Using fopen, ftello, fseeko, stat() etc. path for file I/O - this path may not support large files.'
+  165 | #pragma message("Using fopen, ftello, fseeko, stat() etc. path for file I/O - this path may not support large files.")
+      |         ^~~~~~~
+[56/630] Building C object CMakeFiles/mbedtls_all.dir/third_party/mbedtls/library/constant_time.c.o
+[57/630] Linking C static library libminiz.a
+[58/630] Building C object CMakeFiles/mbedtls_all.dir/third_party/mbedtls/library/ctr_drbg.c.o
+[59/630] Building C object CMakeFiles/mbedtls_all.dir/third_party/mbedtls/library/cmac.c.o
+[60/630] Building C object CMakeFiles/mbedtls_all.dir/third_party/mbedtls/library/cipher.c.o
+[61/630] Building C object CMakeFiles/mbedtls_all.dir/third_party/mbedtls/library/debug.c.o
+[62/630] Building C object CMakeFiles/mbedtls_all.dir/third_party/mbedtls/library/dhm.c.o
+[63/630] Building C object CMakeFiles/mbedtls_all.dir/third_party/mbedtls/library/ecdh.c.o
+[64/630] Building C object CMakeFiles/mbedtls_all.dir/third_party/mbedtls/library/ecdsa.c.o
+[65/630] Building C object CMakeFiles/mbedtls_all.dir/third_party/mbedtls/library/ecp_curves_new.c.o
+[66/630] Building C object CMakeFiles/mbedtls_all.dir/third_party/mbedtls/library/bignum.c.o
+[67/630] Building C object CMakeFiles/mbedtls_all.dir/third_party/mbedtls/library/ecjpake.c.o
+[68/630] Building C object CMakeFiles/mbedtls_all.dir/third_party/mbedtls/library/entropy_poll.c.o
+[69/630] Building C object CMakeFiles/mbedtls_all.dir/third_party/mbedtls/library/des.c.o
+[70/630] Building C object CMakeFiles/mbedtls_all.dir/third_party/mbedtls/library/error.c.o
+[71/630] Building C object CMakeFiles/mbedtls_all.dir/third_party/mbedtls/library/entropy.c.o
+[72/630] Building C object CMakeFiles/mbedtls_all.dir/third_party/mbedtls/library/hkdf.c.o
+[73/630] Building C object CMakeFiles/mbedtls_all.dir/third_party/mbedtls/library/ecp_curves.c.o
+[74/630] Building C object CMakeFiles/mbedtls_all.dir/third_party/mbedtls/library/lms.c.o
+[75/630] Building C object CMakeFiles/mbedtls_all.dir/third_party/mbedtls/library/lmots.c.o
+[76/630] Building C object CMakeFiles/mbedtls_all.dir/third_party/mbedtls/library/gcm.c.o
+[77/630] Building C object CMakeFiles/mbedtls_all.dir/third_party/mbedtls/library/memory_buffer_alloc.c.o
+[78/630] Building C object CMakeFiles/mbedtls_all.dir/third_party/mbedtls/library/hmac_drbg.c.o
+[79/630] Building C object CMakeFiles/mbedtls_all.dir/third_party/mbedtls/library/mps_trace.c.o
+[80/630] Building C object CMakeFiles/mbedtls_all.dir/third_party/mbedtls/library/mps_reader.c.o
+[81/630] Building C object CMakeFiles/mbedtls_all.dir/third_party/mbedtls/library/md.c.o
+[82/630] Building C object CMakeFiles/mbedtls_all.dir/third_party/mbedtls/library/net_sockets.c.o
+[83/630] Building C object CMakeFiles/mbedtls_all.dir/third_party/mbedtls/library/md5.c.o
+[84/630] Building C object CMakeFiles/mbedtls_all.dir/third_party/mbedtls/library/padlock.c.o
+[85/630] Building C object CMakeFiles/mbedtls_all.dir/third_party/mbedtls/library/pk_ecc.c.o
+[86/630] Building C object CMakeFiles/mbedtls_all.dir/third_party/mbedtls/library/oid.c.o
+[87/630] Building C object CMakeFiles/mbedtls_all.dir/third_party/mbedtls/library/nist_kw.c.o
+[88/630] Building C object CMakeFiles/mbedtls_all.dir/third_party/mbedtls/library/pk_wrap.c.o
+[89/630] Building C object CMakeFiles/mbedtls_all.dir/third_party/mbedtls/library/pem.c.o
+[90/630] Building C object CMakeFiles/mbedtls_all.dir/third_party/mbedtls/library/pk.c.o
+[91/630] Building C object CMakeFiles/mbedtls_all.dir/third_party/mbedtls/library/pkcs5.c.o
+[92/630] Building C object CMakeFiles/mbedtls_all.dir/third_party/mbedtls/library/ecp.c.o
+[93/630] Building C object CMakeFiles/mbedtls_all.dir/third_party/mbedtls/library/platform.c.o
+[94/630] Building C object CMakeFiles/mbedtls_all.dir/third_party/mbedtls/library/pkcs12.c.o
+[95/630] Building C object CMakeFiles/mbedtls_all.dir/third_party/mbedtls/library/pkcs7.c.o
+[96/630] Building C object CMakeFiles/mbedtls_all.dir/third_party/mbedtls/library/platform_util.c.o
+[97/630] Building C object CMakeFiles/mbedtls_all.dir/third_party/mbedtls/library/pkwrite.c.o
+[98/630] Building C object CMakeFiles/mbedtls_all.dir/third_party/mbedtls/library/poly1305.c.o
+[99/630] Building C object CMakeFiles/mbedtls_all.dir/third_party/mbedtls/library/psa_crypto_driver_wrappers_no_static.c.o
+[100/630] Building C object CMakeFiles/mbedtls_all.dir/third_party/mbedtls/library/psa_crypto_client.c.o
+[101/630] Building C object CMakeFiles/mbedtls_all.dir/third_party/mbedtls/library/pkparse.c.o
+[102/630] Building C object CMakeFiles/mbedtls_all.dir/third_party/mbedtls/library/psa_crypto_ffdh.c.o
+[103/630] Building C object CMakeFiles/mbedtls_all.dir/third_party/mbedtls/library/psa_crypto_aead.c.o
+[104/630] Building C object CMakeFiles/mbedtls_all.dir/third_party/mbedtls/library/psa_crypto_cipher.c.o
+[105/630] Building C object CMakeFiles/mbedtls_all.dir/third_party/mbedtls/library/psa_crypto_hash.c.o
+[106/630] Building C object CMakeFiles/mbedtls_all.dir/third_party/mbedtls/library/psa_crypto_ecp.c.o
+[107/630] Building C object CMakeFiles/mbedtls_all.dir/third_party/mbedtls/library/psa_crypto_se.c.o
+[108/630] Building C object CMakeFiles/mbedtls_all.dir/third_party/mbedtls/library/psa_crypto_random.c.o
+[109/630] Building C object CMakeFiles/mbedtls_all.dir/third_party/mbedtls/library/psa_crypto_pake.c.o
+[110/630] Building C object CMakeFiles/mbedtls_all.dir/third_party/mbedtls/library/psa_crypto_mac.c.o
+[111/630] Building C object CMakeFiles/mbedtls_all.dir/third_party/mbedtls/library/psa_crypto_slot_management.c.o
+[112/630] Building C object CMakeFiles/mbedtls_all.dir/third_party/mbedtls/library/psa_crypto_storage.c.o
+[113/630] Building C object CMakeFiles/mbedtls_all.dir/third_party/mbedtls/library/psa_crypto_rsa.c.o
+[114/630] Building C object CMakeFiles/mbedtls_all.dir/third_party/mbedtls/library/psa_util.c.o
+[115/630] Building C object CMakeFiles/mbedtls_all.dir/third_party/mbedtls/library/rsa_alt_helpers.c.o
+[116/630] Building C object CMakeFiles/mbedtls_all.dir/third_party/mbedtls/library/psa_its_file.c.o
+[117/630] Building C object CMakeFiles/mbedtls_all.dir/third_party/mbedtls/library/ripemd160.c.o
+[118/630] Building C object CMakeFiles/mbedtls_all.dir/third_party/mbedtls/library/sha3.c.o
+[119/630] Building C object CMakeFiles/mbedtls_all.dir/third_party/mbedtls/library/sha256.c.o
+[120/630] Building C object CMakeFiles/mbedtls_all.dir/third_party/mbedtls/library/sha1.c.o
+[121/630] Building C object CMakeFiles/mbedtls_all.dir/third_party/mbedtls/library/sha512.c.o
+[122/630] Building C object CMakeFiles/mbedtls_all.dir/third_party/mbedtls/library/rsa.c.o
+[123/630] Building C object CMakeFiles/mbedtls_all.dir/third_party/mbedtls/library/ssl_ciphersuites.c.o
+[124/630] Building C object CMakeFiles/mbedtls_all.dir/third_party/mbedtls/library/ssl_cookie.c.o
+[125/630] Building C object CMakeFiles/mbedtls_all.dir/third_party/mbedtls/library/ssl_cache.c.o
+[126/630] Building C object CMakeFiles/mbedtls_all.dir/third_party/mbedtls/library/ssl_ticket.c.o
+[127/630] Building C object CMakeFiles/mbedtls_all.dir/third_party/mbedtls/library/ssl_debug_helpers_generated.c.o
+[128/630] Building C object CMakeFiles/mbedtls_all.dir/third_party/mbedtls/library/ssl_client.c.o
+[129/630] Building C object CMakeFiles/mbedtls_all.dir/third_party/mbedtls/library/ssl_tls12_client.c.o
+[130/630] Building C object CMakeFiles/mbedtls_all.dir/third_party/mbedtls/library/ssl_tls12_server.c.o
+[131/630] Building C object CMakeFiles/mbedtls_all.dir/third_party/mbedtls/library/ssl_tls13_client.c.o
+[132/630] Building C object CMakeFiles/mbedtls_all.dir/third_party/mbedtls/library/psa_crypto.c.o
+[133/630] Building C object CMakeFiles/mbedtls_all.dir/third_party/mbedtls/library/ssl_msg.c.o
+[134/630] Building C object CMakeFiles/mbedtls_all.dir/third_party/mbedtls/library/threading.c.o
+[135/630] Building C object CMakeFiles/mbedtls_all.dir/third_party/mbedtls/library/ssl_tls13_generic.c.o
+[136/630] Building C object CMakeFiles/mbedtls_all.dir/third_party/mbedtls/library/version.c.o
+[137/630] Building C object CMakeFiles/mbedtls_all.dir/third_party/mbedtls/library/timing.c.o
+[138/630] Building C object CMakeFiles/mbedtls_all.dir/third_party/mbedtls/library/version_features.c.o
+[139/630] Building C object CMakeFiles/mbedtls_all.dir/third_party/mbedtls/library/ssl_tls.c.o
+[140/630] Building C object CMakeFiles/mbedtls_all.dir/third_party/mbedtls/library/ssl_tls13_keys.c.o
+[141/630] Building C object CMakeFiles/mbedtls_all.dir/third_party/mbedtls/library/x509_create.c.o
+[142/630] Building C object CMakeFiles/mbedtls_all.dir/third_party/mbedtls/library/x509.c.o
+[143/630] Building C object CMakeFiles/mbedtls_all.dir/third_party/mbedtls/library/x509write.c.o
+[144/630] Building C object CMakeFiles/mbedtls_all.dir/third_party/mbedtls/library/x509_csr.c.o
+[145/630] Building C object CMakeFiles/mbedtls_all.dir/third_party/mbedtls/library/x509_crl.c.o
+[146/630] Building C object CMakeFiles/mbedtls_all.dir/third_party/mbedtls/library/x509write_csr.c.o
+[147/630] Building C object CMakeFiles/secp256k1.dir/third_party/secp256k1/src/precomputed_ecmult.c.o
+[148/630] Building C object CMakeFiles/secp256k1.dir/third_party/secp256k1/src/precomputed_ecmult_gen.c.o
+[149/630] Building C object CMakeFiles/mbedtls_all.dir/third_party/mbedtls/library/x509write_crt.c.o
+[150/630] Building C object CMakeFiles/miniupnpc.dir/third_party/miniupnpc/src/igd_desc_parse.c.o
+[151/630] Building C object CMakeFiles/mbedtls_all.dir/third_party/mbedtls/library/x509_crt.c.o
+[152/630] Building C object CMakeFiles/mbedtls_all.dir/third_party/mbedtls/library/ssl_tls13_server.c.o
+[153/630] Building C object CMakeFiles/miniupnpc.dir/third_party/miniupnpc/src/minixml.c.o
+[154/630] Building C object CMakeFiles/miniupnpc.dir/third_party/miniupnpc/src/minisoap.c.o
+[155/630] Linking C static library libmbedtls_all.a
+[156/630] Building C object CMakeFiles/miniupnpc.dir/third_party/miniupnpc/src/upnpdev.c.o
+[157/630] Building C object CMakeFiles/miniupnpc.dir/third_party/miniupnpc/src/upnpreplyparse.c.o
+[158/630] Building C object CMakeFiles/miniupnpc.dir/third_party/miniupnpc/src/miniupnpc.c.o
+[159/630] Building C object CMakeFiles/miniupnpc.dir/third_party/miniupnpc/src/upnperrors.c.o
+[160/630] Building C object CMakeFiles/miniupnpc.dir/third_party/miniupnpc/src/minissdpc.c.o
+[161/630] Building C object CMakeFiles/miniupnpc.dir/third_party/miniupnpc/src/connecthostport.c.o
+[162/630] Building C object CMakeFiles/miniupnpc.dir/third_party/miniupnpc/src/addr_is_reserved.c.o
+[163/630] Building C object CMakeFiles/miniupnpc.dir/third_party/miniupnpc/src/receivedata.c.o
+[164/630] Building C object CMakeFiles/miniupnpc.dir/third_party/miniupnpc/src/upnpcommands.c.o
+[165/630] Generating wayland-generated-protocols/alpha-modifier-v1-client-protocol.h
+[166/630] Generating wayland-generated-protocols/alpha-modifier-v1-protocol.c
+[167/630] Generating wayland-generated-protocols/color-management-v1-client-protocol.h
+/home/user/bench/PW1/third_party/SDL3/wayland-protocols/color-management-v1.xml:328: element entry: validity error : No declaration for attribute deprecated-since of element entry
+/home/user/bench/PW1/third_party/SDL3/wayland-protocols/color-management-v1.xml:338: element entry: validity error : No declaration for attribute deprecated-since of element entry
+/home/user/bench/PW1/third_party/SDL3/wayland-protocols/color-management-v1.xml:781: element event: validity error : No declaration for attribute deprecated-since of element event
+/home/user/bench/PW1/third_party/SDL3/wayland-protocols/color-management-v1.xml:1443: element event: validity error : No declaration for attribute deprecated-since of element event
+*******************************************************
+*                                                     *
+* WARNING: XML failed validation against built-in DTD *
+*                                                     *
+*******************************************************
+[168/630] Building C object CMakeFiles/miniupnpc.dir/third_party/miniupnpc/src/portlistingparse.c.o
+[169/630] Generating wayland-generated-protocols/color-management-v1-protocol.c
+/home/user/bench/PW1/third_party/SDL3/wayland-protocols/color-management-v1.xml:328: element entry: validity error : No declaration for attribute deprecated-since of element entry
+/home/user/bench/PW1/third_party/SDL3/wayland-protocols/color-management-v1.xml:338: element entry: validity error : No declaration for attribute deprecated-since of element entry
+/home/user/bench/PW1/third_party/SDL3/wayland-protocols/color-management-v1.xml:781: element event: validity error : No declaration for attribute deprecated-since of element event
+/home/user/bench/PW1/third_party/SDL3/wayland-protocols/color-management-v1.xml:1443: element event: validity error : No declaration for attribute deprecated-since of element event
+*******************************************************
+*                                                     *
+* WARNING: XML failed validation against built-in DTD *
+*                                                     *
+*******************************************************
+[170/630] Generating wayland-generated-protocols/cursor-shape-v1-client-protocol.h
+[171/630] Generating wayland-generated-protocols/fractional-scale-v1-client-protocol.h
+[172/630] Generating wayland-generated-protocols/cursor-shape-v1-protocol.c
+[173/630] Generating wayland-generated-protocols/frog-color-management-v1-client-protocol.h
+[174/630] Building C object CMakeFiles/natpmp.dir/third_party/libnatpmp/getgateway.c.o
+[175/630] Generating wayland-generated-protocols/frog-color-management-v1-protocol.c
+[176/630] Generating wayland-generated-protocols/fractional-scale-v1-protocol.c
+[177/630] Generating wayland-generated-protocols/idle-inhibit-unstable-v1-client-protocol.h
+[178/630] Generating wayland-generated-protocols/input-timestamps-unstable-v1-client-protocol.h
+[179/630] Generating wayland-generated-protocols/keyboard-shortcuts-inhibit-unstable-v1-client-protocol.h
+[180/630] Generating wayland-generated-protocols/idle-inhibit-unstable-v1-protocol.c
+[181/630] Generating wayland-generated-protocols/input-timestamps-unstable-v1-protocol.c
+[182/630] Building C object CMakeFiles/miniupnpc.dir/third_party/miniupnpc/src/miniwget.c.o
+[183/630] Generating wayland-generated-protocols/pointer-constraints-unstable-v1-client-protocol.h
+[184/630] Generating wayland-generated-protocols/keyboard-shortcuts-inhibit-unstable-v1-protocol.c
+[185/630] Generating wayland-generated-protocols/pointer-gestures-unstable-v1-client-protocol.h
+[186/630] Building C object CMakeFiles/natpmp.dir/third_party/libnatpmp/natpmp.c.o
+[187/630] Generating wayland-generated-protocols/pointer-warp-v1-client-protocol.h
+[188/630] Generating wayland-generated-protocols/pointer-gestures-unstable-v1-protocol.c
+[189/630] Generating wayland-generated-protocols/pointer-constraints-unstable-v1-protocol.c
+[190/630] Generating wayland-generated-protocols/pointer-warp-v1-protocol.c
+[191/630] Generating wayland-generated-protocols/primary-selection-unstable-v1-client-protocol.h
+[192/630] Generating wayland-generated-protocols/relative-pointer-unstable-v1-client-protocol.h
+[193/630] Generating wayland-generated-protocols/tablet-v2-client-protocol.h
+[194/630] Generating wayland-generated-protocols/relative-pointer-unstable-v1-protocol.c
+[195/630] Generating wayland-generated-protocols/primary-selection-unstable-v1-protocol.c
+[196/630] Generating wayland-generated-protocols/text-input-unstable-v3-client-protocol.h
+[197/630] Generating wayland-generated-protocols/viewporter-client-protocol.h
+[198/630] Generating wayland-generated-protocols/text-input-unstable-v3-protocol.c
+[199/630] Generating wayland-generated-protocols/tablet-v2-protocol.c
+[200/630] Generating wayland-generated-protocols/viewporter-protocol.c
+[201/630] Generating wayland-generated-protocols/wayland-client-protocol.h
+/home/user/bench/PW1/third_party/SDL3/wayland-protocols/wayland.xml:180: element interface: validity error : No declaration for attribute frozen of element interface
+/home/user/bench/PW1/third_party/SDL3/wayland-protocols/wayland.xml:312: element entry: validity error : No declaration for attribute deprecated-since of element entry
+/home/user/bench/PW1/third_party/SDL3/wayland-protocols/wayland.xml:523: element interface: validity error : No declaration for attribute frozen of element interface
+/home/user/bench/PW1/third_party/SDL3/wayland-protocols/wayland.xml:2429: element event: validity error : No declaration for attribute deprecated-since of element event
+*******************************************************
+*                                                     *
+* WARNING: XML failed validation against built-in DTD *
+*                                                     *
+*******************************************************
+[202/630] Generating wayland-generated-protocols/xdg-activation-v1-client-protocol.h
+[203/630] Generating wayland-generated-protocols/xdg-decoration-unstable-v1-client-protocol.h
+[204/630] Generating wayland-generated-protocols/wayland-protocol.c
+/home/user/bench/PW1/third_party/SDL3/wayland-protocols/wayland.xml:180: element interface: validity error : No declaration for attribute frozen of element interface
+/home/user/bench/PW1/third_party/SDL3/wayland-protocols/wayland.xml:312: element entry: validity error : No declaration for attribute deprecated-since of element entry
+/home/user/bench/PW1/third_party/SDL3/wayland-protocols/wayland.xml:523: element interface: validity error : No declaration for attribute frozen of element interface
+/home/user/bench/PW1/third_party/SDL3/wayland-protocols/wayland.xml:2429: element event: validity error : No declaration for attribute deprecated-since of element event
+*******************************************************
+*                                                     *
+* WARNING: XML failed validation against built-in DTD *
+*                                                     *
+*******************************************************
+[205/630] Generating wayland-generated-protocols/xdg-activation-v1-protocol.c
+[206/630] Generating wayland-generated-protocols/xdg-decoration-unstable-v1-protocol.c
+[207/630] Generating wayland-generated-protocols/xdg-dialog-v1-client-protocol.h
+[208/630] Generating wayland-generated-protocols/xdg-foreign-unstable-v2-client-protocol.h
+[209/630] Generating wayland-generated-protocols/xdg-output-unstable-v1-client-protocol.h
+[210/630] Generating wayland-generated-protocols/xdg-foreign-unstable-v2-protocol.c
+[211/630] Generating wayland-generated-protocols/xdg-output-unstable-v1-protocol.c
+[212/630] Generating wayland-generated-protocols/xdg-dialog-v1-protocol.c
+[213/630] Generating wayland-generated-protocols/xdg-shell-client-protocol.h
+[214/630] Generating wayland-generated-protocols/xdg-toplevel-icon-v1-client-protocol.h
+[215/630] Generating wayland-generated-protocols/xdg-shell-protocol.c
+[216/630] Linking C static library libminiupnpc.a
+[217/630] Generating wayland-generated-protocols/xdg-toplevel-icon-v1-protocol.c
+[218/630] Linking C static library libnatpmp.a
+[219/630] Building C object third_party/libjuice/CMakeFiles/juice-static.dir/src/crc32.c.o
+[220/630] Building C object third_party/libjuice/CMakeFiles/juice-static.dir/src/const_time.c.o
+[221/630] Building C object third_party/libjuice/CMakeFiles/juice-static.dir/src/addr.c.o
+[222/630] Building C object third_party/libjuice/CMakeFiles/juice-static.dir/src/conn.c.o
+[223/630] Building C object third_party/libjuice/CMakeFiles/juice-static.dir/src/conn_poll.c.o
+[224/630] Building C object third_party/libjuice/CMakeFiles/juice-static.dir/src/conn_thread.c.o
+[225/630] Building C object third_party/libjuice/CMakeFiles/juice-static.dir/src/base64.c.o
+[226/630] Building C object third_party/libjuice/CMakeFiles/juice-static.dir/src/conn_mux.c.o
+[227/630] Building C object third_party/libjuice/CMakeFiles/juice-static.dir/src/agent.c.o
+[228/630] Building C object third_party/libjuice/CMakeFiles/juice-static.dir/src/hmac.c.o
+[229/630] Building C object third_party/libjuice/CMakeFiles/juice-static.dir/src/hash.c.o
+[230/630] Building C object third_party/libjuice/CMakeFiles/juice-static.dir/src/log.c.o
+[231/630] Building C object third_party/libjuice/CMakeFiles/juice-static.dir/src/juice.c.o
+[232/630] Building C object third_party/libjuice/CMakeFiles/juice-static.dir/src/server.c.o
+[233/630] Building C object third_party/SDL3/CMakeFiles/SDL3-static.dir/cmake_pch.h.gch
+[234/630] Building C object third_party/libjuice/CMakeFiles/juice-static.dir/src/random.c.o
+[235/630] Building C object third_party/libjuice/CMakeFiles/juice-static.dir/src/ice.c.o
+[236/630] Building C object third_party/SDL3/CMakeFiles/SDL3-static.dir/src/SDL_assert.c.o
+[237/630] Building C object third_party/SDL3/CMakeFiles/SDL3-static.dir/src/SDL_error.c.o
+[238/630] Building C object third_party/SDL3/CMakeFiles/SDL3-static.dir/src/SDL_guid.c.o
+[239/630] Building C object third_party/SDL3/CMakeFiles/SDL3-static.dir/src/SDL.c.o
+[240/630] Building C object third_party/SDL3/CMakeFiles/SDL3-static.dir/src/SDL_hints.c.o
+[241/630] Building C object third_party/SDL3/CMakeFiles/SDL3-static.dir/src/SDL_hashtable.c.o
+[242/630] Building C object third_party/SDL3/CMakeFiles/SDL3-static.dir/src/SDL_list.c.o
+[243/630] Building C object third_party/libjuice/CMakeFiles/juice-static.dir/src/stun.c.o
+[244/630] Building C object third_party/SDL3/CMakeFiles/SDL3-static.dir/src/atomic/SDL_atomic.c.o
+[245/630] Building C object third_party/SDL3/CMakeFiles/SDL3-static.dir/src/SDL_utils.c.o
+[246/630] Building C object third_party/SDL3/CMakeFiles/SDL3-static.dir/src/SDL_properties.c.o
+[247/630] Building C object third_party/SDL3/CMakeFiles/SDL3-static.dir/src/atomic/SDL_spinlock.c.o
+[248/630] Building C object third_party/SDL3/CMakeFiles/SDL3-static.dir/src/audio/SDL_audiodev.c.o
+[249/630] Building C object third_party/SDL3/CMakeFiles/SDL3-static.dir/src/SDL_log.c.o
+[250/630] Building C object third_party/SDL3/CMakeFiles/SDL3-static.dir/src/audio/SDL_audioqueue.c.o
+[251/630] Building C object third_party/SDL3/CMakeFiles/SDL3-static.dir/src/audio/SDL_audioresample.c.o
+[252/630] Building C object third_party/SDL3/CMakeFiles/SDL3-static.dir/src/audio/SDL_mixer.c.o
+[253/630] Building C object third_party/SDL3/CMakeFiles/SDL3-static.dir/src/audio/SDL_audiotypecvt.c.o
+[254/630] Building C object third_party/SDL3/CMakeFiles/SDL3-static.dir/src/audio/SDL_audio.c.o
+[255/630] Building C object third_party/SDL3/CMakeFiles/SDL3-static.dir/src/core/SDL_core_unsupported.c.o
+[256/630] Building C object third_party/SDL3/CMakeFiles/SDL3-static.dir/src/cpuinfo/SDL_cpuinfo.c.o
+[257/630] Building C object third_party/SDL3/CMakeFiles/SDL3-static.dir/src/events/SDL_categories.c.o
+[258/630] Building C object third_party/SDL3/CMakeFiles/SDL3-static.dir/src/events/SDL_clipboardevents.c.o
+[259/630] Building C object third_party/SDL3/CMakeFiles/SDL3-static.dir/src/camera/SDL_camera.c.o
+[260/630] Building C object third_party/SDL3/CMakeFiles/SDL3-static.dir/src/audio/SDL_audiocvt.c.o
+[261/630] Building C object third_party/SDL3/CMakeFiles/SDL3-static.dir/src/audio/SDL_wave.c.o
+[262/630] Building C object third_party/SDL3/CMakeFiles/SDL3-static.dir/src/events/SDL_displayevents.c.o
+[263/630] Building C object third_party/SDL3/CMakeFiles/SDL3-static.dir/src/events/SDL_eventwatch.c.o
+[264/630] Building C object third_party/SDL3/CMakeFiles/SDL3-static.dir/src/events/SDL_dropevents.c.o
+[265/630] Building C object third_party/SDL3/CMakeFiles/SDL3-static.dir/src/events/SDL_keysym_to_keycode.c.o
+[266/630] Building C object third_party/SDL3/CMakeFiles/SDL3-static.dir/src/events/SDL_keysym_to_scancode.c.o
+[267/630] Building C object third_party/SDL3/CMakeFiles/SDL3-static.dir/src/events/SDL_keymap.c.o
+[268/630] Building C object third_party/SDL3/CMakeFiles/SDL3-static.dir/src/events/SDL_keyboard.c.o
+[269/630] Building C object third_party/SDL3/CMakeFiles/SDL3-static.dir/src/events/SDL_quit.c.o
+[270/630] Building C object third_party/SDL3/CMakeFiles/SDL3-static.dir/src/events/SDL_events.c.o
+[271/630] Building C object third_party/SDL3/CMakeFiles/SDL3-static.dir/src/events/SDL_scancode_tables.c.o
+[272/630] Building C object third_party/SDL3/CMakeFiles/SDL3-static.dir/src/events/SDL_mouse.c.o
+[273/630] Building C object third_party/SDL3/CMakeFiles/SDL3-static.dir/src/events/SDL_windowevents.c.o
+[274/630] Building C object third_party/SDL3/CMakeFiles/SDL3-static.dir/src/events/imKStoUCS.c.o
+[275/630] Building C object third_party/SDL3/CMakeFiles/SDL3-static.dir/src/events/SDL_pen.c.o
+[276/630] Building C object third_party/SDL3/CMakeFiles/SDL3-static.dir/src/events/SDL_touch.c.o
+[277/630] Building C object third_party/SDL3/CMakeFiles/SDL3-static.dir/src/filesystem/SDL_filesystem.c.o
+[278/630] Building C object third_party/SDL3/CMakeFiles/SDL3-static.dir/src/haptic/SDL_haptic.c.o
+[279/630] Building C object third_party/SDL3/CMakeFiles/SDL3-static.dir/src/hidapi/SDL_hidapi.c.o
+[280/630] Building C object third_party/SDL3/CMakeFiles/SDL3-static.dir/src/io/SDL_asyncio.c.o
+[281/630] Building C object third_party/SDL3/CMakeFiles/SDL3-static.dir/src/io/generic/SDL_asyncio_generic.c.o
+[282/630] Building C object CMakeFiles/secp256k1.dir/third_party/secp256k1/src/secp256k1.c.o
+[283/630] Linking C static library libsecp256k1.a
+[284/630] Building C object third_party/SDL3/CMakeFiles/SDL3-static.dir/src/io/SDL_iostream.c.o
+[285/630] Building C object third_party/SDL3/CMakeFiles/SDL3-static.dir/src/joystick/SDL_steam_virtual_gamepad.c.o
+[286/630] Building C object third_party/SDL3/CMakeFiles/SDL3-static.dir/src/joystick/controller_type.c.o
+[287/630] Building C object third_party/SDL3/CMakeFiles/SDL3-static.dir/src/locale/SDL_locale.c.o
+[288/630] Building C object third_party/SDL3/CMakeFiles/SDL3-static.dir/src/main/SDL_main_callbacks.c.o
+[289/630] Building C object third_party/SDL3/CMakeFiles/SDL3-static.dir/src/misc/SDL_libusb.c.o
+[290/630] Building C object third_party/SDL3/CMakeFiles/SDL3-static.dir/src/main/SDL_runapp.c.o
+[291/630] Building C object third_party/SDL3/CMakeFiles/SDL3-static.dir/src/misc/SDL_url.c.o
+[292/630] Building C object third_party/SDL3/CMakeFiles/SDL3-static.dir/src/power/SDL_power.c.o
+[293/630] Building C object third_party/SDL3/CMakeFiles/SDL3-static.dir/src/gpu/SDL_gpu.c.o
+[294/630] Building C object third_party/SDL3/CMakeFiles/SDL3-static.dir/src/render/SDL_render_unsupported.c.o
+[295/630] Building C object third_party/SDL3/CMakeFiles/SDL3-static.dir/src/render/direct3d/SDL_render_d3d.c.o
+[296/630] Building C object third_party/SDL3/CMakeFiles/SDL3-static.dir/src/render/direct3d/SDL_shaders_d3d.c.o
+[297/630] Building C object third_party/SDL3/CMakeFiles/SDL3-static.dir/src/render/direct3d11/SDL_render_d3d11.c.o
+[298/630] Building C object third_party/SDL3/CMakeFiles/SDL3-static.dir/src/render/SDL_yuv_sw.c.o
+[299/630] Building C object third_party/SDL3/CMakeFiles/SDL3-static.dir/src/render/direct3d11/SDL_shaders_d3d11.c.o
+[300/630] Building C object third_party/SDL3/CMakeFiles/SDL3-static.dir/src/render/direct3d12/SDL_render_d3d12.c.o
+[301/630] Building C object third_party/SDL3/CMakeFiles/SDL3-static.dir/src/render/direct3d12/SDL_shaders_d3d12.c.o
+[302/630] Building C object third_party/SDL3/CMakeFiles/SDL3-static.dir/src/render/gpu/SDL_pipeline_gpu.c.o
+[303/630] Building C object third_party/SDL3/CMakeFiles/SDL3-static.dir/src/render/gpu/SDL_render_gpu.c.o
+[304/630] Building C object third_party/SDL3/CMakeFiles/SDL3-static.dir/src/render/gpu/SDL_shaders_gpu.c.o
+[305/630] Building C object third_party/SDL3/CMakeFiles/SDL3-static.dir/src/joystick/SDL_gamepad.c.o
+[306/630] Building C object third_party/SDL3/CMakeFiles/SDL3-static.dir/src/render/ngage/SDL_render_ngage.c.o
+[307/630] Building C object third_party/SDL3/CMakeFiles/SDL3-static.dir/src/render/opengl/SDL_render_gl.c.o
+[308/630] Building C object third_party/SDL3/CMakeFiles/SDL3-static.dir/src/render/opengl/SDL_shaders_gl.c.o
+[309/630] Building C object third_party/SDL3/CMakeFiles/SDL3-static.dir/src/joystick/SDL_joystick.c.o
+[310/630] Building C object third_party/SDL3/CMakeFiles/SDL3-static.dir/src/render/opengles2/SDL_render_gles2.c.o
+[311/630] Building C object third_party/SDL3/CMakeFiles/SDL3-static.dir/src/render/opengles2/SDL_shaders_gles2.c.o
+[312/630] Building C object third_party/SDL3/CMakeFiles/SDL3-static.dir/src/render/ps2/SDL_render_ps2.c.o
+[313/630] Building C object third_party/SDL3/CMakeFiles/SDL3-static.dir/src/render/software/SDL_blendfillrect.c.o
+[314/630] Building C object third_party/SDL3/CMakeFiles/SDL3-static.dir/src/render/software/SDL_drawline.c.o
+[315/630] Building C object third_party/SDL3/CMakeFiles/SDL3-static.dir/src/render/software/SDL_blendpoint.c.o
+[316/630] Building C object third_party/SDL3/CMakeFiles/SDL3-static.dir/src/render/psp/SDL_render_psp.c.o
+[317/630] Building C object third_party/SDL3/CMakeFiles/SDL3-static.dir/src/render/software/SDL_blendline.c.o
+[318/630] Building C object third_party/SDL3/CMakeFiles/SDL3-static.dir/src/render/software/SDL_render_sw.c.o
+[319/630] Building C object third_party/SDL3/CMakeFiles/SDL3-static.dir/src/render/software/SDL_drawpoint.c.o
+[320/630] Building C object third_party/SDL3/CMakeFiles/SDL3-static.dir/src/render/software/SDL_triangle.c.o
+[321/630] Building C object third_party/SDL3/CMakeFiles/SDL3-static.dir/src/render/vitagxm/SDL_render_vita_gxm.c.o
+[322/630] Building C object third_party/SDL3/CMakeFiles/SDL3-static.dir/src/render/vitagxm/SDL_render_vita_gxm_tools.c.o
+[323/630] Building C object third_party/SDL3/CMakeFiles/SDL3-static.dir/src/dynapi/SDL_dynapi.c.o
+[324/630] Building C object third_party/SDL3/CMakeFiles/SDL3-static.dir/src/render/vitagxm/SDL_render_vita_gxm_memory.c.o
+[325/630] Building C object third_party/SDL3/CMakeFiles/SDL3-static.dir/src/render/vulkan/SDL_render_vulkan.c.o
+[326/630] Building C object third_party/SDL3/CMakeFiles/SDL3-static.dir/src/stdlib/SDL_crc32.c.o
+[327/630] Building C object third_party/SDL3/CMakeFiles/SDL3-static.dir/src/render/vulkan/SDL_shaders_vulkan.c.o
+[328/630] Building C object third_party/SDL3/CMakeFiles/SDL3-static.dir/src/stdlib/SDL_iconv.c.o
+[329/630] Building C object third_party/SDL3/CMakeFiles/SDL3-static.dir/src/stdlib/SDL_crc16.c.o
+[330/630] Building C object third_party/SDL3/CMakeFiles/SDL3-static.dir/src/stdlib/SDL_malloc.c.o
+[331/630] Building C object third_party/SDL3/CMakeFiles/SDL3-static.dir/src/stdlib/SDL_memmove.c.o
+[332/630] Building C object third_party/SDL3/CMakeFiles/SDL3-static.dir/src/stdlib/SDL_memcpy.c.o
+[333/630] Building C object third_party/SDL3/CMakeFiles/SDL3-static.dir/src/stdlib/SDL_getenv.c.o
+[334/630] Building C object third_party/SDL3/CMakeFiles/SDL3-static.dir/src/stdlib/SDL_memset.c.o
+[335/630] Building C object third_party/SDL3/CMakeFiles/SDL3-static.dir/src/stdlib/SDL_mslibc.c.o
+[336/630] Building C object third_party/SDL3/CMakeFiles/SDL3-static.dir/src/stdlib/SDL_random.c.o
+[337/630] Building C object third_party/SDL3/CMakeFiles/SDL3-static.dir/src/sensor/SDL_sensor.c.o
+[338/630] Building C object third_party/SDL3/CMakeFiles/SDL3-static.dir/src/stdlib/SDL_murmur3.c.o
+[339/630] Building C object third_party/SDL3/CMakeFiles/SDL3-static.dir/src/stdlib/SDL_strtokr.c.o
+[340/630] Building C object third_party/SDL3/CMakeFiles/SDL3-static.dir/src/stdlib/SDL_stdlib.c.o
+[341/630] Building C object third_party/SDL3/CMakeFiles/SDL3-static.dir/src/storage/SDL_storage.c.o
+[342/630] Building C object third_party/SDL3/CMakeFiles/SDL3-static.dir/src/thread/SDL_thread.c.o
+[343/630] Building C object third_party/SDL3/CMakeFiles/SDL3-static.dir/src/stdlib/SDL_qsort.c.o
+[344/630] Building C object third_party/SDL3/CMakeFiles/SDL3-static.dir/src/time/SDL_time.c.o
+[345/630] Building C object third_party/SDL3/CMakeFiles/SDL3-static.dir/src/video/SDL_blit.c.o
+[346/630] Building C object third_party/SDL3/CMakeFiles/SDL3-static.dir/src/stdlib/SDL_string.c.o
+[347/630] Building C object third_party/SDL3/CMakeFiles/SDL3-static.dir/src/timer/SDL_timer.c.o
+[348/630] Building C object third_party/SDL3/CMakeFiles/SDL3-static.dir/src/render/SDL_render.c.o
+[349/630] Building C object third_party/SDL3/CMakeFiles/SDL3-static.dir/src/video/SDL_blit_0.c.o
+[350/630] Building C object third_party/SDL3/CMakeFiles/SDL3-static.dir/src/video/SDL_blit_copy.c.o
+[351/630] Building C object third_party/SDL3/CMakeFiles/SDL3-static.dir/src/video/SDL_RLEaccel.c.o
+[352/630] Building C object third_party/SDL3/CMakeFiles/SDL3-static.dir/src/video/SDL_bmp.c.o
+[353/630] Building C object third_party/SDL3/CMakeFiles/SDL3-static.dir/src/video/SDL_blit_1.c.o
+[354/630] Building C object third_party/SDL3/CMakeFiles/SDL3-static.dir/src/video/SDL_clipboard.c.o
+[355/630] Building C object third_party/SDL3/CMakeFiles/SDL3-static.dir/src/video/SDL_fillrect.c.o
+[356/630] Building C object third_party/SDL3/CMakeFiles/SDL3-static.dir/src/video/SDL_egl.c.o
+[357/630] Building C object third_party/SDL3/CMakeFiles/SDL3-static.dir/src/video/SDL_blit_slow.c.o
+[358/630] Building C object third_party/SDL3/CMakeFiles/SDL3-static.dir/src/video/SDL_pixels.c.o
+[359/630] Building C object third_party/SDL3/CMakeFiles/SDL3-static.dir/src/video/SDL_rect.c.o
+[360/630] Building C object third_party/SDL3/CMakeFiles/SDL3-static.dir/src/video/SDL_rotate.c.o
+[361/630] Building C object third_party/SDL3/CMakeFiles/SDL3-static.dir/src/video/SDL_blit_N.c.o
+[362/630] Building C object third_party/SDL3/CMakeFiles/SDL3-static.dir/src/video/SDL_stretch.c.o
+[363/630] Building C object third_party/SDL3/CMakeFiles/SDL3-static.dir/src/video/SDL_video_unsupported.c.o
+[364/630] Building C object third_party/SDL3/CMakeFiles/SDL3-static.dir/src/video/SDL_vulkan_utils.c.o
+[365/630] Building C object third_party/SDL3/CMakeFiles/SDL3-static.dir/src/video/SDL_blit_A.c.o
+[366/630] Building C object third_party/SDL3/CMakeFiles/SDL3-static.dir/src/video/yuv2rgb/yuv_rgb_lsx.c.o
+[367/630] Building C object third_party/SDL3/CMakeFiles/SDL3-static.dir/src/video/SDL_surface.c.o
+[368/630] Building C object third_party/SDL3/CMakeFiles/SDL3-static.dir/src/video/yuv2rgb/yuv_rgb_sse.c.o
+[369/630] Building C object third_party/SDL3/CMakeFiles/SDL3-static.dir/src/video/SDL_video.c.o
+[370/630] Building C object third_party/SDL3/CMakeFiles/SDL3-static.dir/src/libm/e_atan2.c.o
+[371/630] Building C object third_party/SDL3/CMakeFiles/SDL3-static.dir/src/libm/e_exp.c.o
+[372/630] Building C object third_party/SDL3/CMakeFiles/SDL3-static.dir/src/libm/e_fmod.c.o
+[373/630] Building C object third_party/SDL3/CMakeFiles/SDL3-static.dir/src/libm/e_log.c.o
+[374/630] Building C object third_party/SDL3/CMakeFiles/SDL3-static.dir/src/libm/e_log10.c.o
+[375/630] Building C object third_party/SDL3/CMakeFiles/SDL3-static.dir/src/libm/e_pow.c.o
+[376/630] Building C object third_party/SDL3/CMakeFiles/SDL3-static.dir/src/libm/e_rem_pio2.c.o
+[377/630] Building C object third_party/SDL3/CMakeFiles/SDL3-static.dir/src/libm/k_cos.c.o
+[378/630] Building C object third_party/SDL3/CMakeFiles/SDL3-static.dir/src/libm/e_sqrt.c.o
+[379/630] Building C object third_party/SDL3/CMakeFiles/SDL3-static.dir/src/libm/k_sin.c.o
+[380/630] Building C object third_party/SDL3/CMakeFiles/SDL3-static.dir/src/libm/k_rem_pio2.c.o
+[381/630] Building C object third_party/SDL3/CMakeFiles/SDL3-static.dir/src/video/yuv2rgb/yuv_rgb_std.c.o
+[382/630] Building C object third_party/SDL3/CMakeFiles/SDL3-static.dir/src/libm/k_tan.c.o
+[383/630] Building C object third_party/SDL3/CMakeFiles/SDL3-static.dir/src/libm/s_atan.c.o
+[384/630] Building C object third_party/SDL3/CMakeFiles/SDL3-static.dir/src/libm/s_copysign.c.o
+[385/630] Building C object third_party/SDL3/CMakeFiles/SDL3-static.dir/src/libm/s_cos.c.o
+[386/630] Building C object third_party/SDL3/CMakeFiles/SDL3-static.dir/src/libm/s_fabs.c.o
+[387/630] Building C object third_party/SDL3/CMakeFiles/SDL3-static.dir/src/libm/s_floor.c.o
+[388/630] Building C object third_party/SDL3/CMakeFiles/SDL3-static.dir/src/libm/s_isinf.c.o
+[389/630] Building C object third_party/SDL3/CMakeFiles/SDL3-static.dir/src/libm/s_isinff.c.o
+[390/630] Building C object third_party/SDL3/CMakeFiles/SDL3-static.dir/src/libm/s_isnan.c.o
+[391/630] Building C object third_party/SDL3/CMakeFiles/SDL3-static.dir/src/libm/s_isnanf.c.o
+[392/630] Building C object third_party/SDL3/CMakeFiles/SDL3-static.dir/src/libm/s_modf.c.o
+[393/630] Building C object third_party/SDL3/CMakeFiles/SDL3-static.dir/src/video/SDL_yuv.c.o
+[394/630] Building C object third_party/SDL3/CMakeFiles/SDL3-static.dir/src/libm/s_sin.c.o
+[395/630] Building C object third_party/SDL3/CMakeFiles/SDL3-static.dir/src/libm/s_scalbn.c.o
+[396/630] Building C object third_party/SDL3/CMakeFiles/SDL3-static.dir/src/libm/s_tan.c.o
+[397/630] Building C object third_party/SDL3/CMakeFiles/SDL3-static.dir/src/audio/dummy/SDL_dummyaudio.c.o
+[398/630] Building C object third_party/SDL3/CMakeFiles/SDL3-static.dir/src/loadso/dlopen/SDL_sysloadso.c.o
+[399/630] Building C object third_party/SDL3/CMakeFiles/SDL3-static.dir/src/audio/disk/SDL_diskaudio.c.o
+[400/630] Building C object third_party/SDL3/CMakeFiles/SDL3-static.dir/src/video/dummy/SDL_nullevents.c.o
+[401/630] Building C object third_party/SDL3/CMakeFiles/SDL3-static.dir/src/video/dummy/SDL_nullframebuffer.c.o
+[402/630] Building C object third_party/SDL3/CMakeFiles/SDL3-static.dir/src/video/dummy/SDL_nullvideo.c.o
+[403/630] Building C object third_party/SDL3/CMakeFiles/SDL3-static.dir/src/audio/pulseaudio/SDL_pulseaudio.c.o
+[404/630] Building C object third_party/SDL3/CMakeFiles/SDL3-static.dir/src/video/x11/SDL_x11clipboard.c.o
+[405/630] Building C object third_party/SDL3/CMakeFiles/SDL3-static.dir/src/audio/alsa/SDL_alsa_audio.c.o
+[406/630] Building C object third_party/SDL3/CMakeFiles/SDL3-static.dir/src/video/x11/SDL_x11framebuffer.c.o
+[407/630] Building C object third_party/SDL3/CMakeFiles/SDL3-static.dir/src/video/x11/SDL_x11dyn.c.o
+[408/630] Building C object third_party/SDL3/CMakeFiles/SDL3-static.dir/src/video/SDL_stb.c.o
+[409/630] Building C object third_party/SDL3/CMakeFiles/SDL3-static.dir/src/video/x11/SDL_x11keyboard.c.o
+[410/630] Building C object third_party/SDL3/CMakeFiles/SDL3-static.dir/src/video/x11/SDL_x11messagebox.c.o
+[411/630] Building C object third_party/SDL3/CMakeFiles/SDL3-static.dir/src/video/x11/SDL_x11events.c.o
+[412/630] Building C object third_party/SDL3/CMakeFiles/SDL3-static.dir/src/video/x11/SDL_x11mouse.c.o
+[413/630] Building C object third_party/SDL3/CMakeFiles/SDL3-static.dir/src/video/x11/SDL_x11pen.c.o
+[414/630] Building C object third_party/SDL3/CMakeFiles/SDL3-static.dir/src/video/x11/SDL_x11modes.c.o
+[415/630] Building C object third_party/SDL3/CMakeFiles/SDL3-static.dir/src/video/x11/SDL_x11opengles.c.o
+[416/630] Building C object third_party/SDL3/CMakeFiles/SDL3-static.dir/src/video/x11/SDL_x11opengl.c.o
+[417/630] Building C object third_party/SDL3/CMakeFiles/SDL3-static.dir/src/video/x11/SDL_x11shape.c.o
+[418/630] Building C object third_party/SDL3/CMakeFiles/SDL3-static.dir/src/video/x11/SDL_x11settings.c.o
+[419/630] Building C object third_party/SDL3/CMakeFiles/SDL3-static.dir/src/video/x11/SDL_x11vulkan.c.o
+[420/630] Building C object third_party/SDL3/CMakeFiles/SDL3-static.dir/src/video/x11/SDL_x11touch.c.o
+[421/630] Building C object third_party/SDL3/CMakeFiles/SDL3-static.dir/src/video/x11/SDL_x11video.c.o
+[422/630] Building C object third_party/SDL3/CMakeFiles/SDL3-static.dir/src/video/x11/SDL_x11xfixes.c.o
+[423/630] Building C object third_party/SDL3/CMakeFiles/SDL3-static.dir/src/video/x11/SDL_x11xsync.c.o
+[424/630] Building C object third_party/SDL3/CMakeFiles/SDL3-static.dir/src/video/x11/SDL_x11xtest.c.o
+[425/630] Building C object third_party/SDL3/CMakeFiles/SDL3-static.dir/src/video/x11/SDL_x11toolkit.c.o
+[426/630] Building C object third_party/SDL3/CMakeFiles/SDL3-static.dir/src/video/wayland/SDL_waylandclipboard.c.o
+[427/630] Building C object third_party/SDL3/CMakeFiles/SDL3-static.dir/src/video/x11/xsettings-client.c.o
+[428/630] Building C object third_party/SDL3/CMakeFiles/SDL3-static.dir/src/video/x11/SDL_x11xinput2.c.o
+[429/630] Building C object third_party/SDL3/CMakeFiles/SDL3-static.dir/src/video/x11/SDL_x11window.c.o
+[430/630] Building C object third_party/SDL3/CMakeFiles/SDL3-static.dir/src/video/x11/edid-parse.c.o
+[431/630] Building C object third_party/SDL3/CMakeFiles/SDL3-static.dir/src/video/wayland/SDL_waylandcolor.c.o
+[432/630] Building C object third_party/SDL3/CMakeFiles/SDL3-static.dir/src/video/wayland/SDL_waylandkeyboard.c.o
+[433/630] Building C object third_party/SDL3/CMakeFiles/SDL3-static.dir/src/video/wayland/SDL_waylandmessagebox.c.o
+[434/630] Building C object third_party/SDL3/CMakeFiles/SDL3-static.dir/src/video/wayland/SDL_waylanddatamanager.c.o
+[435/630] Building C object third_party/SDL3/CMakeFiles/SDL3-static.dir/src/video/wayland/SDL_waylanddyn.c.o
+[436/630] Building C object third_party/SDL3/CMakeFiles/SDL3-static.dir/src/video/wayland/SDL_waylandopengles.c.o
+[437/630] Building C object third_party/SDL3/CMakeFiles/SDL3-static.dir/src/video/wayland/SDL_waylandshmbuffer.c.o
+[438/630] Building C object third_party/SDL3/CMakeFiles/SDL3-static.dir/src/video/wayland/SDL_waylandvulkan.c.o
+[439/630] Building C object third_party/SDL3/CMakeFiles/SDL3-static.dir/src/video/wayland/SDL_waylandutil.c.o
+[440/630] Building C object third_party/SDL3/CMakeFiles/SDL3-static.dir/src/video/wayland/SDL_waylandmouse.c.o
+[441/630] Building C object third_party/SDL3/CMakeFiles/SDL3-static.dir/wayland-generated-protocols/color-management-v1-protocol.c.o
+[442/630] Building C object third_party/SDL3/CMakeFiles/SDL3-static.dir/wayland-generated-protocols/alpha-modifier-v1-protocol.c.o
+[443/630] Building C object third_party/SDL3/CMakeFiles/SDL3-static.dir/wayland-generated-protocols/cursor-shape-v1-protocol.c.o
+[444/630] Building C object third_party/SDL3/CMakeFiles/SDL3-static.dir/wayland-generated-protocols/frog-color-management-v1-protocol.c.o
+[445/630] Building C object third_party/SDL3/CMakeFiles/SDL3-static.dir/wayland-generated-protocols/fractional-scale-v1-protocol.c.o
+[446/630] Building C object third_party/SDL3/CMakeFiles/SDL3-static.dir/wayland-generated-protocols/idle-inhibit-unstable-v1-protocol.c.o
+[447/630] Building C object third_party/SDL3/CMakeFiles/SDL3-static.dir/wayland-generated-protocols/input-timestamps-unstable-v1-protocol.c.o
+[448/630] Building C object third_party/SDL3/CMakeFiles/SDL3-static.dir/wayland-generated-protocols/keyboard-shortcuts-inhibit-unstable-v1-protocol.c.o
+[449/630] Building C object third_party/SDL3/CMakeFiles/SDL3-static.dir/wayland-generated-protocols/pointer-gestures-unstable-v1-protocol.c.o
+[450/630] Building C object third_party/SDL3/CMakeFiles/SDL3-static.dir/wayland-generated-protocols/pointer-constraints-unstable-v1-protocol.c.o
+[451/630] Building C object third_party/SDL3/CMakeFiles/SDL3-static.dir/src/video/wayland/SDL_waylandvideo.c.o
+[452/630] Building C object third_party/SDL3/CMakeFiles/SDL3-static.dir/wayland-generated-protocols/pointer-warp-v1-protocol.c.o
+[453/630] Building C object third_party/SDL3/CMakeFiles/SDL3-static.dir/wayland-generated-protocols/primary-selection-unstable-v1-protocol.c.o
+[454/630] Building C object third_party/SDL3/CMakeFiles/SDL3-static.dir/wayland-generated-protocols/relative-pointer-unstable-v1-protocol.c.o
+[455/630] Building C object third_party/SDL3/CMakeFiles/SDL3-static.dir/wayland-generated-protocols/tablet-v2-protocol.c.o
+[456/630] Building C object third_party/SDL3/CMakeFiles/SDL3-static.dir/wayland-generated-protocols/text-input-unstable-v3-protocol.c.o
+[457/630] Building C object third_party/SDL3/CMakeFiles/SDL3-static.dir/wayland-generated-protocols/viewporter-protocol.c.o
+[458/630] Building C object third_party/SDL3/CMakeFiles/SDL3-static.dir/wayland-generated-protocols/xdg-activation-v1-protocol.c.o
+[459/630] Building C object third_party/SDL3/CMakeFiles/SDL3-static.dir/wayland-generated-protocols/wayland-protocol.c.o
+[460/630] Building C object third_party/SDL3/CMakeFiles/SDL3-static.dir/wayland-generated-protocols/xdg-decoration-unstable-v1-protocol.c.o
+[461/630] Building C object third_party/SDL3/CMakeFiles/SDL3-static.dir/wayland-generated-protocols/xdg-output-unstable-v1-protocol.c.o
+[462/630] Building C object third_party/SDL3/CMakeFiles/SDL3-static.dir/wayland-generated-protocols/xdg-dialog-v1-protocol.c.o
+[463/630] Building C object third_party/SDL3/CMakeFiles/SDL3-static.dir/wayland-generated-protocols/xdg-foreign-unstable-v2-protocol.c.o
+[464/630] Building C object third_party/SDL3/CMakeFiles/SDL3-static.dir/wayland-generated-protocols/xdg-shell-protocol.c.o
+[465/630] Building C object third_party/SDL3/CMakeFiles/SDL3-static.dir/wayland-generated-protocols/xdg-toplevel-icon-v1-protocol.c.o
+[466/630] Building C object third_party/SDL3/CMakeFiles/SDL3-static.dir/src/core/unix/SDL_appid.c.o
+[467/630] Building C object third_party/SDL3/CMakeFiles/SDL3-static.dir/src/core/unix/SDL_fribidi.c.o
+[468/630] Building C object third_party/SDL3/CMakeFiles/SDL3-static.dir/src/video/wayland/SDL_waylandwindow.c.o
+[469/630] Building C object third_party/SDL3/CMakeFiles/SDL3-static.dir/src/core/unix/SDL_libthai.c.o
+[470/630] Building C object third_party/SDL3/CMakeFiles/SDL3-static.dir/src/core/unix/SDL_gtk.c.o
+[471/630] Building C object third_party/SDL3/CMakeFiles/SDL3-static.dir/src/tray/unix/SDL_tray.c.o
+[472/630] Building C object third_party/SDL3/CMakeFiles/SDL3-static.dir/src/core/unix/SDL_poll.c.o
+[473/630] Building C object third_party/SDL3/CMakeFiles/SDL3-static.dir/src/core/linux/SDL_progressbar.c.o
+[474/630] Building C object third_party/SDL3/CMakeFiles/SDL3-static.dir/src/core/linux/SDL_ime.c.o
+[475/630] Building C object third_party/SDL3/CMakeFiles/SDL3-static.dir/src/video/wayland/SDL_waylandevents.c.o
+[476/630] Building C object third_party/SDL3/CMakeFiles/SDL3-static.dir/src/core/linux/SDL_system_theme.c.o
+[477/630] Building C object third_party/SDL3/CMakeFiles/SDL3-static.dir/src/core/linux/SDL_udev.c.o
+[478/630] Building C object third_party/SDL3/CMakeFiles/SDL3-static.dir/src/core/linux/SDL_dbus.c.o
+[479/630] Building C object third_party/SDL3/CMakeFiles/SDL3-static.dir/src/core/linux/SDL_fcitx.c.o
+[480/630] Building C object third_party/SDL3/CMakeFiles/SDL3-static.dir/src/core/linux/SDL_evdev.c.o
+[481/630] Building C object third_party/SDL3/CMakeFiles/SDL3-static.dir/src/core/linux/SDL_evdev_capabilities.c.o
+[482/630] Building C object third_party/SDL3/CMakeFiles/SDL3-static.dir/src/core/linux/SDL_threadprio.c.o
+[483/630] Building C object third_party/SDL3/CMakeFiles/SDL3-static.dir/src/thread/pthread/SDL_systhread.c.o
+[484/630] Building C object third_party/SDL3/CMakeFiles/SDL3-static.dir/src/thread/pthread/SDL_syscond.c.o
+[485/630] Building C object third_party/SDL3/CMakeFiles/SDL3-static.dir/src/core/linux/SDL_evdev_kbd.c.o
+[486/630] Building C object third_party/SDL3/CMakeFiles/SDL3-static.dir/src/thread/pthread/SDL_sysmutex.c.o
+[487/630] Building C object third_party/SDL3/CMakeFiles/SDL3-static.dir/src/thread/pthread/SDL_systls.c.o
+[488/630] Building C object third_party/SDL3/CMakeFiles/SDL3-static.dir/src/thread/pthread/SDL_sysrwlock.c.o
+[489/630] Building C object third_party/SDL3/CMakeFiles/SDL3-static.dir/src/locale/unix/SDL_syslocale.c.o
+[490/630] Building C object third_party/SDL3/CMakeFiles/SDL3-static.dir/src/thread/pthread/SDL_syssem.c.o
+[491/630] Building C object third_party/SDL3/CMakeFiles/SDL3-static.dir/src/misc/unix/SDL_sysurl.c.o
+[492/630] Building C object third_party/SDL3/CMakeFiles/SDL3-static.dir/src/filesystem/unix/SDL_sysfilesystem.c.o
+[493/630] Building C object third_party/SDL3/CMakeFiles/SDL3-static.dir/src/storage/steam/SDL_steamstorage.c.o
+[494/630] Building C object third_party/SDL3/CMakeFiles/SDL3-static.dir/src/filesystem/posix/SDL_sysfsops.c.o
+[495/630] Building C object third_party/SDL3/CMakeFiles/SDL3-static.dir/src/storage/generic/SDL_genericstorage.c.o
+[496/630] Building C object third_party/SDL3/CMakeFiles/SDL3-static.dir/src/timer/unix/SDL_systimer.c.o
+[497/630] Building C object third_party/SDL3/CMakeFiles/SDL3-static.dir/src/dialog/SDL_dialog_utils.c.o
+[498/630] Building C object third_party/SDL3/CMakeFiles/SDL3-static.dir/src/time/unix/SDL_systime.c.o
+[499/630] Building C object third_party/SDL3/CMakeFiles/SDL3-static.dir/src/dialog/SDL_dialog.c.o
+[500/630] Building C object third_party/SDL3/CMakeFiles/SDL3-static.dir/src/dialog/unix/SDL_unixdialog.c.o
+[501/630] Building C object third_party/SDL3/CMakeFiles/SDL3-static.dir/src/dialog/unix/SDL_portaldialog.c.o
+[502/630] Building C object third_party/SDL3/CMakeFiles/SDL3-static.dir/src/dialog/unix/SDL_zenitymessagebox.c.o
+[503/630] Building C object third_party/SDL3/CMakeFiles/SDL3-static.dir/src/video/offscreen/SDL_offscreenevents.c.o
+[504/630] Building C object third_party/SDL3/CMakeFiles/SDL3-static.dir/src/dialog/unix/SDL_zenitydialog.c.o
+[505/630] Building C object third_party/SDL3/CMakeFiles/SDL3-static.dir/src/process/SDL_process.c.o
+[506/630] Building C object third_party/SDL3/CMakeFiles/SDL3-static.dir/src/joystick/linux/SDL_sysjoystick.c.o
+[507/630] Building C object third_party/SDL3/CMakeFiles/SDL3-static.dir/src/video/offscreen/SDL_offscreenframebuffer.c.o
+[508/630] Building C object third_party/SDL3/CMakeFiles/SDL3-static.dir/src/video/offscreen/SDL_offscreenvulkan.c.o
+[509/630] Building C object third_party/SDL3/CMakeFiles/SDL3-static.dir/src/video/offscreen/SDL_offscreenopengles.c.o
+[510/630] Building C object third_party/SDL3/CMakeFiles/SDL3-static.dir/src/process/posix/SDL_posixprocess.c.o
+[511/630] Building C object third_party/SDL3/CMakeFiles/SDL3-static.dir/src/video/offscreen/SDL_offscreenvideo.c.o
+[512/630] Building C object third_party/SDL3/CMakeFiles/SDL3-static.dir/src/sensor/dummy/SDL_dummysensor.c.o
+[513/630] Building C object third_party/SDL3/CMakeFiles/SDL3-static.dir/src/video/offscreen/SDL_offscreenwindow.c.o
+[514/630] Building C object third_party/SDL3/CMakeFiles/SDL3-static.dir/src/tray/SDL_tray_utils.c.o
+[515/630] Building C object third_party/SDL3/CMakeFiles/SDL3-static.dir/src/camera/dummy/SDL_camera_dummy.c.o
+[516/630] Building C object third_party/SDL3/CMakeFiles/SDL3-static.dir/src/haptic/dummy/SDL_syshaptic.c.o
+[517/630] Building C object third_party/libjuice/CMakeFiles/juice-static.dir/src/timestamp.c.o
+[518/630] Building C object third_party/libjuice/CMakeFiles/juice-static.dir/src/tcp.c.o
+[519/630] Building C object third_party/SDL3/CMakeFiles/SDL3-static.dir/src/main/generic/SDL_sysmain_callbacks.c.o
+[520/630] Building C object third_party/libjuice/CMakeFiles/juice-static.dir/src/udp.c.o
+[521/630] Building C object third_party/libjuice/CMakeFiles/juice-static.dir/src/turn.c.o
+[522/630] Linking C static library third_party/libjuice/libjuice-static.a
+[523/630] Building C object third_party/SDL3/CMakeFiles/SDL3-static.dir/src/video/SDL_blit_auto.c.o
+[524/630] Linking C static library third_party/SDL3/libSDL3.a
+[525/630] Embedding base mod data
+[526/630] Building CXX object CMakeFiles/engine.dir/src/app/check.cpp.o
+[527/630] Building CXX object CMakeFiles/engine.dir/src/arch/archfit.cpp.o
+[528/630] Building CXX object CMakeFiles/engine.dir/src/app/settings.cpp.o
+[529/630] Building CXX object CMakeFiles/engine.dir/src/arch/columnfit.cpp.o
+[530/630] Building CXX object CMakeFiles/engine.dir/src/arch/ladderfit.cpp.o
+[531/630] Building CXX object CMakeFiles/engine.dir/src/app/tutorials.cpp.o
+[532/630] Building CXX object CMakeFiles/engine.dir/src/arch/framed.cpp.o
+[533/630] Building CXX object CMakeFiles/engine.dir/src/arch/sweep.cpp.o
+[534/630] Building CXX object CMakeFiles/engine.dir/src/arch/profilefit.cpp.o
+[535/630] Building CXX object CMakeFiles/engine.dir/src/arch/slope.cpp.o
+[536/630] Building CXX object CMakeFiles/engine.dir/src/audio/audio.cpp.o
+[537/630] Building CXX object CMakeFiles/engine.dir/src/build/place.cpp.o
+[538/630] Building CXX object CMakeFiles/engine.dir/src/build/select.cpp.o
+[539/630] Building CXX object CMakeFiles/engine.dir/src/build/truder.cpp.o
+[540/630] Building CXX object CMakeFiles/engine.dir/src/build/shaper.cpp.o
+[541/630] Building CXX object CMakeFiles/engine.dir/src/cmd/cmdblocks.cpp.o
+[542/630] Building CXX object CMakeFiles/engine.dir/src/build/stroke.cpp.o
+[543/630] Building CXX object CMakeFiles/engine.dir/src/build/carve.cpp.o
+[544/630] Building CXX object CMakeFiles/engine.dir/src/app/app.cpp.o
+[545/630] Building CXX object CMakeFiles/engine.dir/src/cmd/commands_blocks.cpp.o
+[546/630] Building CXX object CMakeFiles/engine.dir/src/cmd/commands_gen.cpp.o
+[547/630] Building CXX object CMakeFiles/engine.dir/src/cmd/commands.cpp.o
+[548/630] Building CXX object CMakeFiles/engine.dir/src/cmd/commands_script.cpp.o
+[549/630] Building CXX object CMakeFiles/engine.dir/src/cmd/commands_shape.cpp.o
+[550/630] Building CXX object CMakeFiles/engine.dir/src/cmd/commands_nature.cpp.o
+[551/630] Building CXX object CMakeFiles/engine.dir/src/cmd/commands_transform.cpp.o
+[552/630] Building CXX object CMakeFiles/engine.dir/src/cmd/highlight.cpp.o
+[553/630] Building CXX object CMakeFiles/engine.dir/src/cmd/complete.cpp.o
+[554/630] Building CXX object CMakeFiles/engine.dir/src/cmd/lexer.cpp.o
+[555/630] Building CXX object CMakeFiles/engine.dir/src/cmd/docs.cpp.o
+[556/630] Building CXX object CMakeFiles/engine.dir/src/cmd/schema.cpp.o
+[557/630] Building CXX object CMakeFiles/engine.dir/src/cmd/region.cpp.o
+[558/630] Building CXX object CMakeFiles/engine.dir/src/cmd/transform.cpp.o
+[559/630] Building CXX object CMakeFiles/engine.dir/src/core/jobs.cpp.o
+[560/630] Building CXX object CMakeFiles/engine.dir/src/core/json.cpp.o
+[561/630] Building CXX object CMakeFiles/engine.dir/src/cmd/vocab.cpp.o
+[562/630] Building CXX object CMakeFiles/engine.dir/src/cmd/commands_world.cpp.o
+[563/630] Building CXX object CMakeFiles/engine.dir/src/core/util.cpp.o
+[564/630] Building CXX object CMakeFiles/engine.dir/src/cmd/host.cpp.o
+[565/630] Building CXX object CMakeFiles/engine.dir/src/cmd/parser.cpp.o
+[566/630] Building CXX object CMakeFiles/engine.dir/src/game/buildrepeat.cpp.o
+[567/630] Building CXX object CMakeFiles/engine.dir/src/core/stb_impl.cpp.o
+[568/630] Building CXX object CMakeFiles/engine.dir/src/game/creative.cpp.o
+[569/630] Building CXX object CMakeFiles/engine.dir/src/game/blast.cpp.o
+[570/630] Building CXX object CMakeFiles/engine.dir/src/game/effects.cpp.o
+[571/630] Building CXX object CMakeFiles/engine.dir/src/game/placepad.cpp.o
+[572/630] Building CXX object CMakeFiles/engine.dir/src/game/buildselect.cpp.o
+[573/630] Building CXX object CMakeFiles/engine.dir/src/game/player.cpp.o
+[574/630] Building CXX object CMakeFiles/engine.dir/src/game/gamecmd.cpp.o
+[575/630] Building CXX object CMakeFiles/engine.dir/src/game/buildtool.cpp.o
+[576/630] Building CXX object CMakeFiles/engine.dir/src/game/scenes.cpp.o
+[577/630] Building CXX object CMakeFiles/engine.dir/src/gen/lodgen.cpp.o
+[578/630] Building CXX object CMakeFiles/engine.dir/src/game/worldview.cpp.o
+[579/630] Building CXX object CMakeFiles/engine.dir/src/gen/structures.cpp.o
+[580/630] Building CXX object CMakeFiles/engine.dir/src/gfx/gl.cpp.o
+[581/630] Building CXX object CMakeFiles/engine.dir/src/gfx/draw2d.cpp.o
+[582/630] Building CXX object CMakeFiles/engine.dir/src/gfx/occlusion.cpp.o
+[583/630] Building CXX object CMakeFiles/engine.dir/src/gfx/scenetarget.cpp.o
+[584/630] Building CXX object CMakeFiles/engine.dir/src/game/tweak.cpp.o
+[585/630] Building CXX object CMakeFiles/engine.dir/src/gfx/worldgrid.cpp.o
+[586/630] Building CXX object CMakeFiles/engine.dir/src/gfx/shaders.cpp.o
+[587/630] Building CXX object CMakeFiles/engine.dir/src/gfx/renderer.cpp.o
+[588/630] Building CXX object CMakeFiles/engine.dir/src/light/gputrace.cpp.o
+[589/630] Building CXX object CMakeFiles/engine.dir/src/game/game.cpp.o
+[590/630] Building CXX object CMakeFiles/engine.dir/src/lod/lodreduce.cpp.o
+[591/630] Building CXX object CMakeFiles/engine.dir/src/lod/lodmesh.cpp.o
+[592/630] Building CXX object CMakeFiles/engine.dir/src/mesh/mesher.cpp.o
+[593/630] Building CXX object CMakeFiles/engine.dir/src/net/crypto.cpp.o
+[594/630] Building CXX object CMakeFiles/engine.dir/src/gen/worldgen.cpp.o
+[595/630] Building CXX object CMakeFiles/engine.dir/src/light/lighting.cpp.o
+[596/630] Building CXX object CMakeFiles/engine.dir/src/lod/lod.cpp.o
+[597/630] Building CXX object CMakeFiles/engine.dir/src/net/netcheck.cpp.o
+[598/630] Building CXX object CMakeFiles/engine.dir/src/net/mqtt.cpp.o
+[599/630] Building CXX object CMakeFiles/engine.dir/src/net/portmap.cpp.o
+[600/630] Building CXX object CMakeFiles/engine.dir/src/net/signal.cpp.o
+[601/630] Building CXX object CMakeFiles/engine.dir/src/net/tcp.cpp.o
+[602/630] Building CXX object CMakeFiles/engine.dir/src/net/stun.cpp.o
+[603/630] Building CXX object CMakeFiles/engine.dir/src/mods/mods.cpp.o
+[604/630] Building CXX object CMakeFiles/engine.dir/src/net/nostr.cpp.o
+[605/630] Building CXX object CMakeFiles/engine.dir/src/net/tls.cpp.o
+[606/630] Building CXX object CMakeFiles/engine.dir/src/net/ws.cpp.o
+[607/630] Building CXX object CMakeFiles/engine.dir/src/net/transport.cpp.o
+[608/630] Building CXX object CMakeFiles/engine.dir/src/phys/support.cpp.o
+[609/630] Building CXX object CMakeFiles/engine.dir/src/ui/colourwheel.cpp.o
+[610/630] Building CXX object CMakeFiles/engine.dir/src/ui/cmdedit.cpp.o
+[611/630] Building CXX object CMakeFiles/engine.dir/src/ui/markdown.cpp.o
+[612/630] Building CXX object CMakeFiles/engine.dir/src/sim/sim.cpp.o
+[613/630] Building CXX object CMakeFiles/engine.dir/src/ui/timedial.cpp.o
+[614/630] Building CXX object CMakeFiles/engine.dir/src/world/chunk.cpp.o
+[615/630] Building CXX object CMakeFiles/engine.dir/src/ui/ui.cpp.o
+[616/630] Building CXX object CMakeFiles/engine.dir/src/world/paint.cpp.o
+[617/630] Building CXX object CMakeFiles/engine.dir/src/net/netgame.cpp.o
+[618/630] Building CXX object CMakeFiles/engine.dir/src/world/polybvh.cpp.o
+[619/630] Building CXX object CMakeFiles/engine.dir/src/world/meshes.cpp.o
+[620/630] Building CXX object CMakeFiles/engine.dir/src/world/mixshare.cpp.o
+[621/630] Building CXX object CMakeFiles/engine.dir/src/world/relief.cpp.o
+[622/630] Building CXX object CMakeFiles/engine.dir/src/phys/bodies.cpp.o
+[623/630] Building CXX object CMakeFiles/trivox.dir/src/main.cpp.o
+[624/630] Building CXX object CMakeFiles/engine.dir/src/world/world.cpp.o
+[625/630] Building CXX object CMakeFiles/engine.dir/src/world/registry.cpp.o
+[626/630] Building CXX object CMakeFiles/engine.dir/embedded_data.cpp.o
+[627/630] Linking CXX static library libengine.a
+[628/630] Linking CXX executable trivox
+[629/630] Building CXX object CMakeFiles/trivox_tests.dir/tests/tests.cpp.o
+[630/630] Linking CXX executable trivox_tests

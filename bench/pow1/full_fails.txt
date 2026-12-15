@@ -1,0 +1,12 @@
+/give apple to me: unknown block `apple` (did you mean -?)
+  /give apple to me -> unknown block `apple`
+FAIL /home/user/bench/PW1/tests/tests.cpp:7321  countIn(lo, hi, notAir) == 0
+FAIL /home/user/bench/PW1/tests/tests.cpp:7341  countIn(lo, hi, notAir) == 0
+  paste at 61 13 61 sized 2 1 1 -> paste sizes it the same every way: one number (paste sized 2)
+smooth commands: sphere r3: 179.54 of 179.59
+--
+  build house at 40 12 -44 size 4 -> 9 to 48 blocks wide and deep
+  nope -> not today
+FAIL /home/user/bench/PW1/tests/tests.cpp:8157  w.get(50, y1 + 25, 40) == stone && w.get(50, y1 + 25, 41) == glass && w.get(51, y1 + 25, 40) == 0
+  zone lost is from 0 0 0 to 1 1 1 part of nowhere -> no zone is called `nowhere` (make it first)
+  whenever someone dances { say no } -> `someone dances` is not something that happens (steps on, enters, leaves, sees, looks at, breaks, places, says, joins, quits, every 5 s) or a condition (there is fire within 5 of me, time is night)

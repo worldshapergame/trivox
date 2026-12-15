@@ -1,0 +1,9 @@
+build exit 0 in 216 s
+unit_shaper exit 0 wall .662702237 s
+unit_select exit 0 wall .601289732 s
+unit_carve exit 0 wall 19.323397430 s
+unit_docs exit 0 wall 8.742107823 s
+unit_full exit 1 wall 91.304717164 s
+pow_pc wall 242.655408198 s, EXIT 1
+pow_phone wall 239.958240494 s, EXIT 1
+ALL DONE
