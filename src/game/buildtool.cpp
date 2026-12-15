@@ -1,0 +1,1189 @@
+#include "game/buildtool.h"
+#include <SDL3/SDL.h>
+#include <algorithm>
+#include <climits>
+#include <cmath>
+#include <cstring>
+#include "arch/framed.h"
+#include "arch/ladderfit.h"
+#include "cmd/host.h"
+#include "core/util.h"
+#include "game/creative.h"
+#include "game/game.h"
+#include "mods/mods.h"
+
+using placing::replaceable;
+using placing::softPlant;
+using build::D3;
+using build::Fill;
+using build::Shape;
+using Cells = std::vector<std::pair<ivec3, uint32_t>>;
+
+namespace {
+constexpr size_t kActionCap = 262144;  // blocks one action of the hand tools changes at most (commands build bigger)
+constexpr size_t kGhostCap = 32768;    // spots worked out for the ghost while drawing (bigger: its outline alone)
+constexpr size_t kGhostShow = 4096;    // cells the ghost shows (the nearest; its outline shows the rest)
+constexpr size_t kFaceCap = 16384;     // cells of a face Face works on
+constexpr size_t kFramedCap = 256;     // framed builders (arches at an angle...) one shape places, each as a tap would
+constexpr double kHold = 0.3;          // phone: holding still this long, then dragging, draws a shape
+constexpr double kAltTap = 0.25;       // PC: Alt let go sooner flips Single and the last shape
+constexpr double kFaceFirst = 0.3, kFaceRepeat = 0.125;  // Face held: 8 a second at most
+constexpr double kRemoveHold = 0.5;    // phone: holding an extra point's handle still removes it
+
+ivec3 floorv(D3 p) { return ivec3((int)std::floor(p.x), (int)std::floor(p.y), (int)std::floor(p.z)); }
+uint64_t bitsOf(double v) {
+  uint64_t b;
+  std::memcpy(&b, &v, sizeof b);
+  return b;
+}
+// the level way most along d (one of +-x, +-z)
+ivec3 levelAxis(vec3 d) {
+  if (std::fabs(d.x) > std::fabs(d.z)) return ivec3(d.x > 0 ? 1 : -1, 0, 0);
+  return ivec3(0, 0, d.z > 0 ? 1 : -1);
+}
+std::string blockName(const Registry& reg, uint32_t s) {
+  const BlockState& st = reg.state(s);
+  std::string n = st.n ? reg.tex(st.l[0].texA).name : std::string("block");
+  std::replace(n.begin(), n.end(), '_', ' ');
+  return n;
+}
+std::string lower(std::string s) {
+  for (char& c : s) c = (char)std::tolower((unsigned char)c);
+  return s;
+}
+const Color kWhite(255, 255, 255), kDim(255, 255, 255, 120), kBack(0, 0, 0, 140);
+
+// a button in the tools' own look: neutral, a white outline (brighter when on or held), a word or two
+bool toolButton(UI& ui, WidgetId id, Rect r, const std::string& text, bool on = false, float scale = 0.5f) {
+  ui.hit(id, r);
+  Pointer* p = ui.owned(id);
+  auto& d = ui.d;
+  d.rect(r, on ? Color(255, 255, 255, 64) : kBack);
+  d.rectOutline(r, std::max(1.0f, ui.s * (on ? 1.0f : 0.6f)), Color(255, 255, 255, on || p ? 235 : 110));
+  if (!text.empty()) ui.labelCentered(r, text, kWhite, scale);
+  return p && p->released && r.contains(p->x, p->y);
+}
+// a short text on a dark backing, centred on x, its top at y
+void tag(UI& ui, float x, float y, const std::string& t, float scale = 0.6f) {
+  float px = ui.textPx(scale), tw = ui.d.textWidth(t, px);
+  Rect r{x - tw * 0.5f - ui.u(3), y, tw + ui.u(6), 8 * px + ui.u(4)};
+  ui.d.rect(r, Color(0, 0, 0, 140));
+  ui.d.text(std::round(r.x + ui.u(3)), std::round(r.y + ui.u(2)), t, px, kWhite);
+}
+}  // namespace
+
+BuildTool::BuildTool(Game& g) : g_(g) {}
+
+uint32_t BuildTool::held() const { return g_.hotbar[g_.selected]; }
+int BuildTool::need() const { return build::shapePoints(shape, opts); }
+
+bool BuildTool::active() const {
+  if (!shaping() || !g_.ready || !g_.world) return false;
+  return g_.pcControls || g_.mode == ToolMode::Place || g_.mode == ToolMode::Break;
+}
+
+void BuildTool::setShape(Shape s) {
+  if (s != shape) cancel();
+  shape = s;
+  if (s != Shape::Single) lastShape = s;
+  ghostKey_ = 0;
+}
+
+void BuildTool::cancel() {
+  pts_.clear();
+  extra_.clear();
+  pending_ = false;
+  hasLive_ = false;
+  nearer_ = 0;
+  holdPtr_ = -1;
+  armExtra_ = false;
+  sel_ = -1;
+  ghost_.clear();
+  ghostKey_ = 0;
+  ghostCut_ = false;
+  ghostBlocks_ = 0;
+}
+
+bool BuildTool::escape() {
+  if (wheelOpen_) { openWheel(false); return true; }
+  if (stripOpen_) { stripOpen_ = false; return true; }
+  if (armExtra_) { armExtra_ = false; return true; }
+  if (drawing()) { cancel(); report("Dropped", false); return true; }
+  return false;
+}
+
+void BuildTool::openWheel(bool on) {
+  wheelOpen_ = on;
+  wheelHeldAlt_ = false;
+  wheelHover_ = -1;
+  stripOpen_ = false;
+}
+
+void BuildTool::report(const std::string& s, bool toast) {
+  lastReport = s;
+  if (toast) g_.toast(s, 1.8);
+}
+
+std::string BuildTool::label() const {
+  std::string s = lower(build::shapeName(shape));
+  if (breaking_) return "break " + s;
+  return s + " of " + blockName(g_.reg, held());
+}
+
+// ------------------------------------------------------------------ points
+build::Stroke BuildTool::stroke(bool withLive) const {
+  build::Stroke s;
+  s.shape = shape;
+  s.o = opts;
+  for (ivec3 p : pts_) s.pts.push_back(D3(p));
+  if (withLive && hasLive_ && !pending_ && (int)pts_.size() < need()) s.pts.push_back(D3(live_));
+  for (ivec3 p : extra_) s.extra.push_back(D3(p));
+  s.step = breaking_ ? 1.0 : std::max(1, g_.pad.size) / 16.0;
+  return s;
+}
+
+// The point `which` (0 start, 1 end, 2 height) for a ray: the start is where a tap would place (Break: the block
+// hit); the end lies on the level through the start (a Line's: on what the ray hits first); the height is on the
+// upright line over the end (a Wall's leans: on the plane across its foot through the end)
+bool BuildTool::pick(vec3 o, vec3 dir, int which, ivec3& out, bool forPlace) const {
+  const World& w = *g_.world;
+  const Registry& reg = g_.reg;
+  dir = normalize(dir);
+  const float reach = Game::kReach;
+  RayHit h = g_.world->raycast(o, dir, reach);
+  auto target = [&](const RayHit& hh) {
+    if (!forPlace) return hh.cell;
+    bool intoPlant = softPlant(reg, w.get(hh.cell)) && !softPlant(reg, held());
+    return intoPlant ? hh.cell : hh.cell + DIRS[hh.face];
+  };
+  if (which == 0 || pts_.empty()) {
+    if (!h.hit) return false;
+    out = target(h);
+    return true;
+  }
+  const ivec3 a = pts_[0];
+  ivec3 p;
+  if (which == 1 || pts_.size() < 2) {
+    bool got = false;
+    if (shape == Shape::Line && h.hit) {
+      p = target(h);
+      got = true;
+    }
+    if (!got && std::fabs(dir.y) > 1e-4f) {  // on the level through the start's middle
+      float t = (a.y + 0.5f - o.y) / dir.y;
+      if (t > 0 && t <= reach * 1.5f) {
+        vec3 q = o + dir * t;
+        p = ivec3((int)std::floor(q.x), a.y, (int)std::floor(q.z));
+        got = true;
+      }
+    }
+    if (!got) {  // (the ray never meets that level near enough: as far off as the start, the way you look)
+      float far = std::max(4.0f, length(a.f() + vec3(0.5f, 0.5f, 0.5f) - o));
+      vec3 q = o + dir * far;
+      p = ivec3((int)std::floor(q.x), shape == Shape::Line ? (int)std::floor(q.y) : a.y, (int)std::floor(q.z));
+    }
+    if (nearer_) p = p + levelAxis(dir) * nearer_;
+  } else {
+    const ivec3 b = pts_[1];
+    vec3 bc = b.f() + vec3(0.5f, 0.5f, 0.5f);
+    vec3 foot(bc.x - (a.x + 0.5f), 0, bc.z - (a.z + 0.5f));
+    bool leaning = shape == Shape::Wall && length(foot) > 0.5f;
+    bool got = false;
+    if (leaning) {  // the plane across the foot through the end: off the upright line, the wall leans
+      vec3 n = normalize(foot);
+      float dn = dot(dir, n);
+      if (std::fabs(dn) > 1e-3f) {
+        float t = dot(bc - o, n) / dn;
+        if (t > 0 && t <= reach * 1.5f) {
+          vec3 q = o + dir * t;
+          p = ivec3((int)std::floor(q.x), (int)std::floor(q.y), (int)std::floor(q.z));
+          // (a little off upright is upright: a lean starts at a voxel, or a tenth of the height)
+          vec3 side(p.x - b.x, 0, p.z - b.z);
+          if (length(side) <= std::max(1.0f, 0.1f * std::fabs((float)(p.y - b.y)))) p = ivec3(b.x, p.y, b.z);
+          got = true;
+        }
+      }
+    }
+    if (!got) {  // the nearest point on the upright line through the end's middle
+      vec3 w0 = o - vec3(bc.x, 0, bc.z);
+      float bb = dir.y, dd = dot(dir, w0), e = w0.y, den = 1 - bb * bb;
+      if (den < 1e-5f) return false;  // (looking straight up or down the line)
+      float s = (bb * e - dd) / den, t = (e - bb * dd) / den;
+      if (s < 0) return false;
+      p = ivec3(b.x, (int)std::floor(t), b.z);
+    }
+    p.y += nearer_;
+  }
+  if (length(p.f() + vec3(0.5f, 0.5f, 0.5f) - o) > reach * 2) return false;
+  out = p;
+  return true;
+}
+
+void BuildTool::startAt(vec3 o, vec3 dir, bool place) {
+  cancel();
+  dir = normalize(dir);
+  breaking_ = !place;
+  if (place && !held()) {
+    report("Hold a block to build with");
+    return;
+  }
+  ivec3 a;
+  if (!pick(o, dir, 0, a, place)) {
+    report("Aim at a block to start", false);
+    return;
+  }
+  hitA_ = g_.world->raycast(o, dir, Game::kReach);
+  dirA_ = dir;
+  pts_.push_back(a);
+}
+
+// (phone) the points not set yet: the height over the end as far up as the foot is long (a square wall, a cube)
+void BuildTool::fillPending() {
+  const int n = need();
+  if (n == 3 && pts_.size() == 2) {
+    ivec3 a = pts_[0], b = pts_[1];
+    int h = std::min(32, std::max(std::abs(b.x - a.x), std::abs(b.z - a.z)));
+    pts_.push_back(b + ivec3(0, h, 0));
+  }
+  while (!pts_.empty() && (int)pts_.size() < n) pts_.push_back(pts_.back());
+  pending_ = true;
+  hasLive_ = false;
+  nearer_ = 0;
+}
+
+bool BuildTool::pointAlong(vec3 o, vec3 dir, bool place) {
+  if (!shaping()) return false;
+  if (shape == Shape::Face) return faceAction(o, dir, place);
+  if (!drawing()) {
+    startAt(o, dir, place);
+    return drawing();
+  }
+  if (armExtra_ || pending_) {  // (phone: + Point armed; or all set: a tap drops an extra point only when armed)
+    if (!armExtra_) return false;
+    ivec3 c;
+    if (pick(o, dir, 0, c, !breaking_)) extra_.push_back(c);
+    armExtra_ = false;
+    return true;
+  }
+  ivec3 c;
+  if (!pick(o, dir, (int)pts_.size(), c, !breaking_)) {
+    report("Aim where the next point goes", false);
+    return false;
+  }
+  pts_.push_back(c);
+  nearer_ = 0;
+  if (g_.pcControls) {
+    if ((int)pts_.size() >= need()) commit();
+  } else if (pts_.size() >= 2 || (int)pts_.size() >= need()) {
+    fillPending();
+  }
+  return true;
+}
+
+bool BuildTool::finish() {
+  if (!drawing()) return false;
+  if (hasLive_ && !pending_ && (int)pts_.size() < need()) pts_.push_back(live_);
+  while ((int)pts_.size() < need()) pts_.push_back(pts_.back());
+  return commit();
+}
+
+// ------------------------------------------------------------------ what it makes
+// the held block as a tap at the start would place it, moved to cell (0, 0, 0) (what build::strokeMoves moves), and
+// its middle
+void BuildTool::heldSource(Cells& src, D3& mid) const {
+  src.clear();
+  mid = D3(0.5, 0.5, 0.5);
+  const uint32_t item = held();
+  if (!item || pts_.empty()) return;
+  const ivec3 a = pts_[0];
+  auto ps = g_.placement(item, hitA_, a);
+  ivec3 lo(INT_MAX, INT_MAX, INT_MAX), hi(INT_MIN, INT_MIN, INT_MIN);
+  for (auto& pc : ps)
+    if (pc.n) {
+      ivec3 c = pc.cell - a;
+      src.push_back({c, g_.reg.internLayers(pc.l, pc.n)});
+      lo = ivec3(std::min(lo.x, c.x), std::min(lo.y, c.y), std::min(lo.z, c.z));
+      hi = ivec3(std::max(hi.x, c.x), std::max(hi.y, c.y), std::max(hi.z, c.z));
+    }
+  if (!src.empty()) mid = D3((lo.x + hi.x + 1) * 0.5, (lo.y + hi.y + 1) * 0.5, (lo.z + hi.z + 1) * 0.5);
+}
+
+bool BuildTool::workOut(bool withLive, size_t cap, Cells& out, std::string& why, size_t& blocks) const {
+  out.clear();
+  blocks = 0;
+  build::Stroke st = stroke(withLive);
+  if (st.pts.empty()) return false;
+  if (breaking_) {
+    std::vector<ivec3> cells;
+    if (!build::strokeCells(st, cap, cells, &why)) return false;
+    for (ivec3 c : cells) {
+      uint32_t s = g_.world->get(c);
+      if (s && (!replaceable(g_.reg, s) || softPlant(g_.reg, s))) out.push_back({c, s});
+    }
+    blocks = out.size();
+    return true;
+  }
+  Cells src;
+  D3 mid;
+  heldSource(src, mid);
+  if (src.empty()) {
+    why = "Hold a block to build with";
+    return false;
+  }
+  std::vector<build::Move> mv;
+  if (!build::strokeMoves(st, mid, cap, mv, &why)) return false;
+  build::stamp(g_.reg, src, mv, build::How::Exact, out);
+  blocks = mv.size();
+  return true;
+}
+
+bool BuildTool::commit() {
+  Game& g = g_;
+  if (!breaking_) {  // a framed builder (an arch, column or moulding builder at an angle): spot by spot, as taps
+    auto ps = g.placement(held(), hitA_, pts_[0]);
+    for (auto& pc : ps)
+      if (pc.n) {
+        if (framedKind(g.reg, pc.l[0]) == Twin::Framed) return commitFramed();
+        break;
+      }
+  }
+  Cells cells;
+  std::string why;
+  size_t blocks = 0;
+  if (!workOut(false, kActionCap, cells, why, blocks)) {
+    report(why.empty() ? "Nothing to build there" : why);
+    cancel();
+    return false;
+  }
+  Cells sets;
+  sets.reserve(cells.size());
+  AABB pb = g.player.box();
+  std::vector<AABB> boxes;
+  size_t inYou = 0;
+  for (auto& e : cells) {
+    if (breaking_) {
+      if (g_mods && !g_mods->lua.breakBlock(e.first, e.second)) continue;
+      sets.push_back({e.first, 0});
+      continue;
+    }
+    if (!replaceable(g.reg, g.world->get(e.first))) continue;  // (what is there stays)
+    uint32_t s = g.pad.fixed ? g.reg.withFixed(e.second, true) : e.second;
+    boxes.clear();
+    cellCollision(g.reg, s, e.first.f(), boxes);
+    bool inside = false;
+    for (auto& b : boxes) inside = inside || b.overlaps(pb);
+    if (inside) {
+      inYou++;
+      continue;
+    }
+    if (g_mods && !g_mods->lua.place(e.first, s)) continue;
+    sets.push_back({e.first, s});
+  }
+  size_t n = 0;
+  {
+    Game::HandScope hand(g);
+    n = g.buildEdit(sets, label());
+    // blocks that build themselves (arch, column and moulding builders, ladders) build at every spot
+    const BlockState& is = g.reg.state(held());
+    if (!breaking_ && is.n && n) {
+      const ModelDef& m = g.reg.model(is.l[0].model);
+      const bool arch = m.archPart == (uint8_t)ArchPart::Builder, col = m.colPart == (uint8_t)ColPart::Builder,
+                 prof = m.profPart == (uint8_t)ProfPart::Builder, ladder = ladderLayer(g.reg, is.l[0]);
+      if (arch || col || prof || ladder) {
+        size_t k = 0;
+        for (auto& e : sets) {
+          if (++k > 1024) break;
+          if (arch) g.buildArches(e.first);
+          if (col) g.buildColumns(e.first);
+          if (prof) g.buildProfiles(e.first);
+          if (ladder) g.buildLadders(e.first);
+        }
+      }
+    }
+    if (n && g.simulate && g.cmds) g.cmds->event(breaking_ ? "break" : "place", 0, sets[0].first, breaking_ ? cells[0].second : sets[0].second, "");
+  }
+  lastCount = n;
+  // blocks, not cells: a turned block's pieces cross several cells (when some cells were left out, the blocks in
+  // the same share)
+  size_t nb = breaking_ || cells.empty() ? n : n == cells.size() ? blocks : std::max<size_t>(1, (blocks * n + cells.size() / 2) / cells.size());
+  if (!n) nb = 0;
+  std::string s = build::shapeName(shape);
+  if (!n) s += breaking_ ? ": nothing to break there" : ": no room there";
+  else s += (breaking_ ? ": broke " : ": ") + std::to_string(nb) + (nb == 1 ? " block" : " blocks");
+  if (inYou) s += " (" + std::to_string(inYou) + " left out where you stand)";
+  report(s);
+  cancel();
+  return n > 0;
+}
+
+bool BuildTool::commitFramed() {
+  Game& g = g_;
+  build::Stroke st = stroke(false);
+  st.o.smooth = false;
+  std::vector<build::Move> mv;
+  std::string why;
+  const D3 mid(0.5, 0.5, 0.5);
+  if (!build::strokeMoves(st, mid, kFramedCap, mv, &why)) {
+    report(why.empty() ? "Nothing to build there" : why);
+    cancel();
+    return false;
+  }
+  const ivec3 a = pts_[0];
+  size_t placed = 0;
+  {
+    Game::HandScope hand(g);
+    g.hand_.label = label();
+    for (const build::Move& m : mv) {
+      const ivec3 t = floorv(m.apply(mid));
+      if (!replaceable(g.reg, g.world->get(t))) continue;
+      RayHit wh = hitA_;
+      const ivec3 off = t - a;
+      wh.cell = wh.cell + off;
+      wh.point = wh.point + off.f();
+      Layer l;
+      bool got = false;
+      for (auto& pc : g.placement(held(), wh, t))
+        if (pc.n) {
+          l = pc.l[0];
+          got = true;
+          break;
+        }
+      if (got && g.placeFramed(l, t, wh, dirA_)) placed++;
+    }
+  }
+  lastCount = placed;
+  report(std::string(build::shapeName(shape)) + ": " + std::to_string(placed) + " built");
+  cancel();
+  return placed > 0;
+}
+
+// ------------------------------------------------------------------ Face
+bool BuildTool::faceRegion(vec3 o, vec3 dir, build::FaceRegion& r, std::vector<ivec3>& part, RayHit& h) const {
+  h = g_.world->raycast(o, normalize(dir), Game::kReach);
+  if (!h.hit) return false;
+  const Registry& reg = g_.reg;
+  const World& w = *g_.world;
+  auto solid = [&](ivec3 c) {
+    uint32_t s = w.get(c);
+    return s != 0 && !replaceable(reg, s);
+  };
+  if (!build::findFace(solid, h.cell, h.face, face.diagonal, kFaceCap, r)) return false;
+  part = build::facePart(r, face.part, face.diagonal);
+  return !part.empty();
+}
+
+bool BuildTool::faceAction(vec3 o, vec3 dir, bool place) {
+  Game& g = g_;
+  dir = normalize(dir);
+  build::FaceRegion r;
+  std::vector<ivec3> part;
+  RayHit h;
+  if (!faceRegion(o, dir, r, part, h)) {
+    report("Aim at a face", false);
+    return false;
+  }
+  const uint32_t item = held();
+  if (place && !face.copy && !item) {
+    report("Hold a block, or switch on Copy surface");
+    return false;
+  }
+  Cells sets;
+  size_t inYou = 0;
+  if (place) {
+    build::Push p = build::pushOut(r, part, face.depth);
+    AABB pb = g.player.box();
+    std::vector<AABB> boxes;
+    for (size_t i = 0; i < p.cells.size(); i++) {
+      const ivec3 c = p.cells[i];
+      if (!face.overwrite && !replaceable(g.reg, g.world->get(c))) continue;
+      uint32_t s;
+      if (face.copy) s = g.world->get(p.from[i]);
+      else {
+        RayHit hh = h;  // (as a tap on the face's own cell below it would place it)
+        hh.cell = c - r.n;
+        hh.face = r.face;
+        hh.point = hh.point + (hh.cell - h.cell).f();
+        s = g.orientedState(item, hh, dir, c);
+      }
+      if (!s) continue;
+      if (g.pad.fixed) s = g.reg.withFixed(s, true);
+      boxes.clear();
+      cellCollision(g.reg, s, c.f(), boxes);
+      bool inside = false;
+      for (auto& b : boxes) inside = inside || b.overlaps(pb);
+      if (inside) {
+        inYou++;
+        continue;
+      }
+      if (g_mods && !g_mods->lua.place(c, s)) continue;
+      sets.push_back({c, s});
+    }
+  } else {
+    for (ivec3 c : build::pullIn(r, part, face.depth)) {
+      uint32_t cur = g.world->get(c);
+      if (!cur || (replaceable(g.reg, cur) && !softPlant(g.reg, cur))) continue;
+      if (g_mods && !g_mods->lua.breakBlock(c, cur)) continue;
+      sets.push_back({c, 0});
+    }
+  }
+  const size_t n = g.buildEdit(sets, place ? "push face" : "pull face");
+  lastCount = n;
+  std::string s = std::string(place ? "Pushed " : "Pulled ") + std::to_string(n) + (n == 1 ? " block" : " blocks");
+  if (!n) s = place ? "No room to push out" : "Nothing to pull in";
+  if (inYou) s += " (" + std::to_string(inYou) + " left out where you stand)";
+  report(s, false);
+  ghostKey_ = 0;
+  return n > 0;
+}
+
+// ------------------------------------------------------------------ PC
+bool BuildTool::mouse(bool lc, bool rc, bool l, bool r) {
+  if (!active()) return false;
+  const vec3 o = g_.player.eye(), d = g_.cam.forward();
+  const double now = g_.sessionTime;
+  if (shape == Shape::Face) {
+    if (lc || rc) {
+      faceAction(o, d, rc);
+      faceNext_ = now + kFaceFirst;
+    } else if ((l || r) && now >= faceNext_) {
+      faceAction(o, d, r && !l);
+      faceNext_ = now + kFaceRepeat;
+    }
+    return true;
+  }
+  if (!drawing()) {
+    if (rc || lc) startAt(o, d, rc);
+    return true;
+  }
+  // the button that started it sets the next point (the last builds); the other drops the shape
+  const bool mine = breaking_ ? lc : rc, other = breaking_ ? rc : lc;
+  if (other) {
+    cancel();
+    report("Dropped", false);
+    return true;
+  }
+  if (mine) {
+    ivec3 c;
+    if (hasLive_) c = live_;
+    else if (!pick(o, d, (int)pts_.size(), c, !breaking_)) {
+      report("Aim where the next point goes", false);
+      return true;
+    }
+    pts_.push_back(c);
+    nearer_ = 0;
+    if ((int)pts_.size() >= need()) commit();
+  }
+  return true;
+}
+
+bool BuildTool::wheel(float dy, bool ctrl) {
+  if (!active() || !g_.pcControls) return false;
+  const int s = dy > 0 ? 1 : dy < 0 ? -1 : 0;
+  if (!s) return false;
+  if (ctrl) {  // Ctrl+wheel: Face's depth, a hollow shape's thickness
+    if (shape == Shape::Face) {
+      face.depth = std::clamp(face.depth + s, 1, 16);
+      report("Depth " + std::to_string(face.depth));
+      return true;
+    }
+    if (opts.fill == Fill::Hollow) {
+      opts.thick = std::clamp(opts.thick + s, 1, 5);
+      report("Thickness " + std::to_string(opts.thick));
+      return true;
+    }
+    return false;
+  }
+  if (!drawing()) return false;
+  nearer_ += s;
+  return true;
+}
+
+bool BuildTool::keyDown(int key, bool repeat) {
+  Game& g = g_;
+  if (!g.ready || !g.pcControls || g.creative->open || g.padMenu) return false;
+  if (key == SDLK_LALT) {
+    if (!repeat && !wheelOpen_) {
+      openWheel(true);
+      wheelHeldAlt_ = true;
+      altDownAt_ = g.sessionTime;
+    }
+    return true;
+  }
+  if (!active() || !drawing()) return false;
+  if (key == SDLK_X) {
+    if (!repeat) {
+      extra_.push_back(hasLive_ ? live_ : pts_.back());
+      report("Extra point " + std::to_string(extra_.size()), false);
+    }
+    return true;
+  }
+  if (key == SDLK_C) {
+    if (!repeat) extra_.clear();
+    return true;
+  }
+  return false;
+}
+
+void BuildTool::keyUp(int key) {
+  if (key != SDLK_LALT || !wheelHeldAlt_) return;
+  wheelHeldAlt_ = false;
+  if (g_.sessionTime - altDownAt_ < kAltTap) {  // a tap: Single and the last shape
+    openWheel(false);
+    setShape(shape == Shape::Single ? lastShape : Shape::Single);
+    report(build::shapeName(shape));
+    return;
+  }
+  const int pickIt = wheelHover_;
+  openWheel(false);
+  if (pickIt >= 0) setShape((Shape)pickIt);
+}
+
+// ------------------------------------------------------------------ phone
+bool BuildTool::pointer(Pointer& p, vec3 dir) {
+  if (!active() || g_.pcControls) return false;
+  const vec3 eye = g_.player.eye();
+  const bool place = g_.mode == ToolMode::Place;
+  if (shape == Shape::Face) {  // a tap pushes (Place) or pulls (Break) the face tapped; drags look around
+    if (p.released && !p.moved) {
+      faceAction(eye, dir, place);
+      return true;
+    }
+    return false;
+  }
+  if (holdPtr_ == p.id) {  // the finger drawing (held, then dragged): its end follows it, letting go sets it
+    hasLive_ = pick(eye, dir, (int)pts_.size(), live_, !breaking_);
+    if (p.released) {
+      holdPtr_ = -1;
+      if (hasLive_ && (int)pts_.size() < need()) pts_.push_back(live_);
+      fillPending();
+    }
+    return true;
+  }
+  if (p.released) {
+    if (p.moved) return false;
+    if (!drawing()) {
+      startAt(eye, dir, place);
+      return true;
+    }
+    pointAlong(eye, dir, !breaking_);
+    return true;
+  }
+  if (!p.moved && !drawing() && holdPtr_ < 0 && nowSeconds() - p.startTime >= kHold) {  // held still: a shape starts
+    startAt(eye, dir, place);
+    if (drawing()) {
+      holdPtr_ = p.id;
+      hasLive_ = false;
+    }
+    return true;
+  }
+  return holdPtr_ >= 0;  // (another finger while one draws: not a look around)
+}
+
+ivec3* BuildTool::handlePoint(int k) {
+  if (k >= 100) return k - 100 < (int)extra_.size() ? &extra_[k - 100] : nullptr;
+  return k >= 0 && k < (int)pts_.size() ? &pts_[k] : nullptr;
+}
+
+// a handle dragged along a ray: points and extra points slide on their level; the height point (a 3-point shape's
+// third) moves up and down over the end (a Wall's leans), and moving the end takes the height point with it
+bool BuildTool::moveHandle(int k, vec3 dir) {
+  ivec3* p = handlePoint(k);
+  if (!p) return false;
+  const vec3 o = g_.player.eye();
+  dir = normalize(dir);
+  ivec3 c;
+  if (k == 2 && need() == 3) {
+    if (!pick(o, dir, 2, c, !breaking_)) return false;
+  } else {
+    if (std::fabs(dir.y) < 1e-4f) return false;
+    float t = (p->y + 0.5f - o.y) / dir.y;
+    if (t <= 0 || t > Game::kReach * 2) return false;
+    vec3 q = o + dir * t;
+    c = ivec3((int)std::floor(q.x), p->y, (int)std::floor(q.z));
+  }
+  if (c == *p) return false;
+  if (k == 1 && need() == 3 && pts_.size() == 3) pts_[2] = pts_[2] + (c - *p);
+  *p = c;
+  return true;
+}
+
+// ------------------------------------------------------------------ each frame
+void BuildTool::update() {
+  Game& g = g_;
+  if (drawing() && (!active() || (!g.pcControls && breaking_ != (g.mode == ToolMode::Break)))) cancel();
+  if (!active()) {
+    ghost_.clear();
+    return;
+  }
+  const vec3 eye = g.player.eye(), fwd = g.cam.forward();
+  if (g.pcControls) {
+    hasLive_ = false;
+    if (drawing() && !pending_ && g.wantsMouseCapture()) hasLive_ = pick(eye, fwd, (int)pts_.size(), live_, !breaking_);
+  }
+  // the ghost's key: everything it is worked out from
+  uint64_t key = 1469598103934665603ull;
+  auto add = [&](uint64_t v) { key = (key ^ v) * 1099511628211ull; };
+  auto addv = [&](ivec3 v) { add((uint32_t)v.x); add((uint32_t)v.y); add((uint32_t)v.z); };
+  add((uint64_t)shape + 1);
+  add(opts.smooth); add((uint64_t)opts.fill); add(opts.thick); add(opts.equal); add(bitsOf(opts.cut)); add(opts.sides);
+  add(bitsOf(opts.top)); add(opts.star);
+  add(breaking_); add(pending_); add(pts_.size()); add(extra_.size());
+  for (ivec3 p : pts_) addv(p);
+  for (ivec3 p : extra_) addv(p);
+  add(hasLive_);
+  if (hasLive_) addv(live_);
+  add(held());
+  for (auto& row : g.pad.R)
+    for (float v : row) add(bitsOf(v));
+  add(g.pad.mirror); add(g.pad.size); add(g.pad.off[0]); add(g.pad.off[1]); add(g.pad.off[2]); add(g.pad.fixed);
+  add((uint64_t)g.facingFace()); add(hitA_.face); add(bitsOf(g.handAt));
+  RayHit fh;
+  const bool faceAim = shape == Shape::Face && g.pcControls && g.wantsMouseCapture();
+  if (faceAim) {
+    fh = g.world->raycast(eye, fwd, Game::kReach);
+    add(fh.hit);
+    addv(fh.cell);
+    add(fh.face);
+    add(face.depth); add((uint64_t)face.part); add(face.overwrite); add(face.copy); add(face.diagonal);
+  }
+  if (key == ghostKey_) return;
+  ghostKey_ = key;
+  ghost_.clear();
+  ghostOk_ = false;
+  ghostCut_ = false;
+  ghostWhy_.clear();
+  ghostBlocks_ = 0;
+  Cells all;
+  D3 near(eye);
+  if (faceAim) {  // what a push would fill
+    build::FaceRegion r;
+    std::vector<ivec3> part;
+    RayHit h;
+    if (fh.hit && faceRegion(eye, fwd, r, part, h)) {
+      build::Push p = build::pushOut(r, part, face.depth);
+      const uint32_t item = held();
+      for (size_t i = 0; i < p.cells.size(); i++) {
+        if (!face.overwrite && !replaceable(g.reg, g.world->get(p.cells[i]))) continue;
+        uint32_t s = face.copy ? g.world->get(p.from[i]) : item;
+        if (s) all.push_back({p.cells[i], s});
+      }
+      ghostOk_ = true;
+      ghostBlocks_ = all.size();
+    }
+  } else if (drawing()) {
+    ghostOk_ = workOut(true, kGhostCap, all, ghostWhy_, ghostBlocks_);
+    near = D3(hasLive_ ? live_ : pts_.back());
+  }
+  if (all.empty() && !(drawing() && !ghostOk_)) return;
+  // its bounds (when it is too big to work out while drawing: the points')
+  ivec3 lo(INT_MAX, INT_MAX, INT_MAX), hi(INT_MIN, INT_MIN, INT_MIN);
+  auto grow = [&](ivec3 c) {
+    lo = ivec3(std::min(lo.x, c.x), std::min(lo.y, c.y), std::min(lo.z, c.z));
+    hi = ivec3(std::max(hi.x, c.x), std::max(hi.y, c.y), std::max(hi.z, c.z));
+  };
+  for (auto& e : all) grow(e.first);
+  if (all.empty()) {
+    for (ivec3 p : pts_) grow(p);
+    for (ivec3 p : extra_) grow(p);
+    if (hasLive_) grow(live_);
+    ghostCut_ = true;
+  }
+  ghostLo_ = lo;
+  ghostHi_ = hi;
+  if (all.size() > kGhostShow) {  // the nearest show; the outline shows the rest
+    auto d2 = [&](ivec3 c) {
+      D3 q = D3(c) - near;
+      return q.x * q.x + q.y * q.y + q.z * q.z;
+    };
+    std::nth_element(all.begin(), all.begin() + kGhostShow, all.end(),
+                     [&](const std::pair<ivec3, uint32_t>& a, const std::pair<ivec3, uint32_t>& b) { return d2(a.first) < d2(b.first); });
+    all.resize(kGhostShow);
+    ghostCut_ = true;
+  }
+  ghost_ = std::move(all);
+}
+
+bool BuildTool::ghostCells(uint8_t& look, ivec3& at, Cells& cells, bool& hasBox, ivec3& lo, ivec3& hi) const {
+  if (!active() || (ghost_.empty() && !ghostCut_)) return false;
+  if (shape != Shape::Face && !drawing()) return false;
+  look = breaking_ && shape != Shape::Face ? 2 : 1;  // (Renderer::GhostLook: place, break)
+  at = drawing() ? (hasLive_ ? live_ : pts_.back()) : ghost_.front().first;
+  cells.clear();
+  cells.reserve(ghost_.size());
+  for (auto& e : ghost_) cells.push_back({e.first - at, e.second});
+  hasBox = ghostCut_;
+  lo = ghostLo_;
+  hi = ghostHi_;
+  return true;
+}
+
+bool BuildTool::toScreen(UI& ui, vec3 p, vec2& out) const {
+  vec3 rel = p - g_.cam.pos;
+  vec4 c = g_.cam.viewProj * vec4(rel.x, rel.y, rel.z, 1);
+  if (c.w <= 0.1f) return false;
+  out = vec2((c.x / c.w * 0.5f + 0.5f) * (float)ui.fw - ui.ox, (0.5f - c.y / c.w * 0.5f) * (float)ui.fh - ui.oy);
+  return true;
+}
+
+// ------------------------------------------------------------------ drawing
+void BuildTool::drawShapeIcon(UI& ui, Rect r, Shape s, Color c) const {
+  auto& d = ui.d;
+  const float cx = r.cx(), cy = r.cy(), k = std::min(r.w, r.h) * 0.42f, t = std::max(1.5f, ui.s * 0.9f);
+  auto L = [&](float x0, float y0, float x1, float y1) { d.line(vec2(cx + x0 * k, cy + y0 * k), vec2(cx + x1 * k, cy + y1 * k), t, c); };
+  switch (s) {
+    case Shape::Single:
+      L(-0.4f, -0.4f, 0.4f, -0.4f); L(0.4f, -0.4f, 0.4f, 0.4f); L(0.4f, 0.4f, -0.4f, 0.4f); L(-0.4f, 0.4f, -0.4f, -0.4f);
+      break;
+    case Shape::Line:
+      L(-0.85f, 0.7f, 0.85f, -0.7f);
+      d.circle(cx - 0.85f * k, cy + 0.7f * k, t * 1.6f, c, 12);
+      d.circle(cx + 0.85f * k, cy - 0.7f * k, t * 1.6f, c, 12);
+      break;
+    case Shape::Wall:
+      L(-0.9f, -0.7f, 0.9f, -0.7f); L(0.9f, -0.7f, 0.9f, 0.7f); L(0.9f, 0.7f, -0.9f, 0.7f); L(-0.9f, 0.7f, -0.9f, -0.7f);
+      L(-0.9f, 0.0f, 0.9f, 0.0f); L(0.0f, -0.7f, 0.0f, 0.0f); L(-0.45f, 0.0f, -0.45f, 0.7f); L(0.45f, 0.0f, 0.45f, 0.7f);
+      break;
+    case Shape::Floor:
+      L(-0.5f, -0.35f, 0.95f, -0.35f); L(0.95f, -0.35f, 0.5f, 0.35f); L(0.5f, 0.35f, -0.95f, 0.35f); L(-0.95f, 0.35f, -0.5f, -0.35f);
+      break;
+    case Shape::Box:
+      L(-0.8f, -0.4f, 0.4f, -0.4f); L(0.4f, -0.4f, 0.4f, 0.8f); L(0.4f, 0.8f, -0.8f, 0.8f); L(-0.8f, 0.8f, -0.8f, -0.4f);
+      L(-0.8f, -0.4f, -0.4f, -0.8f); L(0.4f, -0.4f, 0.8f, -0.8f); L(0.4f, 0.8f, 0.8f, 0.4f);
+      L(-0.4f, -0.8f, 0.8f, -0.8f); L(0.8f, -0.8f, 0.8f, 0.4f);
+      break;
+    case Shape::Ball:
+      d.ring(cx, cy, 0.85f * k, t, c, 32);
+      for (int i = 0; i < 12; i++) {  // (its equator, seen a little from above)
+        float a0 = 2 * PI * i / 12, a1 = 2 * PI * (i + 1) / 12;
+        L(0.85f * std::cos(a0), 0.28f * std::sin(a0), 0.85f * std::cos(a1), 0.28f * std::sin(a1));
+      }
+      break;
+    case Shape::Prism:
+      for (int i = 0; i < 6; i++) {  // a hexagonal prism: its top, and its sides down
+        float a0 = 2 * PI * i / 6, a1 = 2 * PI * (i + 1) / 6;
+        L(0.8f * std::cos(a0), -0.5f + 0.3f * std::sin(a0), 0.8f * std::cos(a1), -0.5f + 0.3f * std::sin(a1));
+      }
+      L(-0.8f, -0.5f, -0.8f, 0.6f); L(0.8f, -0.5f, 0.8f, 0.6f); L(-0.8f, 0.6f, 0.0f, 0.85f); L(0.0f, 0.85f, 0.8f, 0.6f);
+      break;
+    case Shape::Circle:
+      d.ring(cx, cy, 0.8f * k, t, c, 32);
+      break;
+    case Shape::Face:
+      L(-0.8f, 0.2f, 0.8f, 0.2f); L(0.8f, 0.2f, 0.8f, 0.8f); L(0.8f, 0.8f, -0.8f, 0.8f); L(-0.8f, 0.8f, -0.8f, 0.2f);
+      L(0.0f, 0.1f, 0.0f, -0.85f);
+      d.triangle(vec2(cx, cy - 0.95f * k), vec2(cx - 0.35f * k, cy - 0.5f * k), vec2(cx + 0.35f * k, cy - 0.5f * k), c);
+      break;
+  }
+}
+
+void BuildTool::drawOptions(UI& ui, Rect r) {
+  auto& d = ui.d;
+  const float rh = ui.u(18), gap = ui.u(3), pad = ui.u(5);
+  // its rows
+  int rows = 1;
+  const bool round = shape == Shape::Box || shape == Shape::Ball || shape == Shape::Prism || shape == Shape::Circle;
+  if (shape == Shape::Face) rows += 5;
+  else if (shape != Shape::Single) {
+    rows += 2;  // smooth or stepped; fill
+    if (opts.fill == Fill::Hollow) rows++;
+    if (round) rows++;  // equal sides
+    if (shape == Shape::Ball) rows++;
+    if (shape == Shape::Prism) rows += 4;
+  } else rows += 2;
+  Rect panel{r.x, r.y, r.w, pad * 2 + rows * (rh + gap)};
+  panel.y = std::max(r.y, r.cy() - panel.h * 0.5f);
+  d.rect(panel, Color(0, 0, 0, 160));
+  d.rectOutline(panel, std::max(1.0f, ui.s * 0.5f), kDim);
+  float y = panel.y + pad;
+  auto row = [&]() {
+    Rect rr{panel.x + pad, y, panel.w - 2 * pad, rh};
+    y += rh + gap;
+    return rr;
+  };
+  auto seg = [&](Rect rr, const std::vector<std::string>& names, int cur, const char* idn) {
+    int got = -1;
+    float w = rr.w / names.size();
+    for (size_t i = 0; i < names.size(); i++) {
+      Rect b{rr.x + i * w, rr.y, w - ui.u(1), rr.h};
+      if (toolButton(ui, ui.id(idn, (int)i), b, names[i], (int)i == cur, 0.45f)) got = (int)i;
+    }
+    return got;
+  };
+  auto stepper = [&](Rect rr, const std::string& text, const char* idn) {
+    float bw = rr.h * 1.3f;
+    int got = 0;
+    if (toolButton(ui, ui.id(idn, 0), {rr.x, rr.y, bw, rr.h}, "-")) got = -1;
+    if (toolButton(ui, ui.id(idn, 1), {rr.r() - bw, rr.y, bw, rr.h}, "+")) got = 1;
+    ui.labelCentered({rr.x + bw, rr.y, rr.w - 2 * bw, rr.h}, text, kWhite, 0.45f);
+    return got;
+  };
+  auto onOff = [&](Rect rr, const std::string& text, bool& v, const char* idn) {
+    if (toolButton(ui, ui.id(idn), rr, text + (v ? ": on" : ": off"), v, 0.45f)) v = !v;
+  };
+  {
+    Rect t = row();
+    ui.labelCentered(t, build::shapeName(shape), kWhite, 0.6f);
+  }
+  if (shape == Shape::Single) {
+    ui.paragraph(panel.x + pad, y, panel.w - 2 * pad, "One block, as a tap places it. Pick a shape to build many at once.", kDim, 0.45f);
+    return;
+  }
+  if (shape == Shape::Face) {
+    if (int s = stepper(row(), "Depth " + std::to_string(face.depth), "bt_o_depth")) face.depth = std::clamp(face.depth + s, 1, 16);
+    int part = seg(row(), {"All", "Edges", "Inside", "Border"}, (int)face.part, "bt_o_part");
+    if (part >= 0) face.part = (build::FacePart)part;
+    onOff(row(), "Overwrite", face.overwrite, "bt_o_over");
+    onOff(row(), "Copy surface", face.copy, "bt_o_copy");
+    onOff(row(), "Diagonal", face.diagonal, "bt_o_diag");
+    return;
+  }
+  int sm = seg(row(), {"Smooth", "Stepped"}, opts.smooth ? 0 : 1, "bt_o_smooth");
+  if (sm >= 0) opts.smooth = sm == 0;
+  if (round) {
+    int f = seg(row(), {"Filled", "Hollow", "Frame"}, (int)opts.fill, "bt_o_fill");
+    if (f >= 0) opts.fill = (Fill)f;
+  } else {
+    int f = seg(row(), {"Filled", "Frame"}, opts.fill == Fill::Frame ? 1 : 0, "bt_o_fill2");
+    if (f >= 0) opts.fill = f ? Fill::Frame : Fill::Filled;
+  }
+  if (opts.fill == Fill::Hollow)
+    if (int s = stepper(row(), "Thickness " + std::to_string(opts.thick), "bt_o_thick")) opts.thick = std::clamp(opts.thick + s, 1, 5);
+  if (round) onOff(row(), "Equal sides", opts.equal, "bt_o_equal");
+  if (shape == Shape::Ball) {
+    int pc = (int)std::lround(opts.cut * 100);
+    if (int s = stepper(row(), "Cut " + std::to_string(pc) + "%", "bt_o_cut")) opts.cut = std::clamp(pc + s * 10, 0, 90) / 100.0;
+  }
+  if (shape == Shape::Prism) {
+    if (int s = stepper(row(), "Sides " + std::to_string(opts.sides), "bt_o_sides")) {
+      const int steps[] = {3, 4, 5, 6, 8, 10, 12, 16, 24, 32, 64};
+      int i = 0;
+      while (i < 10 && steps[i] < opts.sides) i++;
+      opts.sides = steps[std::clamp(i + (steps[i] == opts.sides ? s : (s > 0 ? 0 : -1)), 0, 10)];
+    }
+    int tp = (int)std::lround(opts.top * 100);
+    if (int s = stepper(row(), "Top " + std::to_string(tp) + "%", "bt_o_top")) opts.top = std::clamp(tp + s * 10, 0, 100) / 100.0;
+    onOff(row(), "Star", opts.star, "bt_o_star");
+    int pre = seg(row(), {"Cylinder", "Cone", "Pyramid"}, -1, "bt_o_pre");
+    if (pre == 0) { opts.sides = 64; opts.top = 1; opts.star = false; }
+    if (pre == 1) { opts.sides = 64; opts.top = 0; opts.star = false; }
+    if (pre == 2) { opts.sides = 4; opts.top = 0; opts.star = false; }
+  }
+}
+
+void BuildTool::drawWheel(UI& ui, bool touch) {
+  auto& d = ui.d;
+  const float W = (float)ui.sw, H = (float)ui.sh;
+  d.rect(ui.full(), Color(0, 0, 0, 110));
+  WidgetId bg = ui.id("bt_wheel_bg");
+  ui.hit(bg, ui.full());
+  if (Pointer* p = ui.owned(bg); p && p->released && !p->moved) {  // (a tap beside everything closes it)
+    openWheel(false);
+    return;
+  }
+  const float cx = W * 0.5f, cy = H * 0.5f;
+  const float R = std::min(H * 0.32f, W * 0.2f);
+  const float r = std::clamp(R * 0.3f, ui.u(14), ui.u(24));
+  // (PC) the shape under the mouse: letting go of Alt over it picks it
+  int hover = -1;
+  if (!touch && ui.hasHover) {
+    float best = r * 1.4f;
+    for (int i = 0; i < build::kShapes; i++) {
+      float a = -PI / 2 + 2 * PI * i / build::kShapes;
+      float dx = ui.hoverX - (cx + R * std::cos(a)), dy = ui.hoverY - (cy + R * std::sin(a));
+      float dd = std::sqrt(dx * dx + dy * dy);
+      if (dd < best) {
+        best = dd;
+        hover = i;
+      }
+    }
+  }
+  wheelHover_ = hover;
+  for (int i = 0; i < build::kShapes; i++) {
+    float a = -PI / 2 + 2 * PI * i / build::kShapes;
+    vec2 c(cx + R * std::cos(a), cy + R * std::sin(a));
+    Rect hr{c.x - r, c.y - r, 2 * r, 2 * r};
+    WidgetId id = ui.id("bt_wheel_item", i);
+    ui.hit(id, hr);
+    Pointer* p = ui.owned(id);
+    const bool cur = (int)shape == i, hot = hover == i || p;
+    d.circle(c.x, c.y, r, hot ? Color(255, 255, 255, 70) : Color(16, 16, 20, 210), 32);
+    d.ring(c.x, c.y, r, cur ? std::max(2.0f, ui.s * 1.4f) : std::max(1.0f, ui.s * 0.6f), Color(255, 255, 255, cur || hot ? 240 : 110), 40);
+    drawShapeIcon(ui, Rect{c.x - r * 0.6f, c.y - r * 0.6f, r * 1.2f, r * 1.2f}, (Shape)i, kWhite);
+    tag(ui, c.x, c.y + r + ui.u(1), build::shapeName((Shape)i), 0.5f);
+    if (p && p->released && hr.contains(p->x, p->y)) {
+      setShape((Shape)i);
+      if (touch) {
+        openWheel(false);
+        return;
+      }
+    }
+  }
+  // the middle: what is chosen
+  d.circle(cx, cy, R * 0.42f, Color(0, 0, 0, 150), 40);
+  ui.labelCentered({cx - R, cy - ui.u(12), 2 * R, ui.u(10)}, build::shapeName(shape), kWhite, 0.75f);
+  std::string sub = shape == Shape::Single ? "one block" : shape == Shape::Face ? "push and pull" : opts.smooth ? "Smooth" : "Stepped";
+  ui.labelCentered({cx - R, cy + ui.u(2), 2 * R, ui.u(10)}, sub, kDim, 0.5f);
+  // left: its options
+  const float lw = std::min(ui.u(150), cx - R - r - ui.u(18));
+  if (lw > ui.u(60)) drawOptions(ui, Rect{cx - R - r - ui.u(10) - lw, ui.u(8), lw, H - ui.u(16)});
+  // right: undo, redo; (phone) close; (PC) how it closes
+  const float rx = cx + R + r + ui.u(10), rw = std::min(ui.u(90), W - rx - ui.u(8));
+  if (rw > ui.u(40)) {
+    float bh = ui.u(22), y = cy - bh * 1.6f;
+    if (toolButton(ui, ui.id("bt_w_undo"), {rx, y, rw, bh}, "Undo")) g_.undoHand(false);
+    y += bh + ui.u(4);
+    if (toolButton(ui, ui.id("bt_w_redo"), {rx, y, rw, bh}, "Redo")) g_.undoHand(true);
+    y += bh + ui.u(4);
+    if (touch) {
+      if (toolButton(ui, ui.id("bt_w_close"), {rx, y, rw, bh}, "Close")) openWheel(false);
+    } else {
+      ui.paragraph(rx, y + ui.u(2), rw, "Let go of Alt over a shape to pick it", kDim, 0.45f);
+    }
+  }
+}
+
+void BuildTool::drawHUD(UI& ui, Rect padArea, Rect modeBtn, bool touch) {
+  (void)modeBtn;
+  if (wheelOpen_) {
+    drawWheel(ui, touch);
+    return;
+  }
+  Game& g = g_;
+  auto& d = ui.d;
+  const float W = (float)ui.sw, H = (float)ui.sh;
+  const bool toolMode = g.mode == ToolMode::Place || g.mode == ToolMode::Break;
+  // ---- phone: the shape chip left of the pad, and the strip of shapes above it
+  if (touch && toolMode && g.ready) {
+    Rect chip{padArea.x - ui.u(46), padArea.b() - ui.u(34), ui.u(40), ui.u(34)};
+    if (toolButton(ui, ui.id("bt_chip"), chip, "", stripOpen_)) stripOpen_ = !stripOpen_;
+    drawShapeIcon(ui, Rect{chip.x + ui.u(8), chip.y + ui.u(3), chip.w - ui.u(16), chip.h * 0.55f}, shape, kWhite);
+    ui.labelCentered({chip.x, chip.b() - ui.u(12), chip.w, ui.u(10)}, build::shapeName(shape), kWhite, 0.4f);
+    if (stripOpen_) {
+      const float cw = ui.u(48), ch = ui.u(34);  // (wide enough for the longest word)
+      Rect grid{chip.r() - 3 * cw, chip.y - 3 * ch - ui.u(4), 3 * cw, 3 * ch};
+      d.rect(grid, Color(0, 0, 0, 120));
+      for (int i = 0; i < build::kShapes; i++) {
+        Rect b{grid.x + (i % 3) * cw, grid.y + (i / 3) * ch, cw - ui.u(1), ch - ui.u(1)};
+        if (toolButton(ui, ui.id("bt_strip", i), b, "", (int)shape == i)) {
+          setShape((Shape)i);
+          stripOpen_ = false;
+        }
+        drawShapeIcon(ui, Rect{b.x + ui.u(8), b.y + ui.u(3), b.w - ui.u(16), b.h * 0.55f}, (Shape)i, kWhite);
+        ui.labelCentered({b.x, b.b() - ui.u(12), b.w, ui.u(10)}, build::shapeName((Shape)i), kWhite, 0.4f);
+      }
+      for (auto& p : ui.pointers())  // (a touch anywhere else closes it)
+        if (p.justPressed && !grid.contains(p.sx, p.sy) && !chip.contains(p.sx, p.sy)) stripOpen_ = false;
+    }
+  }
+  if (!active()) return;
+  // ---- the points: handles on a phone (drag them; the arrows step the one touched last), dots on a PC
+  struct Handle { int k; ivec3 c; };
+  std::vector<Handle> hs;
+  for (size_t i = 0; i < pts_.size(); i++) hs.push_back({(int)i, pts_[i]});
+  for (size_t i = 0; i < extra_.size(); i++) hs.push_back({100 + (int)i, extra_[i]});
+  const bool handles = touch && holdPtr_ < 0;
+  vec2 dragAt(-1, -1);
+  for (const Handle& h : hs) {
+    vec2 sp;
+    if (!toScreen(ui, h.c.f() + vec3(0.5f, 0.5f, 0.5f), sp)) continue;
+    const bool extra = h.k >= 100, heightPt = h.k == 2 && need() == 3;
+    if (!handles) {
+      float rr = ui.u(extra ? 2.5f : 3.5f);
+      d.circle(sp.x, sp.y, rr + ui.u(1), Color(0, 0, 0, 160), 16);
+      d.circle(sp.x, sp.y, rr, kWhite, 16);
+      continue;
+    }
+    const float hr = ui.u(22);  // (44 points across: a fingertip)
+    WidgetId id = ui.id("bt_handle", h.k);
+    ui.hit(id, Rect{sp.x - hr, sp.y - hr, 2 * hr, 2 * hr});
+    Pointer* hp = ui.owned(id);
+    if (hp) {
+      sel_ = h.k;
+      if (hp->moved) {
+        moveHandle(h.k, g.cam.rayDir(hp->x + ui.ox, hp->y + ui.oy));
+        dragAt = vec2(hp->x, hp->y);
+      } else if (extra && !hp->released && nowSeconds() - hp->startTime >= kRemoveHold) {
+        extra_.erase(extra_.begin() + (h.k - 100));
+        sel_ = -1;
+        ghostKey_ = 0;
+        break;
+      }
+    }
+    const float rr = ui.u(hp ? 11 : 8) * (extra ? 0.8f : 1.0f);
+    d.circle(sp.x, sp.y, rr + ui.u(1.5f), Color(0, 0, 0, 170), 24);
+    d.circle(sp.x, sp.y, rr, Color(255, 255, 255, 235), 24);
+    if (heightPt) {  // (the height: an up-and-down arrow)
+      Color k(0, 0, 0, 220);
+      d.triangle(vec2(sp.x, sp.y - rr * 0.8f), vec2(sp.x - rr * 0.45f, sp.y - rr * 0.15f), vec2(sp.x + rr * 0.45f, sp.y - rr * 0.15f), k);
+      d.triangle(vec2(sp.x, sp.y + rr * 0.8f), vec2(sp.x + rr * 0.45f, sp.y + rr * 0.15f), vec2(sp.x - rr * 0.45f, sp.y + rr * 0.15f), k);
+    } else if (sel_ == h.k) {
+      d.circle(sp.x, sp.y, rr * 0.35f, Color(0, 0, 0, 220), 16);
+    }
+    // the one touched last: arrows step it up and down
+    if (sel_ == h.k && !hp) {
+      const float bs = ui.u(20);
+      Rect up{sp.x + hr, sp.y - bs - ui.u(1), bs, bs}, dn{sp.x + hr, sp.y + ui.u(1), bs, bs};
+      if (toolButton(ui, ui.id("bt_hup", h.k), up, "")) {
+        if (ivec3* p = handlePoint(h.k)) p->y++;
+      }
+      if (toolButton(ui, ui.id("bt_hdn", h.k), dn, "")) {
+        if (ivec3* p = handlePoint(h.k)) p->y--;
+      }
+      d.triangle(vec2(up.cx(), up.y + bs * 0.25f), vec2(up.x + bs * 0.25f, up.y + bs * 0.72f), vec2(up.r() - bs * 0.25f, up.y + bs * 0.72f), kWhite);
+      d.triangle(vec2(dn.cx(), dn.b() - bs * 0.25f), vec2(dn.r() - bs * 0.25f, dn.y + bs * 0.28f), vec2(dn.x + bs * 0.25f, dn.y + bs * 0.28f), kWhite);
+    }
+  }
+  // ---- its size and blocks: by the finger dragging a handle, under the crosshair (PC), or over it (phone)
+  if (drawing()) {
+    std::string t = build::shapeName(shape);
+    if (ghostOk_ || ghostCut_) {
+      ivec3 s = ghostHi_ - ghostLo_ + ivec3(1, 1, 1);
+      t += "  " + std::to_string(s.x) + " x " + std::to_string(s.y) + " x " + std::to_string(s.z);
+    }
+    if (ghostOk_) t += "  " + std::to_string(ghostBlocks_) + (ghostBlocks_ == 1 ? " block" : " blocks");
+    else if (!ghostWhy_.empty()) t += "  " + ghostWhy_;
+    if (!extra_.empty()) t += "  +" + std::to_string(extra_.size());
+    vec2 at(W * 0.5f, H * 0.5f + ui.u(26));
+    if (dragAt.x >= 0) at = dragAt - vec2(0, ui.u(52));
+    else if (touch) {
+      vec2 sp;
+      vec3 top((ghostLo_.x + ghostHi_.x + 1) * 0.5f, (float)ghostHi_.y + 1.6f, (ghostLo_.z + ghostHi_.z + 1) * 0.5f);
+      at = toScreen(ui, top, sp) ? sp - vec2(0, ui.u(12)) : vec2(W * 0.5f, ui.u(40));
+      at.y = std::clamp(at.y, ui.u(30), H - ui.u(200));
+    }
+    tag(ui, at.x, at.y, t);
+  }
+  if (!touch) {
+    // ---- PC: what the keys do now, under the crosshair; the shape chosen, over the hotbar
+    std::string hint;
+    if (shape == Shape::Face) hint = "Right: push out   Left: pull in   Ctrl+wheel: depth   Alt: wheel";
+    else if (drawing())
+      hint = std::string(breaking_ ? "Left" : "Right") + ": next point   X: extra point   C: clear points   Wheel: nearer, further   Esc: drop";
+    if (!hint.empty()) tag(ui, W * 0.5f, H * 0.5f + ui.u(40), hint, 0.45f);
+    std::string chosen = build::shapeName(shape);
+    if (shape != Shape::Face) chosen += opts.smooth ? "  Smooth" : "  Stepped";
+    tag(ui, W * 0.5f, H - ui.u(46), chosen, 0.5f);
+    return;
+  }
+  // ---- phone: drop, + Point and build, above the pad
+  if (drawing() && holdPtr_ < 0) {
+    const float bh = ui.u(26), gap = ui.u(4), rw = std::max(padArea.w, ui.u(132));
+    Rect row{padArea.r() - rw, padArea.y - bh - ui.u(6), rw, bh};
+    const float bw = (row.w - 2 * gap) / 3;
+    Rect xb{row.x, row.y, bw, bh}, pb{xb.r() + gap, row.y, bw, bh}, ok{pb.r() + gap, row.y, bw, bh};
+    if (toolButton(ui, ui.id("bt_drop"), xb, "")) cancel();
+    {
+      float k = bh * 0.22f, t = std::max(1.5f, ui.s * 1.1f);
+      d.line(vec2(xb.cx() - k, xb.cy() - k), vec2(xb.cx() + k, xb.cy() + k), t, kWhite);
+      d.line(vec2(xb.cx() - k, xb.cy() + k), vec2(xb.cx() + k, xb.cy() - k), t, kWhite);
+    }
+    if (toolButton(ui, ui.id("bt_point"), pb, "+ Point", armExtra_)) armExtra_ = !armExtra_;
+    if (toolButton(ui, ui.id("bt_ok"), ok, "")) finish();
+    {
+      float k = bh * 0.22f, t = std::max(1.5f, ui.s * 1.1f);
+      d.line(vec2(ok.cx() - k, ok.cy()), vec2(ok.cx() - k * 0.3f, ok.cy() + k * 0.7f), t, kWhite);
+      d.line(vec2(ok.cx() - k * 0.3f, ok.cy() + k * 0.7f), vec2(ok.cx() + k * 1.1f, ok.cy() - k * 0.8f), t, kWhite);
+    }
+    if (armExtra_) tag(ui, W * 0.5f, ui.u(40), "Tap where the extra point goes", 0.5f);
+  }
+}

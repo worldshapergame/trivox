@@ -11,6 +11,7 @@
 #include "core/jobs.h"
 #include "core/json.h"
 #include "core/util.h"
+#include "game/buildtool.h"
 #include "game/creative.h"
 #include "game/game.h"
 #include "cmd/host.h"
@@ -496,6 +497,7 @@ void App::keyEvent(int key, int mods, bool repeat) {
     } else if (game && screen == Screen::Playing) {
       if (game->padMenu) game->padMenu = false;
       else if (game->creative->open) game->creative->open = false;
+      else if (!game->paused && game->tool && game->tool->escape()) {}  // (the Build wheel closes, or a shape is dropped)
       else game->paused = !game->paused;
     } else if (screen != Screen::Title && screen != Screen::Playing) screen = game ? Screen::Playing : Screen::Title;
     return;
@@ -1508,11 +1510,14 @@ void App::testStep() {
   for (auto it = fakes_.begin(); it != fakes_.end();) {
     auto& f = *it;
     f.frames++;
-    float t = f.total > 0 ? std::min(1.0f, f.frames / (float)f.total) : 1.0f;
+    if (f.frames == 1) f.t0 = nowSeconds();
+    else if (f.still > 0 && nowSeconds() - f.t0 < f.still) f.held++;
+    const int mf = f.frames - f.held;
+    float t = f.total > 0 ? std::min(1.0f, mf / (float)f.total) : 1.0f;
     float x = f.x0 + (f.x1 - f.x0) * t, y = f.y0 + (f.y1 - f.y0) * t;
     if (f.frames == 1) ui.pointerDown(f.id, x, y);
     else ui.pointerMove(f.id, x, y);
-    if (f.frames > f.total) {
+    if (mf > f.total) {
       ui.pointerUp(f.id, x, y);
       it = fakes_.erase(it);
     } else {
@@ -1621,6 +1626,12 @@ void App::testStep() {
       fakes_.push_back({200 + (int64_t)scriptPos_, f(1) * pw, f(2) * ph, f(3) * pw, f(4) * ph, 0, frames, false});
       waitFrames_ = frames + 3;
       return;
+    }
+    if (c == "holddrag") {  // holddrag fx fy fx2 fy2 secs frames: a finger held still secs, then dragged (a shape drawn)
+      FakePointer fp{200 + (int64_t)scriptPos_, f(1) * pw, f(2) * ph, f(3) * pw, f(4) * ph, 0, (int)f(6, 20), false};
+      fp.still = f(5, 0.5);
+      fakes_.push_back(fp);
+      continue;
     }
     if (c == "hold") {  // hold fx fy frames (joystick / arrows)
       int frames = (int)f(3, 30);
@@ -2137,6 +2148,60 @@ void App::testStep() {
             }
         game->testGhost = std::move(g);
       }
+      continue;
+    }
+    // the build tools: "shape NAME [options]" chooses a shape (single line wall floor box ball prism circle face) and
+    // its options (smooth stepped filled hollow frame equal star; thick N, cut F, sides N, top F; Face: depth N,
+    // whole edges inside border, overwrite, copy, diagonal); "point X Y Z DX DY DZ [break]" sets its next point as a
+    // click (PC) or a tap (phone) along that ray (Face: pushes, or pulls); "extra X Y Z" drops an extra point;
+    // "build" builds what is drawn (the tick); "wheel open|close"
+    if (c == "shape" && game) {
+      BuildTool& t = *game->tool;
+      std::string n = a.size() > 1 ? a[1] : "single";
+      build::Shape s = build::Shape::Single;
+      for (int i = 0; i < build::kShapes; i++) {
+        std::string w = build::shapeName((build::Shape)i);
+        for (char& ch : w) ch = (char)std::tolower((unsigned char)ch);
+        if (w == n) s = (build::Shape)i;
+      }
+      t.setShape(s);
+      t.opts = build::ShapeOpts();
+      t.face = BuildTool::FaceOpts();
+      for (size_t i = 2; i < a.size(); i++) {
+        const std::string& o = a[i];
+        auto num = [&]() { return i + 1 < a.size() ? std::atof(a[++i].c_str()) : 0.0; };
+        if (o == "smooth") t.opts.smooth = true;
+        else if (o == "stepped") t.opts.smooth = false;
+        else if (o == "filled") t.opts.fill = build::Fill::Filled;
+        else if (o == "hollow") t.opts.fill = build::Fill::Hollow;
+        else if (o == "frame") t.opts.fill = build::Fill::Frame;
+        else if (o == "equal") t.opts.equal = true;
+        else if (o == "star") t.opts.star = true;
+        else if (o == "thick") t.opts.thick = (int)num();
+        else if (o == "cut") t.opts.cut = num();
+        else if (o == "sides") t.opts.sides = (int)num();
+        else if (o == "top") t.opts.top = num();
+        else if (o == "depth") t.face.depth = (int)num();
+        else if (o == "whole") t.face.part = build::FacePart::Whole;
+        else if (o == "edges") t.face.part = build::FacePart::Edges;
+        else if (o == "inside") t.face.part = build::FacePart::Inside;
+        else if (o == "border") t.face.part = build::FacePart::Border;
+        else if (o == "overwrite") t.face.overwrite = true;
+        else if (o == "copy") t.face.copy = true;
+        else if (o == "diagonal") t.face.diagonal = true;
+      }
+      continue;
+    }
+    if (c == "wheel" && game) { game->tool->openWheel(a.size() > 1 && a[1] == "open"); continue; }
+    if (c == "point" && game) {
+      const bool ok = game->tool->pointAlong(vec3(f(1), f(2), f(3)), vec3(f(4), f(5), f(6)), !(a.size() > 7 && a[7] == "break"));
+      logInfo("[test] point: %s, %zu points: %s", ok ? "set" : "not set", game->tool->points().size(), game->tool->lastReport.c_str());
+      continue;
+    }
+    if (c == "extra" && game) { game->tool->addExtra(ivec3((int)f(1), (int)f(2), (int)f(3))); continue; }
+    if (c == "build" && game) {
+      const bool ok = game->tool->finish();
+      logInfo("[test] build: %s: %s", ok ? "built" : "nothing", game->tool->lastReport.c_str());
       continue;
     }
     if (c == "hud" && game) { game->hudHidden = a.size() > 1 && a[1] == "off"; continue; }  // hud on|off

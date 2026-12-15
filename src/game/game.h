@@ -23,6 +23,15 @@
 
 class Sim;
 class CreativeMenu;
+class BuildTool;
+// What placing goes by (the build tools too): loose small plants (grass tufts, flowers: a tap on them places into
+// their cell), what a placed block takes the place of (air, water, gas, fire, those plants), and cells holding
+// nothing but markers of framed builders (arch/framed.h)
+namespace placing {
+bool softPlant(const Registry& reg, uint32_t s);
+bool replaceable(const Registry& reg, uint32_t s);
+bool markersOnly(const Registry& reg, uint32_t s);
+}  // namespace placing
 class GameCmdEnv;
 namespace cmd { class CommandHost; struct PreviewShape; }
 
@@ -74,7 +83,14 @@ class Game {
   // (the host) a hand edit kept for undo in a session: the cells, what they held before and what they hold now
   void keepHand(int session, const std::vector<ivec3>& cells, const std::vector<uint32_t>& was,
                 const std::vector<uint32_t>& now,
-                const std::vector<std::pair<ivec3, std::shared_ptr<const cmd::CmdBlock>>>* cbWas = nullptr);
+                const std::vector<std::pair<ivec3, std::shared_ptr<const cmd::CmdBlock>>>* cbWas = nullptr,
+                const std::string* label = nullptr);
+  // A build tool's change (game/buildtool.h): the cells' new states put into the world as one undo step named
+  // label ("wall of stone"); a big one in bulk. Returns the cells changed.
+  size_t buildEdit(const std::vector<std::pair<ivec3, uint32_t>>& sets, const std::string& label);
+  // the build tools inside Place and Break: shapes, Face, the Build wheel
+  std::unique_ptr<BuildTool> tool;
+  static constexpr float kReach = 96.0f;  // voxels (32 m): taps reach far, this is creative mode
   double handAt = -1e9;  // (sessionTime) when an action here last changed the world by hand
   // what a command did to a player (the host tells a visitor's game, which does it to its player)
   struct PlayerDo {
@@ -252,6 +268,7 @@ class Game {
     std::vector<ivec3> cells;
     std::vector<uint32_t> was, now;
     std::vector<std::pair<ivec3, std::shared_ptr<const cmd::CmdBlock>>> cbWas;
+    std::string label;  // (a build tool's: the step's name; else it is named by what changed)
   } hand_;
   struct HandScope {
     Game& g;
@@ -360,6 +377,8 @@ class Game {
   bool chatFocused_ = false;
   std::unique_ptr<GameCmdEnv> cmdEnv_;
   friend class GameCmdEnv;
+  friend class BuildTool;
+  bool modeHeldOpened_ = false;  // (phone) holding the mode button opened the Build wheel: its release is no tap
   float fps_ = 0;
   double lastSave_ = 0;
   std::vector<LodDraw> lodFar_, lodNear_;

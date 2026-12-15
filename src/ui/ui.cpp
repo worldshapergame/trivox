@@ -8,6 +8,7 @@ UI* g_ui = nullptr;
 
 void UI::pointerDown(int64_t pid, float x, float y) {
   x -= ox; y -= oy;
+  if (pid == 1) { hasHover = true; hoverX = x; hoverY = y; }
   for (auto& p : ptrs_)
     if (p.id == pid && !p.released) { p.x = x; p.y = y; return; }
   Pointer p;
@@ -16,6 +17,7 @@ void UI::pointerDown(int64_t pid, float x, float y) {
 }
 void UI::pointerMove(int64_t pid, float x, float y) {
   x -= ox; y -= oy;
+  if (pid == 1) { hasHover = true; hoverX = x; hoverY = y; }
   for (auto& p : ptrs_)
     if (p.id == pid && !p.released) {
       p.dx += x - p.x; p.dy += y - p.y;

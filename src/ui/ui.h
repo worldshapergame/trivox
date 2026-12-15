@@ -56,6 +56,9 @@ class UI {
   // many screen pixels per font pixel, so it stays readable on dense phone screens
   float density = 1.0f;
   float textMin = 1.0f;    // worked out per frame from density and fontScale
+  // the mouse (pointer 1) where it last was, pressed or not (UI coordinates): what it hovers over
+  bool hasHover = false;
+  float hoverX = 0, hoverY = 0;
 
   bool init() { return d.init(); }
   // events

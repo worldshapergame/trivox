@@ -149,7 +149,8 @@ class App {
                  uint64_t evals0 = 0, rays0 = 0, up0 = 0; std::vector<float> frames; double gpuSum = 0; int gpuN = 0; };
   Bench bench_;
   std::string shotDir_ = ".";
-  struct FakePointer { int64_t id; float x0, y0, x1, y1; int frames, total; bool up; };
+  // (still: seconds it holds still before it moves, as a finger held then dragged; held: the frames it did)
+  struct FakePointer { int64_t id; float x0, y0, x1, y1; int frames, total; bool up; double still = 0, t0 = 0; int held = 0; };
   std::vector<FakePointer> fakes_;
   bool testMode_ = false;
   bool testFailed_ = false;
