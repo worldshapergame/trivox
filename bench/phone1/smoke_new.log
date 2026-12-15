@@ -1,0 +1,140 @@
+error: XDG_RUNTIME_DIR is invalid or not set in the environment.
+ALSA lib confmisc.c:855:(parse_card) cannot find card '0'
+ALSA lib conf.c:5208:(_snd_config_evaluate) function snd_func_card_inum returned error: No such file or directory
+ALSA lib confmisc.c:422:(snd_func_concat) error evaluating strings
+ALSA lib conf.c:5208:(_snd_config_evaluate) function snd_func_concat returned error: No such file or directory
+ALSA lib confmisc.c:1342:(snd_func_refer) error evaluating name
+ALSA lib conf.c:5208:(_snd_config_evaluate) function snd_func_refer returned error: No such file or directory
+ALSA lib conf.c:5731:(snd_config_expand) Evaluate error: No such file or directory
+ALSA lib pcm.c:2721:(snd_pcm_open_noupdate) Unknown PCM default
+[audio] no output device: ALSA: Couldn't open audio device: No such file or directory
+GL: OpenGL ES 3.2 Mesa 25.2.8-0ubuntu0.24.04.5 / llvmpipe (LLVM 20.1.2, 256 bits) (GPU timing)
+content: 155 textures, 152 models
+[test] wait 10
+[test] screen settings
+[test] wait 5
+[test] screen title
+[test] setting distance 5
+[test] setting lodkm 4
+[test] setting loddetail 2
+[test] setting quality 2
+[test] create 42
+[test] waitready 180
+GPU light tracing is not available here: the CPU traces light
+light atlas: 2048 -> 4096 rows (16 MB)
+[test] wait 20
+[test] creative on
+[test] wait 10
+[test] creative off
+[test] wait 5
+[test] setting surface 0
+[test] wait 3
+[test] setting surface 1
+[test] wait 3
+[test] setting texdebug 1
+[test] wait 2
+[test] setting texdebug 2
+[test] wait 2
+[test] setting texdebug 3
+[test] wait 2
+[test] setting texdebug 4
+[test] wait 2
+[test] setting texdebug 5
+[test] wait 2
+[test] setting texdebug 0
+[test] setting surface 2
+[test] wait 3
+[test] fill -3 -1 -6 3 -1 -4 full water
+[test] fill -3 0 -7 3 2 -7 full glass
+[test] fill 4 0 -6 4 1 -6 full gold
+[test] setting reflect 0
+[test] wait 3
+[test] setting reflect 1
+[test] wait 3
+[test] setting reflect 2
+[test] wait 3
+[test] fill -7 0 -3 -7 3 3 full stone
+[test] fill -6 -1 -3 -4 -1 3 full stone
+[test] fill -6 0 -3 -4 3 3 full air
+[test] fill -5 0 0 -5 0 0 full lamp_warm
+[test] waitlamp 90 -7 0 1 0 -5 0 0
+[test] light of -7 16 1 face 0: known, lamps 0.94 of it, their middle -4.50 16.50 0.50
+[test] waitlamp 90 -6 -1 2 2 -5 0 0
+[test] light of -6 15 2 face 2: known, lamps 0.69 of it, their middle -4.50 16.50 0.50
+[test] fill -5 0 0 -5 0 0 full air
+[test] waitlamp 90 -7 0 1 0
+[test] light of -7 16 1 face 0: known, lamps 0.00 of it, their middle 0.00 0.00 0.00
+[test] fly on
+[test] setting daycycle 0
+[test] setting detail 1
+[test] fill 3 3 -3 4 4 -3 full stone_bricks
+[test] wait 40
+[test] waitlit 90 bodies
+[test] every body lit
+[test] setting detailauto 1
+[test] setting daycycle 1
+[test] leave
+[test] wait 5
+[test] create 7 4
+[test] waitready 180
+GPU light tracing is not available here: the CPU traces light
+[test] wait 10
+[test] checkparts 0
+[test] cmd /fill from 2 40 2 to 4 42 4 with stone
+[test] the command took 2.35 ms of the frame it was sent in
+[test] waitcmds 30
+[test] check game.get(3, 41, 3) ~= 0
+[test] cmd /undo
+[test] waitcmds 30
+[test] check game.get(3, 41, 3) == 0
+[test] cmd /redo then count stone within 8 of 3 41 3
+[test] waitchat 20 27 blocks
+[test] check game.get(3, 41, 3) ~= 0
+[test] cmd /give apple to me
+[test] waitchat 10 unknown block `apple`
+[test] controls pc
+[test] uikey /
+[test] chattype fill from 6 40 6 to 7 41 7 with stone bri
+[test] uikey Tab
+[test] uikey Return
+[test] waitcmds 30
+[test] check game.get(6, 40, 6) ~= 0 and game.get(7, 41, 7) ~= 0
+[test] cmd /fill from 10 40 10 to 12 41 12 with stone; place oak stairs facing north at 10 42 10; select from 10 40 10 to 12 42 12
+[test] waitcmds 30
+[test] cmd /rotate selection 90 then mirror selection along x then move selection 3 up
+[test] waitcmds 30
+[test] check game.get(11, 43, 11) ~= 0 and game.get(11, 40, 11) == 0
+[test] cmd /rotate selection 30
+[test] waitcmds 30
+[test] waitturned 1 30
+[test] check game.get(11, 43, 11) == 0
+[test] cmd /undo
+[test] waitcmds 30
+[test] check game.get(11, 43, 11) ~= 0
+[test] cmd /sphere of glass radius 3 at 20 50 20 then write "Hi" with stone at 30 40 30 then scale selection 2
+[test] the command took 99.88 ms of the frame it was sent in
+[test] waitcmds 30
+[test] check game.get(20, 50, 20) ~= 0 and game.get(20, 53, 20) ~= 0 and game.get(20, 54, 20) == 0
+[test] cmd /place command block at 40 40 40 running { place lamp_warm above self } every 1 s
+[test] waitfor 30 game.get(40, 41, 40) ~= 0
+[test] tweak 40 40 40
+[test] wait 5
+[test] uikey End ctrl
+[test] chattype ; place glass at 40 42 40
+[test] uikey Return ctrl
+[test] waitfor 30 game.get(40, 42, 40) ~= 0
+[test] tweak close
+[test] tweak 40 41 40
+[test] wait 5
+[test] tweak close
+[test] cmd /place command block at 44 40 40 running { place glass at 44 41 40 } on load
+[test] waitcmds 30
+[test] check game.get(44, 41, 40) == 0
+[test] leave
+[test] wait 5
+[test] open 7
+[test] waitready 180
+GPU light tracing is not available here: the CPU traces light
+[test] waitcblock 30 40 40 40 place glass at 40 42 40
+[test] waitfor 30 game.get(44, 41, 40) ~= 0
+[test] quit

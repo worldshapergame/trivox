@@ -1,0 +1,125 @@
+error: XDG_RUNTIME_DIR is invalid or not set in the environment.
+ALSA lib confmisc.c:855:(parse_card) cannot find card '0'
+ALSA lib conf.c:5208:(_snd_config_evaluate) function snd_func_card_inum returned error: No such file or directory
+ALSA lib confmisc.c:422:(snd_func_concat) error evaluating strings
+ALSA lib conf.c:5208:(_snd_config_evaluate) function snd_func_concat returned error: No such file or directory
+ALSA lib confmisc.c:1342:(snd_func_refer) error evaluating name
+ALSA lib conf.c:5208:(_snd_config_evaluate) function snd_func_refer returned error: No such file or directory
+ALSA lib conf.c:5731:(snd_config_expand) Evaluate error: No such file or directory
+ALSA lib pcm.c:2721:(snd_pcm_open_noupdate) Unknown PCM default
+[audio] no output device: ALSA: Couldn't open audio device: No such file or directory
+GL: OpenGL ES 3.2 Mesa 25.2.8-0ubuntu0.24.04.5 / llvmpipe (LLVM 20.1.2, 256 bits) (GPU timing)
+content: 155 textures, 152 models
+[test] setting resauto 0
+[test] setting res 1
+[test] setting distance 4
+[test] setting lodkm 4
+[test] setting loddetail 1
+[test] setting lodcards 0
+[test] setting quality 2
+[test] setting reflect 1
+[test] create 42
+[test] waitready 120
+GPU light tracing is not available here: the CPU traces light
+[test] setting stats 1
+[test] setting light 0
+[test] setting detail 1
+[test] time 0.4
+[test] fly on
+[test] cmd /rule time passes off
+[test] the command took 1.55 ms of the frame it was sent in
+[test] cmd /rule liquids flow off
+[test] waitcmds 20
+[test] waitworld 180
+[test] world settled: 202 chunks
+[test] distant terrain: 6 levels to 4.0 km, 436 columns, 839 tiles (243 drawn, 269031 quads), 75.6 ms per column, GPU 71.1 MB, CPU 53.9 MB, 0 columns coarser for lack of memory, light 28.1 MB in 1 pages of 32.0 MB, voxels up to 8.3 px, budget step 0, 436 columns made so far, re-lighting 0 ms a second
+[test] exact tiles: levels 1 to 2, 144 columns, 0 to make, 511 ms per column
+[test] fill 0 -1 -20 14 -1 -6 full stone
+[test] fill 0 0 -20 14 10 -6 full air
+[test] fill 4 0 -10 4 5 -10 full stone
+[test] fill 10 0 -10 10 5 -10 full stone
+[test] fill 4 0 -16 4 5 -16 full stone
+[test] fill 10 0 -16 10 5 -16 full stone
+[test] fill 4 6 -16 10 6 -10 slab stone_bricks
+[test] fill 6 0 -13 6 0 -13 wedge stone
+[test] fill 8 0 -13 8 0 -13 stairs stone
+[test] fill 2 0 -8 2 3 -8 pillar_4 stone
+[test] fill -44 -3 4 -4 -3 44 full stone
+[test] fill -44 -2 4 -4 -1 44 full water
+[test] fill -44 0 4 -4 12 44 full air
+[test] fill -45 -2 44 -4 7 45 full bricks
+[test] fill -45 -2 4 -45 7 44 full stone_bricks
+[test] fill -40 0 43 -36 4 43 full wool_red
+[test] fill -30 0 43 -26 4 43 full wool_yellow
+[test] fill -20 0 43 -16 4 43 full wool_blue
+[test] fill -33 6 43 -33 6 43 full lamp_warm
+[test] fill -23 6 43 -23 6 43 full glowstone
+[test] fill -44 0 20 -44 3 24 full gold
+[test] fill -44 0 30 -44 3 34 full glass
+[test] wait 20
+[test] waitworld 180
+[test] world settled: 202 chunks
+[test] distant terrain: 6 levels to 4.0 km, 436 columns, 839 tiles (243 drawn, 269031 quads), 75.0 ms per column, GPU 71.1 MB, CPU 53.9 MB, 0 columns coarser for lack of memory, light 28.1 MB in 1 pages of 32.0 MB, voxels up to 8.3 px, budget step 0, 444 columns made so far, re-lighting 0 ms a second
+[test] exact tiles: levels 1 to 2, 144 columns, 0 to make, 506 ms per column
+[test] lightbench warm 400 all
+[bench] warm: done after 0.64 s | texel evals 0k rays 0.0M uploaded 0.00 MB | frame avg 211.59 ms p95 212.89 ms max 212.89 ms, 2/2 over 16.7 ms | detail 1, in view 35 chunks (0 detailed), 81245 faces in view, detail texels 0k, jobs<=2, rate 334k/s
+[bench] warm: drawn 35 chunks, 434 draw calls, 38k quads, 56k tris | cave culling on: 8 hidden, search 159 chunks 0.081 ms
+[bench] warm: distant terrain 269 tile draws in 360 draw calls of 1517 runs, 269031 quads
+[bench] warm: 3D view 2400x1080 (100% fixed), GPU 203.30 ms avg over 3 frames
+[test] look 30 -18
+[test] wait 3
+[test] lightbench settle 60 all
+[bench] settle: done after 0.71 s | texel evals 0k rays 0.0M uploaded 0.00 MB | frame avg 232.88 ms p95 234.53 ms max 234.53 ms, 2/2 over 16.7 ms | detail 1, in view 34 chunks (0 detailed), 75771 faces in view, detail texels 0k, jobs<=2, rate 334k/s
+[bench] settle: drawn 32 chunks, 386 draw calls, 32k quads, 47k tris | cave culling on: 27 hidden, search 129 chunks 0.086 ms
+[bench] settle: distant terrain 234 tile draws in 318 draw calls of 1351 runs, 286764 quads
+[bench] settle: 3D view 2400x1080 (100% fixed), GPU 41.79 ms avg over 3 frames
+[test] shot view_wide.png
+[test] screenshot ./view_wide.png: ok
+[test] framebench wide_1 6
+[bench] wide_1: done after 6.10 s | texel evals 0k rays 0.0M uploaded 0.00 MB | frame avg 234.16 ms p95 253.50 ms max 278.48 ms, 25/25 over 16.7 ms | detail 1, in view 34 chunks (0 detailed), 75771 faces in view, detail texels 0k, jobs<=2, rate 334k/s
+[bench] wide_1: drawn 32 chunks, 386 draw calls, 32k quads, 47k tris | cave culling on: 27 hidden, search 129 chunks 0.151 ms
+[bench] wide_1: distant terrain 234 tile draws in 318 draw calls of 1351 runs, 286764 quads
+[bench] wide_1: 3D view 2400x1080 (100% fixed), GPU 48.40 ms avg over 26 frames
+[test] look 30 -60
+[test] wait 3
+[test] lightbench settle 60 all
+[bench] settle: done after 0.69 s | texel evals 0k rays 0.0M uploaded 0.00 MB | frame avg 98.80 ms p95 103.57 ms max 103.57 ms, 6/6 over 16.7 ms | detail 1, in view 13 chunks (0 detailed), 28849 faces in view, detail texels 0k, jobs<=2, rate 334k/s
+[bench] settle: drawn 12 chunks, 27 draw calls, 6k quads, 22k tris | cave culling on: 62 hidden, search 27 chunks 0.084 ms
+[bench] settle: distant terrain 8 tile draws in 4 draw calls of 22 runs, 744 quads
+[bench] settle: 3D view 2400x1080 (100% fixed), GPU 0.77 ms avg over 7 frames
+[test] shot view_down.png
+[test] screenshot ./view_down.png: ok
+[test] framebench down_1 6
+[bench] down_1: done after 6.04 s | texel evals 0k rays 0.0M uploaded 0.00 MB | frame avg 97.50 ms p95 103.43 ms max 109.86 ms, 61/61 over 16.7 ms | detail 1, in view 13 chunks (0 detailed), 28849 faces in view, detail texels 0k, jobs<=2, rate 334k/s
+[bench] down_1: drawn 12 chunks, 27 draw calls, 6k quads, 22k tris | cave culling on: 62 hidden, search 27 chunks 0.074 ms
+[bench] down_1: distant terrain 8 tile draws in 4 draw calls of 22 runs, 744 quads
+[bench] down_1: 3D view 2400x1080 (100% fixed), GPU 0.82 ms avg over 62 frames
+[test] look 120 0
+[test] wait 3
+[test] lightbench settle 60 all
+[bench] settle: done after 0.75 s | texel evals 0k rays 0.0M uploaded 0.00 MB | frame avg 256.30 ms p95 264.99 ms max 264.99 ms, 2/2 over 16.7 ms | detail 1, in view 45 chunks (0 detailed), 95577 faces in view, detail texels 0k, jobs<=2, rate 334k/s
+[bench] settle: drawn 43 chunks, 401 draw calls, 48k quads, 62k tris | cave culling on: 14 hidden, search 124 chunks 0.086 ms
+[bench] settle: distant terrain 238 tile draws in 312 draw calls of 1389 runs, 378065 quads
+[bench] settle: 3D view 2400x1080 (100% fixed), GPU 76.29 ms avg over 3 frames
+[test] shot view_flat.png
+[test] screenshot ./view_flat.png: ok
+[test] framebench flat_1 6
+[bench] flat_1: done after 6.17 s | texel evals 0k rays 0.0M uploaded 0.00 MB | frame avg 258.03 ms p95 296.10 ms max 338.96 ms, 23/23 over 16.7 ms | detail 1, in view 45 chunks (0 detailed), 95577 faces in view, detail texels 0k, jobs<=2, rate 334k/s
+[bench] flat_1: drawn 43 chunks, 401 draw calls, 48k quads, 62k tris | cave culling on: 14 hidden, search 124 chunks 0.089 ms
+[bench] flat_1: distant terrain 238 tile draws in 312 draw calls of 1389 runs, 378065 quads
+[bench] flat_1: 3D view 2400x1080 (100% fixed), GPU 74.86 ms avg over 24 frames
+[test] look 225 -14
+[test] wait 3
+[test] lightbench settle 60 all
+[bench] settle: done after 0.64 s | texel evals 0k rays 0.0M uploaded 0.00 MB | frame avg 326.73 ms p95 326.73 ms max 326.73 ms, 1/1 over 16.7 ms | detail 1, in view 30 chunks (0 detailed), 76931 faces in view, detail texels 0k, jobs<=2, rate 334k/s
+[bench] settle: drawn 28 chunks, 427 draw calls, 20k quads, 67k tris | cave culling on: 27 hidden, search 75 chunks 0.140 ms
+[bench] settle: distant terrain 269 tile draws in 359 draw calls of 1684 runs, 355703 quads
+[bench] settle: 3D view 2400x1080 (100% fixed), GPU 105.32 ms avg over 2 frames
+[test] shot view_lake.png
+[test] screenshot ./view_lake.png: ok
+[test] framebench lake_1 6
+[bench] lake_1: done after 6.16 s | texel evals 0k rays 0.0M uploaded 0.00 MB | frame avg 309.20 ms p95 342.97 ms max 342.97 ms, 19/19 over 16.7 ms | detail 1, in view 30 chunks (0 detailed), 76931 faces in view, detail texels 0k, jobs<=2, rate 334k/s
+[bench] lake_1: drawn 28 chunks, 427 draw calls, 20k quads, 67k tris | cave culling on: 27 hidden, search 75 chunks 0.094 ms
+[bench] lake_1: distant terrain 269 tile draws in 359 draw calls of 1684 runs, 355703 quads
+[bench] lake_1: 3D view 2400x1080 (100% fixed), GPU 97.25 ms avg over 20 frames
+[test] quit

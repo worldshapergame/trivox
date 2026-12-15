@@ -1,0 +1,11 @@
+build_old exit 0 in 161 s
+build_new exit 0 in 190 s
+old1 exit 0 in 252 s
+new1 exit 0 in 260 s
+new2 exit 0 in 239 s
+old2 exit 0 in 247 s
+ghost1 wall 309.584668597 s, EXIT 0
+ghost2 wall 309.198928670 s, EXIT 0
+dump_old exit 0 files 30
+dump_new exit 0 files 30
+ALL DONE
