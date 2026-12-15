@@ -301,7 +301,8 @@ whatever it is, and each action is one step of undo, shared with the commands' `
   takes the joined blocks of one kind, and the box's sides can be dragged. Then Copy, Cut, Paste, Duplicate, Move,
   Stack, Smear, Erase, Fill, Replace, Mirror and Extrude.
   - A pasted copy floats as a ghost with handles: move it, turn it to any angle and size it with the pad (a phone:
-    drag it, pinch to size, twist to turn). It stays for more stamps until Done.
+    drag it, pinch to size, twist to turn by the pad's step, or by any angle with Turn: free). It stays for more
+    stamps until Done.
   - **Copies:** +N spreads N copies from where it was copied up to the ghost, sharing out its turn and size, so a
     row twists and tapers; -N repeats the whole move N times, for spirals and coiling stairs.
   - **How it lands:** Exact (every block keeps its own turn, size and offset), Stepped (a block per cell), Loose (one

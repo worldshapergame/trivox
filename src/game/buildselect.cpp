@@ -1146,6 +1146,7 @@ bool BuildTool::selPointer(Pointer& p, vec3 dir) {
       pinAng0_ = ang;
       pinSize0_ = g.pad.size;
       pinTurns_ = 0;
+      pinDeg_ = 0;
       return true;
     }
     const int size = (int)std::lround(pinSize0_ * dist / pinDist0_ / 4.0f) * 4;
@@ -1153,11 +1154,17 @@ bool BuildTool::selPointer(Pointer& p, vec3 dir) {
     float da = ang - pinAng0_;
     while (da > PI) da -= 2 * PI;
     while (da < -PI) da += 2 * PI;
-    const float step = std::max(1, g.pad.step) * PI / 180.0f;
-    const int turns = (int)std::lround(da / step);
     // (clockwise on the screen, looking down on it, is clockwise seen from above: a negative turn about up)
-    for (; pinTurns_ < turns; pinTurns_++) g.pad.turn(ivec3(0, 1, 0), -(float)g.pad.step);
-    for (; pinTurns_ > turns; pinTurns_--) g.pad.turn(ivec3(0, 1, 0), (float)g.pad.step);
+    if (freeTurn) {  // the fingers' own angle, to the whole degree (the ghost is made again only when it changes)
+      const int deg = (int)std::lround(da * 180.0f / PI);
+      if (deg != pinDeg_) g.pad.turn(ivec3(0, 1, 0), -(float)(deg - pinDeg_));
+      pinDeg_ = deg;
+    } else {
+      const float step = std::max(1, g.pad.step) * PI / 180.0f;
+      const int turns = (int)std::lround(da / step);
+      for (; pinTurns_ < turns; pinTurns_++) g.pad.turn(ivec3(0, 1, 0), -(float)g.pad.step);
+      for (; pinTurns_ > turns; pinTurns_--) g.pad.turn(ivec3(0, 1, 0), (float)g.pad.step);
+    }
     g.pad.shownAt = g.sessionTime;
     return true;
   }
@@ -1374,7 +1381,7 @@ void BuildTool::drawSelectBar(UI& ui, Rect r, bool compact) {
     y += 2 * (rh + gap);
   }
   if (settings) {  // how it lands, what it overwrites, its copies (and on a phone: stamp, done)
-    const int cols = fl_.on && compact ? 7 : 5;
+    const int cols = fl_.on && compact ? 8 : 5;
     const float bw = (r.w - gap * (cols - 1)) / cols;
     auto at = [&](int i) { return Rect{r.x + i * (bw + gap), y, bw, rh}; };
     if (button(ui, ui.id("sel_how"), at(0), std::string("How: ") + stampHowName(stampHow), false, 0.42f)) {
@@ -1392,8 +1399,11 @@ void BuildTool::drawSelectBar(UI& ui, Rect r, bool compact) {
     }
     if (button(ui, ui.id("sel_cplus"), at(4), "+", false, 0.6f, !canCopies)) setFloatCopies(fl_.copies == -2 ? 1 : fl_.copies + 1);
     if (fl_.on && compact) {
-      if (button(ui, ui.id("sel_stamp"), at(5), "Stamp")) stampFloat();
-      if (button(ui, ui.id("sel_done"), at(6), "Done")) dropFloat();
+      // (a twist of two fingers on it turns it by the pad's step, or by any angle)
+      if (button(ui, ui.id("sel_free"), at(5), freeTurn ? "Turn: free" : "Turn: " + std::to_string(std::max(1, g_.pad.step)) + "\xC2\xB0", freeTurn, 0.42f))
+        freeTurn = !freeTurn;
+      if (button(ui, ui.id("sel_stamp"), at(6), "Stamp")) stampFloat();
+      if (button(ui, ui.id("sel_done"), at(7), "Done")) dropFloat();
     }
   }
   if (closeWheel && wheelOpen_ && !g_.pcControls) openWheel(false);
@@ -1489,7 +1499,7 @@ void BuildTool::drawSelect(UI& ui, Rect padArea, bool touch) {
   if (!has && !fl_.on) tag(ui, W * 0.5f, ui.u(40), "Tap two corners, or double-tap a block for the joined ones", 0.5f);
   else if (tapStage_ == 1 && !fl_.on) tag(ui, W * 0.5f, ui.u(40), "Tap the second corner", 0.5f);
   const int rows = fl_.on ? 1 : 2;
-  const float rh = ui.u(26), bw = std::min(W - ui.u(300), ui.u(fl_.on ? 7 * 52 : 7 * 56));
+  const float rh = ui.u(26), bw = std::min(W - ui.u(300), ui.u(fl_.on ? 8 * 50 : 7 * 56));
   if (bw > ui.u(150)) {
     Rect bar{W * 0.5f - bw * 0.5f, H - ui.u(32) - rows * rh - (rows - 1) * ui.u(2), bw, rows * rh + (rows - 1) * ui.u(2)};
     drawSelectBar(ui, bar, true);

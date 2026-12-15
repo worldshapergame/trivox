@@ -160,6 +160,7 @@ class BuildTool {
   static const char* overwriteName(Overwrite o);
   StampHow stampHow = StampHow::Exact;
   Overwrite overwrite = Overwrite::All;
+  bool freeTurn = false;  // (phone) a two-finger twist turns the floating copy by any angle (whole degrees), not by pad steps
   bool selectMode() const;                       // Select is the mode (and the world is ready)
   bool selection(ivec3& lo, ivec3& hi) const;    // the selection's box (false: none)
   void select(ivec3 a, ivec3 b);                 // its corners (commands' selection too)
@@ -301,7 +302,7 @@ class BuildTool {
   std::vector<std::pair<int64_t, vec2>> fingers_;
   bool pinching_ = false;
   float pinDist0_ = 1, pinAng0_ = 0;
-  int pinSize0_ = 16, pinTurns_ = 0;
+  int pinSize0_ = 16, pinTurns_ = 0, pinDeg_ = 0;  // (pad steps, or whole degrees when the turn is free, turned so far)
   Rect floatRect_{0, 0, 0, 0};  // where the floating copy was on the screen last frame (UI units)
   bool floatRectOk_ = false;
   // its ghost: a sample of its blocks (the copy itself when small) stamped where it is
