@@ -1795,8 +1795,10 @@ void BuildTool::drawRepeats(UI& ui, Rect r, bool touch) {
       if (powersOpen_) repSel_ = -1;
     }
     if (powersOpen_) {
-      auto sw = [&](Rect bb, const char* idn, const char* label, bool& v, bool may) {
-        if (toolButton(ui, ui.id(idn), bb, label, v && may, 0.42f)) {
+      auto sw = [&](Rect bb, const char* idn, const char* label, bool& v, bool may, float px) {
+        const bool hit = toolButton(ui, ui.id(idn), bb, "", v && may);
+        d.textCentered(bb, label, px, kWhite);
+        if (hit) {
           if (!may) report(std::string(label) + " is not in survival building");
           else {
             v = !v;
@@ -1816,20 +1818,30 @@ void BuildTool::drawRepeats(UI& ui, Rect r, bool touch) {
                          {"bt_p_fast", "Fast", &pw.fast, true},       {"bt_p_static", "Static", &g_.pad.fixed, true},
                          {"bt_p_far", "Far reach", &pw.farReach, !surv}, {"bt_p_clip", "No clip", &pw.noClip, !surv}};
       const int per = touch ? 2 : 3;
+      // (one size of type for all six: the size the longest fits at, as fitLabel would pick it)
+      float px = ui.textPx(0.42f);
+      const float room = (panel.w - 2 * pad) / per - ui.u(1) - ui.u(6);
+      for (const Sw& s : sws)
+        while (px > 1 && d.textWidth(s.label, px) > room) px -= 1;
       Rect a;
       for (int i = 0; i < 6; i++) {
         if (i % per == 0) a = row();
         const float wc = a.w / per;
-        sw({a.x + (i % per) * wc, a.y, wc - ui.u(1), a.h}, sws[i].id, sws[i].label, *sws[i].v, sws[i].may);
+        sw({a.x + (i % per) * wc, a.y, wc - ui.u(1), a.h}, sws[i].id, sws[i].label, *sws[i].v, sws[i].may, px);
       }
       if (pw.air)
         if (int s2 = stepper(row(), "Air distance " + num(std::round(g_.airDistance())), "bt_p_dist", 0)) {
           pw.airDist = std::clamp(pw.airDist + s2 * 3, 3, 48);
           changed = true;
         }
-      if (surv) {  // (two lines: one would not fit the panel)
-        fitLabel(ui, row(), "Survival: 15 away, 32 a side,", kDim, 0.42f);
-        fitLabel(ui, row(), "1024 blocks, 8 copies at most", kDim, 0.42f);
+      if (surv) {  // (two lines, close together as one note, in two rows' room: one line would not fit the panel)
+        const Rect r1 = row(), r2 = row();
+        const char* const ln[2] = {"Survival: 15 away, 32 a side,", "1024 blocks, 8 copies at most"};
+        float lpx = ui.textPx(0.42f);
+        for (const char* t : ln)
+          while (lpx > 1 && d.textWidth(t, lpx) > r1.w - ui.u(6)) lpx -= 1;
+        const float th = 8 * lpx, pitch = th * 1.6f, mid = (r1.y + r2.y + r2.h) * 0.5f;
+        for (int k = 0; k < 2; k++) d.textCentered({r1.x, mid + (k - 0.5f) * pitch - th * 0.5f, r1.w, th}, ln[k], lpx, kDim);
       }
     }
   }

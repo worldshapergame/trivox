@@ -77,6 +77,10 @@ jobs:
       # two players (desktop GL host, GL ES visitor) through a local relay and broker: join, mods, edits, chat, leave
       - name: Multiplayer test
         run: tests/multiplayer.sh build/trivox "$RUNNER_TEMP/mp"
+      # the build tools with two players the same way: each sees the other's ghost, a visitor's shape, carve and stamp
+      # built on both sides, its undo taking back only its own, and survival reach held by the host
+      - name: Multiplayer build tools test
+        run: tests/multiplayer_build.sh build/trivox "$RUNNER_TEMP/mpb"
       # The public servers players use, from the internet: a note there and back through each one, and every
       # candidate relay (to choose the list in src/net/signal.cpp). Their outages must not fail the build, so these
       # only report.

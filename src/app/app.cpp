@@ -2560,12 +2560,15 @@ void App::testStep() {
       if (netCheck_) logInfo("[test] connection check: %s", netCheck_->result().summary().c_str());
       continue;
     }
-    if (c == "waitcmds" || c == "waitchat" || c == "waitcblock" || c == "waitdef") {
-      // waitcmds SECS: until the commands running here are done; waitchat SECS TEXT: until a chat line has TEXT;
+    if (c == "waitcmds" || c == "waitchat" || c == "waitcblock" || c == "waitdef" || c == "waitfingers") {
+      // waitcmds SECS: until the commands running here are done; waitfingers SECS: until every finger a tap, drag,
+      // holddrag or hold put down is lifted (they run beside the lines after them); waitchat SECS TEXT: until a chat
+      // line has TEXT;
       // waitcblock SECS X Y Z TEXT: until the command block there holds TEXT (here: a visitor sees what the host has);
       // waitdef SECS NAME: until NAME is known here as a definition (a visitor learns the host's)
       bool ok = true;
       if (c == "waitcmds") ok = !game || !game->cmds || !game->cmds->busy();
+      else if (c == "waitfingers") ok = fakes_.empty();
       else if (c == "waitdef") ok = game && a.size() > 2 && game->isDefName(a[2]);
       else if (c == "waitcblock") {
         size_t at = 0;
