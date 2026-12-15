@@ -446,6 +446,161 @@ void previewPaste(Exec& ex, const Stmt& st, std::vector<PreviewShape>& out) {
   }
 }
 
+// ------------------------------------------------------------------ stamp: copy and paste in one
+// stamp <area> at <place> [turned, around, mirrored, sized, copies] [stepped|carved|skip air]: what the area holds
+// lands at the place as paste lands a copy (its bottom middle there), without touching anyone's clipboard (command
+// blocks and mods: game.stamp). One edit: it reads the area (carved: and each copy's box where it lands), then
+// works out every cell.
+int runStamp(Exec& ex, const Stmt& st) {
+  RegionP area;
+  bool isSel;
+  if (!subject(ex, st, area, isSel)) return RES_ERR;
+  Anchor at;
+  if (!pasteAt(ex, at)) return RES_ERR;
+  const ivec3 anchor = bottomMiddle(area->lo, area->hi);
+  Clipboard shape;  // (where it was and its box: all pastePlan reads)
+  shape.hasFrom = true;
+  shape.from = anchor;
+  shape.lo = area->lo - anchor;
+  shape.hi = area->hi - anchor;
+  auto p = std::make_shared<PastePlan>();
+  if (!pastePlan(ex, shape, at.cell, *p)) return RES_ERR;
+  if (!p->grid && p->moves.empty()) return ex.fail("too many copies"), RES_ERR;
+  const bool skipAir = ex.flag("skip air") || !p->grid;
+  RegionP reads = area;
+  if (p->carve)
+    for (const build::Move& m : p->moves) {
+      ivec3 a, c;
+      movedBox(m, shape.lo, shape.hi, a, c);
+      reads = unionRegion(reads, boxRegion(a - ivec3(1, 1, 1), c + ivec3(1, 1, 1)));
+    }
+  auto op = std::make_unique<EditOp>();
+  op->area = reads;
+  op->readAir = !skipAir;
+  Registry* reg = &ex.reg;
+  World* w = &ex.world;
+  CmdBlocks* cb = &ex.host.blocks;
+  const ivec3 to = at.cell;
+  op->plan = [reg, w, cb, area, anchor, to, p](EditOp& o) {
+    Reader rd(*w);
+    std::vector<std::pair<ivec3, uint32_t>> src;  // (relative to the anchor)
+    int64_t blocks = 0;
+    for (auto& c : o.read)
+      if (area->contains(c.first, &rd)) {
+        src.push_back({c.first - anchor, c.second});
+        blocks += c.second != 0;
+      }
+    if (!blocks) {
+      o.error = "there is nothing there to stamp";
+      return;
+    }
+    if (p->grid) {
+      StateMap sm(*reg, p->M);
+      for (auto& c : src) o.list.push_back({to + p->M.apply(c.first), sm(c.second)});
+      if (cb->size())
+        for (auto& c : src)
+          if (const CmdBlock* k = cb->get(c.first + anchor)) o.carry[to + p->M.apply(c.first)] = std::make_shared<CmdBlock>(*k);
+      return;
+    }
+    if (blocks * (int64_t)p->moves.size() > kPasteBlocksMost) {
+      o.error = "that is more than " + std::to_string(kPasteBlocksMost) + " blocks: fewer copies, or a smaller area";
+      return;
+    }
+    build::Cells solid;
+    solid.reserve((size_t)blocks);
+    for (auto& c : src)
+      if (c.second) solid.push_back(c);
+    if (!p->carve) {
+      build::Cells cells;
+      build::stamp(*reg, solid, p->moves, p->stepped ? build::How::Stepped : build::How::Exact, cells);
+      o.list.assign(cells.begin(), cells.end());
+      return;
+    }
+    // carved: each block shape under each move, cut out of what is where it lands (as it was read)
+    std::vector<build::Cut> base;
+    std::unordered_set<uint64_t> seen;
+    for (auto& e : solid) {
+      const BlockState& bs = reg->state(e.second);
+      for (int i = 0; i < bs.n; i++) {
+        build::Cut c;
+        if (build::layerCut(*reg, bs.l[i], e.first, c) && seen.insert(cutKey(c)).second) base.push_back(c);
+      }
+    }
+    if (base.size() * p->moves.size() > kPasteCutsMost) {
+      o.error = "too big to carve with: " + std::to_string(kPasteCutsMost) + " block shapes at most";
+      return;
+    }
+    std::unordered_map<ivec3, uint32_t, IVec3Hash> now;
+    for (auto& c : o.read) now[c.first] = c.second;
+    std::unordered_map<ivec3, uint32_t, IVec3Hash> out;
+    std::vector<ivec3> order;
+    for (const build::Move& m : p->moves)
+      for (const build::Cut& b0 : base) {
+        build::Cut c = build::movedCut(b0, m);
+        c.keep = false;
+        build::cutSteps(c);
+        ivec3 lo, hi;
+        build::cutCells(*reg, c, lo, hi);
+        for (int y = lo.y; y <= hi.y; y++)
+          for (int z = lo.z; z <= hi.z; z++)
+            for (int x = lo.x; x <= hi.x; x++) {
+              const ivec3 q(x, y, z);
+              auto o1 = out.find(q);
+              uint32_t s = 0;
+              if (o1 != out.end()) s = o1->second;
+              else {
+                auto n = now.find(q);
+                s = n == now.end() ? 0 : n->second;
+              }
+              if (!s || build::cutCellSide(c, q) < 0) continue;
+              uint32_t r = s;
+              if (p->stepped) {
+                if (build::insideCut(*reg, c, build::D3(x + 0.5, y + 0.5, z + 0.5))) r = 0;
+              } else if (!build::carveState(*reg, s, q, c, r)) {
+                continue;
+              }
+              if (r == s) continue;
+              if (o1 == out.end()) order.push_back(q);
+              out[q] = r;
+            }
+        if (order.size() > kPasteCarveCells) {
+          o.error = "too big to carve with (" + std::to_string(kPasteCarveCells) + " cells at most)";
+          return;
+        }
+      }
+    for (ivec3 q : order) o.list.push_back({q, out[q]});
+  };
+  std::string what = " at " + fmtPos(to);
+  if (!p->words.empty()) what += " (" + p->words + ")";
+  op->done = movedReport(ex, p->carve ? "Carved with" : "Stamped", "it" + what);
+  return ex.edit(std::move(op));
+}
+void previewStamp(Exec& ex, const Stmt& st, std::vector<PreviewShape>& out) {
+  RegionP area;
+  bool isSel;
+  Anchor at;
+  if (!subject(ex, st, area, isSel) || !pasteAt(ex, at)) return;
+  const ivec3 anchor = bottomMiddle(area->lo, area->hi);
+  Clipboard shape;
+  shape.hasFrom = true;
+  shape.from = anchor;
+  shape.lo = area->lo - anchor;
+  shape.hi = area->hi - anchor;
+  PastePlan p;
+  if (!pastePlan(ex, shape, at.cell, p)) return;
+  if (p.grid) {
+    ivec3 a = p.M.apply(shape.lo), c = p.M.apply(shape.hi);
+    boxLines(at.cell + ivec3(std::min(a.x, c.x), std::min(a.y, c.y), std::min(a.z, c.z)),
+             at.cell + ivec3(std::max(a.x, c.x), std::max(a.y, c.y), std::max(a.z, c.z)), out);
+    return;
+  }
+  for (size_t k = 0; k < p.moves.size() && k < 32; k++) {
+    ivec3 a, c;
+    movedBox(p.moves[k], shape.lo, shape.hi, a, c);
+    boxLines(a, c, out);
+  }
+}
+
 // ------------------------------------------------------------------ move, clone, stack
 // how far: by a distance (5 up, 3 north + 2 east), or to a place (its bottom middle goes there)
 bool distance(Exec& ex, const RegionP& area, ivec3& d, bool required) {
@@ -1027,6 +1182,28 @@ void addTransformCommands(std::vector<CmdDef>& out) {
              "(a spiral). carved cuts the copy's shape out of what is there";
     c.run = runPaste;
     c.preview = previewPaste;
+    add(c);
+  }
+  {
+    CmdDef c;
+    c.names = "stamp|stamp copy";
+    c.group = "Copy & transform";
+    c.effect = O_CREATES;
+    c.help = "copies blocks to a place in one go, as paste lands them (turned, sized, copies, carved), the clipboard untouched";
+    c.object = K_TARGET;
+    c.objectHelp = "what blocks or area";
+    c.phrases = {P("at|on|onto|into", K_POS, false, true, "place"), P("rotated|turned", K_ANGLE, false, false, "angle"),
+                 P("around|about", K_AXIS, false, false, "axis"), P("mirrored|flipped", K_AXIS, false, false, "axis"),
+                 P("sized|scaled", K_SIZE, false, false, "how many times as big (1/16 to 8)"),
+                 P("copies", K_NUM, false, false, "+N from where it is to the place, -N steps on")};
+    c.flags = {skip, "stepped|blocky|whole blocks", "carved|carving", "exact", "force"};
+    c.examples = {"stamp selection at there", "stamp selection at there turned 30",
+                  "stamp from 0 40 0 to 4 44 4 at 20 40 0 sized 2", "stamp selection at there + 8 up turned 90 copies 8",
+                  "stamp selection at there carved"};
+    c.more = "its bottom middle goes to the place. Command blocks and mods use it to build a copy without touching "
+             "anyone's clipboard (game.stamp{...})";
+    c.run = runStamp;
+    c.preview = previewStamp;
     add(c);
   }
   {

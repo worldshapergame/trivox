@@ -550,6 +550,15 @@ game.carve{"tunnel", radius = 2, height = 20, at = {0, 50, 0}, pointing = "north
 game.carve{with = "slab stone", at = {4, 45, 2}, tilted = 30, sized = 2}   -- a block's own shape, turned and sized
 ```
 
+`game.stamp{...}` lands what a box holds somewhere else, the way the `stamp` command does: turned any way, sized,
+in copies, stepped or carved out of what is there, without touching anyone's clipboard:
+
+```
+game.stamp{from = {0, 40, 0}, to = {4, 48, 4}, at = {20, 40, 0}, turned = 30}
+game.stamp{from = {0, 40, 0}, to = {4, 40, 0}, at = {2, 41, 0}, turned = 30, copies = -12}   -- a spiral stair
+game.stamp{area = "selection", at = {10, 45, 3}, sized = 2, carved = true}   -- its shape cut out, twice the size
+```
+
 ## Command blocks
 
 Any block with the `command` texture is a command block, whatever its shape and even mixed with another texture. It
@@ -1784,6 +1793,36 @@ paste carved
 ```
 
 quarter turns and mirrors land cell for cell, air and command blocks too. Any other angle, a size or copies land as the Select tool stamps: every block keeps its exact turn, size and offset (stepped: one block per cell), and the copy's air stays behind. copies +N puts N copies from where it was copied up to here, sharing out the turn and size (a twisting tower); -N repeats the step from there to here N times (a spiral). carved cuts the copy's shape out of what is there
+
+### stamp
+
+copies blocks to a place in one go, as paste lands them (turned, sized, copies, carved), the clipboard untouched (makes blocks). Also: `stamp copy`.
+
+    stamp [<what blocks or area>] [at <place>] [rotated <angle>] [around <axis>] [mirrored <axis>] [sized <how many times as big (1/16 to 8)>] [copies <+N from where it is to the place, -N steps on>] [skip air|stepped|carved|exact|force|static]
+
+- the words right after it: what (blocks or an area) (what blocks or area), may be left out
+- `at`, `on`, `onto` or `into`: a place, place (the keyword may be left out)
+- `rotated` or `turned`: an angle, angle
+- `around` or `about`: an axis, axis
+- `mirrored` or `flipped`: an axis, axis
+- `sized` or `scaled`: a size, how many times as big (1/16 to 8)
+- `copies`: a number, +N from where it is to the place, -N steps on
+- flag `skip air`, `ignore air`, `no air`, `without air` or `keep what is there`
+- flag `stepped`, `blocky` or `whole blocks`
+- flag `carved` or `carving`
+- flag `exact`
+- flag `force`
+- flag `static`, `anchored` or `pinned`
+
+```cmd
+stamp selection at there
+stamp selection at there turned 30
+stamp from 0 40 0 to 4 44 4 at 20 40 0 sized 2
+stamp selection at there + 8 up turned 90 copies 8
+stamp selection at there carved
+```
+
+its bottom middle goes to the place. Command blocks and mods use it to build a copy without touching anyone's clipboard (game.stamp{...})
 
 ### move
 

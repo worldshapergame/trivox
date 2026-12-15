@@ -8144,6 +8144,33 @@ static void testModCommands(Content& c, World& w, TestCmdEnv& env, cmd::CommandH
       CHECK(lua("assert(not pcall(game.shape, {block = 'stone'}), 'no shape')"));
       run("undo");  // (all three: one undo name)
       CHECK(w.get(40, y1 + 25, 40) == 0 && w.get(42, y1 + 25, 40) == 0 && w.get(40, y1 + 27, 40) == 0);
+      // game.stamp: a box's blocks land elsewhere as the stamp command lands them (here a quarter turn, cell for cell;
+      // then sized 2: each block 2 voxels, 8 cells)
+      const std::string Y = std::to_string(y1 + 25);
+      run("place stone at 40 " + Y + " 40; place glass at 41 " + Y + " 40");
+      CHECK(lua("J.st = game.stamp{from = {40, " + Y + ", 40}, to = {41, " + Y + ", 40}, at = {50, " + Y + ", 40}, turned = 90, undo = 'st'}\n"
+                "assert(J.st.ok and J.st.line == 'stamp from 40 " + Y + " 40 to 41 " + Y + " 40 at 50 " + Y +
+                " 40 turned 90', 'stamp line: ' .. tostring(J.st.line) .. ' ' .. tostring(J.st.error))"));
+      host.finishAll(120, pump);
+      c.mods.lua.tick(0.01f);
+      // (its bottom middle, 40, goes to 50; turned clockwise from above, the glass east of it ends up south of it)
+      CHECK(w.get(50, y1 + 25, 40) == stone && w.get(50, y1 + 25, 41) == glass && w.get(51, y1 + 25, 40) == 0);
+      CHECK(w.get(40, y1 + 25, 40) == stone && w.get(41, y1 + 25, 40) == glass);  // (the original stays)
+      CHECK(lua("J.s2 = game.stamp{from = {40, " + Y + ", 40}, to = {41, " + Y + ", 40}, at = {60, " + Y + ", 40}, sized = 2, undo = 'st'}\n"
+                "assert(J.s2.ok, 'stamp sized: ' .. tostring(J.s2.error))"));
+      host.finishAll(120, pump);
+      c.mods.lua.tick(0.01f);
+      {
+        int n = 0;
+        for (int y = y1 + 25; y <= y1 + 27; y++)
+          for (int z = 38; z <= 42; z++)
+            for (int x = 57; x <= 63; x++) n += w.get(x, y, z) != 0;
+        CHECK(n == 16);
+      }
+      CHECK(lua("assert(not pcall(game.stamp, {at = {0, 0, 0}}), 'nothing to stamp')"));
+      run("undo");  // (both stamps: one undo name)
+      CHECK(w.get(50, y1 + 25, 40) == 0 && w.get(50, y1 + 25, 41) == 0 && w.get(60, y1 + 25, 40) == 0 && w.get(61, y1 + 26, 41) == 0);
+      run("delete from 40 " + Y + " 40 to 41 " + Y + " 40 force");
     }
     g_modHooks.runJob = prevJob;
   }

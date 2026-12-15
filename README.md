@@ -604,6 +604,15 @@ game.carve{"tunnel", radius = 2, height = 20, at = {0, 50, 0}, pointing = "north
 game.carve{with = "slab stone", at = {4, 45, 2}, tilted = 30, sized = 2}   -- a block's own shape, turned and sized
 ```
 
+`game.stamp{...}` lands what a box holds somewhere else, the way the `stamp` command does: turned any way, sized,
+in copies, stepped or carved out of what is there, without touching anyone's clipboard:
+
+```
+game.stamp{from = {0, 40, 0}, to = {4, 48, 4}, at = {20, 40, 0}, turned = 30}
+game.stamp{from = {0, 40, 0}, to = {4, 40, 0}, at = {2, 41, 0}, turned = 30, copies = -12}   -- a spiral stair
+game.stamp{area = "selection", at = {10, 45, 3}, sized = 2, carved = true}   -- its shape cut out, twice the size
+```
+
 
 **Check a build before you paste it.** `trivox --check build.txt` reads a file of commands the way the game does
 (with the mods installed, so their commands, textures and models count; `--data DIR` for another data folder) and

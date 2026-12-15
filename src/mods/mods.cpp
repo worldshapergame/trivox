@@ -1264,6 +1264,27 @@ static int l_carve(lua_State* L) {
   return runMade(L, line);
 }
 
+// game.stamp{from = {x, y, z}, to = {x, y, z}, at = {x, y, z}, turned = 30, around = "x", sized = 2, copies = 6,
+// stepped = true, carved = true}: what the box holds (or area = "selection", any area's words) lands at `at` as the
+// stamp command lands it (paste's turns, sizes, copies and carving), nobody's clipboard touched
+static int l_stamp(lua_State* L) {
+  luaL_checktype(L, 1, LUA_TTABLE);
+  std::string w, a, b;
+  std::string line = "stamp";
+  if (fieldWords(L, "area", w)) line += " " + w;
+  else if (fieldWords(L, "from", a) && fieldWords(L, "to", b)) line += " from " + a + " to " + b;
+  else return luaL_error(L, "game.stamp{from = {x, y, z}, to = {x, y, z}, at = {x, y, z}}: what to stamp?");
+  if (!fieldWords(L, "at", w)) return luaL_error(L, "game.stamp{from = ..., to = ..., at = {x, y, z}}: where it goes?");
+  line += " at " + w;
+  for (const char* k : {"turned", "around", "mirrored", "sized", "copies"})
+    if (fieldWords(L, k, w)) line += std::string(" ") + k + " " + w;
+  if (fieldTrue(L, "stepped")) line += " stepped";
+  if (fieldTrue(L, "carved")) line += " carved";
+  if (fieldTrue(L, "skip_air")) line += " skip air";
+  if (fieldTrue(L, "force")) line += " force";
+  return runMade(L, line);
+}
+
 // game.after(seconds, fn): fn runs once that much time has passed (in a frame of its own)
 static int l_after(lua_State* L) {
   double s = luaL_checknumber(L, 1);
@@ -1551,7 +1572,7 @@ static const luaL_Reg kGameFns[] = {
     {"player", l_player}, {"teleport", l_teleport}, {"fly", l_fly}, {"hotbar", l_hotbar},
     {"chat", l_chat}, {"toast", l_toast}, {"show", l_show}, {"chat_live", l_chatLive}, {"send", l_send}, {"text", l_text}, {"text_width", l_textWidth}, {"rect", l_rect},
     {"setting", l_setting}, {"time", l_time}, {"log", l_log}, {"read", l_read}, {"require", l_require},
-    {"on", l_on}, {"command", l_command}, {"run", l_run}, {"shape", l_shape}, {"carve", l_carve}, {"after", l_after}, {"command_block", l_commandBlock},
+    {"on", l_on}, {"command", l_command}, {"run", l_run}, {"shape", l_shape}, {"carve", l_carve}, {"stamp", l_stamp}, {"after", l_after}, {"command_block", l_commandBlock},
     {"json", l_json}, {"unjson", l_unjson}, {"store", l_store}, {"hosting", l_hosting},
     {"events", l_events}, {"note", l_note}, {"base64", l_base64}, {"picture", l_picture},
     {"lua", l_lua}, {"docs", l_docs},
