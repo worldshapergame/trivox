@@ -8,6 +8,7 @@
 #include <climits>
 #include "core/jobs.h"
 #include "core/util.h"
+#include "build/carve.h"
 
 namespace {
 constexpr float GRAVITY = 30.0f;    // voxels / s^2 (about 10 m/s^2)
@@ -1516,6 +1517,36 @@ bool Bodies::breakBlock(const BodyHit& h) {
   return true;
 }
 
+bool Bodies::carve(const BodyHit& h, uint32_t cutter) {
+  if (remote) { netEdit(*this, NetRequest::Carve, h, cutter); return cutter != 0; }
+  Body* b = find(h.body);
+  if (!b || !cutter) return false;
+  Registry& reg = *const_cast<Registry*>(reg_);
+  const BlockState cs = reg.state(cutter);  // (a copy: carving makes states)
+  auto n = std::make_shared<BodyShape>(*b->look);
+  const ivec3 hi = n->size - ivec3(1, 1, 1);
+  auto get = [&](ivec3 p) { return n->at(p.x, p.y, p.z); };
+  bool any = false;
+  for (int i = 0; i < cs.n; i++) {
+    build::Cut c;
+    if (!build::layerCut(reg, cs.l[i], h.cell, c)) continue;
+    std::vector<std::pair<ivec3, uint32_t>> out;
+    if (!build::carveWorld(reg, get, c, ivec3(0, 0, 0), hi, n->cells.size(), out)) continue;
+    for (auto& e : out)
+      if (n->inside(e.first.x, e.first.y, e.first.z)) {
+        n->cells[n->idx(e.first.x, e.first.y, e.first.z)] = e.second;
+        any = true;
+      }
+  }
+  if (!any) return false;
+  bool left = false;
+  for (uint32_t c : n->cells) left = left || c;
+  if (!left) { removeBody(b->id); return true; }
+  replaceShape(*b, n, ivec3(0, 0, 0));
+  splitAndWake(*b);
+  return true;
+}
+
 // Split a body into its bonded components (after an edit). The biggest keeps the body; the rest become new
 // bodies. Every piece is trimmed to its bounding box and woken so it can fall.
 void Bodies::splitAndWake(Body& b) {
@@ -1743,6 +1774,7 @@ void Bodies::execute(const NetRequest& r, int holder) {
     case NetRequest::AddLayer: if (r.state && reg_->state(r.state).n) addLayer(h, reg_->state(r.state).l[0]); break;
     case NetRequest::Break: breakCell(h); break;
     case NetRequest::BreakBlock: breakBlock(h); break;
+    case NetRequest::Carve: carve(h, r.state); break;
     case NetRequest::Push: pushFrom(r.box, r.move); break;
     case NetRequest::Turn: if (heldId(holder) == r.body) turnHeld(r.q, holder); break;
     default: break;

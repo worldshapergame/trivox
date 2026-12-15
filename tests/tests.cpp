@@ -4231,6 +4231,17 @@ static void testBodies(Content& c, const std::string& tmp) {
     CHECK(b.shape->count == 36);
     CHECK(b.state == Body::Resting);
     CHECK(std::fabs(b.pos.y - (float)(gy + 4)) < 0.01f);  // landed on the stump
+    // Carve cuts a body in its own space: a cube at its top middle takes that cell alone (its neighbours, only
+    // touched, stay whole); a cutter with nothing of the body to reach changes nothing
+    BodyHit bh;
+    bh.hit = true;
+    bh.body = b.id;
+    bh.cell = ivec3(1, 3, 1);
+    bh.face = 2;
+    CHECK(bodies.carve(bh, brick));
+    CHECK(b.look->at(1, 3, 1) == 0 && b.look->at(0, 3, 1) == brick && b.look->at(1, 2, 1) == brick);
+    CHECK(b.look->count == 35 && bodies.list().size() == 1);
+    CHECK(!bodies.carve(bh, brick));
   }
   // a lone block placed in the air drops too
   w.set(10, gy + 6, 10, brick);
@@ -7390,7 +7401,7 @@ static void testTransformCommands(Content& c, World& w, TestCmdEnv& env, cmd::Co
   run("undo");
   CHECK(w.get(55, y1 + 2, 55) == stone && w.get(56, y1 + 2, 55) == 0 && w.get(54, y1 + 2, 55) == 0);
   run("delete " + box(ivec3(55, y1 + 2, 55), ivec3(55, y1 + 2, 55)));
-  // ---- shapes: a block where its centre is inside
+  // ---- shapes: a block where its centre is inside (stepped), or trimmed to the shape exactly (smooth, the default)
   {
     auto ballCount = [](double r, int shell) {
       auto in = [&](int x, int y, int z) { return std::sqrt((double)(x * x + y * y + z * z)) < r + 0.5; };
@@ -7407,27 +7418,102 @@ static void testTransformCommands(Content& c, World& w, TestCmdEnv& env, cmd::Co
     };
     ivec3 c(55, y1 + 6, 55), lo = c - ivec3(5, 5, 5), hi = c + ivec3(5, 5, 5);
     const ivec3 flo(lo.x, y1, lo.z);  // (from the ground up)
-    run("sphere of stone radius 3 at " + at(c.x, c.y, c.z));
+    run("sphere of stone radius 3 at " + at(c.x, c.y, c.z) + " stepped");
     CHECK(countIn(lo, hi, [&](uint32_t s) { return s == stone; }) == ballCount(3, 0));
     CHECK(w.get(c.x, c.y, c.z) == stone && w.get(c.x + 3, c.y, c.z) == stone && w.get(c.x + 4, c.y, c.z) == 0);
     run("undo");
     CHECK(countIn(lo, hi, notAir) == 0);
-    run("sphere of glass radius 4 at " + at(c.x, c.y, c.z) + " hollow");
+    run("sphere of glass radius 4 at " + at(c.x, c.y, c.z) + " hollow stepped");
     CHECK(countIn(lo, hi, notAir) == ballCount(4, 1) && w.get(c.x, c.y, c.z) == 0);
     run("undo");
-    run("cylinder of stone radius 2 height 5 at " + at(c.x, y1, c.z));
+    run("cylinder of stone radius 2 height 5 at " + at(c.x, y1, c.z) + " stepped");
     CHECK(countIn(flo, hi, notAir) == 105);
     run("undo");
-    run("tube of stone radius 2 height 5 at " + at(c.x, y1, c.z));  // hollow and open: a ring of 12 each layer
+    run("tube of stone radius 2 height 5 at " + at(c.x, y1, c.z) + " stepped");  // hollow and open: a ring of 12 each layer
     CHECK(countIn(flo, hi, notAir) == 5 * 12);
     run("undo");
     run("box of ice 3 by 2 by 4 at " + at(c.x, y1, c.z));
     CHECK(countIn(flo, hi, [&](uint32_t s) { return s == ice; }) == 24);
     run("undo");
+    // smooth: what the blocks hold (each layer's model's share of a cube) is the shape's volume, within 1 % (its
+    // round surface is facets inside it), and the blocks it crosses are carved
+    const double kPi = 3.14159265358979323846;
+    auto modelVol = [](const ModelDef& m) {  // (polygons: the volume they enclose; boxes: the 1/16 cells they fill)
+      if (m.polys.empty()) return (double)m.volume;
+      double v = 0;
+      for (const ModelPoly& p : m.polys)
+        for (int i = 1; i + 1 < p.n; i++) {
+          const vec3 a = p.v[0], q = p.v[i], r = p.v[i + 1];
+          v += (double)a.x * ((double)q.y * r.z - (double)q.z * r.y) + (double)a.y * ((double)q.z * r.x - (double)q.x * r.z) +
+               (double)a.z * ((double)q.x * r.y - (double)q.y * r.x);
+        }
+      return v / 6 / 4096;
+    };
+    auto volIn = [&](ivec3 a, ivec3 b) {
+      double v = 0;
+      for (int z = a.z; z <= b.z; z++)
+        for (int y = a.y; y <= b.y; y++)
+          for (int x = a.x; x <= b.x; x++) {
+            const uint32_t s = w.get(x, y, z);
+            if (!s) continue;
+            const BlockState& bs = reg.state(s);
+            for (int i = 0; i < bs.n; i++) v += modelVol(reg.model(bs.l[i].model));
+          }
+      return v;
+    };
+    auto near1 = [](double v, double want) { return v <= want * 1.0001 + 1e-6 && v >= want * 0.99; };
+    run("sphere of stone radius 3 at " + at(c.x, c.y, c.z));
+    CHECK(!env.failed() && env.said("smooth sphere"));
+    std::printf("smooth commands: sphere r3: %.2f of %.2f\n", volIn(lo, hi), 4.0 / 3 * kPi * 3.5 * 3.5 * 3.5);
+    CHECK(near1(volIn(lo, hi), 4.0 / 3 * kPi * 3.5 * 3.5 * 3.5));
+    CHECK(w.get(c.x, c.y, c.z) == stone && w.get(c.x + 3, c.y, c.z) != stone && w.get(c.x + 3, c.y, c.z) != 0);
+    run("undo");
+    CHECK(countIn(lo, hi, notAir) == 0);
+    run("cylinder of stone radius 2 height 5 at " + at(c.x, y1, c.z));
+    CHECK(near1(volIn(flo, hi), kPi * 2.5 * 2.5 * 5));
+    run("undo");
+    run("cone of stone radius 3 height 6 at " + at(c.x, y1, c.z));
+    CHECK(near1(volIn(flo, hi), kPi * 3.5 * 3.5 * 6 / 3));
+    run("undo");
+    run("pyramid of stone radius 2 height 4 at " + at(c.x, y1, c.z));  // (exact: flat faces)
+    CHECK(std::fabs(volIn(flo, hi) - 25.0 * 4 / 3) < 0.01);
+    run("undo");
+    run("prism of stone radius 3 height 2 sides 6 at " + at(c.x, y1, c.z));  // (a hexagon 3.5 to its corners)
+    CHECK(std::fabs(volIn(flo, hi) - 1.5 * std::sqrt(3.0) * 3.5 * 3.5 * 2) < 0.01);
+    run("undo");
+    run("dome of stone radius 3 at " + at(c.x, y1, c.z));  // (half a ball, and half a cell below its middle)
+    {
+      const double r = 3.5, below = kPi * (r * r * 0.5 - 0.5 * 0.5 * 0.5 / 3);
+      CHECK(near1(volIn(flo, hi), 2.0 / 3 * kPi * r * r * r + below));
+    }
+    run("undo");
+    run("sphere of stone radius 3 hollow at " + at(c.x, c.y, c.z));
+    CHECK(near1(volIn(lo, hi), 4.0 / 3 * kPi * (3.5 * 3.5 * 3.5 - 2.5 * 2.5 * 2.5)) && w.get(c.x, c.y, c.z) == 0);
+    run("undo");
+    run("box of stone 3 by 3 by 3 at " + at(c.x, y1, c.z) + " turned 30");  // (turned: trimmed to the box)
+    CHECK(std::fabs(volIn(flo, hi) - 27) < 0.01);
+    run("undo");
+    CHECK(countIn(flo, hi, notAir) == 0);
+    // carving: a ball out of a block of stone takes the ball's volume; stepped takes whole blocks; undo puts it back
+    run("fill from " + at(c.x - 4, c.y - 4, c.z - 4) + " to " + at(c.x + 4, c.y + 4, c.z + 4) + " with stone");
+    run("carve sphere radius 2 at " + at(c.x, c.y, c.z));
+    CHECK(!env.failed() && env.said("Carved") && w.get(c.x, c.y, c.z) == 0);
+    CHECK(near1(729 - volIn(lo, hi), 4.0 / 3 * kPi * 2.5 * 2.5 * 2.5));
+    run("undo");
+    CHECK(countIn(lo, hi, [&](uint32_t s) { return s == stone; }) == 729);
+    run("carve sphere radius 2 at " + at(c.x, c.y, c.z) + " stepped");
+    CHECK(countIn(lo, hi, [&](uint32_t s) { return s == stone; }) == 729 - ballCount(2, 0));
+    run("undo");
+    // a tunnel into the block, sideways, only through stone
+    run("carve tunnel radius 1 height 9 at " + at(c.x, c.y, c.z - 4) + " pointing south only stone");
+    CHECK(!env.failed() && w.get(c.x, c.y, c.z) == 0 && w.get(c.x, c.y, c.z + 4) == 0 && w.get(c.x, c.y + 3, c.z) == stone);
+    CHECK(near1(729 - volIn(lo, hi), kPi * 1.5 * 1.5 * 9));
+    run("undo");
+    run("delete " + box(lo, hi) + " force");
     // standing on the face you look at, made of what you hold
     env.heldState = ice;
     CHECK(loadAround(w, vec3(0, 12, 0)));
-    run("sphere radius 1");
+    run("sphere radius 1 stepped");
     CHECK(env.said("Placed 19 blocks"));  // (where the test player looks: the ground)
     run("undo");
     env.heldState = 0;
@@ -7977,6 +8063,34 @@ static void testModCommands(Content& c, World& w, TestCmdEnv& env, cmd::CommandH
     CHECK(w.get(12, y1 + 20, 12) == stone && w.get(14, y1 + 20, 14) == glass);
     run("undo");
     CHECK(w.get(12, y1 + 20, 12) == 0 && w.get(14, y1 + 20, 14) == 0);
+    // game.shape and game.carve: a table made into the command's line, run as game.run runs it (one undo name)
+    {
+      const std::string P = "{40, " + std::to_string(y1 + 25) + ", 40}";
+      CHECK(lua("J.sh = game.shape{'sphere', block = 'stone', radius = 2, at = " + P + ", undo = 'cave'}\n"
+                "assert(J.sh.ok and J.sh.line == 'sphere of stone radius 2 at 40 " + std::to_string(y1 + 25) +
+                " 40', 'shape line: ' .. tostring(J.sh.line) .. ' ' .. tostring(J.sh.error))"));
+      host.finishAll(120, pump);
+      c.mods.lua.tick(0.01f);
+      CHECK(w.get(40, y1 + 25, 40) == stone && w.get(42, y1 + 25, 40) != 0 && w.get(43, y1 + 25, 40) == 0);
+      CHECK(lua("J.cw = game.carve{with = 'stone', at = " + P + ", undo = 'cave'}\n"
+                "assert(J.cw.ok, 'carve with: ' .. tostring(J.cw.error))"));
+      host.finishAll(120, pump);
+      c.mods.lua.tick(0.01f);
+      CHECK(w.get(40, y1 + 25, 40) == 0 && w.get(41, y1 + 25, 40) == stone);
+      CHECK(lua("J.cs = game.carve{'sphere', radius = 1, at = " + P + ", stepped = true, undo = 'cave'}\n"
+                "assert(J.cs.ok and J.cs.line:find('^carve sphere radius 1 at') and J.cs.line:find('stepped$'), 'carve line')"));
+      host.finishAll(120, pump);
+      c.mods.lua.tick(0.01f);
+      CHECK(lua("assert(J.sh.done and J.sh.blocks > 19, 'shape blocks')\n"
+                "assert(J.cw.done and J.cw.blocks == 1, 'carve with blocks ' .. tostring(J.cw.blocks))\n"
+                "assert(J.cs.done and J.cs.blocks == 18, 'carve blocks ' .. tostring(J.cs.blocks))"));
+      // (the 19 cells within 1.5 gone; the edge cells beyond, trimmed to the ball, stay)
+      CHECK(w.get(41, y1 + 25, 40) == 0 && w.get(41, y1 + 26, 40) == 0 && w.get(42, y1 + 25, 40) != 0 &&
+            w.get(41, y1 + 26, 41) != 0);
+      CHECK(lua("assert(not pcall(game.shape, {block = 'stone'}), 'no shape')"));
+      run("undo");  // (all three: one undo name)
+      CHECK(w.get(40, y1 + 25, 40) == 0 && w.get(42, y1 + 25, 40) == 0 && w.get(40, y1 + 27, 40) == 0);
+    }
     g_modHooks.runJob = prevJob;
   }
   // a reload of the mods takes them away (lines parsed before keep working until then)

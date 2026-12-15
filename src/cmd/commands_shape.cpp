@@ -5,6 +5,11 @@
 //
 // Where a shape goes: at a place, a round shape's centre or the middle of a standing shape's base is there. Without a
 // place it stands on the face you look at, as a block is placed.
+//
+// Smooth (the default for balls, domes, cylinders, discs, cones, pyramids, prisms and turned boxes): the blocks the
+// shape's surface crosses are trimmed to it exactly (carved, see build/carve.h), so a ball is round, not stepped.
+// stepped keeps whole blocks. A shape too big for the world's room for carved shapes is stepped (and says so).
+#include "build/carve.h"
 #include "cmd/cmdutil.h"
 #include "world/world.h"
 #include <algorithm>
@@ -180,7 +185,8 @@ struct Shape {
   }
 };
 
-Kind kindOf(const std::string& name) {
+Kind kindOf(std::string name) {
+  if (name.rfind("carve ", 0) == 0) name = name.substr(6);  // (the carve commands: carve sphere ...)
   static const std::pair<const char*, Kind> k[] = {
       {"sphere", SPHERE}, {"ellipsoid", ELLIPSOID}, {"dome", DOME},     {"cylinder", CYLINDER}, {"cone", CONE},
       {"pyramid", PYRAMID}, {"box", BOX},         {"torus", TORUS},     {"disc", DISC},         {"arch", ARCH},
@@ -311,12 +317,17 @@ bool shapeParams(Exec& ex, const Stmt& st, Shape& s) {
   }
   if (hollow) s.shell = std::max(1, (int)std::lround(shell));
   s.open = hollow && (ex.flag("open") || k == DOME || typed.rfind("tube", 0) == 0 || typed.rfind("pipe", 0) == 0);
-  // the frame: up its axis (up, or the way it points), facing away from you
+  // the frame: up its axis (up, or the way it points), facing away from you. Carving into what you look at: into
+  // its face (a well in the ground, a tunnel in a wall), from the block you look at
+  const bool carving = name.rfind("carve ", 0) == 0;
   D3 up(0, 1, 0);
   if (NodeP a = ex.ph("pointing")) {
     ivec3 ax;
     if (!ex.axis(a, ax)) return false;
     up = d3(ax);
+  } else if (carving && !ex.ph("at")) {
+    Anchor t;
+    if (ex.there(t, true) && t.face >= 0) up = d3(DIRS[t.face]) * -1;
   }
   ivec3 f = ex.lookAxis();
   D3 fwd = d3(f);
@@ -356,9 +367,9 @@ bool shapeParams(Exec& ex, const Stmt& st, Shape& s) {
     Anchor t;
     if (!ex.there(t, true))
       return ex.fail("look at where it goes, or say where: " + name + " at there, " + name + " at ~ ~ ~5"), false;
-    base = t.cell + DIRS[t.face >= 0 ? t.face : 2];
+    base = carving ? t.cell : t.cell + DIRS[t.face >= 0 ? t.face : 2];
     s.o = D3(base.x + 0.5, base.y + 0.5, base.z + 0.5);
-    if (s.centred) s.o = s.o + s.ey * std::round(halfUp);  // (stands on it)
+    if (s.centred && !carving) s.o = s.o + s.ey * std::round(halfUp);  // (stands on it)
   }
   if (k == TEXT) s.o = s.o - s.ex * std::floor(s.w / 2);  // (its middle where it goes)
   // its extent in its frame
@@ -382,6 +393,169 @@ bool shapeParams(Exec& ex, const Stmt& st, Shape& s) {
   return true;
 }
 
+// ---- smooth: the shape as exact solids
+build::D3 bd(D3 v) { return build::D3(v.x, v.y, v.z); }
+// a cut's map: where its own frame's x, y and z go (columns) and its origin
+void setMap(build::Cut& c, D3 x, D3 y, D3 z, D3 t) {
+  const D3 col[3] = {x, y, z};
+  for (int j = 0; j < 3; j++) {
+    c.m[0][j] = col[j].x;
+    c.m[1][j] = col[j].y;
+    c.m[2][j] = col[j].z;
+  }
+  c.t = bd(t);
+}
+
+// The shape as exact solids: the one kept, then (hollow) the one taken out of it. False for those kept to whole
+// blocks: a torus, helix, arch, ramp, staircase or letters, a hollow cone or pyramid, and a box square to the grid
+// (whole blocks already).
+bool smoothCuts(const Shape& s, std::vector<build::Cut>& out) {
+  using build::Cut;
+  using build::CutKind;
+  out.clear();
+  // (the frame made right-handed: every shape here is the same mirrored front to back, and a cut must not mirror)
+  const D3 ex = s.ex, ey = s.ey, ez = s.ex.cross(s.ey);
+  const int sh = s.shell;
+  switch (s.kind) {
+    case SPHERE:
+    case ELLIPSOID:
+    case DOME: {
+      const D3 r = s.kind == ELLIPSOID ? D3(s.radii.x + 0.5, s.radii.y + 0.5, s.radii.z + 0.5) : D3(s.r + 0.5, s.r + 0.5, s.r + 0.5);
+      Cut c;
+      c.kind = CutKind::Ball;
+      c.keep = true;
+      setMap(c, ex * r.x, ey * r.y, ez * r.z, s.o);
+      if (s.kind == DOME) c.low = std::max(-1.0, -0.5 / r.y);  // (its floor: the bottom of the cell it stands in)
+      out.push_back(c);
+      const D3 q(r.x - sh, r.y - sh, r.z - sh);
+      if (sh && q.x > 0.05 && q.y > 0.05 && q.z > 0.05) {
+        Cut h;
+        h.kind = CutKind::Ball;
+        setMap(h, ex * q.x, ey * q.y, ez * q.z, s.o);
+        if (s.kind == DOME) h.low = std::max(-1.0, -0.75 / q.y);  // (open below: past its floor)
+        out.push_back(h);
+      }
+      return true;
+    }
+    case CYLINDER:
+    case DISC:
+    case CONE:
+    case PYRAMID:
+    case PRISM: {
+      if (sh && (s.kind == CONE || s.kind == PYRAMID)) return false;
+      const double R = s.r + 0.5;
+      Cut c;
+      c.kind = CutKind::Prism;
+      c.keep = true;
+      c.top = s.kind == CONE || s.kind == PYRAMID ? 0 : 1;
+      // its base across the frame's x and z: the cut's own x and z columns, and the base polygon's middle
+      D3 cx = ex * R, cz = ez * R, mid;
+      double inset = 1;  // (a side's distance from the middle, a share of the corners')
+      if (s.kind == PYRAMID) {
+        c.sides = 4;  // (prismCorners: the square of corners (+-1, +-1))
+        c.equal = true;
+      } else if (s.kind == PRISM) {
+        // the shape's corners lie at angles 2 pi k / n (x: cos, z: sin) on the circle of radius R; prismCorners'
+        // at pi/2 + pi/n + 2 pi k / n, moved and stretched to fill [-1, 1]: undo both
+        const int n = s.sides;
+        c.sides = n;
+        const double a0 = kPi / 2 + kPi / n;
+        double mnx = 1e9, mxx = -1e9, mnz = 1e9, mxz = -1e9;
+        for (int i = 0; i < n; i++) {
+          double a = a0 + 2 * kPi * i / n;
+          mnx = std::min(mnx, std::cos(a)), mxx = std::max(mxx, std::cos(a));
+          mnz = std::min(mnz, std::sin(a)), mxz = std::max(mxz, std::sin(a));
+        }
+        const double hx = (mxx - mnx) / 2, hz = (mxz - mnz) / 2, ox = (mnx + mxx) / 2, oz = (mnz + mxz) / 2;
+        const double co = std::cos(a0), si = std::sin(a0);
+        // (x, z) of the shape = R * turn(-a0) * (diag(hx, hz) * own + (ox, oz))
+        cx = (ex * (co * hx) + ez * (-si * hx)) * R;
+        cz = (ex * (si * hz) + ez * (co * hz)) * R;
+        mid = (ex * (co * ox + si * oz) + ez * (-si * ox + co * oz)) * R;
+        inset = std::cos(kPi / n);
+      }
+      const D3 base = s.o - ey * 0.5;  // (the bottom of the cell it stands in)
+      setMap(c, cx, ey * s.h, cz, base + mid);
+      out.push_back(c);
+      if (sh) {
+        const double k = (R * inset - sh) / (R * inset);  // (each side moved in by the wall)
+        const double y0 = s.open ? -1 : sh, y1 = s.open ? s.h + 1 : s.h - sh;
+        if (k > 0.02 && y1 - y0 > 0.01) {
+          Cut h = c;
+          h.keep = false;
+          setMap(h, cx * k, ey * (y1 - y0), cz * k, base + ey * y0 + mid * k);
+          out.push_back(h);
+        }
+      }
+      return true;
+    }
+    case BOX: {
+      auto square = [](D3 v) {
+        auto whole = [](double a) { return std::fabs(a) < 1e-9 || std::fabs(std::fabs(a) - 1) < 1e-9; };
+        return whole(v.x) && whole(v.y) && whole(v.z);
+      };
+      if (square(s.ex) && square(s.ey)) return false;
+      Cut c;
+      c.kind = CutKind::Box;
+      c.keep = true;
+      const D3 middle = s.o + ey * (s.h / 2 - 0.5);
+      setMap(c, ex * (s.w / 2), ey * (s.h / 2), ez * (s.d / 2), middle);
+      out.push_back(c);
+      if (sh) {
+        const double w = s.w - 2 * sh, d = s.d - 2 * sh, h = s.open ? s.h + 2 : s.h - 2 * sh;
+        if (w > 0.01 && d > 0.01 && h > 0.01) {
+          Cut in = c;
+          in.keep = false;
+          setMap(in, ex * (w / 2), ey * (h / 2), ez * (d / 2), middle);
+          out.push_back(in);
+        }
+      }
+      return true;
+    }
+    default: return false;
+  }
+}
+
+// about how many blocks a smooth shape trims (its surface, and the cells it crosses)
+double smoothCells(const Shape& s) {
+  const double R = s.r + 0.5, h = s.h;
+  double a = 0;
+  switch (s.kind) {
+    case SPHERE: a = 4 * kPi * R * R; break;
+    case DOME: a = 3 * kPi * R * R; break;
+    case ELLIPSOID: {
+      const double x = s.radii.x + 0.5, y = s.radii.y + 0.5, z = s.radii.z + 0.5, p = 1.6;  // (Thomsen's formula)
+      a = 4 * kPi * std::pow((std::pow(x * y, p) + std::pow(x * z, p) + std::pow(y * z, p)) / 3, 1 / p);
+      break;
+    }
+    case CYLINDER: case DISC: case PRISM: a = 2 * kPi * R * h + 2 * kPi * R * R; break;
+    case CONE: a = kPi * R * (R + std::sqrt(R * R + h * h)); break;
+    case PYRAMID: a = 4 * R * R + 4 * R * std::sqrt(R * R + h * h); break;
+    case BOX: a = 2 * (s.w * s.h + s.w * s.d + s.h * s.d); break;
+    default: break;
+  }
+  return a * (s.shell ? 2 : 1) * 1.5;
+}
+// most blocks one smooth shape trims (each is a shape of its own, and a world has room for about 64000)
+constexpr double kSmoothMost = 16000;
+
+// a cell of a smooth shape: the block v trimmed to it (false: nothing of the shape there). why: when the world has
+// no room for more carved shapes, whole blocks by the cell's middle, as stepped
+bool smoothCell(Registry& reg, const std::vector<build::Cut>& cuts, const Shape& s, ivec3 p, uint32_t& v) {
+  const int side = build::cutCellSide(cuts[0], p);
+  if (side < 0) return false;
+  const int hole = cuts.size() > 1 ? build::cutCellSide(cuts[1], p) : -1;
+  if (hole > 0) return false;
+  std::string why;
+  uint32_t o = v;
+  if (side == 0 && build::carveState(reg, v, p, cuts[0], o, &why)) v = o;
+  if (!why.empty()) return s.has(p);
+  if (!v) return false;
+  if (hole == 0 && build::carveState(reg, v, p, cuts[1], o, &why)) v = o;
+  if (!why.empty()) return s.has(p);
+  return v != 0;
+}
+
 int runShape(Exec& ex, const Stmt& st) {
   Shape s;
   BlockP blk;
@@ -394,19 +568,186 @@ int runShape(Exec& ex, const Stmt& st) {
   s.bounds(lo, hi);
   RegionP area = boxRegion(lo, hi);
   Registry* reg = &ex.reg;
+  // smooth unless told stepped (and not too big for the room left for carved shapes)
+  std::shared_ptr<std::vector<build::Cut>> cuts;
+  std::string note;
+  {
+    std::vector<build::Cut> c;
+    if (!ex.flag("stepped") && smoothCuts(s, c)) {
+      const double room = (double)ModelStore::MAX - 1024 - ex.reg.modelCount();
+      if (smoothCells(s) > std::min(kSmoothMost, room / 2)) {
+        note = " (stepped: too big to round)";
+      } else {
+        for (build::Cut& k : c) build::cutSteps(k);
+        cuts = std::make_shared<std::vector<build::Cut>>(std::move(c));
+      }
+    }
+  }
   auto shape = std::make_shared<Shape>(std::move(s));
-  auto fn = [shape, blk, only, keep, reg, lo, hi](ivec3 p, uint32_t cur, uint32_t& out) {
+  auto fn = [shape, blk, only, keep, reg, lo, hi, cuts](ivec3 p, uint32_t cur, uint32_t& out) {
     if (keep && cur) return false;
-    if (!shape->has(p)) return false;
+    if (!cuts && !shape->has(p)) return false;
+    if (cuts && build::cutCellSide((*cuts)[0], p) < 0) return false;  // (cheap: most of its box)
     if (only && !only->matches(*reg, cur)) return false;
     uint32_t v = blk->stateAt(*reg, p, lo, hi);
     if (v == BlockVal::KEEP) return false;
+    if (cuts && !smoothCell(*reg, *cuts, *shape, p, v)) return false;
     out = v;
     return true;
   };
-  std::string what = std::string(" in a ") + (shape->shell ? "hollow " : "") + st.cmd->name() + " of " + blk->describe(ex.reg);
+  std::string what = std::string(" in a ") + (cuts ? "smooth " : "") + (shape->shell ? "hollow " : "") + st.cmd->name() +
+                     " of " + blk->describe(ex.reg) + note;
   if (shape->kind == TEXT) what = " of letters (" + blk->describe(ex.reg) + ")";
   return startArea(ex, area, fn, reporter(ex, "Placed", what));
+}
+
+// carve <shape>: the shape taken out of what is there, smooth (the blocks its surface crosses carved to it, see
+// build/carve.h) unless stepped (whole blocks whose middle is inside)
+int runCarveShape(Exec& ex, const Stmt& st) {
+  Shape s;
+  if (!shapeParams(ex, st, s)) return RES_ERR;
+  FilterP only;
+  if (NodeP r = ex.ph("only"))
+    if (!ex.filter(r, only)) return RES_ERR;
+  s.shell = 0;  // (all of it goes)
+  ivec3 lo, hi;
+  s.bounds(lo, hi);
+  RegionP area = boxRegion(lo, hi);
+  Registry* reg = &ex.reg;
+  std::shared_ptr<build::Cut> cut;
+  std::string note;
+  {
+    std::vector<build::Cut> c;
+    if (!ex.flag("stepped") && smoothCuts(s, c)) {
+      const double room = (double)ModelStore::MAX - 1024 - ex.reg.modelCount();
+      if (smoothCells(s) > std::min(kSmoothMost, room / 2)) {
+        note = " (stepped: too big to round)";
+      } else {
+        build::Cut k = c[0];
+        k.keep = false;
+        build::cutSteps(k);
+        cut = std::make_shared<build::Cut>(k);
+      }
+    }
+  }
+  auto shape = std::make_shared<Shape>(std::move(s));
+  auto fn = [shape, only, reg, cut](ivec3 p, uint32_t cur, uint32_t& out) {
+    if (!cur) return false;
+    if (!cut && !shape->has(p)) return false;
+    const int side = cut ? build::cutCellSide(*cut, p) : 1;
+    if (side < 0) return false;
+    if (only && !only->matches(*reg, cur)) return false;
+    uint32_t o = 0;
+    std::string why;
+    if (side == 0 && !build::carveState(*reg, cur, p, *cut, o, &why)) {
+      if (why.empty() || !shape->has(p)) return false;
+      o = 0;  // (a block that cannot be carved further: all of it, by its middle)
+    }
+    out = o;
+    return true;
+  };
+  const std::string kind = st.cmd->name().substr(6);
+  return startArea(ex, area, fn, reporter(ex, "Carved", std::string(" out with a ") + (cut ? "smooth " : "") + kind + note));
+}
+
+// carve with <block>: the block's own shape (any model, the way it is turned) as the cutter, its middle at the place
+// (or the block you look at), turned about the up axis, tilted (its top away from you), rolled (about the way you
+// look) and sized (1 to 3 numbers: how many times as big, across, up and along)
+int runCarveWith(Exec& ex, const Stmt& st) {
+  BlockP blk;
+  if (!ex.block(st.object, blk)) return RES_ERR;
+  if (blk->air || !blk->state) return ex.fail("carve with what block? (carve with sphere stone at there)"), RES_ERR;
+  FilterP only;
+  if (NodeP r = ex.ph("only"))
+    if (!ex.filter(r, only)) return RES_ERR;
+  // where: its middle in the cell at the place, or in the block you look at
+  ivec3 at;
+  if (NodeP a = ex.ph("at")) {
+    Anchor an;
+    if (!ex.pos1(a, an)) return RES_ERR;
+    at = an.cell;
+  } else {
+    Anchor t;
+    if (!ex.there(t, true)) return ex.fail("look at what to carve, or say where: carve with sphere stone at there"), RES_ERR;
+    at = t.cell;
+  }
+  double turn = 0, tilt = 0, roll = 0, sz[3] = {1, 1, 1};
+  if (NodeP n = ex.ph("turned"))
+    if (!ex.degrees(n, turn)) return RES_ERR;
+  if (NodeP n = ex.ph("tilted"))
+    if (!ex.degrees(n, tilt)) return RES_ERR;
+  if (NodeP n = ex.ph("rolled"))
+    if (!ex.degrees(n, roll)) return RES_ERR;
+  if (NodeP n = ex.ph("sized")) {
+    double v[3];
+    int cnt;
+    if (!ex.size(n, v, cnt)) return RES_ERR;
+    for (int a = 0; a < 3; a++) sz[a] = v[std::min(a, cnt - 1)];
+    for (double s : sz)
+      if (!(s >= 1.0 / 16 && s <= 64)) return ex.fail("sized from 1/16 to 64 times"), RES_ERR;
+  }
+  // the turn: rolled about the way you look, turned about up (clockwise seen from above), tilted about your right
+  const D3 up(0, 1, 0), fwd0 = d3(ex.lookAxis());
+  const D3 fwd = std::fabs(fwd0.y) > 0.5 ? D3(0, 0, -1) : fwd0, right = fwd.cross(up);
+  auto R = [&](D3 v) {
+    v = turnAbout(v, fwd, roll * kPi / 180);
+    v = turnAbout(v, up, -turn * kPi / 180);
+    return turnAbout(v, right, -tilt * kPi / 180);
+  };
+  double M[3][3];  // R times the sizes (in the world's axes)
+  {
+    const D3 col[3] = {R(D3(sz[0], 0, 0)), R(D3(0, sz[1], 0)), R(D3(0, 0, sz[2]))};
+    for (int j = 0; j < 3; j++) M[0][j] = col[j].x, M[1][j] = col[j].y, M[2][j] = col[j].z;
+  }
+  // the block's cuts where it would lie in cell 0 (each of its layers), then moved: about its middle to the place
+  Registry* reg = &ex.reg;
+  const BlockState& bs = reg->state(blk->state);
+  const D3 mid((blk->pmin.x + blk->pmax.x + 1) * 0.5, (blk->pmin.y + blk->pmax.y + 1) * 0.5, (blk->pmin.z + blk->pmax.z + 1) * 0.5);
+  const D3 to(at.x + 0.5, at.y + 0.5, at.z + 0.5);
+  auto cuts = std::make_shared<std::vector<build::Cut>>();
+  for (int i = 0; i < bs.n; i++) {
+    build::Cut c;
+    if (!build::layerCut(*reg, bs.l[i], ivec3(0, 0, 0), c)) continue;
+    build::Cut o = c;
+    for (int r = 0; r < 3; r++)
+      for (int j = 0; j < 3; j++) o.m[r][j] = M[r][0] * c.m[0][j] + M[r][1] * c.m[1][j] + M[r][2] * c.m[2][j];
+    const D3 d(c.t.x - mid.x, c.t.y - mid.y, c.t.z - mid.z);
+    o.t = build::D3(to.x + M[0][0] * d.x + M[0][1] * d.y + M[0][2] * d.z, to.y + M[1][0] * d.x + M[1][1] * d.y + M[1][2] * d.z,
+                    to.z + M[2][0] * d.x + M[2][1] * d.y + M[2][2] * d.z);
+    o.keep = false;
+    build::cutSteps(o);
+    cuts->push_back(o);
+  }
+  if (cuts->empty()) return ex.fail(blk->describe(ex.reg) + " has no shape to carve with"), RES_ERR;
+  ivec3 lo(INT32_MAX, INT32_MAX, INT32_MAX), hi(INT32_MIN, INT32_MIN, INT32_MIN);
+  for (const build::Cut& c : *cuts) {
+    ivec3 a, b;
+    build::cutCells(*reg, c, a, b);
+    lo = ivec3(std::min(lo.x, a.x), std::min(lo.y, a.y), std::min(lo.z, a.z));
+    hi = ivec3(std::max(hi.x, b.x), std::max(hi.y, b.y), std::max(hi.z, b.z));
+  }
+  const bool stepped = ex.flag("stepped");
+  auto fn = [cuts, only, reg, stepped](ivec3 p, uint32_t cur, uint32_t& out) {
+    if (!cur) return false;
+    bool any = false;
+    for (const build::Cut& c : *cuts) any = any || build::cutCellSide(c, p) >= 0;
+    if (!any) return false;
+    if (only && !only->matches(*reg, cur)) return false;
+    uint32_t s = cur;
+    for (const build::Cut& c : *cuts) {
+      if (stepped) {
+        if (build::insideCut(*reg, c, build::D3(p.x + 0.5, p.y + 0.5, p.z + 0.5))) s = 0;
+      } else {
+        uint32_t o = s;
+        if (build::carveState(*reg, s, p, c, o)) s = o;
+      }
+      if (!s) break;
+    }
+    if (s == cur) return false;
+    out = s;
+    return true;
+  };
+  return startArea(ex, boxRegion(lo, hi), fn, reporter(ex, "Carved", " out with " + blk->describe(ex.reg)));
 }
 
 void previewShape(Exec& ex, const Stmt& st, std::vector<PreviewShape>& out) {
@@ -451,7 +792,8 @@ void addShapeCommands(std::vector<CmdDef>& out) {
     c.phrases.push_back(P("tilted|tipped", K_ANGLE, false, false, "angle its top leans away"));
     c.phrases.push_back(P("thickness|thick|wall|walls|shell", K_NUM, false, false, "hollow: how thick its wall is"));
     c.phrases.push_back(P("replacing|only replacing", K_FILTER, false, false, "what it may replace"));
-    c.flags = {"hollow|empty", "open|no ends|open ends", "keep|keep blocks|only air", "force"};
+    c.flags = {"hollow|empty", "open|no ends|open ends", "keep|keep blocks|only air", "force",
+               "stepped|blocky|whole blocks"};  // (no "smooth": it is the default, and starts a block's name)
     c.run = runShape;
     c.preview = previewShape;
   };
@@ -461,7 +803,8 @@ void addShapeCommands(std::vector<CmdDef>& out) {
   auto DIA = [] { return P("diameter|across|wide", K_NUM, false, false, "diameter"); };
   std::vector<Def> defs = {
       {"sphere|ball|orb", "a ball of blocks (radius 5: 11 blocks across)", {R(), DIA(), SZ("diameter")},
-       {"sphere of glass radius 5", "sphere of stone 8 at there", "ball of ice radius 4 hollow", "sphere of water radius 10 hollow thickness 2"}},
+       {"sphere of glass radius 5", "sphere of stone 8 at there", "ball of ice radius 4 hollow", "sphere of water radius 10 hollow thickness 2",
+        "sphere of stone radius 6 stepped"}},
       {"ellipsoid|egg|oval", "a stretched ball: its three radii", {SZ("radii (6 4 6)", true), R()},
        {"ellipsoid of stone size 8 4 8", "ellipsoid of leaves size 5 7 5 at there"}},
       {"dome|hemisphere|half sphere", "half a ball standing on its flat side", {R(), DIA(), SZ("diameter")},
@@ -510,9 +853,89 @@ void addShapeCommands(std::vector<CmdDef>& out) {
     for (auto& p : c.phrases) ph.push_back(p);
     c.phrases = std::move(ph);
     c.examples = d.examples;
-    c.more = "a block goes where its centre is inside the shape, so shapes are made of whole blocks. Without `at` it "
-             "stands on the face you look at. hollow keeps a wall one block thick (thickness N: N blocks); open leaves "
-             "its ends off. keep only fills air, replacing only changes what matches";
+    c.more = "balls, domes, cylinders, discs, cones, pyramids, prisms and turned boxes are smooth: the blocks their "
+             "surface crosses are trimmed to it exactly, so a ball is round (stepped: whole blocks only, where a "
+             "block's centre is inside; a shape too big to round is stepped). The others are whole blocks. Without "
+             "`at` it stands on the face you look at. hollow keeps a wall one block thick (thickness N: N blocks); open "
+             "leaves its ends off. keep only fills air, replacing only changes what matches";
+    out.push_back(std::move(c));
+  }
+  // carve <shape>: the round shapes (and boxes) taken out of what is there
+  struct Carve {
+    const char* shape;
+    const char* help;
+    std::vector<std::string> examples;
+  };
+  const std::vector<Carve> carves = {
+      {"sphere", "carves a ball out of what is there (into what you look at, or at a place)",
+       {"carve sphere radius 3", "carve sphere radius 5 at there", "carve ball radius 2 at ~ ~-3 ~ stepped"}},
+      {"ellipsoid", "carves a stretched ball out of what is there", {"carve ellipsoid size 6 3 6", "carve egg size 2 4 2 at there"}},
+      {"dome", "carves a dome into what you look at (a niche in a wall, a hollow under a hill)",
+       {"carve dome radius 3", "carve dome radius 6 at there pointing up"}},
+      {"cylinder", "carves a round hole into what you look at (a well, a tunnel)",
+       {"carve cylinder radius 1 height 12", "carve tunnel radius 2 height 20 at there pointing north", "carve well radius 2 height 10"}},
+      {"cone", "carves a cone-shaped hole into what you look at", {"carve cone radius 3 height 6", "carve cone radius 4 height 8 at there pointing down"}},
+      {"pyramid", "carves a pyramid-shaped hole into what you look at", {"carve pyramid radius 3"}},
+      {"box", "carves a box out (turned or tilted: trimmed exactly)", {"carve box 3 by 4 by 6", "carve box 5 by 3 by 5 at there turned 30"}},
+      {"disc", "carves a round slot, one block deep", {"carve disc radius 3"}},
+      {"prism", "carves a hole with flat sides (6 when not given)", {"carve prism radius 2 height 6 sides 8"}},
+  };
+  for (const Carve& cv : carves) {
+    const Def* d = nullptr;
+    for (auto& e : defs)
+      if (std::string(e.names).rfind(cv.shape, 0) == 0) d = &e;
+    if (!d) continue;
+    CmdDef c;
+    // every name of the shape, carve first ("carve sphere|carve ball|carve orb"); a cylinder is also a tunnel or well
+    std::string names, all = d->names;
+    if (std::string(cv.shape) == "cylinder") all += "|tunnel|well|shaft";
+    size_t a = 0;
+    while (a <= all.size()) {
+      size_t b = all.find('|', a);
+      if (b == std::string::npos) b = all.size();
+      if (b > a) names += (names.empty() ? "" : "|") + std::string("carve ") + all.substr(a, b - a);
+      a = b + 1;
+    }
+    c.names = names;
+    c.group = "Shapes";
+    c.effect = O_DESTROYS;
+    c.help = cv.help;
+    c.phrases = d->extra;
+    c.phrases.push_back(P("at|on|centered on|centred on|around|into", K_POS, false, true, "place"));
+    c.phrases.push_back(P("pointing|along|lying|axis", K_AXIS, false, false, "which way it goes in"));
+    c.phrases.push_back(P("turned|rotated", K_ANGLE, false, false, "angle about its axis"));
+    c.phrases.push_back(P("tilted|tipped", K_ANGLE, false, false, "angle its top leans away"));
+    c.phrases.push_back(P("only|only carving|replacing", K_FILTER, false, false, "what it may carve"));
+    c.flags = {"stepped|blocky|whole blocks", "force"};
+    c.examples = cv.examples;
+    c.more = "smooth: the blocks its surface crosses are carved to it exactly, whatever their shape, so the hole is "
+             "round (stepped: whole blocks whose centre is inside). Without `at` it goes into the block you look at, "
+             "through the face you look at. only takes out only blocks that match";
+    c.run = runCarveShape;
+    c.preview = previewShape;
+    out.push_back(std::move(c));
+  }
+  {
+    CmdDef c;
+    c.names = "carve with|carve using|carve out with";
+    c.group = "Shapes";
+    c.effect = O_DESTROYS;
+    c.help = "carves the shape of a block (any model, turned and sized as you say) out of what is there";
+    c.object = K_BLOCK;
+    c.objectRequired = true;
+    c.objectHelp = "the block whose shape cuts";
+    c.phrases = {P("at|on|centered on|centred on|around|into", K_POS, false, true, "place (its middle)"),
+                 P("turned|rotated", K_ANGLE, false, false, "angle about the up axis"),
+                 P("tilted|tipped", K_ANGLE, false, false, "angle its top leans away from you"),
+                 P("rolled|rolling", K_ANGLE, false, false, "angle about the way you look"),
+                 P("sized|scaled|times", K_SIZE, false, false, "how many times as big (across, up, along)"),
+                 P("only|only carving|replacing", K_FILTER, false, false, "what it may carve")};
+    c.flags = {"stepped|blocky|whole blocks", "force"};
+    c.examples = {"carve with sphere stone at there", "carve with sphere stone at there sized 3",
+                  "carve with slab stone at there tilted 30", "carve with cylinder stone at there sized 2 6 2 tilted 90"};
+    c.more = "the block's exact shape is cut out of every block it reaches, whatever their shape (stepped: whole blocks "
+             "whose centre is inside). Without `at` its middle is in the block you look at";
+    c.run = runCarveWith;
     out.push_back(std::move(c));
   }
 }

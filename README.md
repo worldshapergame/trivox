@@ -354,13 +354,21 @@ Commands read like plain English, and several can share one line, separated by `
     big is a slab two blocks wide and one tall); other sizes take the nearest block, and shrinking keeps what most of
     the blocks were.
   - While you type, the world shows where the result goes (a light cyan box, turned with it).
-- **Shapes** (a block wherever its centre is inside the shape): sphere, ellipsoid, dome, cylinder (tube and pipe are
+- **Shapes:** sphere, ellipsoid, dome, cylinder (tube and pipe are
   hollow and open), cone, pyramid, box, torus, disc, arch, helix, ramp, staircase, prism (`sides 8`) and `write` (letters
   of the game's font made of blocks). For example `sphere of glass radius 8`, `box of planks 9 by 5 by 9 hollow`,
   `cylinder of stone radius 3 height 12 pointing east`, `arch of stone bricks width 9 height 8 turned 90`,
   `write "Welcome" with gold scale 2`. Without `at` a shape stands on the face you look at; without a block it is made
   of what you hold. `hollow` (or `thickness 2`) keeps a shell, `open` leaves the ends off, `keep` only fills air and
   `replacing water` only changes what matches; `turned` and `tilted` turn the shape itself.
+  - Balls, domes, cylinders, discs, cones, pyramids, prisms and turned boxes are smooth: the blocks their surface
+    crosses are trimmed to it exactly, so a ball of stone is round. `stepped` makes whole blocks instead (a block
+    wherever its centre is inside), as the other shapes always are.
+  - **Carving** takes a shape out of what is there, cutting every block it reaches to its exact surface, whatever the
+    block's own shape: `carve sphere radius 3` (into the block you look at), `carve tunnel radius 2 height 20 at there
+    pointing north`, `carve well radius 2 height 10`, `carve box 5 by 3 by 5 at there turned 30`. `carve with` cuts
+    with any block's own shape, turned and sized: `carve with slab stone at there tilted 30`,
+    `carve with cylinder stone at there sized 2 6 2 tilted 90`. `only stone` carves only what matches.
 - **Growing and building:** `grow oak at there`, `grow jungle giant at 10 40 -20`, `grow pine there snowy` (oak, birch,
   pine, jungle giant, acacia, blossom, palm, cactus, boulder, fallen log, giant mushroom, rock; without a species, what
   the land there grows), `forest around me radius 40` (`density 80%`, `spacing 12`, species to mix; every spot grows
@@ -518,7 +526,15 @@ picture taken, error), with the last line's number; `game.note(kind, text)` adds
 `game.lua(code)` runs Lua the way the `lua` command does (what it printed comes back); `game.docs(topic)` gives a part
 of the command docs; `game.picture(name)` the PNG of a picture the `picture` command took, and `game.base64(bytes)`;
 `game.text(x, y, text, size, colour)`, `game.rect(x, y, w, h, colour)` and `game.text_width(text, size)` draw in the
-`draw_hud` event.
+`draw_hud` event. `game.shape{...}` and `game.carve{...}` make a shape or carve one out from a table, the way the
+commands do (smooth unless `stepped = true`), and give back a job as `game.run` does (`undo`, `quiet` and `on_done`
+too):
+
+```
+game.shape{"sphere", block = "stone", radius = 6, at = {0, 50, 0}, hollow = true, undo = "cave"}
+game.carve{"tunnel", radius = 2, height = 20, at = {0, 50, 0}, pointing = "north", undo = "cave"}
+game.carve{with = "slab stone", at = {4, 45, 2}, tilted = 30, sized = 2}   -- a block's own shape, turned and sized
+```
 
 
 **Check a build before you paste it.** `trivox --check build.txt` reads a file of commands the way the game does

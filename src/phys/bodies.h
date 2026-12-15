@@ -123,6 +123,10 @@ class Bodies {
   bool breakCell(const BodyHit& h);
   // the whole block the hit layer belongs to: a bigger block's pieces in every cell it reaches (with the hit cell)
   bool breakBlock(const BodyHit& h);
+  // Carve: a cutter (a cell's state, as a block placed in the hit cell would be, in the body's own space: all of the
+  // block its layers belong to) cut out of every cell of the body it reaches, each to its exact shape. What is left in
+  // separate parts falls apart; nothing left, and the body is gone
+  bool carve(const BodyHit& h, uint32_t cutter);
   // grabbing. Each player carries at most one body; holder 0 is the local player, the others are players of a
   // multiplayer game (the host carries for them)
   void grabBody(uint32_t id, float dist, int holder = 0);
@@ -163,12 +167,12 @@ class Bodies {
   // requests (onNetRequest) that the host carries out with execute().
   bool remote = false;
   struct NetRequest {
-    enum Kind : uint8_t { GrabBody = 0, GrabWorld, Release, Place, AddLayer, Break, Push, BreakBlock, Turn, KindCount };
+    enum Kind : uint8_t { GrabBody = 0, GrabWorld, Release, Place, AddLayer, Break, Push, BreakBlock, Turn, Carve, KindCount };
     uint8_t kind = GrabBody;
     uint32_t body = 0;
     ivec3 cell{0, 0, 0};
     uint8_t face = 2, layer = 0;
-    uint32_t state = 0;  // Place / AddLayer (a one-layer state)
+    uint32_t state = 0;  // Place / AddLayer (a one-layer state); Carve (the cutter)
     float dist = 8;
     AABB box{{0, 0, 0}, {0, 0, 0}};
     vec3 move{0, 0, 0};

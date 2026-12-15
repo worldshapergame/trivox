@@ -262,7 +262,9 @@ void shapeBox(const Stroke& s, const Pts& p, ivec3& lo, ivec3& hi) {
     int dx = b.x - a.x, dz = b.z - a.z;
     int side = std::max(std::abs(dx), std::abs(dz)) + 1;
     int sx = dx < 0 ? -1 : 1, sz = dz < 0 ? -1 : 1;
-    ivec3 far(a.x + sx * (side - 1), a.y + (s.shape == Shape::Circle ? 0 : side - 1), a.z + sz * (side - 1));
+    // (as high as it is wide; a cut ball only as high as what is left of it, so it stays round: a dome is half)
+    int h = s.shape == Shape::Circle ? 1 : s.shape == Shape::Ball ? std::max(1, (int)std::lround(side * (1 - s.o.cut))) : side;
+    ivec3 far(a.x + sx * (side - 1), a.y + (s.down ? -1 : 1) * (h - 1), a.z + sz * (side - 1));
     lo = ivec3(std::min(a.x, far.x), std::min(a.y, far.y), std::min(a.z, far.z));
     hi = ivec3(std::max(a.x, far.x), std::max(a.y, far.y), std::max(a.z, far.z));
     return;
@@ -481,18 +483,21 @@ bool genBox(Gen& g, const Stroke& s, const Pts& p) {
   return true;
 }
 
-bool genBall(Gen& g, const Stroke& s, const Pts& p) {
-  ivec3 lo, hi;
+// A ball's middle, radii and cut, and the box it fills. The box holds what is left of it (its top part: the whole
+// ball is taller); with equal sides it is a true sphere as wide as the box, what is left of it standing on the box's
+// floor (a dome is half of it). Extra points: it grows about its middle (its proportions kept) until they are in.
+void ballNumbers(const Stroke& s, const Pts& p, ivec3& lo, ivec3& hi, D3& c, D3& r, double& cut) {
   shapeBox(s, p, lo, hi);
-  D3 r((hi.x - lo.x + 1) * 0.5, (hi.y - lo.y + 1) * 0.5, (hi.z - lo.z + 1) * 0.5);
-  D3 c(lo.x + r.x, lo.y + r.y, lo.z + r.z);
-  double cut = std::clamp(s.o.cut, 0.0, 0.9);
-  // cut: the box holds what is left of it (its top part), so the whole ball is taller
-  double top = hi.y + 1.0;
-  r.y = r.y / (1 - cut);
-  c.y = top - r.y;
-  double yCut = c.y - r.y + 2 * r.y * cut;
-  // extra points: it grows about its middle (its proportions kept) until they are in
+  r = D3((hi.x - lo.x + 1) * 0.5, (hi.y - lo.y + 1) * 0.5, (hi.z - lo.z + 1) * 0.5);
+  c = D3(lo.x + r.x, lo.y + r.y, lo.z + r.z);
+  cut = std::clamp(s.o.cut, 0.0, 0.9);
+  if (s.o.equal) {
+    r.y = r.x;
+    c.y = lo.y + r.y * (1 - 2 * cut);
+  } else {
+    r.y = r.y / (1 - cut);
+    c.y = hi.y + 1.0 - r.y;
+  }
   double k = 1;
   for (const D3& e : p.e) {
     D3 q = D3(std::round(e.x) + 0.5, std::round(e.y) + 0.5, std::round(e.z) + 0.5) - c;
@@ -501,10 +506,18 @@ bool genBall(Gen& g, const Stroke& s, const Pts& p) {
   }
   if (k > 1) {
     r = r * k;
-    yCut = c.y - r.y + 2 * r.y * cut;
+    const double yCut = c.y - r.y + 2 * r.y * cut;
     lo = ivec3((int)std::floor(c.x - r.x), (int)std::floor(yCut), (int)std::floor(c.z - r.z));
     hi = ivec3((int)std::ceil(c.x + r.x), (int)std::ceil(c.y + r.y), (int)std::ceil(c.z + r.z));
   }
+}
+
+bool genBall(Gen& g, const Stroke& s, const Pts& p) {
+  ivec3 lo, hi;
+  D3 r, c;
+  double cut;
+  ballNumbers(s, p, lo, hi, c, r, cut);
+  const double yCut = c.y - r.y + 2 * r.y * cut;
   auto in = [&](D3 q) {
     if (q.y < yCut) return false;
     D3 d = q - c;
@@ -776,19 +789,9 @@ bool strokeSolid(const Stroke& s0, Cut& solid, Cut& hole, bool& hollow) {
   };
   if (s.shape == Shape::Ball) {  // (genBall's numbers)
     ivec3 lo, hi;
-    shapeBox(s, p, lo, hi);
-    D3 r((hi.x - lo.x + 1) * 0.5, (hi.y - lo.y + 1) * 0.5, (hi.z - lo.z + 1) * 0.5);
-    D3 c(lo.x + r.x, lo.y + r.y, lo.z + r.z);
-    const double cut = std::clamp(s.o.cut, 0.0, 0.9);
-    const double top = hi.y + 1.0;
-    r.y = r.y / (1 - cut);
-    c.y = top - r.y;
-    double k = 1;
-    for (const D3& e : p.e) {
-      D3 q = D3(std::round(e.x) + 0.5, std::round(e.y) + 0.5, std::round(e.z) + 0.5) - c;
-      k = std::max(k, std::sqrt((q.x / r.x) * (q.x / r.x) + (q.y / r.y) * (q.y / r.y) + (q.z / r.z) * (q.z / r.z)) * 1.0001);
-    }
-    r = r * k;
+    D3 r, c;
+    double cut;
+    ballNumbers(s, p, lo, hi, c, r, cut);
     solid.kind = CutKind::Ball;
     setM(solid, D3(r.x, 0, 0), D3(0, r.y, 0), D3(0, 0, r.z));
     solid.t = o + c;

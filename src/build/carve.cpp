@@ -588,10 +588,12 @@ std::vector<CP> solidInBox(std::vector<CP>& faces, const std::vector<Plane>& pla
 }
 
 // A polygon's corners facing away from `inside`, its plane set (false: no area)
+// (a polygon just made, its corners' own directions already facing out: those stay as they are when it turns round)
 bool facingOut(CP& p, D3 inside) {
   if (!setPlane(p)) return false;
   if (dot(p.pn, inside) - p.pw > 0) {
     p.flip();
+    for (CV& c : p.v) c.n = -c.n;
     if (!setPlane(p)) return false;
   }
   return true;
@@ -1267,7 +1269,52 @@ bool surelyInside(const Cut& c, D3 u) {
   }
   return false;
 }
+// a ball (its middle and radius, in a cut's own frame) surely clear of the solid it cuts with: none of it inside
+// (the facets lie inside the round solid they are fitted in, so clear of that is clear of them); false for models
+bool surelyOutside(const Cut& c, D3 mid, double rho) {
+  switch (c.kind) {
+    case CutKind::Ball: return length(mid) - rho >= 1 || (c.low > -1 && mid.y + rho <= c.low);
+    case CutKind::Box: return std::fabs(mid.x) - rho >= 1 || std::fabs(mid.y) - rho >= 1 || std::fabs(mid.z) - rho >= 1;
+    case CutKind::Half: return mid.y - rho >= 0;
+    case CutKind::Prism: {
+      if (mid.y + rho <= 0 || mid.y - rho >= 1) return true;
+      const double y0 = std::max(0.0, mid.y - rho), y1 = std::min(1.0, mid.y + rho);
+      const double k = std::max(1 + (c.top - 1) * y0, 1 + (c.top - 1) * y1);  // (the widest it gets there)
+      double far = 1;
+      if (c.sides < 64 || c.star) {
+        far = 0;
+        for (const auto& v : prismCorners(std::clamp(c.sides, 3, 64), c.star, c.equal))
+          far = std::max(far, std::sqrt(v.first * v.first + v.second * v.second));
+      }
+      return std::sqrt(mid.x * mid.x + mid.z * mid.z) - rho >= k * far;
+    }
+    case CutKind::Model: return false;
+  }
+  return false;
+}
+// where a box (corners lo, hi of the target frame) lies against a cut: -1 surely clear of it, 1 surely inside it,
+// 0 either or across its surface
+int boxSide(const Cut& c, D3 lo, D3 hi) {
+  double iv[3][3];
+  inv3(c.m, iv);
+  D3 u[8], mid;
+  for (int k = 0; k < 8; k++) {
+    u[k] = mulm(iv, D3((k & 1) ? hi.x : lo.x, (k & 2) ? hi.y : lo.y, (k & 4) ? hi.z : lo.z) - c.t);
+    mid = mid + u[k];
+  }
+  mid = mid * 0.125;
+  double rho = 0;  // (the box in the own frame lies inside the ball about mid through its farthest corner)
+  for (const D3& q : u) rho = std::max(rho, length(q - mid));
+  if (surelyOutside(c, mid, rho)) return -1;
+  for (const D3& q : u)
+    if (!surelyInside(c, q)) return 0;
+  return 1;
+}
 }  // namespace
+
+int cutCellSide(const Cut& c, ivec3 cell) {
+  return boxSide(c, D3(cell), D3(cell + ivec3(1, 1, 1)));
+}
 
 void cutSteps(Cut& c) {
   if (c.steps > 0) return;
@@ -1363,11 +1410,10 @@ int carveLayer(Registry& reg, const Layer& l, ivec3 cell, const Cut& wc, std::st
   // what it cannot reach stays (a kept cut leaves nothing of it), what lies wholly inside it goes (or stays)
   Box3 cb, mb = modelBounds(md);
   if (cutBounds(reg, c, cb) && !cb.overlaps(mb)) return c.keep ? -1 : l.model;
-  {
-    bool all = true;
-    for (int k = 0; k < 8 && all; k++)
-      all = surelyInside(c, unmap(c, D3((k & 1) ? mb.hi.x : mb.lo.x, (k & 2) ? mb.hi.y : mb.lo.y, (k & 4) ? mb.hi.z : mb.lo.z)));
-    if (all) return c.keep ? l.model : -1;
+  switch (boxSide(c, mb.lo, mb.hi)) {
+    case -1: return c.keep ? -1 : l.model;
+    case 1: return c.keep ? l.model : -1;
+    default: break;
   }
   if ((int)cuts.size() >= kMaxCuts) {
     if (why) *why = "carved as often as a block can be";

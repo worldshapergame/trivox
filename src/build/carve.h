@@ -65,6 +65,9 @@ Cut movedCut(const Cut& c, const Move& m);
 void cutSteps(Cut& worldCut);
 // The cells it can reach (inclusive)
 void cutCells(Registry& reg, const Cut& worldCut, ivec3& lo, ivec3& hi);
+// Where a cell lies against a world cut (its facets fixed by cutSteps first): -1 surely clear of it, 1 surely inside
+// it, 0 across its surface or not sure (a model cutter is never sure). Cheap: no carving.
+int cutCellSide(const Cut& worldCut, ivec3 cell);
 // How the cut changes a layer (of the cell `cell`): its new model (the carved one, or the same), or -1 when nothing
 // of it is left. Pieces of one block (a bigger or turned block, see Xform) all get the same model. why: the world's
 // shapes ran out, or the block was carved too often (then the layer stays as it was).

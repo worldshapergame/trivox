@@ -1159,6 +1159,111 @@ static int l_run(lua_State* L) {
   return 1;
 }
 
+// game.shape{...} and game.carve{...}: a table made into a line of the shape or carve command, run as game.run runs
+// it (undo, quiet and on_done as there). Numbers as words, places as {x, y, z} (or a place's words, "there")
+namespace {
+std::string luaNum(double v) {
+  char b[40];
+  std::snprintf(b, sizeof b, "%.9g", v);
+  return b;
+}
+
+// field `key` of the table at 1 as words: a number, a string, or a list of numbers ({x, y, z} or {x = , y = , z = });
+// false when it is not there
+bool fieldWords(lua_State* L, const char* key, std::string& out) {
+  out.clear();
+  lua_getfield(L, 1, key);
+  bool ok = true;
+  if (lua_type(L, -1) == LUA_TNUMBER) out = luaNum(lua_tonumber(L, -1));
+  else if (lua_type(L, -1) == LUA_TSTRING) out = lua_tostring(L, -1);
+  else if (lua_istable(L, -1)) {
+    const char* xyz[3] = {"x", "y", "z"};
+    for (int i = 0; i < 3; i++) {
+      lua_rawgeti(L, -1, i + 1);
+      if (lua_type(L, -1) != LUA_TNUMBER) {
+        lua_pop(L, 1);
+        lua_getfield(L, -1, xyz[i]);
+      }
+      if (lua_type(L, -1) == LUA_TNUMBER) out += (out.empty() ? "" : " ") + luaNum(lua_tonumber(L, -1));
+      lua_pop(L, 1);
+    }
+    ok = !out.empty();
+  } else ok = false;
+  lua_pop(L, 1);
+  return ok;
+}
+
+bool fieldTrue(lua_State* L, const char* key) {
+  lua_getfield(L, 1, key);
+  const bool on = lua_toboolean(L, -1) != 0;
+  lua_pop(L, 1);
+  return on;
+}
+
+// the table's phrases and flags after the command's name (only those the command has; it says when one is wrong)
+void shapeWords(lua_State* L, std::string& line, bool carve) {
+  std::string w;
+  static const char* const kNums[] = {"radius", "height", "diameter", "width", "depth", "sides", "tube", "turns",
+                                      "tread", "band", "scale"};
+  for (const char* k : kNums)
+    if (fieldWords(L, k, w)) line += std::string(" ") + k + " " + w;
+  if (fieldWords(L, "size", w)) line += " size " + w;
+  if (fieldWords(L, "sized", w)) line += " sized " + w;
+  if (!carve && fieldWords(L, "thickness", w)) line += " thickness " + w;
+  if (fieldWords(L, "at", w)) line += " at " + w;
+  if (fieldWords(L, "pointing", w)) line += " pointing " + w;
+  for (const char* k : {"turned", "tilted", "rolled"})
+    if (fieldWords(L, k, w)) line += std::string(" ") + k + " " + w;
+  if (fieldWords(L, carve ? "only" : "replacing", w)) line += (carve ? " only " : " replacing ") + w;
+  if (!carve)
+    for (const char* k : {"hollow", "open", "keep"})
+      if (fieldTrue(L, k)) line += std::string(" ") + k;
+  if (fieldTrue(L, "stepped")) line += " stepped";
+  if (fieldTrue(L, "force")) line += " force";
+}
+
+// the line made, then game.run(line, the table)
+int runMade(lua_State* L, const std::string& line) {
+  lua_settop(L, 1);
+  lua_pushstring(L, line.c_str());
+  lua_insert(L, 1);
+  return l_run(L);
+}
+}  // namespace
+
+// game.shape{"sphere", block = "stone", radius = 6, at = {x, y, z}, hollow = true, stepped = true, undo = "tower"}
+static int l_shape(lua_State* L) {
+  luaL_checktype(L, 1, LUA_TTABLE);
+  std::string kind, w;
+  lua_rawgeti(L, 1, 1);
+  if (lua_isstring(L, -1)) kind = lua_tostring(L, -1);
+  lua_pop(L, 1);
+  if (kind.empty() && fieldWords(L, "shape", w)) kind = w;
+  if (kind.empty()) return luaL_error(L, "game.shape{\"sphere\", block = \"stone\", radius = 5, at = {x, y, z}}: which shape?");
+  std::string line = kind;
+  if (fieldWords(L, "text", w)) line += " \"" + w + "\"";
+  if (fieldWords(L, "block", w)) line += " of " + w;
+  shapeWords(L, line, false);
+  return runMade(L, line);
+}
+
+// game.carve{"sphere", radius = 3, at = {x, y, z}} carves a shape; game.carve{with = "slab stone", at = {x, y, z},
+// tilted = 30, sized = 2} carves a block's shape
+static int l_carve(lua_State* L) {
+  luaL_checktype(L, 1, LUA_TTABLE);
+  std::string kind, w;
+  lua_rawgeti(L, 1, 1);
+  if (lua_isstring(L, -1)) kind = lua_tostring(L, -1);
+  lua_pop(L, 1);
+  if (kind.empty() && fieldWords(L, "shape", w)) kind = w;
+  std::string line;
+  if (fieldWords(L, "with", w)) line = "carve with " + w;
+  else if (!kind.empty()) line = "carve " + kind;
+  else return luaL_error(L, "game.carve{\"sphere\", radius = 3, at = {x, y, z}} or game.carve{with = \"slab stone\", at = {x, y, z}}");
+  shapeWords(L, line, true);
+  return runMade(L, line);
+}
+
 // game.after(seconds, fn): fn runs once that much time has passed (in a frame of its own)
 static int l_after(lua_State* L) {
   double s = luaL_checknumber(L, 1);
@@ -1446,7 +1551,7 @@ static const luaL_Reg kGameFns[] = {
     {"player", l_player}, {"teleport", l_teleport}, {"fly", l_fly}, {"hotbar", l_hotbar},
     {"chat", l_chat}, {"toast", l_toast}, {"show", l_show}, {"chat_live", l_chatLive}, {"send", l_send}, {"text", l_text}, {"text_width", l_textWidth}, {"rect", l_rect},
     {"setting", l_setting}, {"time", l_time}, {"log", l_log}, {"read", l_read}, {"require", l_require},
-    {"on", l_on}, {"command", l_command}, {"run", l_run}, {"after", l_after}, {"command_block", l_commandBlock},
+    {"on", l_on}, {"command", l_command}, {"run", l_run}, {"shape", l_shape}, {"carve", l_carve}, {"after", l_after}, {"command_block", l_commandBlock},
     {"json", l_json}, {"unjson", l_unjson}, {"store", l_store}, {"hosting", l_hosting},
     {"events", l_events}, {"note", l_note}, {"base64", l_base64}, {"picture", l_picture},
     {"lua", l_lua}, {"docs", l_docs},

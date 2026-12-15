@@ -538,6 +538,16 @@ local layers = game.layers(s)         -- what it is: {{model = "full", tex = "la
 game.set(2, 46, 2, game.state{model = "full", tex = "stone", static = true})  -- static: stays put
 ```
 
+`game.shape{...}` and `game.carve{...}` make a shape, or carve one out, from a table the way the shape and `carve`
+commands do (smooth unless `stepped = true`), and give back a job as `game.run` does (`undo`, `quiet` and `on_done`
+too):
+
+```
+game.shape{"sphere", block = "stone", radius = 6, at = {0, 50, 0}, hollow = true, undo = "cave"}
+game.carve{"tunnel", radius = 2, height = 20, at = {0, 50, 0}, pointing = "north", undo = "cave"}
+game.carve{with = "slab stone", at = {4, 45, 2}, tilted = 30, sized = 2}   -- a block's own shape, turned and sized
+```
+
 ## Command blocks
 
 Any block with the `command` texture is a command block, whatever its shape and even mixed with another texture. It

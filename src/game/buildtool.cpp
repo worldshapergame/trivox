@@ -142,7 +142,11 @@ build::Stroke BuildTool::stroke(bool withLive) const {
   for (ivec3 p : pts_) s.pts.push_back(D3(p));
   if (withLive && hasLive_ && !pending_ && (int)pts_.size() < need()) s.pts.push_back(D3(live_));
   for (ivec3 p : extra_) s.extra.push_back(D3(p));
-  s.step = breaking_ && !carving() ? 1.0 : std::max(1, g_.pad.size) / 16.0;
+  // carving: the cutters overlap (a third of their size apart along a Line, half elsewhere) so a groove or a hollow is
+  // one smooth cut, not a row of dents with ridges between
+  const double size = std::max(1, g_.pad.size) / 16.0;
+  s.step = !breaking_ ? size : !carving() ? 1.0 : size / (shape == Shape::Line ? 3 : 2);
+  s.down = breaking_;
   return s;
 }
 
@@ -504,6 +508,27 @@ bool BuildTool::carveAt(vec3 o, vec3 dir) {
     return false;
   }
   RayHit h = g.world->raycast(o, dir, Game::kReach);
+  // a loose or carried body nearer than the world: carved in its own space (the host carves it: it is everyone's)
+  BodyHit bh = g.bodies.raycast(o, dir, h.hit ? h.t : Game::kReach);
+  if (bh.hit && (!h.hit || bh.t < h.t)) {
+    RayHit as;
+    as.hit = true;
+    as.face = bh.face;
+    as.point = bh.point;
+    as.cell = bh.cell;
+    as.boundaryFace = true;
+    BodyHit at = bh;
+    uint32_t cutter = 0;
+    for (auto& pc : g.placement(item, as, bh.cell))
+      if (pc.n) {
+        cutter = g.reg.internLayers(pc.l, pc.n);
+        at.cell = pc.cell;
+        break;
+      }
+    const bool done = cutter && g.bodies.carve(at, cutter);
+    report(done ? "Carved it" : "Nothing to carve there", !done);
+    return done;
+  }
   if (!h.hit) {
     report("Aim at a block to carve", false);
     return false;
