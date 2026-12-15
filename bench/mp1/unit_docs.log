@@ -1,0 +1,7 @@
+12:12:34 WARN    UDP socket creation failed, errno=97
+12:12:34 WARN    UDP socket creation failed, errno=97
+12:12:34 WARN    ICE role conflict (both controlling)
+  forwarded-port candidate: connected via 127.0.0.1:36628 <-> 127.0.0.1:46368
+  content loaded in 370 ms (152 models)
+  docs: 655 command lines, 41 pictures (8.0 s)
+561 passed, 0 failed

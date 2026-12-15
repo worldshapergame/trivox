@@ -1,0 +1,118 @@
+FAILED: the host's test run (exit 1)
+FAILED: the host's checks:
+ERROR: [test] FAILED: waitfor 120 game.get(30, 13, 12) ~= 0 (false)
+FAILED: the host refused the visitor's far edit
+---- host
+[test] point 12.5 30 2.5 0 -1 0
+[test] point: set, 3 points: 
+[test] waitchat 120 Bob sees the box
+[test] build
+[test] build: built: Box: 27 blocks
+[test] waitfor 30 game.get(10, 13, 0) ~= 0 and game.get(12, 13, 2) ~= 0
+[test] shape single
+[test] say box built
+[test] waitchat 120 wall drawn
+[test] waitghost 1 60
+[test] ghost of player 1: look 1, 25 cells
+[test] say I see the wall
+[test] waitfor 120 game.get(20, 13, 0) ~= 0 and game.get(24, 13, 0) ~= 0
+[test] lua wallcell = game.get(22, 13, 0)
+[test] say wall here
+[test] waitfor 120 game.get(22, 13, 0) ~= wallcell and game.get(22, 13, 0) ~= 0
+[test] lua game.log("mpbuild carved: " .. #game.layers(game.get(22, 13, 0)) .. " layers, model " .. game.layers(game.get(22, 13, 0))[1].model)
+[test] say carve seen
+[test] waitfor 120 game.get(10, 13, 10) ~= 0 and game.get(12, 13, 12) ~= 0
+[test] say stamp seen
+[test] waitfor 120 game.get(10, 13, 10) == 0 and game.get(12, 13, 12) == 0
+[test] check game.get(10, 13, 0) ~= 0 and game.get(20, 13, 0) ~= 0 and game.get(22, 13, 0) ~= wallcell
+[test] lua game.log("mpbuild undo: only the stamp")
+[test] survival on
+[test] survival: on, reach 15.0
+[test] say survival on
+[test] waitfor 120 game.get(30, 13, 12) ~= 0
+[net] survival: 2 cells from player 1 refused (out of reach: 21 voxels at most)
+ERROR: [test] FAILED: waitfor 120 game.get(30, 13, 12) ~= 0 (false)
+[test] waitchat 120 far edit sent
+[test] sleep 5
+[test] check game.get(60, 13, 60) == 0
+[test] lua game.log("mpbuild survival: near tap taken, far edit refused")
+[test] survival off
+[test] survival: off, reach 96.0
+[test] say all done
+[test] waitchat 120 Bob done
+[test] sleep 3
+[net] Bob left (left the game)
+[test] quit
+---- visitor
+[test] carve 22.5 13.5 -5 0 0 1
+[test] carve: carved: Carved 1 block
+[test] shape single
+[test] mode place
+[test] slot 0
+[test] waitchat 120 carve seen
+[test] mode select
+[test] select 10 13 0 12 13 2
+[test] select 10: selected, box 10 13 0 .. 12 13 2, 0 joined: Carved 1 block
+[test] selact copy
+[test] selact copy: done, floating 0: Copied 9 blocks
+[test] selact paste
+[test] selact paste: done, floating 1: Paste: 9 blocks
+[test] float 11 13 11
+[test] float: done, floating 1
+[test] stamp
+[test] stamp: stamped, floating 1: Stamped: 9 cells
+[test] float drop
+[test] float: done, floating 0
+[test] mode place
+[test] waitchat 120 stamp seen
+[test] cmd /undo
+[test] waitfor 60 game.get(10, 13, 10) == 0
+[test] waitchat 120 survival on
+[test] sleep 3
+[test] power far on
+[test] power far on: reach 15.0, air 0 (9.0), replace 0, fast 0, far 1, noclip 1
+[test] power far off
+[test] power far off: reach 15.0, air 0 (9.0), replace 0, fast 0, far 0, noclip 1
+[test] tapray 30.5 18 12.5 0 -1 0
+[test] tapray 30.5 18 12.5 0 -1 0: placed (hit 30 13 12 face 2)
+[test] waitfor 60 game.get(30, 13, 12) ~= 0
+[test] lua game.set(60, 13, 60, game.state({model="full", tex="stone"}))
+[test] sleep 1
+[test] say far edit sent
+[test] waitfor 60 game.get(60, 13, 60) == 0
+[test] waitchat 120 all done
+[test] say Bob done
+[test] sleep 3
+[test] quit
+---- host log, last lines
+[test] waitfor 120 game.get(30, 13, 12) ~= 0
+[net] survival: 2 cells from player 1 refused (out of reach: 21 voxels at most)
+ERROR: [test] FAILED: waitfor 120 game.get(30, 13, 12) ~= 0 (false)
+[test] waitchat 120 far edit sent
+[test] sleep 5
+[test] check game.get(60, 13, 60) == 0
+[test] lua game.log("mpbuild survival: near tap taken, far edit refused")
+[mod ] mpbuild survival: near tap taken, far edit refused
+[test] survival off
+[test] survival: off, reach 96.0
+[test] say all done
+[test] waitchat 120 Bob done
+[test] sleep 3
+[net] Bob left (left the game)
+[test] quit
+---- visitor log, last lines
+[test] power far on: reach 15.0, air 0 (9.0), replace 0, fast 0, far 1, noclip 1
+[test] power far off
+[test] power far off: reach 15.0, air 0 (9.0), replace 0, fast 0, far 0, noclip 1
+[test] tapray 30.5 18 12.5 0 -1 0
+[test] tapray 30.5 18 12.5 0 -1 0: placed (hit 30 13 12 face 2)
+[test] waitfor 60 game.get(30, 13, 12) ~= 0
+[test] lua game.set(60, 13, 60, game.state({model="full", tex="stone"}))
+[test] sleep 1
+[test] say far edit sent
+[test] waitfor 60 game.get(60, 13, 60) == 0
+[test] waitchat 120 all done
+[test] say Bob done
+[test] sleep 3
+[test] quit
+content: 155 textures, 152 models
