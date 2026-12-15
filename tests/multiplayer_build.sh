@@ -5,6 +5,8 @@
 # and stamp (a copy of the host's box) built alike on both sides, the visitor's undo taking back only its own last
 # action, and survival building: the visitor learns it from the host (its reach is 15), a tap near the visitor is
 # taken, and an edit 40 voxels away from it is refused by the host and given back.
+# (each game under timeout -k inside xvfb-run: a game at its time limit may not stop on SIGTERM, and a timeout around
+# xvfb-run would leave it running)
 # usage: tests/multiplayer_build.sh BUILD/trivox WORKDIR      (needs python3, openssl and xvfb-run)
 set -u
 BIN=$(realpath "$1")
@@ -154,10 +156,10 @@ sleep 1
 export TRIVOX_MQTT=127.0.0.1:$PORT TRIVOX_NOSTR=wss://localhost:$((PORT + 1)) SSL_CERT_FILE="$W/ca/ca.pem"
 export TRIVOX_STUN=127.0.0.1:$((PORT + 2)),127.0.0.2:$((PORT + 2))
 export TRIVOX_UPNP=none TRIVOX_NATPMP=none LIBGL_ALWAYS_SOFTWARE=1
-timeout 600 xvfb-run -a -s "-screen 0 960x540x24" "$BIN" --size 960x540 --test "$W/host.txt" --data "$W/host" > "$W/host.log" 2>&1 &
+xvfb-run -a -s "-screen 0 960x540x24" timeout -k 10 600 "$BIN" --size 960x540 --test "$W/host.txt" --data "$W/host" > "$W/host.log" 2>&1 &
 HOST=$!
 sleep 3  # (two xvfb-run -a at once can pick the same display)
-timeout 600 xvfb-run -a -s "-screen 0 960x540x24" "$BIN" --gles --size 960x540 --test "$W/visitor.txt" --data "$W/visitor" > "$W/visitor.log" 2>&1
+xvfb-run -a -s "-screen 0 960x540x24" timeout -k 10 600 "$BIN" --gles --size 960x540 --test "$W/visitor.txt" --data "$W/visitor" > "$W/visitor.log" 2>&1
 V=$?
 wait $HOST
 H=$?
