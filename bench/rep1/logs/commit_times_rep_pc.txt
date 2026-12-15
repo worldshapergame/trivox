@@ -1,0 +1,19 @@
+     0 ms  point 1.5 20 -13.5 0 -1 0                  -> point: set, 1 points: 
+     0 ms  point 4.5 20 -13.5 0 -1 0                  -> point: set, 0 points: Line: 16 blocks
+     0 ms  breakray 2.5 20 -16.5 0 -1 0               -> breakray: broke
+     0 ms  point 20.5 20 -25.5 0 -1 0                 -> point: set, 1 points: Line: 16 blocks
+    20 ms  point 24.5 20 -25.5 0 -1 0                 -> point: set, 0 points: Line: 50 blocks
+     0 ms  point 42.5 20 -19.5 0 -1 0                 -> point: set, 1 points: Line: 50 blocks
+     0 ms  point 46.5 20 -19.5 0 -1 0                 -> point: set, 0 points: Line: 30 blocks
+     0 ms  point 51.5 20 -11.5 0 -1 0                 -> point: set, 1 points: Line: 30 blocks
+    20 ms  point 53.5 20 -11.5 0 -1 0                 -> point: set, 0 points: Line: 27 blocks
+     0 ms  point 4.5 20 -35.5 0 -1 0                  -> point: set, 1 points: Line: 27 blocks
+    10 ms  point 13.5 20 -44.5 0 -1 0                 -> point: set, 0 points: Floor: 100 blocks
+     0 ms  point 4.5 20 -48.5 0 -1 0                  -> point: set, 1 points: Floor: 100 blocks
+     0 ms  point 13.5 20 -48.5 0 -1 0                 -> point: set, 0 points: Line: 10 blocks
+   130 ms  carve 23.5 16.5 -40 0 0 -1                 -> carve: carved: Carved 24 blocks
+     0 ms  point 40.5 20 -36.5 0 -1 0                 -> point: set, 1 points: Carved 24 blocks
+   190 ms  point 44.5 20 -40.5 0 -1 0                 -> point: set, 0 points: Ball: 234 blocks
+     0 ms  point 39.5 30 -54.5 0 -1 0 break           -> point: set, 1 points: Ball: 234 blocks
+     0 ms  point 43.5 30 -58.5 0 -1 0 break           -> point: set, 2 points: Ball: 234 blocks
+   680 ms  point 50 14.5 -58.5 -1 0 0 break           -> point: set, 0 points: Ball: broke 200 blocks

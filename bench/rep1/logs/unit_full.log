@@ -1,0 +1,117 @@
+10:25:40 WARN    UDP socket creation failed, errno=97
+10:25:40 WARN    UDP socket creation failed, errno=97
+10:25:40 WARN    ICE role conflict (both controlling)
+  forwarded-port candidate: connected via 127.0.0.1:60386 <-> 127.0.0.1:59183
+  content loaded in 345 ms (152 models)
+worldgen hash (seed 4242): 83ef5ae4776e227c
+deco tables: 4.8 ms
+deco variants: 468 in 40 sets (567 turned, 542 sized)
+floating pieces: 0 in 16 areas (2.4 s)
+trees in Forest: 13365 leaf blocks, 49718 leaf faces, 14891 wood faces (96 x 96 blocks)
+trees in Jungle: 21666 leaf blocks, 81783 leaf faces, 33298 wood faces (96 x 96 blocks)
+trees in Taiga: 20249 leaf blocks, 74069 leaf faces, 7971 wood faces (96 x 96 blocks)
+trees in Birch Forest: 3305 leaf blocks, 13922 leaf faces, 6804 wood faces (96 x 96 blocks)
+trees in Blossom Grove: 2593 leaf blocks, 9993 leaf faces, 2136 wood faces (96 x 96 blocks)
+trees in Savanna: 437 leaf blocks, 1747 leaf faces, 826 wood faces (96 x 96 blocks)
+trees in Swamp: 8325 leaf blocks, 31742 leaf faces, 10061 wood faces (96 x 96 blocks)
+tree faces: 338961 in 7 areas
+streaming: distance 3 from (16 16): 32 columns (a circle of chunks: 29), 224 chunks, 42 at the edge
+streaming: distance 3 from (48 -16): 32 columns (a circle of chunks: 29), 224 chunks, 42 at the edge
+streaming: distance 5 from (16 16): 80 columns (a circle of chunks: 81), 560 chunks, 70 at the edge
+streaming: distance 5 from (48 -16): 80 columns (a circle of chunks: 81), 560 chunks, 70 at the edge
+climb: house at -1815 174 -3396, ladder 1: 174.00 to 184.00, climbed, stepped off
+climb: tower at 3342 55 -2807, ladder 1: 55.00 to 65.00, climbed, stepped off
+climb: tower at 3342 55 -2807, ladder 2: 75.00 to 85.00, climbed, stepped off
+climb: tower at 3342 55 -2807, ladder 3: 95.00 to 105.00, climbed, stepped off
+climb: tower at 3342 55 -2807, ladder 4: 65.00 to 75.00, climbed, stepped off
+climb: tower at 3342 55 -2807, ladder 5: 85.00 to 95.00, climbed, stepped off
+climb: tower at -3286 35 -1857, ladder 1: 35.00 to 45.00, climbed, stepped off
+climb: tower at -3286 35 -1857, ladder 2: 45.00 to 55.00, climbed, stepped off
+climb: tower at -3286 35 -1857, ladder 3: 55.00 to 65.00, climbed, stepped off
+climb: stilt hut at -3084 322 -3405, ladder 1: 317.00 to 322.00, climbed, stepped off
+lod: level 1 ground off by 0.25 voxels on average over 105 columns
+exact tiles: 10 tiles of 3 worlds look as they do with more chunks under and over (67 chunks brought in over the first), 6.8 s
+lod taiga     at -256 -32 -256 (160 voxels high, real voxels 520 ms, all 1387 ms)
+  level 1 ( 2-voxel cells): cover 0.0068  overlap 0.987  colour  6.00  area 1.009  leak 0.0092  early 0.0530
+  level 2 ( 4-voxel cells): cover 0.0094  overlap 0.981  colour  8.63  area 1.010  leak 0.0227  early 0.0909
+  level 3 ( 8-voxel cells): cover 0.0152  overlap 0.970  colour 11.44  area 1.016  leak 0.0323  early 0.0853
+  level 4 (16-voxel cells): cover 0.0214  overlap 0.959  colour 15.85  area 1.002  leak 0.0334  early 0.0330
+lod taiga, cards at -256 -32 -256 (160 voxels high, real voxels 464 ms, all 1417 ms)
+  level 1 ( 2-voxel cells): cover 0.0020  overlap 0.996  colour  3.50  area 0.996  leak 0.0198  early 0.0006
+  level 2 ( 4-voxel cells): cover 0.0061  overlap 0.988  colour  6.41  area 1.002  leak 0.0321  early 0.0362
+  level 3 ( 8-voxel cells): cover 0.0121  overlap 0.977  colour  9.39  area 1.018  leak 0.0082  early 0.0794
+  level 4 (16-voxel cells): cover 0.0214  overlap 0.959  colour 15.85  area 1.002  leak 0.0334  early 0.0330
+lod bare      at -256 -32 -256 (160 voxels high, real voxels 442 ms, all 1044 ms)
+  level 1 ( 2-voxel cells): cover 0.0012  overlap 0.997  colour  2.54  area 0.998  leak 0.0025  early 0.0002
+  level 2 ( 4-voxel cells): cover 0.0019  overlap 0.996  colour  2.96  area 1.001  leak 0.0017  early 0.0010
+  level 3 ( 8-voxel cells): cover 0.0033  overlap 0.993  colour  3.22  area 1.001  leak 0.0032  early 0.0004
+  level 4 (16-voxel cells): cover 0.0058  overlap 0.987  colour  4.97  area 1.002  leak 0.0057  early 0.0000
+lod bare, whole cells at -256 -32 -256 (160 voxels high, real voxels 425 ms, all 947 ms)
+  level 1 ( 2-voxel cells): cover 0.0018  overlap 0.996  colour  2.69  area 0.999  leak 0.0029  early 0.0002
+  level 2 ( 4-voxel cells): cover 0.0031  overlap 0.993  colour  3.34  area 1.000  leak 0.0034  early 0.0012
+  level 3 ( 8-voxel cells): cover 0.0054  overlap 0.988  colour  3.80  area 1.002  leak 0.0051  early 0.0007
+  level 4 (16-voxel cells): cover 0.0078  overlap 0.982  colour  5.70  area 0.999  leak 0.0095  early 0.0000
+  arches: 57666 polygons in all, the most 1840 (gothic_arch_4); 7.1 MB of polygons, 0.5 MB of boxes
+  carve: ball r3 out of 9^3: 194 carved (194 models), 57 gone, 478 kept; removed 113.053 of 113.097
+  carve: ball r10 out of stone: 5233 cells changed (3335 gone), 1898 new models
+  carve: smooth ball r4.5: 381.64 of 381.70
+  carve: hollow ball: 202.09 of 202.11
+  carve: dome: 190.82 of 190.85
+  carve: cylinder: 226.17 of 226.19
+  carve: cone: 75.39 of 75.40
+  carve: tilted disc: 55.22 of 55.23
+  carve: stone less a ball block: 1978.0 (exact 1951.3)
+buildundo: steps kept 100
+slopes: turned layers at most 0.0116 off the plane
+/give apple to me: unknown block `apple` (did you mean -?)
+  /give apple to me -> unknown block `apple`
+  paste at 61 13 61 rotated 30 -> paste turns by quarter turns (90, 180, 270): paste it, then rotate it 30
+smooth commands: sphere r3: 179.54 of 179.59
+  place stone running { say hi } at -30 16 -30 -> only a command block runs commands: make it of command (place command block running { ... })
+  set commands of -30 12 -30 to { say x } -> the block at -30 12 -30 is not a command block (dirt and grass top depth 43.1 roughness 58.8 side cover 62.7 seed 0): a command block is any block made of command
+  define fill { say no } -> `fill` is a command already: call yours something else
+  define broken $h stone { place stone at there } -> `stone` does not fit here: after the name come its $values, then { what it does } (define broken $h $w { ... })
+  define broken2 { place stone at there; place stone at there; place stone at there; plac stone at there } -> `plac` is not a command (column 84, at `plac`) (did you mean place?)
+  broken2 -> `broken2` is not a command
+  mytower 1 2 3 -> $h is 1 2 3, not a number
+  gl 0 0 0 -> `gl` is not a command
+  rule flying pigs off -> no rule is called `flying pigs` (rules: sand falls, liquids flow, gas rises, fire burns, explosives, command blocks, time passes)
+  flood at 40 13 -24 -> the water would run away within 48 blocks (flood a basin, or give within more)
+  build house at 40 12 -44 size 4 -> 9 to 48 blocks wide and deep
+  nope -> not today
+  zone lost is from 0 0 0 to 1 1 1 part of nowhere -> no zone is called `nowhere` (make it first)
+  whenever someone dances { say no } -> `someone dances` is not something that happens (steps on, enters, leaves, sees, looks at, breaks, places, says, joins, quits, every 5 s) or a condition (there is fire within 5 of me, time is night)
+  whenever i walk on water -> what it does goes in { } (whenever someone steps on water { fill $block with ice })
+  place glass at there with radius 4 -> `with` does not fit here: place takes at, inside (`radius` goes with sphere, ellipsoid, dome, cylinder, cone...)
+  lua error('boom') -> lua: lua:1: boom
+  lua while true do end -> lua: it ran too long (100 million steps): a loop that never ends?
+arch: the block tables at the start: 26597 states, 328 materials, 23066 turns
+arch: hill 15 high, steepest 37 degrees
+arch: slope 29.9 degrees, from 47 to 14
+arch: forest of 479 trees
+arch: patch forest added 374 states and 0 turns
+arch: patch shore added 3 states and 0 turns
+arch: patch river added 9 states and 0 turns
+arch: the land made by 25 lines, 2410567 blocks changed (3.2 s, of which 2.1 s loading)
+arch: today's builder (main thread, 1.5 ms a frame as the game gives it):
+  flat_house      3141 blocks,   1 frames, main thread    2.8 ms (first   2.2 ms, longest slice   2.2 ms), new: 0 states 0 materials 0 turns
+  flat_tower      2634 blocks,   1 frames, main thread    4.2 ms (first   3.0 ms, longest slice   3.0 ms), new: 1 states 1 materials 0 turns
+  flat_ruin       1160 blocks,   0 frames, main thread    1.5 ms (first   1.5 ms, longest slice   1.5 ms), new: 0 states 0 materials 0 turns
+  flat_well        574 blocks,   1 frames, main thread    2.6 ms (first   2.6 ms, longest slice   2.6 ms), new: 0 states 0 materials 0 turns
+  flat_hut        1837 blocks,   1 frames, main thread    3.1 ms (first   2.2 ms, longest slice   2.2 ms), new: 17 states 0 materials 0 turns
+  hill_house      3024 blocks,   1 frames, main thread    1.8 ms (first   1.8 ms, longest slice   1.8 ms), new: 0 states 0 materials 0 turns
+  slope_house     3199 blocks,   1 frames, main thread    3.4 ms (first   2.4 ms, longest slice   2.4 ms), new: 0 states 0 materials 0 turns
+  cliff_tower     1808 blocks,   2 frames, main thread   11.7 ms (first   9.9 ms, longest slice   9.9 ms), new: 73 states 1 materials 0 turns
+  cliff_house     7744 blocks,   2 frames, main thread    4.7 ms (first   2.1 ms, longest slice   2.1 ms), new: 0 states 0 materials 0 turns
+  sand_house      5580 blocks,   2 frames, main thread    5.0 ms (first   3.1 ms, longest slice   3.1 ms), new: 0 states 0 materials 0 turns
+  mud_hut         2495 blocks,   2 frames, main thread    4.6 ms (first   2.6 ms, longest slice   2.6 ms), new: 0 states 0 materials 0 turns
+  snow_house      4034 blocks,   1 frames, main thread    3.9 ms (first   2.4 ms, longest slice   2.4 ms), new: 0 states 0 materials 0 turns
+  forest_house    4244 blocks,   2 frames, main thread    5.2 ms (first   2.9 ms, longest slice   2.9 ms), new: 0 states 0 materials 0 turns
+  pond_hut        2302 blocks,   1 frames, main thread    4.1 ms (first   2.9 ms, longest slice   2.9 ms), new: 0 states 0 materials 0 turns
+  lake_house      9107 blocks,   2 frames, main thread    4.5 ms (first   2.3 ms, longest slice   2.3 ms), new: 0 states 0 materials 0 turns
+  shore_hut       2152 blocks,   1 frames, main thread    3.0 ms (first   3.0 ms, longest slice   3.0 ms), new: 0 states 0 materials 0 turns
+  river_house     2120 blocks,   1 frames, main thread    2.0 ms (first   2.0 ms, longest slice   2.0 ms), new: 0 states 0 materials 0 turns
+arch: edits, main thread per 10,000 blocks: an area (fill) 0.72 ms, a list (flood, after its search) 0.64 ms
+arch: the block tables now: 27074 states, 330 materials, 23066 turns
+  docs: 634 command lines, 38 pictures (4.1 s)
+4151 passed, 0 failed

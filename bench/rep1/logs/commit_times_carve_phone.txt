@@ -1,0 +1,8 @@
+    70 ms  carve 3.5 17.5 -15 0 0 -1                  -> carve: carved: Carved 12 blocks
+     0 ms  carve 6.5 17.5 -15 0 0 -1                  -> carve: carved: Carved 12 blocks
+     0 ms  point 9.5 15.5 -15 0 0 -1 break            -> point: set, 1 points: Carved 12 blocks
+     0 ms  point 14.5 19.5 -15 0 0 -1 break           -> point: set, 2 points: Carved 12 blocks
+  2100 ms  build                                      -> build: built: Line: carved 54 blocks
+     0 ms  point 10.5 40 -26.5 0 -1 0 break           -> point: set, 1 points: Line: carved 54 blocks
+     0 ms  point 13.5 40 -29.5 0 -1 0 break           -> point: set, 2 points: Line: carved 54 blocks
+   140 ms  build                                      -> build: built: Ball: broke 32 blocks

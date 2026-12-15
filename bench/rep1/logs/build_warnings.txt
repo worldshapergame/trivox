@@ -1,0 +1,24 @@
+CMake Warning at third_party/SDL3/cmake/sdlchecks.cmake:756 (message):
+[73/628] Building C object CMakeFiles/mbedtls_all.dir/third_party/mbedtls/library/error.c.o
+[159/628] Building C object CMakeFiles/miniupnpc.dir/third_party/miniupnpc/src/upnperrors.c.o
+/home/user/bench/R1/third_party/SDL3/wayland-protocols/color-management-v1.xml:328: element entry: validity error : No declaration for attribute deprecated-since of element entry
+/home/user/bench/R1/third_party/SDL3/wayland-protocols/color-management-v1.xml:338: element entry: validity error : No declaration for attribute deprecated-since of element entry
+/home/user/bench/R1/third_party/SDL3/wayland-protocols/color-management-v1.xml:781: element event: validity error : No declaration for attribute deprecated-since of element event
+/home/user/bench/R1/third_party/SDL3/wayland-protocols/color-management-v1.xml:1443: element event: validity error : No declaration for attribute deprecated-since of element event
+* WARNING: XML failed validation against built-in DTD *
+/home/user/bench/R1/third_party/SDL3/wayland-protocols/color-management-v1.xml:328: element entry: validity error : No declaration for attribute deprecated-since of element entry
+/home/user/bench/R1/third_party/SDL3/wayland-protocols/color-management-v1.xml:338: element entry: validity error : No declaration for attribute deprecated-since of element entry
+/home/user/bench/R1/third_party/SDL3/wayland-protocols/color-management-v1.xml:781: element event: validity error : No declaration for attribute deprecated-since of element event
+/home/user/bench/R1/third_party/SDL3/wayland-protocols/color-management-v1.xml:1443: element event: validity error : No declaration for attribute deprecated-since of element event
+* WARNING: XML failed validation against built-in DTD *
+/home/user/bench/R1/third_party/SDL3/wayland-protocols/wayland.xml:180: element interface: validity error : No declaration for attribute frozen of element interface
+/home/user/bench/R1/third_party/SDL3/wayland-protocols/wayland.xml:312: element entry: validity error : No declaration for attribute deprecated-since of element entry
+/home/user/bench/R1/third_party/SDL3/wayland-protocols/wayland.xml:523: element interface: validity error : No declaration for attribute frozen of element interface
+/home/user/bench/R1/third_party/SDL3/wayland-protocols/wayland.xml:2429: element event: validity error : No declaration for attribute deprecated-since of element event
+* WARNING: XML failed validation against built-in DTD *
+/home/user/bench/R1/third_party/SDL3/wayland-protocols/wayland.xml:180: element interface: validity error : No declaration for attribute frozen of element interface
+/home/user/bench/R1/third_party/SDL3/wayland-protocols/wayland.xml:312: element entry: validity error : No declaration for attribute deprecated-since of element entry
+/home/user/bench/R1/third_party/SDL3/wayland-protocols/wayland.xml:523: element interface: validity error : No declaration for attribute frozen of element interface
+/home/user/bench/R1/third_party/SDL3/wayland-protocols/wayland.xml:2429: element event: validity error : No declaration for attribute deprecated-since of element event
+* WARNING: XML failed validation against built-in DTD *
+[241/628] Building C object third_party/SDL3/CMakeFiles/SDL3-static.dir/src/SDL_error.c.o

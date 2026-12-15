@@ -1,0 +1,28 @@
+     0 ms  point 0.5 40 -19.5 0 -1 0                  -> point: set, 1 points: 
+   710 ms  point 8.5 40 -27.5 0 -1 0                  -> point: set, 0 points: Ball: 565 blocks
+     0 ms  point 12.5 40 -19.5 0 -1 0                 -> point: set, 1 points: Ball: 565 blocks
+   580 ms  point 20.5 40 -27.5 0 -1 0                 -> point: set, 0 points: Ball: 289 blocks
+     0 ms  point 24.5 40 -19.5 0 -1 0                 -> point: set, 1 points: Ball: 289 blocks
+   340 ms  point 32.5 40 -27.5 0 -1 0                 -> point: set, 0 points: Prism: 693 blocks
+     0 ms  point 36.5 40 -19.5 0 -1 0                 -> point: set, 1 points: Prism: 693 blocks
+   250 ms  point 44.5 40 -27.5 0 -1 0                 -> point: set, 0 points: Prism: 301 blocks
+     0 ms  point 48.5 40 -19.5 0 -1 0                 -> point: set, 1 points: Prism: 301 blocks
+    50 ms  point 56.5 40 -27.5 0 -1 0                 -> point: set, 0 points: Circle: 77 blocks
+     0 ms  point 60.5 40 -19.5 0 -1 0                 -> point: set, 1 points: Circle: 77 blocks
+    50 ms  point 68.5 40 -27.5 0 -1 0                 -> point: set, 0 points: Ball: 389 blocks
+     0 ms  point 2.5 40 -37.5 0 -1 0 break            -> point: set, 1 points: Ball: 389 blocks
+     0 ms  point 10.5 40 -45.5 0 -1 0 break           -> point: set, 2 points: Ball: 389 blocks
+  2160 ms  point 26 14.5 -45.5 -1 0 0 break           -> point: set, 0 points: Ball: broke 565 blocks
+     0 ms  point 14.5 40 -37.5 0 -1 0 break           -> point: set, 1 points: Ball: broke 565 blocks
+   260 ms  point 20.5 40 -43.5 0 -1 0 break           -> point: set, 0 points: Prism: broke 315 blocks
+     0 ms  point 26.5 40 -37.5 0 -1 0 break           -> point: set, 1 points: Prism: broke 315 blocks
+     0 ms  point 34.5 40 -45.5 0 -1 0 break           -> point: set, 2 points: Prism: broke 315 blocks
+    80 ms  point 50 14.5 -45.5 -1 0 0 break           -> point: set, 0 points: Ball: broke 389 blocks
+   120 ms  carve 3.5 17.5 -75 0 0 -1                  -> carve: carved: Carved 18 blocks
+     0 ms  carve 7.5 17.5 -75 0 0 -1                  -> carve: carved: Carved 18 blocks
+     0 ms  carve 12.5 15.5 -75 0 0 -1                 -> carve: carved: Carved 9 blocks
+     0 ms  carve 12.5 18.5 -75 0 0 -1                 -> carve: carved: Carved 9 blocks
+    10 ms  carve 17.5 17.5 -75 0 0 -1                 -> carve: carved: Carved 3 blocks
+     0 ms  carve 18.5 17.5 -75 0 0 -1                 -> carve: carved: Carved 3 blocks
+     0 ms  point 23.5 15.5 -75 0 0 -1 break           -> point: set, 1 points: Carved 3 blocks
+  4690 ms  point 36.5 19.5 -75 0 0 -1 break           -> point: set, 0 points: Line: carved 96 blocks

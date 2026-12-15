@@ -1,0 +1,6 @@
+     0 ms  point 1.5 20 -13.5 0 -1 0                  -> point: set, 1 points: 
+     0 ms  point 4.5 20 -13.5 0 -1 0                  -> point: set, 2 points: 
+     0 ms  build                                      -> build: built: Line: 16 blocks
+     0 ms  point 28.5 20 -23.5 0 -1 0                 -> point: set, 1 points: Line: 16 blocks
+     0 ms  point 31.5 20 -23.5 0 -1 0                 -> point: set, 2 points: Line: 16 blocks
+     0 ms  build                                      -> build: built: Line: 20 blocks

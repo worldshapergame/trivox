@@ -1,0 +1,218 @@
+   0.05 error: XDG_RUNTIME_DIR is invalid or not set in the environment.
+   0.06 ALSA lib confmisc.c:855:(parse_card) cannot find card '0'
+   0.06 ALSA lib conf.c:5208:(_snd_config_evaluate) function snd_func_card_inum returned error: No such file or directory
+   0.06 ALSA lib confmisc.c:422:(snd_func_concat) error evaluating strings
+   0.06 ALSA lib conf.c:5208:(_snd_config_evaluate) function snd_func_concat returned error: No such file or directory
+   0.06 ALSA lib confmisc.c:1342:(snd_func_refer) error evaluating name
+   0.06 ALSA lib conf.c:5208:(_snd_config_evaluate) function snd_func_refer returned error: No such file or directory
+   0.06 ALSA lib conf.c:5731:(snd_config_expand) Evaluate error: No such file or directory
+   0.06 ALSA lib pcm.c:2721:(snd_pcm_open_noupdate) Unknown PCM default
+   0.06 [audio] no output device: ALSA: Couldn't open audio device: No such file or directory
+   0.12 GL: 4.5 (Core Profile) Mesa 25.2.8-0ubuntu0.24.04.5 / llvmpipe (LLVM 20.1.2, 256 bits) (GPU timing)
+   0.98 content: 155 textures, 152 models
+   0.98 [test] setting daycycle 0
+   0.98 [test] setting resauto 0
+   0.98 [test] setting distance 5
+   0.98 [test] setting lodkm 4
+   0.98 [test] create 42 4
+   1.00 [test] waitready 180
+   1.06 GPU light tracing on (llvmpipe (LLVM 20.1.2, 256 bits), storage buffers up to 128 MB)
+   6.34 [test] controls pc
+   6.34 [test] time 0.4
+   6.34 [test] tp 1 6 -1
+   6.34 [test] look 0 -25
+   6.34 [test] waitworld 120
+ 126.37 [test] world still busy at the wait's limit: distant terrain: 1 jobs, 476 queued, settling 0, 0 exact tiles waiting
+ 126.37 [test] world settled: 88 chunks
+ 126.37 [test] distant terrain: 5 levels to 4.0 km, 724 columns, 494 tiles (122 drawn, 300 quads), 77.3 ms per column, GPU 14.7 MB, CPU 20.5 MB, 0 columns coarser for lack of memory, light 13.5 MB in 1 pages of 32.0 MB, voxels up to 3.9 px, budget step 0, 247 columns made so far, re-lighting 0 ms a second
+ 126.37 [test] exact tiles: levels 1 to 2, 0 columns, 0 to make, 0 ms per column
+ 126.37 [test] item 0 full stone
+ 126.37 [test] item 1 full planks_oak
+ 126.37 [test] item 2 full marble
+ 126.37 [test] item 3 full plaster
+ 126.37 [test] item 4 sphere stone
+ 126.37 [test] slot 1
+ 126.37 [test] pad reset
+ 126.37 [test] cmd fill from -4 12 -64 to 72 12 -8 with stone
+ 126.37 [test] the command took 3.24 ms of the frame it was sent in
+ 126.37 [test] waitcmds
+ 126.37 [test] cmd fill from -4 13 -64 to 72 40 -8 with air
+ 126.37 [test] the command took 1.64 ms of the frame it was sent in
+ 126.38 [test] waitcmds
+ 126.42 [test] repeat mirror 6 13 -20 x z
+ 126.42 [test] repeat mirror: 1 repeats, 4 copies
+ 126.42 [test] tapray 2.5 20 -16.5 0 -1 0
+ 126.42 [test] tapray 2.5 20 -16.5 0 -1 0: placed (hit 2 13 -17 face 2)
+ 126.42 [test] tapray 2.5 20 -16.5 0 -1 0
+ 126.42 [test] tapray 2.5 20 -16.5 0 -1 0: placed (hit 2 14 -17 face 2)
+ 126.42 [test] tapray 2.5 20 -16.5 0 -1 0
+ 126.42 [test] tapray 2.5 20 -16.5 0 -1 0: placed (hit 2 15 -17 face 2)
+ 126.42 [test] tapray 3.5 20 -16.5 0 -1 0
+ 126.42 [test] tapray 3.5 20 -16.5 0 -1 0: placed (hit 3 13 -17 face 2)
+ 126.42 [test] shape line
+ 126.42 [test] point 1.5 20 -13.5 0 -1 0
+ 126.42 [test] point: set, 1 points: 
+ 126.42 [test] point 4.5 20 -13.5 0 -1 0
+ 126.42 [test] point: set, 0 points: Line: 16 blocks
+ 126.42 [test] shape single
+ 126.42 [test] breakray 2.5 20 -16.5 0 -1 0
+ 126.42 [test] breakray: broke
+ 126.42 [test] repeat clear
+ 126.42 [test] repeat clear: 0 repeats, 1 copies
+ 126.42 [test] repeat array 18 13 -14 5 3 0 0
+ 126.42 [test] repeat array: 1 repeats, 5 copies
+ 126.42 [test] slot 2
+ 126.42 [test] tapray 18.5 20 -13.5 0 -1 0
+ 126.42 [test] tapray 18.5 20 -13.5 0 -1 0: placed (hit 18 13 -14 face 2)
+ 126.42 [test] tapray 18.5 20 -13.5 0 -1 0
+ 126.42 [test] tapray 18.5 20 -13.5 0 -1 0: placed (hit 18 14 -14 face 2)
+ 126.42 [test] repeat clear
+ 126.42 [test] repeat clear: 0 repeats, 1 copies
+ 126.42 [test] repeat array 22 13 -26 10 0 1 0 turn 15
+ 126.42 [test] repeat array: 1 repeats, 10 copies
+ 126.42 [test] slot 1
+ 126.42 [test] shape line
+ 126.42 [test] point 20.5 20 -25.5 0 -1 0
+ 126.42 [test] point: set, 1 points: Line: 16 blocks
+ 126.42 [test] point 24.5 20 -25.5 0 -1 0
+ 126.44 [test] point: set, 0 points: Line: 50 blocks
+ 126.44 [test] shape single
+ 126.44 [test] repeat clear
+ 126.44 [test] repeat clear: 0 repeats, 1 copies
+ 126.44 [test] repeat radial 40 13 -20 6 y
+ 126.44 [test] repeat radial: 1 repeats, 6 copies
+ 126.44 [test] slot 3
+ 126.44 [test] shape line
+ 126.44 [test] point 42.5 20 -19.5 0 -1 0
+ 126.44 [test] point: set, 1 points: Line: 50 blocks
+ 126.44 [test] point 46.5 20 -19.5 0 -1 0
+ 126.44 [test] point: set, 0 points: Line: 30 blocks
+ 126.44 [test] shape single
+ 126.44 [test] tapray 43.5 20 -19.5 0 -1 0
+ 126.44 [test] tapray 43.5 20 -19.5 0 -1 0: placed (hit 43 14 -20 face 2)
+ 126.44 [test] repeat clear
+ 126.44 [test] repeat clear: 0 repeats, 1 copies
+ 126.44 [test] repeat path 9 follow 52 13 -12 60 13 -18 54 13 -28
+ 126.44 [test] repeat path: 1 repeats, 9 copies
+ 126.44 [test] slot 1
+ 126.44 [test] shape line
+ 126.44 [test] point 51.5 20 -11.5 0 -1 0
+ 126.44 [test] point: set, 1 points: Line: 30 blocks
+ 126.44 [test] point 53.5 20 -11.5 0 -1 0
+ 126.46 [test] point: set, 0 points: Line: 27 blocks
+ 126.46 [test] shape single
+ 126.46 [test] repeat clear
+ 126.46 [test] repeat clear: 0 repeats, 1 copies
+ 126.46 [test] random any 0 1 2 3
+ 126.46 [test] slot 0
+ 126.46 [test] shape floor
+ 126.46 [test] point 4.5 20 -35.5 0 -1 0
+ 126.46 [test] point: set, 1 points: Line: 27 blocks
+ 126.46 [test] point 13.5 20 -44.5 0 -1 0
+ 126.47 [test] point: set, 0 points: Floor: 100 blocks
+ 126.47 [test] random turn 1 2
+ 126.47 [test] shape line
+ 126.47 [test] point 4.5 20 -48.5 0 -1 0
+ 126.47 [test] point: set, 1 points: Floor: 100 blocks
+ 126.47 [test] point 13.5 20 -48.5 0 -1 0
+ 126.47 [test] point: set, 0 points: Line: 10 blocks
+ 126.47 [test] random off
+ 126.47 [test] shape single
+ 126.47 [test] cmd fill from 20 13 -46 to 34 19 -44 with stone
+ 126.47 [test] waitcmds
+ 126.47 [test] repeat clear
+ 126.47 [test] repeat clear: 0 repeats, 1 copies
+ 126.47 [test] repeat mirror 27 13 -45 x
+ 126.47 [test] repeat mirror: 1 repeats, 2 copies
+ 126.47 [test] slot 4
+ 126.47 [test] pad size 32
+ 126.47 [test] shape single carve
+ 126.47 [test] carve 23.5 16.5 -40 0 0 -1
+ 126.60 [test] carve: carved: Carved 24 blocks
+ 126.60 [test] pad reset
+ 126.60 [test] shape single
+ 126.60 [test] repeat clear
+ 126.60 [test] repeat clear: 0 repeats, 1 copies
+ 126.60 [test] repeat array 40 13 -40 2 10 0 0
+ 126.60 [test] repeat array: 1 repeats, 2 copies
+ 126.60 [test] slot 2
+ 126.60 [test] shape ball smooth equal
+ 126.60 [test] point 40.5 20 -36.5 0 -1 0
+ 126.60 [test] point: set, 1 points: Carved 24 blocks
+ 126.60 [test] point 44.5 20 -40.5 0 -1 0
+ 126.79 [test] point: set, 0 points: Ball: 234 blocks
+ 126.79 [test] shape single
+ 126.79 [test] cmd fill from 38 13 -62 to 60 17 -52 with stone
+ 126.79 [test] waitcmds
+ 126.79 [test] repeat clear
+ 126.79 [test] repeat clear: 0 repeats, 1 copies
+ 126.79 [test] repeat array 41 17 -57 2 10 0 0
+ 126.79 [test] repeat array: 1 repeats, 2 copies
+ 126.79 [test] shape ball smooth
+ 126.79 [test] point 39.5 30 -54.5 0 -1 0 break
+ 126.79 [test] point: set, 1 points: Ball: 234 blocks
+ 126.79 [test] point 43.5 30 -58.5 0 -1 0 break
+ 126.79 [test] point: set, 2 points: Ball: 234 blocks
+ 126.79 [test] point 50 14.5 -58.5 -1 0 0 break
+ 127.47 [test] point: set, 0 points: Ball: broke 200 blocks
+ 127.47 [test] shape single
+ 127.47 [test] repeat clear
+ 127.47 [test] repeat clear: 0 repeats, 1 copies
+ 127.47 [test] repeat mirror 6 13 -20 x z
+ 127.47 [test] repeat mirror: 1 repeats, 4 copies
+ 127.47 [test] repeat radial 40 13 -20 6 y
+ 127.47 [test] repeat radial: 2 repeats, 24 copies
+ 127.47 [test] slot 0
+ 127.47 [test] waitworld 60
+ 187.54 [test] world still busy at the wait's limit: chunks or distant tiles changing (88 chunks, 854 tiles) distant terrain: 1 jobs, 297 queued, settling 0, 0 exact tiles waiting
+ 187.54 [test] world settled: 88 chunks
+ 187.54 [test] distant terrain: 5 levels to 4.0 km, 724 columns, 854 tiles (190 drawn, 646 quads), 55.1 ms per column, GPU 26.0 MB, CPU 35.5 MB, 0 columns coarser for lack of memory, light 23.4 MB in 1 pages of 32.0 MB, voxels up to 3.9 px, budget step 0, 427 columns made so far, re-lighting 0 ms a second
+ 187.54 [test] exact tiles: levels 1 to 2, 0 columns, 0 to make, 0 ms per column
+ 187.54 [test] wait 20
+ 190.63 [test] view 6 13 -20 20 -45 24
+ 190.63 [test] wait 8
+ 191.73 [test] shot a_mirror.png
+ 192.03 [test] screenshot /home/user/bench/rep1/shots_rep_pc/a_mirror.png: ok
+ 192.03 [test] view 26 15 -22 25 -35 30
+ 192.03 [test] wait 8
+ 194.20 [test] shot b_array.png
+ 194.56 [test] screenshot /home/user/bench/rep1/shots_rep_pc/b_array.png: ok
+ 194.56 [test] view 22 18 -26 15 -15 18
+ 194.56 [test] wait 8
+ 196.07 [test] shot b_twist.png
+ 196.34 [test] screenshot /home/user/bench/rep1/shots_rep_pc/b_twist.png: ok
+ 196.34 [test] view 40 13 -20 0 -60 22
+ 196.34 [test] wait 8
+ 203.00 [test] shot c_radial.png
+ 203.28 [test] screenshot /home/user/bench/rep1/shots_rep_pc/c_radial.png: ok
+ 203.28 [test] view 56 13 -20 0 -55 24
+ 203.28 [test] wait 8
+ 204.45 [test] shot d_path.png
+ 204.71 [test] screenshot /home/user/bench/rep1/shots_rep_pc/d_path.png: ok
+ 204.71 [test] view 9 13 -45 0 -60 18
+ 204.71 [test] wait 8
+ 207.95 [test] shot e_random.png
+ 208.19 [test] screenshot /home/user/bench/rep1/shots_rep_pc/e_random.png: ok
+ 208.19 [test] view 27 16 -45 0 -15 14
+ 208.19 [test] wait 8
+ 209.72 [test] shot f_carve.png
+ 209.95 [test] screenshot /home/user/bench/rep1/shots_rep_pc/f_carve.png: ok
+ 209.95 [test] view 47 15 -39 0 -30 20
+ 209.95 [test] wait 8
+ 212.42 [test] shot f_balls.png
+ 212.74 [test] screenshot /home/user/bench/rep1/shots_rep_pc/f_balls.png: ok
+ 212.74 [test] view 47 15 -57 0 -50 20
+ 212.74 [test] wait 8
+ 214.43 [test] shot f_bowls.png
+ 214.73 [test] screenshot /home/user/bench/rep1/shots_rep_pc/f_bowls.png: ok
+ 214.73 [test] view 22 13 -20 0 -40 44
+ 214.73 [test] wait 8
+ 216.33 [test] shot g_guides.png
+ 216.64 [test] screenshot /home/user/bench/rep1/shots_rep_pc/g_guides.png: ok
+ 216.64 [test] wheel open
+ 216.64 [test] wait 4
+ 217.53 [test] shot g_wheel.png
+ 218.00 [test] screenshot /home/user/bench/rep1/shots_rep_pc/g_wheel.png: ok
+ 218.00 [test] wheel close
+ 218.00 [test] quit
+ 218.13 EXIT 0
