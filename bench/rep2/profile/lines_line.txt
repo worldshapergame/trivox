@@ -1,0 +1,118 @@
+== main thread 2977: 4764 samples (1 ms each)
+-- self by innermost source function (inlined frames resolved)
+ 23.82%  closeCracks
+  8.69%  [libc.so.6]
+  7.79%  dot  (inlined in closeCracks)
+  6.23%  D3::operator- const  (inlined in closeCracks)
+  3.84%  [[kernel.kallsyms]]
+  2.71%  walk<polySolid::<lambda>::<lambda>, polySolid::<lambda>::<lambda> >  (inlined in polySolid::{lambda#1}::operator const)
+  2.71%  dot  (inlined in convexCuts)
+  2.33%  clipAgainst  (inlined in convexCuts)
+  1.78%  double const& std::min<double>  (inlined in convexCuts)
+  1.66%  operator  (inlined in closeCracks)
+  1.64%  polyHeightAt
+  1.64%  void split<CP&>
+  1.53%  [libm.so.6]
+  1.53%  rectMask
+  1.41%  vec3::operator+ const  (inlined in Builder::make)
+  1.30%  Builder::make
+  1.09%  D3::operator+ const  (inlined in closeCracks)
+  1.03%  __unguarded_partition<__gnu_cxx::__normal_iterator<unsigned int*, std::vector<unsigned int> >, __gnu_cxx::__ops::_Iter_comp_iter<Builder::make::<lambda> > >  (inlined in Builder::make)
+  1.01%  std::vector<D3, std::allocator<D3> >::operator[]  (inlined in closeCracks)
+  0.88%  finishShape
+  0.82%  convexCuts
+  0.80%  toModelPolys::{lambda#1}::operator const [clone .isra.0]
+  0.80%  surfaceContacts
+  0.78%  ??
+  0.65%  vec3::operator* const  (inlined in Builder::make)
+  0.61%  [libstdc++.so.6.0.33]
+  0.59%  void std::vector<std::pair<double, int>, std::allocator<std::pair<double, int> > >::_M_realloc_insert<std::pair<double, int> >  (inlined in closeCracks)
+  0.59%  D3::operator* const  (inlined in closeCracks)
+  0.59%  toModelPolys
+  0.46%  ballFaces::{lambda#1}::operator const [clone .isra.0]
+-- self by source line
+ 11.50%  /home/user/bench/R2/src/build/shaper.h:28  dot
+  6.63%  /home/user/bench/R2/src/build/shaper.h:23  D3::operator- const
+  5.42%  /home/user/bench/R2/src/build/carve.cpp:957  closeCracks
+  3.78%  /home/user/bench/R2/src/build/carve.cpp:958  closeCracks
+  3.61%  /home/user/bench/R2/src/build/carve.cpp:959  closeCracks
+  3.44%  /home/user/bench/R2/src/build/carve.cpp:955  closeCracks
+  3.23%  /home/user/bench/R2/src/build/carve.cpp:929  closeCracks
+  1.93%  /usr/include/c++/13/bits/stl_algobase.h:239  double const& std::min<double>
+  1.53%  /home/user/bench/R2/src/core/math.h:25  vec3::operator+ const
+  1.51%  /home/user/bench/R2/src/build/carve.cpp:921  operator
+  1.28%  /home/user/bench/R2/src/build/shaper.h:22  D3::operator+ const
+  1.28%  /home/user/bench/R2/src/build/shaper.h:24  D3::operator* const
+  1.18%  /home/user/bench/R2/src/world/polybvh.h:48  walk<polySolid::<lambda>::<lambda>, polySolid::<lambda>::<lambda> >
+  1.01%  /usr/include/c++/13/bits/stl_vector.h:1129  std::vector<D3, std::allocator<D3> >::operator[]
+  0.84%  /usr/include/c++/13/bits/stl_construct.h:97  decltype  std::construct_at<ModelPoly, ModelPoly>
+  0.84%  /home/user/bench/R2/src/build/carve.cpp:1248  clipAgainst
+  0.78%  /home/user/bench/R2/src/core/math.h:27  vec3::operator* const
+  0.78%  ??:0  ??
+  0.69%  /home/user/bench/R2/src/world/registry.cpp:686  rectMask
+  0.69%  /home/user/bench/R2/src/build/carve.cpp:1244  clipAgainst
+  0.65%  /usr/include/c++/13/bits/hashtable.h:1964  closeCracks
+  0.59%  /usr/include/c++/13/bits/vector.tcc:520  void std::vector<std::pair<double, int>, std::allocator<std::pair<double, int> > >::_M_realloc_insert<std::pair<double, int> >
+  0.55%  /usr/include/c++/13/bits/hashtable.h:1954  closeCracks
+  0.55%  /home/user/bench/R2/src/build/shaper.h:31  normalize
+  0.55%  /home/user/bench/R2/src/build/carve.cpp:941  closeCracks
+
+== all threads: 4975 samples (1 ms each)
+-- self by innermost source function (inlined frames resolved)
+ 22.81%  closeCracks
+  8.32%  [libc.so.6]
+  7.46%  dot  (inlined in closeCracks)
+  5.97%  D3::operator- const  (inlined in closeCracks)
+  3.68%  [[kernel.kallsyms]]
+  2.59%  walk<polySolid::<lambda>::<lambda>, polySolid::<lambda>::<lambda> >  (inlined in polySolid::{lambda#1}::operator const)
+  2.59%  dot  (inlined in convexCuts)
+  2.23%  clipAgainst  (inlined in convexCuts)
+  2.11%  Lighting::computePlane::{lambda#1}::operator const
+  1.71%  double const& std::min<double>  (inlined in convexCuts)
+  1.59%  operator  (inlined in closeCracks)
+  1.57%  [libm.so.6]
+  1.57%  polyHeightAt
+  1.57%  void split<CP&>
+  1.47%  rectMask
+  1.35%  vec3::operator+ const  (inlined in Builder::make)
+  1.25%  Builder::make
+  1.05%  D3::operator+ const  (inlined in closeCracks)
+  0.98%  __unguarded_partition<__gnu_cxx::__normal_iterator<unsigned int*, std::vector<unsigned int> >, __gnu_cxx::__ops::_Iter_comp_iter<Builder::make::<lambda> > >  (inlined in Builder::make)
+  0.96%  std::vector<D3, std::allocator<D3> >::operator[]  (inlined in closeCracks)
+  0.84%  finishShape
+  0.78%  convexCuts
+  0.78%  ??
+  0.76%  float const& std::min<float>  (inlined in Lighting::computePlane::{lambda#1}::operator const)
+  0.76%  toModelPolys::{lambda#1}::operator const [clone .isra.0]
+  0.76%  surfaceContacts
+  0.62%  vec3::operator* const  (inlined in Builder::make)
+  0.58%  [libstdc++.so.6.0.33]
+  0.56%  void std::vector<std::pair<double, int>, std::allocator<std::pair<double, int> > >::_M_realloc_insert<std::pair<double, int> >  (inlined in closeCracks)
+  0.56%  D3::operator* const  (inlined in closeCracks)
+-- self by source line
+ 11.02%  /home/user/bench/R2/src/build/shaper.h:28  dot
+  6.35%  /home/user/bench/R2/src/build/shaper.h:23  D3::operator- const
+  5.19%  /home/user/bench/R2/src/build/carve.cpp:957  closeCracks
+  3.62%  /home/user/bench/R2/src/build/carve.cpp:958  closeCracks
+  3.46%  /home/user/bench/R2/src/build/carve.cpp:959  closeCracks
+  3.30%  /home/user/bench/R2/src/build/carve.cpp:955  closeCracks
+  3.10%  /home/user/bench/R2/src/build/carve.cpp:929  closeCracks
+  1.85%  /usr/include/c++/13/bits/stl_algobase.h:239  double const& std::min<double>
+  1.47%  /home/user/bench/R2/src/core/math.h:25  vec3::operator+ const
+  1.45%  /home/user/bench/R2/src/build/carve.cpp:921  operator
+  1.23%  /home/user/bench/R2/src/build/shaper.h:22  D3::operator+ const
+  1.23%  /home/user/bench/R2/src/build/shaper.h:24  D3::operator* const
+  1.13%  /home/user/bench/R2/src/world/polybvh.h:48  walk<polySolid::<lambda>::<lambda>, polySolid::<lambda>::<lambda> >
+  0.96%  /usr/include/c++/13/bits/stl_vector.h:1129  std::vector<D3, std::allocator<D3> >::operator[]
+  0.82%  /home/user/bench/R2/src/core/math.h:27  vec3::operator* const
+  0.80%  /usr/include/c++/13/bits/stl_construct.h:97  decltype  std::construct_at<ModelPoly, ModelPoly>
+  0.80%  /home/user/bench/R2/src/build/carve.cpp:1248  clipAgainst
+  0.78%  ??:0  ??
+  0.76%  /usr/include/c++/13/bits/stl_algobase.h:240  float const& std::min<float>
+  0.66%  /home/user/bench/R2/src/world/registry.cpp:686  rectMask
+  0.66%  /home/user/bench/R2/src/build/carve.cpp:1244  clipAgainst
+  0.64%  /home/user/bench/R2/src/light/lighting.cpp:2068  Lighting::computePlane::{lambda#1}::operator const
+  0.62%  /usr/include/c++/13/bits/hashtable.h:1964  closeCracks
+  0.56%  /usr/include/c++/13/bits/vector.tcc:520  void std::vector<std::pair<double, int>, std::allocator<std::pair<double, int> > >::_M_realloc_insert<std::pair<double, int> >
+  0.52%  /usr/include/c++/13/bits/hashtable.h:1954  closeCracks
+

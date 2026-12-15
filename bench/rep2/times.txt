@@ -1,0 +1,13 @@
+build exit 0 in 180 s
+build-prof exit 0 in 171 s
+unit_carve exit 0 wall 19.331133422 s
+unit_shaper exit 0 wall .574697471 s
+unit_full exit 0 wall 88.883701018 s
+carve_pc wall 1805.296099560 s, EXIT 124
+carve_phone wall 199.313935359 s, EXIT 1
+rep_pc wall 212.218216739 s, EXIT 0
+rep_phone wall 189.258258003 s, EXIT 0
+prof wall 131.534357041 s, 7580.255 EXIT 0
+ALL DONE
+carve_pc_tail wall 343.312702342 s, EXIT 1
+TAIL DONE

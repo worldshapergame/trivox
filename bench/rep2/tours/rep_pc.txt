@@ -1,0 +1,145 @@
+setting daycycle 0
+setting resauto 0
+setting distance 5
+setting lodkm 4
+create 42 4
+waitready 180
+controls pc
+time 0.4
+tp 1 6 -1
+look 0 -25
+waitworld 120
+item 0 full stone
+item 1 full planks_oak
+item 2 full marble
+item 3 full plaster
+item 4 sphere stone
+slot 1
+pad reset
+cmd fill from -4 12 -64 to 72 12 -8 with stone
+waitcmds
+cmd fill from -4 13 -64 to 72 40 -8 with air
+waitcmds
+# ---- A: Mirror across x and z through cell 6 13 -20: taps (a pillar of 3, a block beside it), a line, a break
+repeat mirror 6 13 -20 x z
+tapray 2.5 20 -16.5 0 -1 0
+tapray 2.5 20 -16.5 0 -1 0
+tapray 2.5 20 -16.5 0 -1 0
+tapray 3.5 20 -16.5 0 -1 0
+shape line
+point 1.5 20 -13.5 0 -1 0
+point 4.5 20 -13.5 0 -1 0
+shape single
+breakray 2.5 20 -16.5 0 -1 0
+# ---- B: Array: 5 copies 3 apart (a pillar of 2 each); a twisted stack (10 copies, each up 1, turned 15 degrees more)
+repeat clear
+repeat array 18 13 -14 5 3 0 0
+slot 2
+tapray 18.5 20 -13.5 0 -1 0
+tapray 18.5 20 -13.5 0 -1 0
+repeat clear
+repeat array 22 13 -26 10 0 1 0 turn 15
+slot 1
+shape line
+point 20.5 20 -25.5 0 -1 0
+point 24.5 20 -25.5 0 -1 0
+shape single
+# ---- C: Radial: 6 slices about the upright through 40 13 -20 (a line, then a tap on it)
+repeat clear
+repeat radial 40 13 -20 6 y
+slot 3
+shape line
+point 42.5 20 -19.5 0 -1 0
+point 46.5 20 -19.5 0 -1 0
+shape single
+tapray 43.5 20 -19.5 0 -1 0
+# ---- D: Array along the curve through three cells, 9 copies turning with it
+repeat clear
+repeat path 9 follow 52 13 -12 60 13 -18 54 13 -28
+slot 1
+shape line
+point 51.5 20 -11.5 0 -1 0
+point 53.5 20 -11.5 0 -1 0
+shape single
+# ---- E: Random from the hotbar: a floor of four blocks mixed, a line of two in turn
+repeat clear
+random any 0 1 2 3
+slot 0
+shape floor
+point 4.5 20 -35.5 0 -1 0
+point 13.5 20 -44.5 0 -1 0
+random turn 1 2
+shape line
+point 4.5 20 -48.5 0 -1 0
+point 13.5 20 -48.5 0 -1 0
+random off
+shape single
+# ---- F: a carve mirrored (two dents at once), a smooth ball placed twice by an array, a smooth ball broken twice
+cmd fill from 20 13 -46 to 34 19 -44 with stone
+waitcmds
+repeat clear
+repeat mirror 27 13 -45 x
+slot 4
+pad size 32
+shape single carve
+carve 23.5 16.5 -40 0 0 -1
+pad reset
+shape single
+repeat clear
+repeat array 40 13 -40 2 10 0 0
+slot 2
+shape ball smooth equal
+point 40.5 20 -36.5 0 -1 0
+point 44.5 20 -40.5 0 -1 0
+shape single
+cmd fill from 38 13 -62 to 60 17 -52 with stone
+waitcmds
+repeat clear
+repeat array 41 17 -57 2 10 0 0
+shape ball smooth
+point 39.5 30 -54.5 0 -1 0 break
+point 43.5 30 -58.5 0 -1 0 break
+point 50 15.5 -58.5 -1 0 0 break
+shape single
+# ---- the guides of a mirror and a radial, for the pictures
+repeat clear
+repeat mirror 6 13 -20 x z
+repeat radial 40 13 -20 6 y
+slot 0
+waitworld 60
+wait 20
+view 6 13 -20 20 -45 24
+wait 8
+shot a_mirror.png
+view 26 15 -22 25 -35 30
+wait 8
+shot b_array.png
+view 22 18 -26 15 -15 18
+wait 8
+shot b_twist.png
+view 40 13 -20 0 -60 22
+wait 8
+shot c_radial.png
+view 56 13 -20 0 -55 24
+wait 8
+shot d_path.png
+view 9 13 -45 0 -60 18
+wait 8
+shot e_random.png
+view 27 16 -45 0 -15 14
+wait 8
+shot f_carve.png
+view 47 15 -39 0 -30 20
+wait 8
+shot f_balls.png
+view 47 15 -57 0 -50 20
+wait 8
+shot f_bowls.png
+view 22 13 -20 0 -40 44
+wait 8
+shot g_guides.png
+wheel open
+wait 4
+shot g_wheel.png
+wheel close
+quit

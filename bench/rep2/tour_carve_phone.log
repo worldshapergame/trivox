@@ -1,0 +1,87 @@
+   0.18 error: XDG_RUNTIME_DIR is invalid or not set in the environment.
+   0.22 ALSA lib confmisc.c:855:(parse_card) cannot find card '0'
+   0.22 ALSA lib conf.c:5208:(_snd_config_evaluate) function snd_func_card_inum returned error: No such file or directory
+   0.22 ALSA lib confmisc.c:422:(snd_func_concat) error evaluating strings
+   0.22 ALSA lib conf.c:5208:(_snd_config_evaluate) function snd_func_concat returned error: No such file or directory
+   0.22 ALSA lib confmisc.c:1342:(snd_func_refer) error evaluating name
+   0.22 ALSA lib conf.c:5208:(_snd_config_evaluate) function snd_func_refer returned error: No such file or directory
+   0.22 ALSA lib conf.c:5731:(snd_config_expand) Evaluate error: No such file or directory
+   0.22 ALSA lib pcm.c:2721:(snd_pcm_open_noupdate) Unknown PCM default
+   0.22 [audio] no output device: ALSA: Couldn't open audio device: No such file or directory
+   0.28 GL: OpenGL ES 3.2 Mesa 25.2.8-0ubuntu0.24.04.5 / llvmpipe (LLVM 20.1.2, 256 bits) (GPU timing)
+   1.26 content: 155 textures, 152 models
+   1.26 [test] setting daycycle 0
+   1.26 [test] setting resauto 0
+   1.26 [test] setting distance 5
+   1.26 [test] setting lodkm 4
+   1.26 [test] create 42 4
+   1.28 [test] waitready 180
+   1.28 GPU light tracing is not available here: the CPU traces light
+   3.45 [test] controls touch
+   3.45 [test] time 0.4
+   3.45 [test] tp 1 6 -1
+   3.45 [test] look 0 -25
+   3.45 [test] waitworld 120
+ 123.47 [test] world still busy at the wait's limit: distant terrain: 1 jobs, 613 queued, settling 0, 0 exact tiles waiting
+ 123.47 [test] world settled: 80 chunks
+ 123.47 [test] distant terrain: 5 levels to 4.0 km, 1236 columns, 1228 tiles (280 drawn, 916 quads), 125.3 ms per column, GPU 37.8 MB, CPU 50.9 MB, 0 columns coarser for lack of memory, light 33.5 MB in 2 pages of 32.0 MB, voxels up to 4.1 px, budget step 1, 622 columns made so far, re-lighting 0 ms a second
+ 123.47 [test] exact tiles: levels 1 to 2, 0 columns, 0 to make, 0 ms per column
+ 123.47 [test] item 0 full stone
+ 123.47 [test] item 1 sphere stone
+ 123.47 [test] cmd fill from 0 13 -30 to 16 21 -26 with stone
+ 123.47 [test] the command took 1.70 ms of the frame it was sent in
+ 123.47 [test] waitcmds
+ 123.47 [test] slot 1
+ 123.47 [test] pad reset
+ 123.47 [test] pad size 32
+ 123.47 [test] shape single carve
+ 123.47 [test] carve 3.5 17.5 -15 0 0 -1
+ 123.53 [test] carve: carved: Carved 12 blocks
+ 123.53 [test] carve 6.5 17.5 -15 0 0 -1
+ 123.53 [test] carve: carved: Carved 12 blocks
+ 123.53 [test] mode break
+ 123.53 [test] shape line carve
+ 123.53 [test] point 9.5 15.5 -15 0 0 -1 break
+ 123.53 [test] point: set, 1 points: Carved 12 blocks
+ 123.53 [test] point 14.5 19.5 -15 0 0 -1 break
+ 123.53 [test] point: set, 2 points: Carved 12 blocks
+ 123.53 [test] view 8 17 -26 10 -10 16
+ 123.53 [test] wait 10
+ 125.15 [test] shot q1_pending.png
+ 125.54 [test] screenshot /home/user/bench/rep2/shots_carve_phone/q1_pending.png: ok
+ 125.54 [test] wheel open
+ 125.54 [test] wait 5
+ 126.24 [test] shot q2_wheel.png
+ 126.65 [test] screenshot /home/user/bench/rep2/shots_carve_phone/q2_wheel.png: ok
+ 126.65 [test] wheel close
+ 126.65 [test] wait 3
+ 127.14 [test] build
+ 129.16 [test] build: built: Line: carved 54 blocks
+ 129.16 [test] waitcmds
+ 129.16 [test] wait 10
+ 131.30 [test] shot q3_carved.png
+ 131.85 [test] screenshot /home/user/bench/rep2/shots_carve_phone/q3_carved.png: ok
+ 131.85 [test] pad reset
+ 131.85 [test] slot 0
+ 131.85 [test] shape ball smooth equal
+ 131.85 [test] point 10.5 40 -26.5 0 -1 0 break
+ 131.85 [test] point: set, 1 points: Line: carved 54 blocks
+ 131.85 [test] point 13.5 40 -29.5 0 -1 0 break
+ 131.85 [test] point: set, 2 points: Line: carved 54 blocks
+ 131.85 [test] build
+ 132.02 [test] build: built: Ball: broke 32 blocks
+ 132.02 [test] waitcmds
+ 132.02 [test] wait 30
+ 138.10 [test] view 12 21 -28 10 -65 18
+ 138.10 [test] waitlit 60
+ 198.20 ERROR: [test] FAILED: waitlit 60 (4 in view not settled
+ 198.20   (1 0 -1) faces 1024 conv 1 stamp 1 busy 0 upload 1 sub 1/1 passes 1919 cursor 0 events 0 reset -1 low 0 priors 0
+ 198.20   (-1 0 -1) faces 1024 conv 1 stamp 1 busy 0 upload 1 sub 1/1 passes 2464 cursor 0 events 0 reset -1 low 0 priors 0
+ 198.20   (0 0 -2) faces 1024 conv 1 stamp 1 busy 0 upload 1 sub 1/1 passes 2013 cursor 0 events 0 reset -1 low 0 priors 0
+ 198.20   (0 0 -1) faces 3948 conv 0 stamp 1 busy 0 upload 1 sub 1/1 passes 1425 cursor 0 events 0 reset -1 low 3276 priors 0)
+ 198.20 [test] wait 5
+ 198.91 [test] shot q4_bowl.png
+ 199.18 [test] screenshot /home/user/bench/rep2/shots_carve_phone/q4_bowl.png: ok
+ 199.18 [test] mode place
+ 199.18 [test] quit
+ 199.29 EXIT 1
