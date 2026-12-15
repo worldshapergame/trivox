@@ -11,10 +11,16 @@
 // handles move its points (the arrows beside the one touched last step it up or down), + Point adds extra points,
 // and the tick builds it (the cross drops it). Face: a tap pushes (Place) or pulls (Break) the face tapped.
 //
+// Carve (the Build wheel's Cells or Carve, for Break): the held block is the cutting tool, at the pad's turn, size and
+// offset, sunk into what is aimed at; its exact shape is cut out (build/carve.h) instead of whole cells. A tap carves
+// once (PC: the left button, held: again and again); shapes carve along their spots. Smooth Ball, Prism and Circle are
+// exact either way: Place trims their edge blocks to the round solid, Break cuts it out.
+//
 // What it changes is one undo step, whoever does it. Its ghost is the player's (the others see it too).
 #include <cstdint>
 #include <string>
 #include <vector>
+#include "build/carve.h"
 #include "build/stroke.h"
 #include "build/truder.h"
 #include "core/math.h"
@@ -37,6 +43,9 @@ class BuildTool {
     bool copy = false;                     // each cell pushed out copies the face's own block (off: the held block)
     bool diagonal = false;                 // cells touching at a corner are one face
   } face;
+  // Break carves with the held block (its exact shape) instead of taking whole cells
+  bool carve = false;
+  bool carving() const { return carve && shape != build::Shape::Face; }
   void setShape(build::Shape s);
   bool shaping() const { return shape != build::Shape::Single; }
   // the tools act here: a shape or Face chosen, with PC controls or in Place or Break mode
@@ -72,6 +81,7 @@ class BuildTool {
   void addExtra(ivec3 c) { if (drawing()) extra_.push_back(c); }
   bool finish();  // build what is drawn (the tick); false: nothing to build
   bool faceAction(vec3 o, vec3 dir, bool place);  // Face: one push or pull at what the ray hits
+  bool carveAt(vec3 o, vec3 dir);                 // Carve: the held block's shape cut out where the ray hits
   std::string lastReport;  // what the last action did ("Wall: 40 blocks"), or why it did nothing
   size_t lastCount = 0;    // cells it changed
   size_t ghostBlocks() const { return ghostBlocks_; }
@@ -117,6 +127,17 @@ class BuildTool {
                size_t& blocks) const;
   bool commit();
   bool commitFramed();
+  // carving: the blocks' cutters (a bigger block's pieces once), each taken along by every move; the world's cells
+  // they change, cut by each in turn (water and the like stay, as Break leaves them)
+  void cutters(const std::vector<std::pair<ivec3, uint32_t>>& src, const std::vector<build::Move>& mv,
+               std::vector<build::Cut>& out) const;
+  bool carveCells(const std::vector<build::Cut>& cuts, size_t cap, std::vector<std::pair<ivec3, uint32_t>>& out,
+                  std::string& why) const;
+  // a Smooth round shape's exact solid (false: not one, or a hollow Break, which takes whole cells)
+  bool exactSolid(build::Cut& solid, build::Cut& hole, bool& hollow) const;
+  bool smoothPlace(const build::Cut& solid, const build::Cut& hole, bool hollow, std::vector<std::pair<ivec3, uint32_t>>& out,
+                   std::string& why) const;
+  bool carveStroke(std::vector<std::pair<ivec3, uint32_t>>& out, std::string& why, size_t& blocks) const;
   void startAt(vec3 o, vec3 dir, bool place);
   void fillPending();
   void report(const std::string& s, bool toast = true);

@@ -29,6 +29,8 @@ constexpr double kHold = 0.3;          // phone: holding still this long, then d
 constexpr double kAltTap = 0.25;       // PC: Alt let go sooner flips Single and the last shape
 constexpr double kFaceFirst = 0.3, kFaceRepeat = 0.125;  // Face held: 8 a second at most
 constexpr double kRemoveHold = 0.5;    // phone: holding an extra point's handle still removes it
+constexpr double kCarveRepeat = 0.2;   // PC: the left button held carves again this often
+constexpr int64_t kSpotsMax = 4'000'000;  // spots of the held block a Smooth round shape tries
 
 ivec3 floorv(D3 p) { return ivec3((int)std::floor(p.x), (int)std::floor(p.y), (int)std::floor(p.z)); }
 uint64_t bitsOf(double v) {
@@ -78,8 +80,9 @@ uint32_t BuildTool::held() const { return g_.hotbar[g_.selected]; }
 int BuildTool::need() const { return build::shapePoints(shape, opts); }
 
 bool BuildTool::active() const {
-  if (!shaping() || !g_.ready || !g_.world) return false;
-  return g_.pcControls || g_.mode == ToolMode::Place || g_.mode == ToolMode::Break;
+  if (!g_.ready || !g_.world) return false;
+  if (shaping()) return g_.pcControls || g_.mode == ToolMode::Place || g_.mode == ToolMode::Break;
+  return carve && (g_.pcControls || g_.mode == ToolMode::Break);  // (Single: carving taps; Place as ever)
 }
 
 void BuildTool::setShape(Shape s) {
@@ -126,6 +129,7 @@ void BuildTool::report(const std::string& s, bool toast) {
 
 std::string BuildTool::label() const {
   std::string s = lower(build::shapeName(shape));
+  if (breaking_ && carving()) return shape == Shape::Single ? "carve with " + blockName(g_.reg, held()) : "carve " + s + " with " + blockName(g_.reg, held());
   if (breaking_) return "break " + s;
   return s + " of " + blockName(g_.reg, held());
 }
@@ -138,7 +142,7 @@ build::Stroke BuildTool::stroke(bool withLive) const {
   for (ivec3 p : pts_) s.pts.push_back(D3(p));
   if (withLive && hasLive_ && !pending_ && (int)pts_.size() < need()) s.pts.push_back(D3(live_));
   for (ivec3 p : extra_) s.extra.push_back(D3(p));
-  s.step = breaking_ ? 1.0 : std::max(1, g_.pad.size) / 16.0;
+  s.step = breaking_ && !carving() ? 1.0 : std::max(1, g_.pad.size) / 16.0;
   return s;
 }
 
@@ -313,7 +317,7 @@ bool BuildTool::workOut(bool withLive, size_t cap, Cells& out, std::string& why,
   blocks = 0;
   build::Stroke st = stroke(withLive);
   if (st.pts.empty()) return false;
-  if (breaking_) {
+  if (breaking_ && !carving()) {
     std::vector<ivec3> cells;
     if (!build::strokeCells(st, cap, cells, &why)) return false;
     for (ivec3 c : cells) {
@@ -327,14 +331,215 @@ bool BuildTool::workOut(bool withLive, size_t cap, Cells& out, std::string& why,
   D3 mid;
   heldSource(src, mid);
   if (src.empty()) {
-    why = "Hold a block to build with";
+    why = breaking_ ? "Hold a block to carve with" : "Hold a block to build with";
     return false;
   }
   std::vector<build::Move> mv;
   if (!build::strokeMoves(st, mid, cap, mv, &why)) return false;
-  build::stamp(g_.reg, src, mv, build::How::Exact, out);
+  build::stamp(g_.reg, src, mv, build::How::Exact, out);  // (Carve: the cutters, where they cut)
   blocks = mv.size();
   return true;
+}
+
+// ------------------------------------------------------------------ carving
+void BuildTool::cutters(const Cells& src, const std::vector<build::Move>& mv, std::vector<build::Cut>& out) const {
+  std::vector<build::Cut> base;
+  for (auto& e : src) {
+    const BlockState& st = g_.reg.state(e.second);
+    for (int i = 0; i < st.n; i++) {
+      build::Cut c;
+      if (!build::layerCut(g_.reg, st.l[i], e.first, c)) continue;
+      bool dup = false;
+      for (const build::Cut& b : base) {
+        bool same = b.kind == c.kind && b.model == c.model && length(b.t - c.t) < 1e-9;
+        for (int r = 0; r < 3 && same; r++)
+          for (int k = 0; k < 3 && same; k++) same = std::fabs(b.m[r][k] - c.m[r][k]) < 1e-9;
+        dup = dup || same;
+      }
+      if (!dup) base.push_back(c);
+    }
+  }
+  for (const build::Move& m : mv)
+    for (const build::Cut& b : base) out.push_back(build::movedCut(b, m));
+}
+
+bool BuildTool::carveCells(const std::vector<build::Cut>& cuts, size_t cap, Cells& out, std::string& why) const {
+  const Registry& creg = g_.reg;
+  Registry& reg = g_.reg;
+  std::unordered_map<ivec3, uint32_t, IVec3Hash> now;
+  std::vector<ivec3> order;
+  auto get = [&](ivec3 c) -> uint32_t {
+    auto it = now.find(c);
+    if (it != now.end()) return it->second;
+    const uint32_t s = g_.world->get(c);
+    return s && replaceable(creg, s) && !softPlant(creg, s) ? 0u : s;  // (water and the like stay)
+  };
+  const ivec3 lo(INT_MIN / 2, INT_MIN / 2, INT_MIN / 2), hi(INT_MAX / 2, INT_MAX / 2, INT_MAX / 2);
+  Cells res;
+  std::string say;
+  for (const build::Cut& c : cuts) {
+    std::string w;
+    if (!build::carveWorld(reg, get, c, lo, hi, cap, res, &w)) {
+      why = w;
+      return false;
+    }
+    if (res.empty() && !w.empty()) say = w;
+    for (auto& e : res) {
+      auto ins = now.emplace(e.first, e.second);
+      if (ins.second) order.push_back(e.first);
+      else ins.first->second = e.second;
+    }
+    if (order.size() > cap) {
+      why = "That would change more than " + std::to_string(cap) + " blocks";
+      return false;
+    }
+  }
+  out.clear();
+  for (ivec3 c : order) out.push_back({c, now[c]});
+  if (out.empty()) why = say;
+  return true;
+}
+
+bool BuildTool::exactSolid(build::Cut& solid, build::Cut& hole, bool& hollow) const {
+  if (!opts.smooth || carving() || pts_.empty()) return false;
+  if (!build::strokeSolid(stroke(false), solid, hole, hollow)) return false;
+  return !(breaking_ && hollow);
+}
+
+// the held block at every spot of its lattice (from the start) that can reach the solid, each trimmed to it (and the
+// hole taken out)
+bool BuildTool::smoothPlace(const build::Cut& solid0, const build::Cut& hole0, bool hollow, Cells& out, std::string& why) const {
+  Registry& reg = g_.reg;
+  out.clear();
+  Cells src;
+  D3 mid;
+  heldSource(src, mid);
+  if (src.empty()) {
+    why = "Hold a block to build with";
+    return false;
+  }
+  build::Cut solid = solid0, hole = hole0;
+  solid.keep = true;
+  hole.keep = false;
+  build::cutSteps(solid);
+  build::cutSteps(hole);
+  ivec3 lo, hi;
+  build::cutCells(reg, solid, lo, hi);
+  ivec3 slo(INT_MAX, INT_MAX, INT_MAX), shi(INT_MIN, INT_MIN, INT_MIN);
+  for (auto& e : src)
+    for (int k = 0; k < 3; k++) slo[k] = std::min(slo[k], e.first[k]), shi[k] = std::max(shi[k], e.first[k]);
+  const double k = std::max(1, g_.pad.size) / 16.0;
+  const D3 o(pts_[0]);
+  int a[3], b[3];
+  int64_t n = 1;
+  for (int i = 0; i < 3; i++) {
+    a[i] = (int)std::ceil((lo[i] - shi[i] - 1 - o[i]) / k - 1e-9);
+    b[i] = (int)std::floor((hi[i] - slo[i] + 1 - o[i]) / k + 1e-9);
+    n *= std::max(0, b[i] - a[i] + 1);
+  }
+  if (n > kSpotsMax) {
+    why = "too big to work out";
+    return false;
+  }
+  std::vector<build::Move> mv;
+  mv.reserve((size_t)n);
+  for (int z = a[2]; z <= b[2]; z++)
+    for (int y = a[1]; y <= b[1]; y++)
+      for (int x = a[0]; x <= b[0]; x++) {
+        build::Move m;
+        m.shift = o + D3(x, y, z) * k;
+        mv.push_back(m);
+      }
+  Cells all;
+  build::stamp(reg, src, mv, build::How::Exact, all);
+  std::string say;
+  for (auto& e : all) {
+    uint32_t s = e.second, ns = s;
+    if (build::carveState(reg, s, e.first, solid, ns, &say)) s = ns;
+    if (s && hollow && build::carveState(reg, s, e.first, hole, ns, &say)) s = ns;
+    if (!s) continue;
+    if (out.size() >= kActionCap) {
+      why = "more than " + std::to_string(kActionCap) + " blocks";
+      out.clear();
+      return false;
+    }
+    out.push_back({e.first, s});
+  }
+  if (out.empty()) why = say;
+  return true;
+}
+
+// Carve with a shape: the held block's cutter at every spot of the stroke
+bool BuildTool::carveStroke(Cells& out, std::string& why, size_t& blocks) const {
+  out.clear();
+  blocks = 0;
+  build::Stroke st = stroke(false);
+  if (st.pts.empty()) return false;
+  Cells src;
+  D3 mid;
+  heldSource(src, mid);
+  if (src.empty()) {
+    why = "Hold a block to carve with";
+    return false;
+  }
+  std::vector<build::Move> mv;
+  if (!build::strokeMoves(st, mid, kActionCap, mv, &why)) return false;
+  std::vector<build::Cut> cuts;
+  cutters(src, mv, cuts);
+  if (cuts.empty()) {
+    why = "That block has no shape to carve with";
+    return false;
+  }
+  blocks = mv.size();
+  return carveCells(cuts, kActionCap, out, why);
+}
+
+bool BuildTool::carveAt(vec3 o, vec3 dir) {
+  Game& g = g_;
+  if (!g.ready || !g.world) return false;
+  dir = normalize(dir);
+  const uint32_t item = held();
+  if (!item) {
+    report("Hold a block to carve with");
+    return false;
+  }
+  RayHit h = g.world->raycast(o, dir, Game::kReach);
+  if (!h.hit) {
+    report("Aim at a block to carve", false);
+    return false;
+  }
+  Cells src;
+  for (auto& pc : g.placement(item, h, h.cell))
+    if (pc.n) src.push_back({pc.cell, g.reg.internLayers(pc.l, pc.n)});
+  std::vector<build::Cut> cuts;
+  cutters(src, {build::Move()}, cuts);
+  if (cuts.empty()) {
+    report("That block has no shape to carve with");
+    return false;
+  }
+  Cells cells;
+  std::string why;
+  if (!carveCells(cuts, kActionCap, cells, why)) {
+    report(why);
+    return false;
+  }
+  Cells sets;
+  for (auto& e : cells) {
+    if (!e.second && g_mods && !g_mods->lua.breakBlock(e.first, g.world->get(e.first))) continue;
+    sets.push_back(e);
+  }
+  size_t n = 0;
+  {
+    Game::HandScope hand(g);
+    const uint32_t old = sets.empty() ? 0 : g.world->get(sets[0].first);
+    breaking_ = true;
+    n = g.buildEdit(sets, label());
+    breaking_ = false;
+    if (n && g.simulate && g.cmds) g.cmds->event("break", 0, sets[0].first, old, "");
+  }
+  lastCount = n;
+  report(n ? "Carved " + std::to_string(n) + (n == 1 ? " block" : " blocks") : (why.empty() ? "Nothing to carve there" : why), n == 0);
+  return n > 0;
 }
 
 bool BuildTool::commit() {
@@ -350,8 +555,18 @@ bool BuildTool::commit() {
   Cells cells;
   std::string why;
   size_t blocks = 0;
-  if (!workOut(false, kActionCap, cells, why, blocks)) {
-    report(why.empty() ? "Nothing to build there" : why);
+  // carving (Carve, or a Smooth round shape): the cells it changes and their new states
+  build::Cut solid, hole;
+  bool hollow = false;
+  const bool carved = (breaking_ && carving()) || exactSolid(solid, hole, hollow);
+  bool ok;
+  if (breaking_ && carving()) ok = carveStroke(cells, why, blocks);
+  else if (carved && breaking_) ok = carveCells({solid}, kActionCap, cells, why);
+  else if (carved) ok = smoothPlace(solid, hole, hollow, cells, why);
+  else ok = workOut(false, kActionCap, cells, why, blocks);
+  if (carved && !(breaking_ && carving())) blocks = cells.size();
+  if (!ok || (carved && cells.empty())) {
+    report(why.empty() ? (breaking_ ? "Nothing to break there" : "Nothing to build there") : why);
     cancel();
     return false;
   }
@@ -360,7 +575,13 @@ bool BuildTool::commit() {
   AABB pb = g.player.box();
   std::vector<AABB> boxes;
   size_t inYou = 0;
+  const uint32_t old0 = breaking_ && carved ? g.world->get(cells[0].first) : 0;
   for (auto& e : cells) {
+    if (breaking_ && carved) {
+      if (!e.second && g_mods && !g_mods->lua.breakBlock(e.first, g.world->get(e.first))) continue;
+      sets.push_back(e);
+      continue;
+    }
     if (breaking_) {
       if (g_mods && !g_mods->lua.breakBlock(e.first, e.second)) continue;
       sets.push_back({e.first, 0});
@@ -400,7 +621,8 @@ bool BuildTool::commit() {
         }
       }
     }
-    if (n && g.simulate && g.cmds) g.cmds->event(breaking_ ? "break" : "place", 0, sets[0].first, breaking_ ? cells[0].second : sets[0].second, "");
+    if (n && g.simulate && g.cmds)
+      g.cmds->event(breaking_ ? "break" : "place", 0, sets[0].first, breaking_ ? (carved ? old0 : cells[0].second) : sets[0].second, "");
   }
   lastCount = n;
   // blocks, not cells: a turned block's pieces cross several cells (when some cells were left out, the blocks in
@@ -409,7 +631,7 @@ bool BuildTool::commit() {
   if (!n) nb = 0;
   std::string s = build::shapeName(shape);
   if (!n) s += breaking_ ? ": nothing to break there" : ": no room there";
-  else s += (breaking_ ? ": broke " : ": ") + std::to_string(nb) + (nb == 1 ? " block" : " blocks");
+  else s += (breaking_ ? (carving() ? ": carved " : ": broke ") : ": ") + std::to_string(nb) + (nb == 1 ? " block" : " blocks");
   if (inYou) s += " (" + std::to_string(inYou) + " left out where you stand)";
   report(s);
   cancel();
@@ -541,6 +763,17 @@ bool BuildTool::mouse(bool lc, bool rc, bool l, bool r) {
   if (!active()) return false;
   const vec3 o = g_.player.eye(), d = g_.cam.forward();
   const double now = g_.sessionTime;
+  if (shape == Shape::Single) {  // (Carve: the left button carves, held again and again; the right places as ever)
+    if (!lc && !l) return false;
+    if (lc) {
+      carveAt(o, d);
+      faceNext_ = now + kFaceFirst;
+    } else if (now >= faceNext_) {
+      carveAt(o, d);
+      faceNext_ = now + kCarveRepeat;
+    }
+    return true;
+  }
   if (shape == Shape::Face) {
     if (lc || rc) {
       faceAction(o, d, rc);
@@ -643,6 +876,13 @@ bool BuildTool::pointer(Pointer& p, vec3 dir) {
   if (!active() || g_.pcControls) return false;
   const vec3 eye = g_.player.eye();
   const bool place = g_.mode == ToolMode::Place;
+  if (shape == Shape::Single) {  // (Carve, in Break: a tap carves; drags look around)
+    if (p.released && !p.moved) {
+      carveAt(eye, dir);
+      return true;
+    }
+    return false;
+  }
   if (shape == Shape::Face) {  // a tap pushes (Place) or pulls (Break) the face tapped; drags look around
     if (p.released && !p.moved) {
       faceAction(eye, dir, place);
@@ -725,7 +965,7 @@ void BuildTool::update() {
   auto add = [&](uint64_t v) { key = (key ^ v) * 1099511628211ull; };
   auto addv = [&](ivec3 v) { add((uint32_t)v.x); add((uint32_t)v.y); add((uint32_t)v.z); };
   add((uint64_t)shape + 1);
-  add(opts.smooth); add((uint64_t)opts.fill); add(opts.thick); add(opts.equal); add(bitsOf(opts.cut)); add(opts.sides);
+  add(carve); add(opts.smooth); add((uint64_t)opts.fill); add(opts.thick); add(opts.equal); add(bitsOf(opts.cut)); add(opts.sides);
   add(bitsOf(opts.top)); add(opts.star);
   add(breaking_); add(pending_); add(pts_.size()); add(extra_.size());
   for (ivec3 p : pts_) addv(p);
@@ -745,6 +985,14 @@ void BuildTool::update() {
     addv(fh.cell);
     add(fh.face);
     add(face.depth); add((uint64_t)face.part); add(face.overwrite); add(face.copy); add(face.diagonal);
+  }
+  RayHit ch;
+  const bool carveAim = shape == Shape::Single && carving() && g.pcControls && g.wantsMouseCapture();
+  if (carveAim) {
+    ch = g.world->raycast(eye, fwd, Game::kReach);
+    add(ch.hit);
+    addv(ch.cell);
+    add(ch.face);
   }
   if (key == ghostKey_) return;
   ghostKey_ = key;
@@ -770,6 +1018,12 @@ void BuildTool::update() {
       ghostOk_ = true;
       ghostBlocks_ = all.size();
     }
+  } else if (carveAim) {  // (Carve: the held block sunk into what is aimed at)
+    if (ch.hit && held())
+      for (auto& pc : g.placement(held(), ch, ch.cell))
+        if (pc.n) all.push_back({pc.cell, g.reg.internLayers(pc.l, pc.n)});
+    ghostOk_ = !all.empty();
+    ghostBlocks_ = ghostOk_ ? 1 : 0;
   } else if (drawing()) {
     ghostOk_ = workOut(true, kGhostCap, all, ghostWhy_, ghostBlocks_);
     near = D3(hasLive_ ? live_ : pts_.back());
@@ -805,8 +1059,9 @@ void BuildTool::update() {
 
 bool BuildTool::ghostCells(uint8_t& look, ivec3& at, Cells& cells, bool& hasBox, ivec3& lo, ivec3& hi) const {
   if (!active() || (ghost_.empty() && !ghostCut_)) return false;
-  if (shape != Shape::Face && !drawing()) return false;
-  look = breaking_ && shape != Shape::Face ? 2 : 1;  // (Renderer::GhostLook: place, break)
+  const bool carveAim = shape == Shape::Single && carving();
+  if (shape != Shape::Face && !drawing() && !carveAim) return false;
+  look = (breaking_ && shape != Shape::Face) || carveAim ? 2 : 1;  // (Renderer::GhostLook: place, break)
   at = drawing() ? (hasLive_ ? live_ : pts_.back()) : ghost_.front().first;
   cells.clear();
   cells.reserve(ghost_.size());
@@ -884,12 +1139,12 @@ void BuildTool::drawOptions(UI& ui, Rect r) {
   const bool round = shape == Shape::Box || shape == Shape::Ball || shape == Shape::Prism || shape == Shape::Circle;
   if (shape == Shape::Face) rows += 5;
   else if (shape != Shape::Single) {
-    rows += 2;  // smooth or stepped; fill
+    rows += 3;  // smooth or stepped; fill; cells or carve
     if (opts.fill == Fill::Hollow) rows++;
     if (round) rows++;  // equal sides
     if (shape == Shape::Ball) rows++;
     if (shape == Shape::Prism) rows += 4;
-  } else rows += 2;
+  } else rows += 3;
   Rect panel{r.x, r.y, r.w, pad * 2 + rows * (rh + gap)};
   panel.y = std::max(r.y, r.cy() - panel.h * 0.5f);
   d.rect(panel, Color(0, 0, 0, 160));
@@ -924,8 +1179,16 @@ void BuildTool::drawOptions(UI& ui, Rect r) {
     Rect t = row();
     ui.labelCentered(t, build::shapeName(shape), kWhite, 0.6f);
   }
+  auto cellsOrCarve = [&]() {  // (Break: whole cells, or carved with the held block's shape)
+    int cv = seg(row(), {"Break: Cells", "Carve"}, carve ? 1 : 0, "bt_o_carve");
+    if (cv >= 0) carve = cv == 1;
+  };
   if (shape == Shape::Single) {
-    ui.paragraph(panel.x + pad, y, panel.w - 2 * pad, "One block, as a tap places it. Pick a shape to build many at once.", kDim, 0.45f);
+    cellsOrCarve();
+    ui.paragraph(panel.x + pad, y, panel.w - 2 * pad,
+                 carve ? "Break carves the held block's shape out of what you aim at, turned and sized by the pad."
+                       : "One block, as a tap places it. Pick a shape to build many at once.",
+                 kDim, 0.45f);
     return;
   }
   if (shape == Shape::Face) {
@@ -939,6 +1202,7 @@ void BuildTool::drawOptions(UI& ui, Rect r) {
   }
   int sm = seg(row(), {"Smooth", "Stepped"}, opts.smooth ? 0 : 1, "bt_o_smooth");
   if (sm >= 0) opts.smooth = sm == 0;
+  cellsOrCarve();
   if (round) {
     int f = seg(row(), {"Filled", "Hollow", "Frame"}, (int)opts.fill, "bt_o_fill");
     if (f >= 0) opts.fill = (Fill)f;
@@ -1057,7 +1321,9 @@ void BuildTool::drawHUD(UI& ui, Rect padArea, Rect modeBtn, bool touch) {
     Rect chip{padArea.x - ui.u(46), padArea.b() - ui.u(34), ui.u(40), ui.u(34)};
     if (toolButton(ui, ui.id("bt_chip"), chip, "", stripOpen_)) stripOpen_ = !stripOpen_;
     drawShapeIcon(ui, Rect{chip.x + ui.u(8), chip.y + ui.u(3), chip.w - ui.u(16), chip.h * 0.55f}, shape, kWhite);
-    ui.labelCentered({chip.x, chip.b() - ui.u(12), chip.w, ui.u(10)}, build::shapeName(shape), kWhite, 0.4f);
+    ui.labelCentered({chip.x, chip.b() - ui.u(12), chip.w, ui.u(10)},
+                     carving() && g.mode == ToolMode::Break && shape == Shape::Single ? "Carve" : build::shapeName(shape), kWhite, 0.4f);
+    if (carving() && g.mode == ToolMode::Break && shape != Shape::Single) tag(ui, chip.cx(), chip.y - ui.u(14), "Carve", 0.4f);
     if (stripOpen_) {
       const float cw = ui.u(48), ch = ui.u(34);  // (wide enough for the longest word)
       Rect grid{chip.r() - 3 * cw, chip.y - 3 * ch - ui.u(4), 3 * cw, 3 * ch};
@@ -1157,11 +1423,13 @@ void BuildTool::drawHUD(UI& ui, Rect padArea, Rect modeBtn, bool touch) {
     // ---- PC: what the keys do now, under the crosshair; the shape chosen, over the hotbar
     std::string hint;
     if (shape == Shape::Face) hint = "Right: push out   Left: pull in   Ctrl+wheel: depth   Alt: wheel";
+    else if (shape == Shape::Single && carving()) hint = "Left: carve with the held block   Right: place   Alt: wheel";
     else if (drawing())
       hint = std::string(breaking_ ? "Left" : "Right") + ": next point   X: extra point   C: clear points   Wheel: nearer, further   Esc: drop";
     if (!hint.empty()) tag(ui, W * 0.5f, H * 0.5f + ui.u(40), hint, 0.45f);
     std::string chosen = build::shapeName(shape);
-    if (shape != Shape::Face) chosen += opts.smooth ? "  Smooth" : "  Stepped";
+    if (shape != Shape::Face && shape != Shape::Single) chosen += opts.smooth ? "  Smooth" : "  Stepped";
+    if (carving()) chosen += "  Carve";
     tag(ui, W * 0.5f, H - ui.u(46), chosen, 0.5f);
     return;
   }

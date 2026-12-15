@@ -186,6 +186,9 @@ struct ModelDef {
   // with "~f", "~m" or "~b" after it
   int twinOf = -1;
   uint8_t twinKind = 0;
+  // a carved model (see build/carve.h): the model it was carved from (its name is that model's, "~c", the cuts).
+  // Its collision is its solid on a coarser grid, turned when a shape needs it (no rotCollision kept)
+  int carvedOf = -1;
 };
 // A model's twin for a self-building block turned or sized (arch/framed.h). Framed: a builder placed turned or sized,
 // drawn as it is (not a builder to the upright builds); Marker: where such a builder went into a build, drawn as
@@ -485,7 +488,8 @@ class Registry {
   Registry();
   // content (called while loading mods; not thread-safe)
   int addTexture(TextureDef t);
-  int addModel(ModelDef m, bool sized = false);  // (sized: kept as it is, already in the cube)
+  // (sized: kept as it is, already in the cube; finalized: finalizeModel already done)
+  int addModel(ModelDef m, bool sized = false, bool finalized = false);
   void finalizeModel(ModelDef& m);
   int textureId(const std::string& name) const;
   int modelId(const std::string& name) const;
@@ -495,6 +499,9 @@ class Registry {
   // A model's twin of a kind (see Twin), made when first asked (any thread): the same model but not a part of a
   // self-building block (a Marker: nothing drawn, nothing in the way), hidden. -1: no such model.
   int twin(int model, Twin kind);
+  // a model made while the game runs (a carved one) added, any thread: the one of its name if it is there already;
+  // -1 when the store is nearly full (some room is kept for the families and twins a world needs)
+  int addMadeModel(ModelDef m);
   // what makes a family's model by its name (set by the mods; true: it added the model)
   std::function<bool(const std::string& name)> modelMaker;
   // the families (game.family): names starting with the prefix are made by fn(name) of a Lua module of the mod

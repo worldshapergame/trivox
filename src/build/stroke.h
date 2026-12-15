@@ -7,12 +7,13 @@
 // stone by stone). Smooth (the default): lines, walls and rings at any slant are laid with blocks turned to follow
 // them, each as little as it takes (a diagonal beam is planks laid along it, a wall leaned 20 degrees is flat).
 // Lines and walls along the grid come out the same either way. Round solids (Box, Ball, Prism, discs) are stepped
-// either way until carving trims their edges.
+// either way; Smooth trims their edge blocks to the exact solid (strokeSolid, build/carve.h).
 //
 // Points are cells (whole numbers): the cell a tap there would fill. Fewer points than a shape takes is fine (a
 // shape being drawn): the missing ones are where the last one is.
 #include <string>
 #include <vector>
+#include "build/carve.h"
 #include "build/shaper.h"
 
 namespace build {
@@ -55,8 +56,18 @@ bool strokeMoves(const Stroke& s, D3 mid, size_t cap, std::vector<Move>& out, st
 // The grid cells of a stepped stroke at step 1 (what a Break shape takes away), sorted and without repeats
 bool strokeCells(const Stroke& s, size_t cap, std::vector<ivec3>& out, std::string* why = nullptr);
 
+// A round shape's exact solid (Ball, its cut part off; Prism; Circle, a disc a voxel thick, at any tilt through three
+// points), in world voxels at step 1: what a Smooth Break takes away, and what a Smooth Place trims its edge blocks to.
+// hollow: a Hollow one's hole (Circle's Frame too: a ring of thickness 1) is `hole`. False for the other shapes and
+// fills (a Box is whole cells either way).
+bool strokeSolid(const Stroke& s, Cut& solid, Cut& hole, bool& hollow);
+
 // the turn closest to no turn that takes the grid's axes to the frame u, v, u x v (u, v of unit length and at right
 // angles): what a block laid along u, with its face in the plane of u and v, is turned by
 void nearestTurn(D3 u, D3 v, double R[3][3]);
+
+// the corners of a prism's base (x, z), fitted to a box of half sides 1 around 0 (equal: the same scale both ways);
+// star: a corner pulled in halfway after each (outer corners at even places)
+std::vector<std::pair<double, double>> prismCorners(int sides, bool star, bool equal);
 
 }  // namespace build

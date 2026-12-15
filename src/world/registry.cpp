@@ -1,6 +1,7 @@
 #include "world/registry.h"
 #include "core/util.h"
 #include "world/mixshare.h"
+#include "build/carve.h"
 #include <cstring>
 #include <cctype>
 #include <algorithm>
@@ -414,6 +415,44 @@ static void polySolid(const ModelDef& m, std::vector<ModelBox>& out) {
     }
 }
 
+// A carved model's collision: its solid (grid: the 1/16 cells, (y*16+z)*16+x) on a grid 2 x 1 x 2 units, a cell of it
+// solid where 2 of its 4 columns are; merged into boxes (a body on a carved ball tests a few boxes, not one a column)
+static void coarseCollision(const std::vector<uint8_t>& grid, std::vector<ModelBox>& out) {
+  uint8_t c[16][8][8] = {};  // [y][z][x]
+  for (int y = 0; y < 16; y++)
+    for (int z = 0; z < 8; z++)
+      for (int x = 0; x < 8; x++) {
+        int k = 0;
+        for (int dz = 0; dz < 2; dz++)
+          for (int dx = 0; dx < 2; dx++) k += grid[(size_t)((y * 16 + z * 2 + dz) * 16 + x * 2 + dx)];
+        c[y][z][x] = k >= 2;
+      }
+  for (int y = 0; y < 16; y++)
+    for (int z = 0; z < 8; z++)
+      for (int x = 0; x < 8; x++) {
+        if (!c[y][z][x]) continue;
+        int x1 = x + 1;
+        while (x1 < 8 && c[y][z][x1]) x1++;
+        int z1 = z + 1;
+        for (; z1 < 8; z1++) {
+          bool ok = true;
+          for (int xx = x; xx < x1 && ok; xx++) ok = c[y][z1][xx];
+          if (!ok) break;
+        }
+        int y1 = y + 1;
+        for (; y1 < 16; y1++) {
+          bool ok = true;
+          for (int zz = z; zz < z1 && ok; zz++)
+            for (int xx = x; xx < x1 && ok; xx++) ok = c[y1][zz][xx];
+          if (!ok) break;
+        }
+        for (int yy = y; yy < y1; yy++)
+          for (int zz = z; zz < z1; zz++)
+            for (int xx = x; xx < x1; xx++) c[yy][zz][xx] = 0;
+        out.push_back({{(float)(x * 2), (float)y, (float)(z * 2)}, {(float)(x1 * 2), (float)y1, (float)(z1 * 2)}});
+      }
+}
+
 void Registry::finalizeModel(ModelDef& m) {
   m.full = m.polys.empty() && m.boxes.size() == 1 && m.boxes[0].a[0] <= 0 && m.boxes[0].a[1] <= 0 && m.boxes[0].a[2] <= 0 &&
            m.boxes[0].b[0] >= 16 && m.boxes[0].b[1] >= 16 && m.boxes[0].b[2] >= 16;
@@ -423,8 +462,8 @@ void Registry::finalizeModel(ModelDef& m) {
     polySolid(m, m.solid);
   }
   // volume: count the 1/16 cells covered by the solid (overlapping boxes counted once)
+  static thread_local std::vector<uint8_t> grid;
   {
-    static thread_local std::vector<uint8_t> grid;
     grid.assign(4096, 0);
     for (auto& b : m.solid)
       for (int y = std::max(0, (int)std::floor(b.a[1])); y < std::min(16, (int)std::ceil(b.b[1])); y++)
@@ -434,11 +473,14 @@ void Registry::finalizeModel(ModelDef& m) {
     for (uint8_t g : grid) n += g;
     m.volume = n / 4096.0f;
   }
-  if (m.collision.empty() && m.collide) m.collision = m.solid;
+  if (m.collision.empty() && m.collide) {
+    if (m.carvedOf >= 0) coarseCollision(grid, m.collision);
+    else m.collision = m.solid;
+  }
   if (!m.collide) m.collision.clear();
   for (int r = 0; r < 24; r++) {
     m.rotCollision[r].clear();
-    if (m.natural != 16) continue;
+    if (m.natural != 16 || m.carvedOf >= 0) continue;
     for (auto& b : m.collision) {
       vec3 p0 = rotatePoint16(r, vec3(b.a[0], b.a[1], b.a[2])), p1 = rotatePoint16(r, vec3(b.b[0], b.b[1], b.b[2]));
       m.rotCollision[r].push_back({{std::min(p0.x, p1.x), std::min(p0.y, p1.y), std::min(p0.z, p1.z)},
@@ -475,11 +517,11 @@ static void scaleToCells(ModelDef& m) {
     for (int i = 0; i < p.n; i++) p.v[i] = map(p.v[i]);  // (a uniform scale: normals stay)
 }
 
-int Registry::addModel(ModelDef m, bool sized) {
+int Registry::addModel(ModelDef m, bool sized, bool finalized) {
   if (m.generated) m.hidden = true;
   else contentVersion_++;  // (a family's member made later adds no name to commands or lists)
   if (!sized) scaleToCells(m);
-  finalizeModel(m);
+  if (!finalized) finalizeModel(m);
   std::unique_lock<std::shared_mutex> lk(modelNameMu_);
   auto it = modelByName_.find(m.name);
   if (it != modelByName_.end()) { models_[(size_t)it->second] = m; return it->second; }
@@ -499,12 +541,25 @@ int Registry::modelOrMake(const std::string& name) {
     const int base = modelOrMake(name.substr(0, name.size() - 2));
     return base < 0 ? -1 : twin(base, kind);
   }
+  if (name.find("~c") != std::string::npos) {  // (a carved model: made from its recipe, see build/carve.h)
+    build::makeCarvedModel(*this, name);
+    return modelId(name);
+  }
   if (!modelMaker) return id;
   std::lock_guard<std::mutex> lk(makeMu_);
   if ((id = modelId(name)) >= 0 || notMade_.count(name)) return id;
   modelMaker(name);
   if ((id = modelId(name)) < 0) notMade_.insert(name);
   return id;
+}
+int Registry::addMadeModel(ModelDef m) {
+  m.generated = m.hidden = true;
+  finalizeModel(m);  // (outside the lock: a big carved model takes a while)
+  std::lock_guard<std::mutex> lk(makeMu_);
+  const int id = modelId(m.name);
+  if (id >= 0) return id;
+  if (models_.size() + 1024 >= (size_t)ModelStore::MAX) return -1;
+  return addModel(std::move(m), true, true);
 }
 int Registry::twin(int model, Twin kind) {
   if (model < 0 || model >= (int)models_.size() || kind == Twin::None) return -1;
@@ -867,7 +922,7 @@ static void plainShape(const ModelDef& m, int rot, LayerShape& S) {
     S.polys.push_back(q);
   }
   S.collision = m.rotCollision[rot];
-  if (m.natural != 16)  // (a real-size model without its block turn: its boxes turned here)
+  if (m.natural != 16 || m.carvedOf >= 0)  // (a real-size model without its block turn, a carved one: turned here)
     for (auto& b : m.collision) {
       vec3 p0 = rotatePoint16(rot, vec3(b.a[0], b.a[1], b.a[2])), p1 = rotatePoint16(rot, vec3(b.b[0], b.b[1], b.b[2]));
       S.collision.push_back({{std::min(p0.x, p1.x), std::min(p0.y, p1.y), std::min(p0.z, p1.z)},

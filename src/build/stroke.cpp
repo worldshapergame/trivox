@@ -323,7 +323,8 @@ bool solidCells(Gen& g, ivec3 lo, ivec3 hi, In&& in, Fill fill, int thick, bool 
   return true;
 }
 
-// the corners of a prism's base, fitted to a box of half sides 1 around 0 (equal: the same scale both ways)
+}  // namespace
+
 std::vector<std::pair<double, double>> prismCorners(int sides, bool star, bool equal) {
   std::vector<std::pair<double, double>> v;
   double mnx = 1e9, mxx = -1e9, mnz = 1e9, mxz = -1e9;
@@ -344,6 +345,8 @@ std::vector<std::pair<double, double>> prismCorners(int sides, bool star, bool e
   for (auto& c : v) c = {(c.first - cx) / hx, (c.second - cz) / hz};
   return v;
 }
+
+namespace {
 
 bool genLine(Gen& g, const Stroke& s, const Pts& p) {
   std::vector<D3> through{p.at(0)};
@@ -752,6 +755,126 @@ bool strokeMoves(const Stroke& s, D3 mid, size_t cap, std::vector<Move>& out, st
       m.pivot = mid;
     }
     out.push_back(m);
+  }
+  return true;
+}
+
+bool strokeSolid(const Stroke& s0, Cut& solid, Cut& hole, bool& hollow) {
+  hollow = false;
+  solid = hole = Cut();
+  Stroke s = s0;
+  s.step = 1;
+  if (s.pts.empty()) return false;
+  if (s.shape != Shape::Ball && s.shape != Shape::Prism && s.shape != Shape::Circle) return false;
+  if (s.o.fill == Fill::Frame && s.shape != Shape::Circle) return false;
+  const Pts p = onLattice(s, true);
+  const D3 o = s.pts[0];  // (lattice to world)
+  const double t = s.o.fill == Fill::Frame ? 1 : std::clamp(s.o.thick, 1, 5);
+  const bool wantHole = s.o.fill != Fill::Filled;
+  auto setM = [](Cut& c, D3 c0, D3 c1, D3 c2) {
+    for (int i = 0; i < 3; i++) c.m[i][0] = c0[i], c.m[i][1] = c1[i], c.m[i][2] = c2[i];
+  };
+  if (s.shape == Shape::Ball) {  // (genBall's numbers)
+    ivec3 lo, hi;
+    shapeBox(s, p, lo, hi);
+    D3 r((hi.x - lo.x + 1) * 0.5, (hi.y - lo.y + 1) * 0.5, (hi.z - lo.z + 1) * 0.5);
+    D3 c(lo.x + r.x, lo.y + r.y, lo.z + r.z);
+    const double cut = std::clamp(s.o.cut, 0.0, 0.9);
+    const double top = hi.y + 1.0;
+    r.y = r.y / (1 - cut);
+    c.y = top - r.y;
+    double k = 1;
+    for (const D3& e : p.e) {
+      D3 q = D3(std::round(e.x) + 0.5, std::round(e.y) + 0.5, std::round(e.z) + 0.5) - c;
+      k = std::max(k, std::sqrt((q.x / r.x) * (q.x / r.x) + (q.y / r.y) * (q.y / r.y) + (q.z / r.z) * (q.z / r.z)) * 1.0001);
+    }
+    r = r * k;
+    solid.kind = CutKind::Ball;
+    setM(solid, D3(r.x, 0, 0), D3(0, r.y, 0), D3(0, 0, r.z));
+    solid.t = o + c;
+    solid.low = cut > 0 ? -1 + 2 * cut : -1;
+    if (wantHole) {
+      const D3 ri(r.x - t, r.y - t, r.z - t);
+      const double yCut = c.y - r.y + 2 * r.y * cut;
+      const double low = cut > 0 ? (yCut + t - c.y) / ri.y : -1;
+      if (ri.x > 0.25 && ri.y > 0.25 && ri.z > 0.25 && low < 0.95) {
+        hole = solid;
+        setM(hole, D3(ri.x, 0, 0), D3(0, ri.y, 0), D3(0, 0, ri.z));
+        hole.low = std::max(-1.0, low);
+        hollow = true;
+      }
+    }
+    return true;
+  }
+  if (s.shape == Shape::Prism) {  // (genPrism's numbers)
+    ivec3 lo, hi;
+    shapeBox(s, p, lo, hi);
+    const double ex = (hi.x - lo.x + 1) * 0.5, ez = (hi.z - lo.z + 1) * 0.5;
+    const double bx = lo.x + ex, bz = lo.z + ez, y0 = lo.y;
+    double H = hi.y + 1.0 - y0;
+    const double top = std::clamp(s.o.top, 0.0, 4.0);
+    double sx = 0, sz = 0;
+    if (!p.e.empty()) {
+      const D3& e = p.e[0];
+      sx = std::round(e.x) + 0.5 - bx;
+      sz = std::round(e.z) + 0.5 - bz;
+      H = std::max(H, std::round(e.y) + 1.0 - y0);
+    }
+    solid.kind = CutKind::Prism;
+    solid.sides = std::clamp(s.o.sides, 3, 64);
+    solid.star = s.o.star;
+    solid.equal = s.o.equal;
+    solid.top = top;
+    setM(solid, D3(ex, 0, 0), D3(sx, H, sz), D3(0, 0, ez));
+    solid.t = o + D3(bx, y0, bz);
+    if (wantHole && H > 2 * t + 0.25) {
+      // the hole: as far in from each side, its floor and its roof (its taper kept as near as it goes)
+      const double f0 = t / H, f1 = 1 - t / H, k0 = 1 + (top - 1) * f0, k1 = 1 + (top - 1) * f1;
+      const double hx = ex * k0 - t, hz = ez * k0 - t, Hi = H - 2 * t;
+      if (hx > 0.25 && hz > 0.25) {
+        hole = solid;
+        hole.top = std::clamp(std::max(0.0, ex * k1 - t) / hx, 0.0, 4.0);
+        setM(hole, D3(hx, 0, 0), D3(sx * Hi / H, Hi, sz * Hi / H), D3(0, 0, hz));
+        hole.t = o + D3(bx + sx * f0, y0 + t, bz + sz * f0);
+        hollow = true;
+      }
+    }
+    return true;
+  }
+  // Circle: a disc a voxel thick (a round prism)
+  solid.kind = CutKind::Prism;
+  solid.sides = 64;
+  if (!p.e.empty() && p.m.size() > 1) {  // (through three points, at any tilt: genCircle's)
+    const D3 A = p.at(0), B = p.at(1), C = p.e[0];
+    D3 ab = B - A, ac = C - A, n = cross(ab, ac);
+    const double nn = dot(n, n);
+    if (nn > 1e-9) {
+      const D3 ctr = A + (cross(n, ab) * dot(ac, ac) + cross(ac, n) * dot(ab, ab)) * (1.0 / (2 * nn));
+      const double R = length(A - ctr);
+      n = normalize(n);
+      const D3 e1 = normalize(A - ctr), e2 = cross(n, e1);
+      const D3 mid = o + ctr + D3(0.5, 0.5, 0.5);
+      setM(solid, e2 * (R + 0.5), n, e1 * (R + 0.5));
+      solid.t = mid - n * 0.5;
+      if (wantHole && R + 0.5 - t > 0.25) {
+        hole = solid;
+        setM(hole, e2 * (R + 0.5 - t), n * 2, e1 * (R + 0.5 - t));
+        hole.t = mid - n;
+        hollow = true;
+      }
+      return true;
+    }
+  }
+  ivec3 lo, hi;
+  shapeBox(s, p, lo, hi);
+  const double ex = (hi.x - lo.x + 1) * 0.5, ez = (hi.z - lo.z + 1) * 0.5;
+  setM(solid, D3(ex, 0, 0), D3(0, 1, 0), D3(0, 0, ez));
+  solid.t = o + D3(lo.x + ex, lo.y, lo.z + ez);
+  if (wantHole && ex - t > 0.25 && ez - t > 0.25) {
+    hole = solid;
+    setM(hole, D3(ex - t, 0, 0), D3(0, 2, 0), D3(0, 0, ez - t));
+    hole.t = solid.t - D3(0, 0.5, 0);
+    hollow = true;
   }
   return true;
 }

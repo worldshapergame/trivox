@@ -2152,7 +2152,8 @@ void App::testStep() {
     }
     // the build tools: "shape NAME [options]" chooses a shape (single line wall floor box ball prism circle face) and
     // its options (smooth stepped filled hollow frame equal star; thick N, cut F, sides N, top F; Face: depth N,
-    // whole edges inside border, overwrite, copy, diagonal); "point X Y Z DX DY DZ [break]" sets its next point as a
+    // whole edges inside border, overwrite, copy, diagonal; carve: Break carves with the held block); "carve X Y Z DX
+    // DY DZ" carves once with the held block where that ray hits; "point X Y Z DX DY DZ [break]" sets its next point as a
     // click (PC) or a tap (phone) along that ray (Face: pushes, or pulls); "extra X Y Z" drops an extra point;
     // "build" builds what is drawn (the tick); "wheel open|close"
     if (c == "shape" && game) {
@@ -2167,6 +2168,7 @@ void App::testStep() {
       t.setShape(s);
       t.opts = build::ShapeOpts();
       t.face = BuildTool::FaceOpts();
+      t.carve = false;
       for (size_t i = 2; i < a.size(); i++) {
         const std::string& o = a[i];
         auto num = [&]() { return i + 1 < a.size() ? std::atof(a[++i].c_str()) : 0.0; };
@@ -2189,7 +2191,13 @@ void App::testStep() {
         else if (o == "overwrite") t.face.overwrite = true;
         else if (o == "copy") t.face.copy = true;
         else if (o == "diagonal") t.face.diagonal = true;
+        else if (o == "carve") t.carve = true;
       }
+      continue;
+    }
+    if (c == "carve" && game) {
+      const bool ok = game->tool->carveAt(vec3(f(1), f(2), f(3)), vec3(f(4), f(5), f(6)));
+      logInfo("[test] carve: %s: %s", ok ? "carved" : "nothing", game->tool->lastReport.c_str());
       continue;
     }
     if (c == "wheel" && game) { game->tool->openWheel(a.size() > 1 && a[1] == "open"); continue; }
