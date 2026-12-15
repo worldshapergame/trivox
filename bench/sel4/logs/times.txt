@@ -1,0 +1,5 @@
+commit 7abe524
+build exit 0 in 202 s, warnings 0
+unit_select exit 0 wall .491650528 s, 564 passed, 0 failed
+select_phone wall 195.797885549 s, EXIT 0
+ALL DONE

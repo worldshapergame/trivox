@@ -1,0 +1,110 @@
+   0.06 error: XDG_RUNTIME_DIR is invalid or not set in the environment.
+   0.07 ALSA lib confmisc.c:855:(parse_card) cannot find card '0'
+   0.07 ALSA lib conf.c:5208:(_snd_config_evaluate) function snd_func_card_inum returned error: No such file or directory
+   0.07 ALSA lib confmisc.c:422:(snd_func_concat) error evaluating strings
+   0.07 ALSA lib conf.c:5208:(_snd_config_evaluate) function snd_func_concat returned error: No such file or directory
+   0.07 ALSA lib confmisc.c:1342:(snd_func_refer) error evaluating name
+   0.07 ALSA lib conf.c:5208:(_snd_config_evaluate) function snd_func_refer returned error: No such file or directory
+   0.07 ALSA lib conf.c:5731:(snd_config_expand) Evaluate error: No such file or directory
+   0.07 ALSA lib pcm.c:2721:(snd_pcm_open_noupdate) Unknown PCM default
+   0.07 [audio] no output device: ALSA: Couldn't open audio device: No such file or directory
+   0.12 GL: OpenGL ES 3.2 Mesa 25.2.8-0ubuntu0.24.04.5 / llvmpipe (LLVM 20.1.2, 256 bits) (GPU timing)
+   1.21 content: 155 textures, 152 models
+   1.21 [test] setting daycycle 0
+   1.21 [test] setting resauto 0
+   1.21 [test] setting distance 5
+   1.21 [test] setting lodkm 4
+   1.21 [test] create 42 4
+   1.23 [test] waitready 180
+   1.23 GPU light tracing is not available here: the CPU traces light
+   9.96 [test] controls touch
+   9.96 [test] time 0.4
+   9.96 [test] tp 1 6 -1
+   9.96 [test] look 0 -25
+   9.96 [test] waitworld 120
+ 130.01 [test] world still busy at the wait's limit: distant terrain: 1 jobs, 553 queued, settling 0, 0 exact tiles waiting
+ 130.01 [test] world settled: 88 chunks
+ 130.01 [test] distant terrain: 5 levels to 4.0 km, 1236 columns, 1337 tiles (308 drawn, 972 quads), 124.8 ms per column, GPU 41.2 MB, CPU 55.4 MB, 0 columns coarser for lack of memory, light 36.4 MB in 2 pages of 32.0 MB, voxels up to 4.1 px, budget step 1, 682 columns made so far, re-lighting 0 ms a second
+ 130.01 [test] exact tiles: levels 1 to 2, 0 columns, 0 to make, 0 ms per column
+ 130.01 [test] item 0 full stone
+ 130.01 [test] item 1 full planks_oak
+ 130.01 [test] item 2 full marble
+ 130.01 [test] slot 1
+ 130.01 [test] pad reset
+ 130.01 [test] cmd fill from -4 12 -40 to 40 12 -8 with stone
+ 130.01 [test] the command took 2.47 ms of the frame it was sent in
+ 130.01 [test] waitcmds
+ 130.01 [test] cmd fill from -4 13 -40 to 40 30 -8 with air
+ 130.02 [test] the command took 1.14 ms of the frame it was sent in
+ 130.02 [test] waitcmds
+ 130.02 [test] cmd fill from 2 13 -20 to 4 15 -18 with planks_oak
+ 130.02 [test] waitcmds
+ 130.02 [test] cmd fill from 3 16 -19 to 3 16 -19 with marble
+ 130.02 [test] waitcmds
+ 130.02 [test] mode select
+ 130.02 [test] look 0 80
+ 130.02 [test] wait 1
+ 130.09 [test] select 2 13 -20 4 16 -18
+ 130.09 [test] select 2: selected, box 2 13 -20 .. 4 16 -18, 0 joined: 
+ 130.09 [test] selact duplicate
+ 130.09 [test] selact duplicate: done, floating 1: Duplicate: 28 blocks
+ 130.09 [test] stamp
+ 130.09 [test] stamp: stamped, floating 1: Stamped: 28 cells
+ 130.09 [test] waitfor 10 game.get(3, 20, -19) ~= 0 and game.get(2, 17, -20) ~= 0
+ 130.09 [test] float drop
+ 130.09 [test] float: done, floating 0
+ 130.09 [test] selact copy
+ 130.09 [test] selact copy: done, floating 0: Copied 28 blocks
+ 130.09 [test] selact paste
+ 130.09 [test] selact paste: done, floating 1: Paste: 28 blocks
+ 130.09 [test] float 12 13 -19
+ 130.09 [test] float: done, floating 1
+ 130.09 [test] stamp
+ 130.09 [test] stamp: stamped, floating 1: Stamped: 28 cells
+ 130.09 [test] stamphow stepped
+ 130.09 [test] pad turn 0 1 0 30
+ 130.09 [test] float 20 13 -19
+ 130.09 [test] float: done, floating 1
+ 130.09 [test] stamp
+ 130.09 [test] stamp: stamped, floating 1: Stamped: 28 cells
+ 130.09 [test] waitfor 10 game.get(12, 13, -19) ~= 0 and game.get(20, 13, -19) ~= 0
+ 130.09 [test] float drop
+ 130.09 [test] float: done, floating 0
+ 130.09 [test] stamphow exact
+ 130.09 [test] select 17 13 -22 23 17 -16
+ 130.09 [test] select 17: selected, box 17 13 -22 .. 23 17 -16, 0 joined: Stamped: 28 cells
+ 130.09 [test] selact erase
+ 130.09 [test] selact erase: done, floating 0: Erased 28 blocks
+ 130.09 [test] waitfor 10 game.get(20, 13, -19) == 0
+ 130.09 [test] look 0 -25
+ 130.09 [test] select 2 13 -20 4 20 -18
+ 130.09 [test] select 2: selected, box 2 13 -20 .. 4 20 -18, 0 joined: Erased 28 blocks
+ 130.09 [test] fly on
+ 130.09 [test] waitworld 60
+ 190.15 [test] world still busy at the wait's limit: distant terrain: 1 jobs, 243 queued, settling 0, 300 exact tiles waiting
+ 190.15 [test] world settled: 88 chunks
+ 190.15 [test] distant terrain: 5 levels to 4.0 km, 1236 columns, 1649 tiles (354 drawn, 1385 quads), 118.3 ms per column, GPU 48.1 MB, CPU 67.5 MB, 0 columns coarser for lack of memory, light 43.7 MB in 2 pages of 32.0 MB, voxels up to 4.1 px, budget step 1, 992 columns made so far, re-lighting 0 ms a second
+ 190.15 [test] exact tiles: levels 1 to 2, 0 columns, 300 to make, 0 ms per column
+ 190.15 [test] wait 10
+ 191.59 [test] view 3 16 -19 25 -25 16
+ 191.59 [test] wait 11
+ 193.02 [test] shot p_select.png
+ 193.57 [test] screenshot /home/user/bench/sel4/shots_select_phone/p_select.png: ok
+ 193.57 [test] selact paste
+ 193.57 [test] selact paste: done, floating 1: Paste: 28 blocks
+ 193.57 [test] pad turn 0 1 0 30
+ 193.57 [test] float 12 13 -26
+ 193.57 [test] float: done, floating 1
+ 193.57 [test] view 12 14 -24 20 -35 16
+ 193.57 [test] wait 3
+ 194.04 [test] shot p_float.png
+ 194.56 [test] screenshot /home/user/bench/sel4/shots_select_phone/p_float.png: ok
+ 194.56 [test] float drop
+ 194.56 [test] float: done, floating 0
+ 194.56 [test] wheel open
+ 194.56 [test] wait 4
+ 195.15 [test] shot p_wheel.png
+ 195.67 [test] screenshot /home/user/bench/sel4/shots_select_phone/p_wheel.png: ok
+ 195.67 [test] wheel close
+ 195.67 [test] quit
+ 195.78 EXIT 0
