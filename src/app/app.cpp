@@ -2214,7 +2214,11 @@ void App::testStep() {
       logInfo("[test] carve: %s: %s", ok ? "carved" : "nothing", game->tool->lastReport.c_str());
       continue;
     }
-    if (c == "wheel" && game) { game->tool->openWheel(a.size() > 1 && a[1] == "open"); continue; }
+    if (c == "wheel" && game) {  // wheel open [powers] | wheel close: the Build wheel (powers: its Powers row opened up)
+      game->tool->openWheel(a.size() > 1 && a[1] == "open");
+      game->tool->openPowers(a.size() > 2 && a[2] == "powers");
+      continue;
+    }
     if (c == "point" && game) {
       const bool ok = game->tool->pointAlong(vec3(f(1), f(2), f(3)), vec3(f(4), f(5), f(6)), !(a.size() > 7 && a[7] == "break"));
       logInfo("[test] point: %s, %zu points: %s", ok ? "set" : "not set", game->tool->points().size(), game->tool->lastReport.c_str());

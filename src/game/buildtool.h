@@ -118,6 +118,10 @@ class BuildTool {
   bool addRepeat(build::Repeat::Kind k);
   void removeRepeat(int i);
   void selectRepeat(int i) { repSel_ = i; }  // (the one the wheel's panel shows opened up)
+  void openPowers(bool on) {  // (the wheel's Powers row opened up)
+    powersOpen_ = on;
+    if (on) repSel_ = -1;
+  }
   // an array's step: a gap, and a turn about the upright through its point (each copy turned that much more)
   static build::Move arrayStep(build::D3 point, build::D3 gap, double turnDeg);
   static void arrayParts(const build::Repeat& r, build::D3& gap, double& turnDeg);
