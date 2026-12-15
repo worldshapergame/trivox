@@ -1,0 +1,9 @@
+commit 9b8fb09
+build exit 0 in 186 s, warnings 0
+multiplayer_build exit 0 wall 44.695079441 s
+unit_full exit 0 wall 84.516468613 s, 4234 passed, 0 failed
+rep_phone wall 195.430513396 s, EXIT 0
+select_phone wall 195.826140435 s, EXIT 0
+pow_phone wall 207.751352098 s, EXIT 0
+select_pc wall 199.603021282 s, EXIT 0
+ALL DONE

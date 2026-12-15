@@ -1,0 +1,92 @@
+   0.07 error: XDG_RUNTIME_DIR is invalid or not set in the environment.
+   0.08 ALSA lib confmisc.c:855:(parse_card) cannot find card '0'
+   0.08 ALSA lib conf.c:5208:(_snd_config_evaluate) function snd_func_card_inum returned error: No such file or directory
+   0.08 ALSA lib confmisc.c:422:(snd_func_concat) error evaluating strings
+   0.08 ALSA lib conf.c:5208:(_snd_config_evaluate) function snd_func_concat returned error: No such file or directory
+   0.08 ALSA lib confmisc.c:1342:(snd_func_refer) error evaluating name
+   0.08 ALSA lib conf.c:5208:(_snd_config_evaluate) function snd_func_refer returned error: No such file or directory
+   0.08 ALSA lib conf.c:5731:(snd_config_expand) Evaluate error: No such file or directory
+   0.08 ALSA lib pcm.c:2721:(snd_pcm_open_noupdate) Unknown PCM default
+   0.08 [audio] no output device: ALSA: Couldn't open audio device: No such file or directory
+   0.14 GL: OpenGL ES 3.2 Mesa 25.2.8-0ubuntu0.24.04.5 / llvmpipe (LLVM 20.1.2, 256 bits) (GPU timing)
+   1.19 content: 155 textures, 152 models
+   1.19 [test] setting daycycle 0
+   1.19 [test] setting resauto 0
+   1.19 [test] setting distance 5
+   1.19 [test] setting lodkm 4
+   1.19 [test] create 42 4
+   1.21 [test] waitready 180
+   1.22 GPU light tracing is not available here: the CPU traces light
+  10.20 [test] controls touch
+  10.21 [test] time 0.4
+  10.21 [test] tp 1 6 -1
+  10.21 [test] look 0 -25
+  10.21 [test] waitworld 120
+ 130.25 [test] world still busy at the wait's limit: distant terrain: 1 jobs, 506 queued, settling 0, 45 exact tiles waiting
+ 130.25 [test] world settled: 88 chunks
+ 130.25 [test] distant terrain: 5 levels to 4.0 km, 1236 columns, 1397 tiles (318 drawn, 1077 quads), 113.8 ms per column, GPU 42.7 MB, CPU 57.9 MB, 0 columns coarser for lack of memory, light 37.9 MB in 2 pages of 32.0 MB, voxels up to 4.1 px, budget step 1, 729 columns made so far, re-lighting 0 ms a second
+ 130.25 [test] exact tiles: levels 1 to 2, 0 columns, 45 to make, 0 ms per column
+ 130.25 [test] item 0 full stone
+ 130.25 [test] item 1 full planks_oak
+ 130.25 [test] item 2 full marble
+ 130.25 [test] item 3 full plaster
+ 130.25 [test] slot 1
+ 130.25 [test] pad reset
+ 130.25 [test] mode place
+ 130.25 [test] cmd fill from -4 12 -40 to 40 12 -8 with stone
+ 130.25 [test] the command took 2.50 ms of the frame it was sent in
+ 130.25 [test] waitcmds
+ 130.25 [test] cmd fill from -4 13 -40 to 40 30 -8 with air
+ 130.25 [test] waitcmds
+ 130.25 [test] repeat mirror 6 13 -20 x z
+ 130.25 [test] repeat mirror: 1 repeats, 4 copies
+ 130.25 [test] tapray 2.5 20 -16.5 0 -1 0
+ 130.25 [test] tapray 2.5 20 -16.5 0 -1 0: placed (hit 2 13 -17 face 2)
+ 130.25 [test] tapray 2.5 20 -16.5 0 -1 0
+ 130.25 [test] tapray 2.5 20 -16.5 0 -1 0: placed (hit 2 14 -17 face 2)
+ 130.25 [test] shape line
+ 130.25 [test] point 1.5 20 -13.5 0 -1 0
+ 130.25 [test] point: set, 1 points: 
+ 130.25 [test] point 4.5 20 -13.5 0 -1 0
+ 130.25 [test] point: set, 2 points: 
+ 130.25 [test] build
+ 130.25 [test] build: built: Line: 16 blocks
+ 130.25 [test] shape single
+ 130.25 [test] repeat clear
+ 130.25 [test] repeat clear: 0 repeats, 1 copies
+ 130.25 [test] repeat radial 26 13 -24 5 y
+ 130.25 [test] repeat radial: 1 repeats, 5 copies
+ 130.25 [test] slot 2
+ 130.25 [test] shape line
+ 130.25 [test] point 28.5 20 -23.5 0 -1 0
+ 130.25 [test] point: set, 1 points: Line: 16 blocks
+ 130.25 [test] point 31.5 20 -23.5 0 -1 0
+ 130.25 [test] point: set, 2 points: Line: 16 blocks
+ 130.25 [test] build
+ 130.26 [test] build: built: Line: 20 blocks
+ 130.26 [test] shape single
+ 130.26 [test] random any 0 1 2 3
+ 130.26 [test] waitworld 60
+ 190.27 [test] world still busy at the wait's limit: chunks or distant tiles changing (88 chunks, 1783 tiles) distant terrain: 1 jobs, 121 queued, settling 0, 394 exact tiles waiting
+ 190.27 [test] world settled: 88 chunks
+ 190.27 [test] distant terrain: 5 levels to 4.0 km, 1236 columns, 1783 tiles (379 drawn, 1506 quads), 104.3 ms per column, GPU 51.2 MB, CPU 73.0 MB, 0 columns coarser for lack of memory, light 47.0 MB in 2 pages of 32.0 MB, voxels up to 4.1 px, budget step 1, 1115 columns made so far, re-lighting 0 ms a second
+ 190.27 [test] exact tiles: levels 1 to 2, 0 columns, 394 to make, 0 ms per column
+ 190.27 [test] wait 15
+ 191.80 [test] view 6 13 -20 20 -45 22
+ 191.80 [test] wait 8
+ 192.65 [test] shot p_mirror.png
+ 193.12 [test] screenshot /home/user/bench/sel3/shots_rep_phone/p_mirror.png: ok
+ 193.12 [test] view 26 13 -24 0 -60 18
+ 193.12 [test] wait 8
+ 194.12 [test] shot p_radial.png
+ 194.44 [test] screenshot /home/user/bench/sel3/shots_rep_phone/p_radial.png: ok
+ 194.44 [test] wheel open
+ 194.44 [test] wait 4
+ 195.02 [test] shot p_wheel.png
+ 195.31 [test] screenshot /home/user/bench/sel3/shots_rep_phone/p_wheel.png: ok
+ 195.31 [test] wheel close
+ 195.31 [test] random off
+ 195.31 [test] repeat clear
+ 195.31 [test] repeat clear: 0 repeats, 1 copies
+ 195.31 [test] quit
+ 195.41 EXIT 0
