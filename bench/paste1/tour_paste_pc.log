@@ -1,0 +1,87 @@
+   0.05 error: XDG_RUNTIME_DIR is invalid or not set in the environment.
+   0.07 ALSA lib confmisc.c:855:(parse_card) cannot find card '0'
+   0.07 ALSA lib conf.c:5208:(_snd_config_evaluate) function snd_func_card_inum returned error: No such file or directory
+   0.07 ALSA lib confmisc.c:422:(snd_func_concat) error evaluating strings
+   0.07 ALSA lib conf.c:5208:(_snd_config_evaluate) function snd_func_concat returned error: No such file or directory
+   0.07 ALSA lib confmisc.c:1342:(snd_func_refer) error evaluating name
+   0.07 ALSA lib conf.c:5208:(_snd_config_evaluate) function snd_func_refer returned error: No such file or directory
+   0.07 ALSA lib conf.c:5731:(snd_config_expand) Evaluate error: No such file or directory
+   0.07 ALSA lib pcm.c:2721:(snd_pcm_open_noupdate) Unknown PCM default
+   0.07 [audio] no output device: ALSA: Couldn't open audio device: No such file or directory
+   0.12 GL: 4.5 (Core Profile) Mesa 25.2.8-0ubuntu0.24.04.5 / llvmpipe (LLVM 20.1.2, 256 bits) (GPU timing)
+   1.06 content: 155 textures, 152 models
+   1.06 [test] setting daycycle 0
+   1.06 [test] setting resauto 0
+   1.06 [test] setting distance 5
+   1.06 [test] setting lodkm 4
+   1.06 [test] create 42 4
+   1.08 [test] waitready 180
+   1.13 GPU light tracing on (llvmpipe (LLVM 20.1.2, 256 bits), storage buffers up to 128 MB)
+   6.96 [test] controls pc
+   6.96 [test] time 0.4
+   6.96 [test] tp 1 6 -1
+   6.96 [test] look 0 -25
+   6.96 [test] waitworld 120
+ 126.98 [test] world still busy at the wait's limit: distant terrain: 1 jobs, 474 queued, settling 0, 0 exact tiles waiting
+ 126.98 [test] world settled: 88 chunks
+ 126.98 [test] distant terrain: 5 levels to 4.0 km, 724 columns, 498 tiles (124 drawn, 303 quads), 62.5 ms per column, GPU 14.8 MB, CPU 20.6 MB, 0 columns coarser for lack of memory, light 13.6 MB in 1 pages of 32.0 MB, voxels up to 3.9 px, budget step 0, 249 columns made so far, re-lighting 0 ms a second
+ 126.98 [test] exact tiles: levels 1 to 2, 0 columns, 0 to make, 0 ms per column
+ 126.98 [test] cmd fill from -4 12 -64 to 48 12 -8 with stone
+ 126.98 [test] the command took 2.20 ms of the frame it was sent in
+ 126.98 [test] waitcmds
+ 126.98 [test] cmd fill from -4 13 -64 to 48 40 -8 with air
+ 126.98 [test] the command took 1.63 ms of the frame it was sent in
+ 126.98 [test] waitcmds
+ 127.02 [test] cmd fill from 3 13 -20 to 4 13 -20 with oak planks
+ 127.02 [test] waitcmds
+ 127.02 [test] cmd place marble at 4 14 -20
+ 127.02 [test] waitcmds
+ 127.02 [test] cmd select from 0 13 -20 to 4 14 -20
+ 127.02 [test] waitcmds
+ 127.02 [test] cmd copy selection
+ 127.02 [test] waitcmds
+ 127.02 [test] cmd paste at 2 14 -20 turned 30 copies -12
+ 127.03 [test] the command took 4.85 ms of the frame it was sent in
+ 127.03 [test] waitcmds
+ 127.07 [test] cmd paste at 22 13 -30 turned 90 copies 6
+ 127.07 [test] the command took 2.81 ms of the frame it was sent in
+ 127.07 [test] waitcmds
+ 127.13 [test] cmd paste at 10 13 -46 turned 30
+ 127.13 [test] waitcmds
+ 127.13 [test] cmd paste at 22 13 -46 sized 2
+ 127.13 [test] waitcmds
+ 127.13 [test] cmd fill from 32 13 -50 to 42 15 -40 with stone
+ 127.13 [test] waitcmds
+ 127.13 [test] cmd paste at 37 15 -45 turned 30 carved
+ 127.13 [test] the command took 4.20 ms of the frame it was sent in
+ 127.13 [test] waitcmds
+ 127.19 [test] cmd deselect
+ 127.19 [test] waitcmds
+ 127.19 [test] wait 2
+ 127.67 [test] tp 14 30 2
+ 127.67 [test] look 0 -42
+ 127.67 [test] wait 3
+ 127.97 [test] shot a_overview.png
+ 128.17 [test] screenshot /home/user/bench/paste1/shots_paste_pc/a_overview.png: ok
+ 128.17 [test] tp 2 19 -11
+ 128.17 [test] look 0 -20
+ 128.17 [test] wait 2
+ 128.38 [test] shot b_spiral.png
+ 128.51 [test] screenshot /home/user/bench/paste1/shots_paste_pc/b_spiral.png: ok
+ 128.51 [test] tp 13 18 -22
+ 128.51 [test] look 20 -35
+ 128.51 [test] wait 2
+ 128.68 [test] shot c_row.png
+ 128.88 [test] screenshot /home/user/bench/paste1/shots_paste_pc/c_row.png: ok
+ 128.88 [test] tp 16 20 -36
+ 128.88 [test] look 0 -50
+ 128.88 [test] wait 2
+ 129.10 [test] shot d_turned_sized.png
+ 129.33 [test] screenshot /home/user/bench/paste1/shots_paste_pc/d_turned_sized.png: ok
+ 129.33 [test] tp 37 22 -37
+ 129.33 [test] look 0 -60
+ 129.33 [test] wait 2
+ 129.49 [test] shot e_carved.png
+ 129.64 [test] screenshot /home/user/bench/paste1/shots_paste_pc/e_carved.png: ok
+ 129.64 [test] quit
+ 129.74 EXIT 0

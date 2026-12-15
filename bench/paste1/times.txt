@@ -1,0 +1,8 @@
+unit_shaper exit 0 wall .586052053 s
+unit_select exit 0 wall .540875917 s
+unit_commands exit 1 wall 3.480204938 s
+unit_docs exit 0 wall 8.173755222 s
+paste_pc wall 129.755586322 s, EXIT 0
+ALL DONE
+paste_pc_fixed wall 290.777354923 s, EXIT 0
+FIXED DONE

@@ -1,0 +1,72 @@
+setting daycycle 0
+setting resauto 0
+setting distance 5
+setting lodkm 4
+create 42 4
+waitready 180
+controls pc
+time 0.4
+tp 1 6 -1
+look 0 -25
+waitworld 120
+cmd fill from -4 12 -64 to 48 12 -8 with stone
+waitcmds
+cmd fill from -4 13 -64 to 48 40 -8 with air
+waitcmds
+cmd fill from 3 13 -20 to 4 13 -20 with oak planks
+waitcmds
+cmd place marble at 4 14 -20
+waitcmds
+cmd select from 0 13 -20 to 4 14 -20
+waitcmds
+cmd copy selection
+waitcmds
+cmd paste at 2 14 -20 turned 30 copies -12
+waitcmds
+cmd paste at 22 13 -30 turned 90 copies 6
+waitcmds
+shot z_chat_pastes1.png
+cmd paste at 10 13 -46 turned 30
+waitcmds
+cmd paste at 22 13 -46 sized 2
+waitcmds
+cmd fill from 32 13 -50 to 42 15 -40 with stone
+waitcmds
+cmd paste at 37 15 -45 turned 30 carved
+waitcmds
+shot z_chat_pastes.png
+cmd deselect
+waitcmds
+wait 2
+fly on
+tp 4.6667 10 0.6667
+look 0 -42
+waitworld 30
+sleep 3
+wait 3
+shot a_overview.png
+tp 0.6667 6.3333 -3.6667
+look 0 -20
+waitworld 30
+sleep 3
+wait 2
+shot b_spiral.png
+tp 4.3333 6 -7.3333
+look 20 -35
+waitworld 30
+sleep 3
+wait 2
+shot c_row.png
+tp 5.3333 6.6667 -12
+look 0 -50
+waitworld 30
+sleep 3
+wait 2
+shot d_turned_sized.png
+tp 12.3333 7.3333 -12.3333
+look 0 -60
+waitworld 30
+sleep 3
+wait 2
+shot e_carved.png
+quit

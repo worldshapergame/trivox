@@ -1,0 +1,31 @@
+12:26:50 WARN    UDP socket creation failed, errno=97
+12:26:50 WARN    UDP socket creation failed, errno=97
+12:26:50 WARN    ICE role conflict (both controlling)
+  forwarded-port candidate: connected via 127.0.0.1:46713 <-> 127.0.0.1:39710
+  content loaded in 493 ms (152 models)
+/give apple to me: unknown block `apple` (did you mean -?)
+  /give apple to me -> unknown block `apple`
+FAIL /home/user/bench/PW1/tests/tests.cpp:7321  countIn(lo, hi, notAir) == 0
+FAIL /home/user/bench/PW1/tests/tests.cpp:7341  countIn(lo, hi, notAir) == 0
+  paste at 61 13 61 sized 2 1 1 -> paste sizes it the same every way: one number (paste sized 2)
+smooth commands: sphere r3: 179.54 of 179.59
+  place stone running { say hi } at -30 16 -30 -> only a command block runs commands: make it of command (place command block running { ... })
+  set commands of -30 12 -30 to { say x } -> the block at -30 12 -30 is not a command block (dirt and grass top depth 43.1 roughness 58.8 side cover 62.7 seed 0): a command block is any block made of command
+  define fill { say no } -> `fill` is a command already: call yours something else
+  define broken $h stone { place stone at there } -> `stone` does not fit here: after the name come its $values, then { what it does } (define broken $h $w { ... })
+  define broken2 { place stone at there; place stone at there; place stone at there; plac stone at there } -> `plac` is not a command (column 84, at `plac`) (did you mean place?)
+  broken2 -> `broken2` is not a command
+  mytower 1 2 3 -> $h is 1 2 3, not a number
+  gl 0 0 0 -> `gl` is not a command
+  rule flying pigs off -> no rule is called `flying pigs` (rules: sand falls, liquids flow, gas rises, fire burns, explosives, command blocks, time passes, survival building)
+  flood at 40 13 -24 -> the water would run away within 48 blocks (flood a basin, or give within more)
+  build house at 40 12 -44 size 4 -> 9 to 48 blocks wide and deep
+  nope -> not today
+FAIL /home/user/bench/PW1/tests/tests.cpp:8157  w.get(50, y1 + 25, 40) == stone && w.get(50, y1 + 25, 41) == glass && w.get(51, y1 + 25, 40) == 0
+  zone lost is from 0 0 0 to 1 1 1 part of nowhere -> no zone is called `nowhere` (make it first)
+  whenever someone dances { say no } -> `someone dances` is not something that happens (steps on, enters, leaves, sees, looks at, breaks, places, says, joins, quits, every 5 s) or a condition (there is fire within 5 of me, time is night)
+  whenever i walk on water -> what it does goes in { } (whenever someone steps on water { fill $block with ice })
+  place glass at there with radius 4 -> `with` does not fit here: place takes at, inside (`radius` goes with sphere, ellipsoid, dome, cylinder, cone...)
+  lua error('boom') -> lua: lua:1: boom
+  lua while true do end -> lua: it ran too long (100 million steps): a loop that never ends?
+1122 passed, 3 failed
