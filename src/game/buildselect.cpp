@@ -334,6 +334,7 @@ bool BuildTool::copySel(bool cut, bool quiet) {
     clip->cells.push_back({c - anchor, s});
     if (!s) continue;
     clip->blocks++;
+    if (const cmd::CmdBlock* k = g.cmds->blocks.get(c)) clip->cmds.push_back({c - anchor, std::make_shared<cmd::CmdBlock>(*k)});
     if (cut && (!g_mods || g_mods->lua.breakBlock(c, s))) sets.push_back({c, 0});
   }
   clip->lo = lo - anchor;
@@ -666,6 +667,15 @@ bool BuildTool::stampFloat() {
     n = g.buildEdit(sets, label);
     if (n && g.simulate && g.cmds) g.cmds->event(how == StampHow::Carve ? "break" : "place", 0, sets[0].first, sets[0].second, "");
   }
+  // command blocks keep their commands: each copy's, in the cell its middle lands in, when a command block is there
+  // now (the host's to set: it shares them)
+  if (n && g.simulate && g.cmds && !clip.cmds.empty() && how != StampHow::Carve && how != StampHow::Loose)
+    for (const Move& m : mv)
+      for (auto& k : clip.cmds) {
+        if (!k.second) continue;
+        const ivec3 to = floorv(m.apply(D3(k.first) + D3(0.5, 0.5, 0.5)));
+        if (g.cmds->blocks.isBlock(g.world->get(to))) g.cmds->blocks.set(to, *k.second);
+      }
   size_t bodyBlocks = 0;
   if (!body.empty() && g.bodies.throwCells(body, vec3(0, 0, 0), vec3(0, 0, 0))) bodyBlocks = body.size();
   lastCount = n + bodyBlocks;

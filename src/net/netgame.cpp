@@ -928,7 +928,8 @@ void NetGame::hostMessage(Client& c, const std::vector<uint8_t>& m) {
           t.u8(H_TOAST);
           t.str("Survival: " + why);
           sendTo(c, t.buf);
-          logInfo("[net] survival: %d cells from player %d refused (%s)", (int)edits.size(), c.id, why.c_str());
+          logInfo("[net] survival: %d cells from player %d refused (%s; seen at %.1f %.1f %.1f, nearest %.1f away)", (int)edits.size(),
+                  c.id, why.c_str(), c.r.pos.x, c.r.pos.y, c.r.pos.z, a.farthest);
           break;
         }
       }

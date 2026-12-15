@@ -83,6 +83,9 @@ setting loddetail 2
 setting quality 2
 join $W/code.txt
 netwait playing 300
+# (once the world is ready: a visitor is set down beside the host then, which would undo an earlier tp)
+waitready 180
+wait 10
 tp 10 4.3334 5
 wait 10
 controls touch
@@ -134,6 +137,8 @@ power far on
 power far off
 tapray 30.5 18 12.5 0 -1 0
 waitfor 60 game.get(30, 13, 12) ~= 0
+# (apart: a frame's edits go to the host as one message, judged as one)
+sleep 1
 lua game.set(60, 13, 60, game.state({model="full", tex="stone"}))
 sleep 1
 say far edit sent
