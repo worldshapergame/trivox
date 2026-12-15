@@ -1,0 +1,17 @@
+13:19:14 WARN    UDP socket creation failed, errno=97
+13:19:14 WARN    UDP socket creation failed, errno=97
+13:19:14 WARN    ICE role conflict (both controlling)
+13:19:14 WARN    ICE role conflict
+  forwarded-port candidate: connected via 127.0.0.1:57915 <-> 127.0.0.1:57765
+  content loaded in 348 ms (152 models)
+  carve: ball r3 out of 9^3: 194 carved (194 models), 57 gone, 478 kept; removed 113.053 of 113.097
+  carve: two blocks turned 30 degrees: removed 2.0000 blocks, 0 polygons between them
+  carve: ball r10 out of stone: 5233 cells changed (3335 gone), 1898 new models
+  carve: smooth ball r4.5: 381.64 of 381.70
+  carve: hollow ball: 202.09 of 202.11
+  carve: dome: 190.82 of 190.85
+  carve: cylinder: 226.17 of 226.19
+  carve: cone: 75.39 of 75.40
+  carve: tilted disc: 55.23 of 55.23
+  carve: stone less a ball block: 1978.0 (exact 1951.3)
+923 passed, 0 failed

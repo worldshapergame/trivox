@@ -1,0 +1,30 @@
+13:19:03 WARN    UDP socket creation failed, errno=97
+13:19:03 WARN    UDP socket creation failed, errno=97
+13:19:03 WARN    ICE role conflict (both controlling)
+  forwarded-port candidate: connected via 127.0.0.1:59368 <-> 127.0.0.1:39288
+  content loaded in 403 ms (152 models)
+/give apple to me: unknown block `apple` (did you mean -?)
+  /give apple to me -> unknown block `apple`
+  paste at 61 13 61 sized 2 1 1 -> paste sizes it the same every way: one number (paste sized 2)
+  extrude face at 61 13 61 facing up by 40 -> from 1 to 32 layers
+  extrude face at 61 18 61 facing up by 1 -> there is no block there to push or pull
+smooth commands: sphere r3: 179.54 of 179.59
+  place stone running { say hi } at -30 16 -30 -> only a command block runs commands: make it of command (place command block running { ... })
+  set commands of -30 12 -30 to { say x } -> the block at -30 12 -30 is not a command block (dirt and grass top depth 43.1 roughness 58.8 side cover 62.7 seed 0): a command block is any block made of command
+  define fill { say no } -> `fill` is a command already: call yours something else
+  define broken $h stone { place stone at there } -> `stone` does not fit here: after the name come its $values, then { what it does } (define broken $h $w { ... })
+  define broken2 { place stone at there; place stone at there; place stone at there; plac stone at there } -> `plac` is not a command (column 84, at `plac`) (did you mean place?)
+  broken2 -> `broken2` is not a command
+  mytower 1 2 3 -> $h is 1 2 3, not a number
+  gl 0 0 0 -> `gl` is not a command
+  rule flying pigs off -> no rule is called `flying pigs` (rules: sand falls, liquids flow, gas rises, fire burns, explosives, command blocks, time passes, survival building)
+  flood at 40 13 -24 -> the water would run away within 48 blocks (flood a basin, or give within more)
+  build house at 40 12 -44 size 4 -> 9 to 48 blocks wide and deep
+  nope -> not today
+  zone lost is from 0 0 0 to 1 1 1 part of nowhere -> no zone is called `nowhere` (make it first)
+  whenever someone dances { say no } -> `someone dances` is not something that happens (steps on, enters, leaves, sees, looks at, breaks, places, says, joins, quits, every 5 s) or a condition (there is fire within 5 of me, time is night)
+  whenever i walk on water -> what it does goes in { } (whenever someone steps on water { fill $block with ice })
+  place glass at there with radius 4 -> `with` does not fit here: place takes at, inside (`radius` goes with sphere, ellipsoid, dome, cylinder, cone...)
+  lua error('boom') -> lua: lua:1: boom
+  lua while true do end -> lua: it ran too long (100 million steps): a loop that never ends?
+1141 passed, 0 failed

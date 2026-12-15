@@ -1,0 +1,3 @@
+    93.16%    12868:trivox   trivox 
+     3.53%    12887:trivox   trivox 
+     3.31%    12886:trivox   trivox 

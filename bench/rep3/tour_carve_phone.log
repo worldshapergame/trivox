@@ -1,0 +1,82 @@
+   0.06 error: XDG_RUNTIME_DIR is invalid or not set in the environment.
+   0.08 ALSA lib confmisc.c:855:(parse_card) cannot find card '0'
+   0.08 ALSA lib conf.c:5208:(_snd_config_evaluate) function snd_func_card_inum returned error: No such file or directory
+   0.08 ALSA lib confmisc.c:422:(snd_func_concat) error evaluating strings
+   0.08 ALSA lib conf.c:5208:(_snd_config_evaluate) function snd_func_concat returned error: No such file or directory
+   0.08 ALSA lib confmisc.c:1342:(snd_func_refer) error evaluating name
+   0.08 ALSA lib conf.c:5208:(_snd_config_evaluate) function snd_func_refer returned error: No such file or directory
+   0.08 ALSA lib conf.c:5731:(snd_config_expand) Evaluate error: No such file or directory
+   0.08 ALSA lib pcm.c:2721:(snd_pcm_open_noupdate) Unknown PCM default
+   0.08 [audio] no output device: ALSA: Couldn't open audio device: No such file or directory
+   0.15 GL: OpenGL ES 3.2 Mesa 25.2.8-0ubuntu0.24.04.5 / llvmpipe (LLVM 20.1.2, 256 bits) (GPU timing)
+   1.16 content: 155 textures, 152 models
+   1.16 [test] setting daycycle 0
+   1.16 [test] setting resauto 0
+   1.16 [test] setting distance 5
+   1.16 [test] setting lodkm 4
+   1.16 [test] create 42 4
+   1.18 [test] waitready 180
+   1.18 GPU light tracing is not available here: the CPU traces light
+  10.25 [test] controls touch
+  10.25 [test] fly on
+  10.25 [test] time 0.4
+  10.25 [test] tp 1 6 -1
+  10.25 [test] look 0 -25
+  10.25 [test] waitworld 120
+ 130.33 [test] world still busy at the wait's limit: chunks or distant tiles changing (88 chunks, 1292 tiles) distant terrain: 1 jobs, 583 queued, settling 0, 0 exact tiles waiting
+ 130.33 [test] world settled: 88 chunks
+ 130.33 [test] distant terrain: 5 levels to 4.0 km, 1236 columns, 1292 tiles (292 drawn, 952 quads), 130.0 ms per column, GPU 39.8 MB, CPU 53.6 MB, 0 columns coarser for lack of memory, light 35.2 MB in 2 pages of 32.0 MB, voxels up to 4.1 px, budget step 1, 653 columns made so far, re-lighting 0 ms a second
+ 130.33 [test] exact tiles: levels 1 to 2, 0 columns, 0 to make, 0 ms per column
+ 130.33 [test] item 0 full stone
+ 130.33 [test] item 1 sphere stone
+ 130.33 [test] cmd fill from 0 13 -30 to 16 21 -26 with stone
+ 130.33 [test] the command took 2.36 ms of the frame it was sent in
+ 130.33 [test] waitcmds
+ 130.33 [test] slot 1
+ 130.33 [test] pad reset
+ 130.33 [test] pad size 32
+ 130.33 [test] shape single carve
+ 130.33 [test] carve 3.5 17.5 -15 0 0 -1
+ 130.41 [test] carve: carved: Carved 12 blocks
+ 130.41 [test] carve 6.5 17.5 -15 0 0 -1
+ 130.41 [test] carve: carved: Carved 12 blocks
+ 130.41 [test] mode break
+ 130.41 [test] shape line carve
+ 130.41 [test] point 9.5 15.5 -15 0 0 -1 break
+ 130.41 [test] point: set, 1 points: Carved 12 blocks
+ 130.41 [test] point 14.5 19.5 -15 0 0 -1 break
+ 130.41 [test] point: set, 2 points: Carved 12 blocks
+ 130.41 [test] view 8 17 -26 10 -10 16
+ 130.41 [test] wait 10
+ 131.89 [test] shot q1_pending.png
+ 132.31 [test] screenshot /home/user/bench/rep3/shots_carve_phone/q1_pending.png: ok
+ 132.31 [test] wheel open
+ 132.31 [test] wait 5
+ 133.03 [test] shot q2_wheel.png
+ 133.46 [test] screenshot /home/user/bench/rep3/shots_carve_phone/q2_wheel.png: ok
+ 133.46 [test] wheel close
+ 133.46 [test] wait 3
+ 133.98 [test] build
+ 135.71 [test] build: built: Line: carved 54 blocks
+ 135.71 [test] waitcmds
+ 135.71 [test] wait 10
+ 137.49 [test] shot q3_carved.png
+ 138.03 [test] screenshot /home/user/bench/rep3/shots_carve_phone/q3_carved.png: ok
+ 138.03 [test] pad reset
+ 138.03 [test] slot 0
+ 138.03 [test] shape ball smooth equal
+ 138.03 [test] point 10.5 40 -26.5 0 -1 0 break
+ 138.03 [test] point: set, 1 points: Line: carved 54 blocks
+ 138.03 [test] point 13.5 40 -29.5 0 -1 0 break
+ 138.03 [test] point: set, 2 points: Line: carved 54 blocks
+ 138.03 [test] build
+ 138.24 [test] build: built: Ball: broke 32 blocks
+ 138.24 [test] waitcmds
+ 138.24 [test] wait 50
+ 148.13 [test] view 12 21 -28 10 -65 18
+ 148.13 [test] wait 5
+ 149.15 [test] shot q4_bowl.png
+ 149.76 [test] screenshot /home/user/bench/rep3/shots_carve_phone/q4_bowl.png: ok
+ 149.76 [test] mode place
+ 149.76 [test] quit
+ 149.88 EXIT 0

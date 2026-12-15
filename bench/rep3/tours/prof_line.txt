@@ -1,0 +1,45 @@
+setting daycycle 0
+setting resauto 0
+setting distance 5
+setting lodkm 4
+create 42 4
+waitready 180
+controls pc
+time 0.4
+tp 1 6 -1
+look 0 -25
+waitworld 120
+item 0 full stone
+item 1 sphere stone
+item 2 cylinder stone
+item 3 slab stone
+item 4 full planks_oak
+slot 0
+pad reset
+cmd fill from 0 13 -90 to 40 21 -86 with stone
+waitcmds
+shape single carve
+slot 1
+pad size 48
+carve 3.5 17.5 -75 0 0 -1
+carve 7.5 17.5 -75 0 0 -1
+slot 2
+pad reset
+pad size 32
+carve 12.5 15.5 -75 0 0 -1
+carve 12.5 18.5 -75 0 0 -1
+slot 3
+pad reset
+pad turn 0 0 1 30
+carve 17.5 17.5 -75 0 0 -1
+carve 18.5 17.5 -75 0 0 -1
+slot 1
+pad reset
+pad size 32
+shape line carve
+point 23.5 15.5 -75 0 0 -1 break
+point 36.5 19.5 -75 0 0 -1 break
+pad reset
+slot 0
+wait 4
+quit

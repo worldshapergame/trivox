@@ -1,0 +1,74 @@
+14498.981 error: XDG_RUNTIME_DIR is invalid or not set in the environment.
+14498.997 ALSA lib confmisc.c:855:(parse_card) cannot find card '0'
+14498.997 ALSA lib conf.c:5208:(_snd_config_evaluate) function snd_func_card_inum returned error: No such file or directory
+14498.997 ALSA lib confmisc.c:422:(snd_func_concat) error evaluating strings
+14498.997 ALSA lib conf.c:5208:(_snd_config_evaluate) function snd_func_concat returned error: No such file or directory
+14498.997 ALSA lib confmisc.c:1342:(snd_func_refer) error evaluating name
+14498.997 ALSA lib conf.c:5208:(_snd_config_evaluate) function snd_func_refer returned error: No such file or directory
+14498.997 ALSA lib conf.c:5731:(snd_config_expand) Evaluate error: No such file or directory
+14498.997 ALSA lib pcm.c:2721:(snd_pcm_open_noupdate) Unknown PCM default
+14498.997 [audio] no output device: ALSA: Couldn't open audio device: No such file or directory
+14499.059 GL: 4.5 (Core Profile) Mesa 25.2.8-0ubuntu0.24.04.5 / llvmpipe (LLVM 20.1.2, 256 bits) (GPU timing)
+14500.099 content: 155 textures, 152 models
+14500.100 [test] setting daycycle 0
+14500.100 [test] setting resauto 0
+14500.100 [test] setting distance 5
+14500.100 [test] setting lodkm 4
+14500.100 [test] create 42 4
+14500.118 [test] waitready 180
+14500.169 GPU light tracing on (llvmpipe (LLVM 20.1.2, 256 bits), storage buffers up to 128 MB)
+14502.001 [test] controls pc
+14502.001 [test] time 0.4
+14502.001 [test] tp 1 6 -1
+14502.001 [test] look 0 -25
+14502.001 [test] waitworld 120
+14622.013 [test] world still busy at the wait's limit: distant terrain: 1 jobs, 458 queued, settling 0, 0 exact tiles waiting
+14622.013 [test] world settled: 80 chunks
+14622.013 [test] distant terrain: 5 levels to 4.0 km, 724 columns, 530 tiles (124 drawn, 325 quads), 59.4 ms per column, GPU 15.8 MB, CPU 22.0 MB, 0 columns coarser for lack of memory, light 14.5 MB in 1 pages of 32.0 MB, voxels up to 3.9 px, budget step 0, 265 columns made so far, re-lighting 0 ms a second
+14622.013 [test] exact tiles: levels 1 to 2, 0 columns, 0 to make, 0 ms per column
+14622.013 [test] item 0 full stone
+14622.013 [test] item 1 sphere stone
+14622.013 [test] item 2 cylinder stone
+14622.013 [test] item 3 slab stone
+14622.013 [test] item 4 full planks_oak
+14622.013 [test] slot 0
+14622.013 [test] pad reset
+14622.013 [test] cmd fill from 0 13 -90 to 40 21 -86 with stone
+14622.015 [test] the command took 1.93 ms of the frame it was sent in
+14622.015 [test] waitcmds
+14622.015 [test] shape single carve
+14622.015 [test] slot 1
+14622.015 [test] pad size 48
+14622.015 [test] carve 3.5 17.5 -75 0 0 -1
+14622.134 [test] carve: carved: Carved 18 blocks
+14622.136 [test] carve 7.5 17.5 -75 0 0 -1
+14622.136 [test] carve: carved: Carved 18 blocks
+14622.136 [test] slot 2
+14622.136 [test] pad reset
+14622.136 [test] pad size 32
+14622.136 [test] carve 12.5 15.5 -75 0 0 -1
+14622.143 [test] carve: carved: Carved 9 blocks
+14622.143 [test] carve 12.5 18.5 -75 0 0 -1
+14622.143 [test] carve: carved: Carved 9 blocks
+14622.143 [test] slot 3
+14622.143 [test] pad reset
+14622.143 [test] pad turn 0 0 1 30
+14622.143 [test] carve 17.5 17.5 -75 0 0 -1
+14622.145 [test] carve: carved: Carved 3 blocks
+14622.145 [test] carve 18.5 17.5 -75 0 0 -1
+14622.146 [test] carve: carved: Carved 3 blocks
+14622.146 [test] slot 1
+14622.146 [test] pad reset
+14622.146 [test] pad size 32
+14622.146 [test] shape line carve
+14622.146 [test] point 23.5 15.5 -75 0 0 -1 break
+14622.146 [test] point: set, 1 points: Carved 3 blocks
+14622.146 [test] point 36.5 19.5 -75 0 0 -1 break
+14625.948 [test] point: set, 0 points: Line: carved 96 blocks
+14625.948 [test] pad reset
+14625.948 [test] slot 0
+14625.948 [test] wait 4
+14627.194 [test] quit
+14627.631 [ perf record: Woken up 226 times to write data ]
+14627.763 [ perf record: Captured and wrote 56.856 MB /home/user/bench/rep3/perf.data (485127 samples) ]
+14628.055 EXIT 0

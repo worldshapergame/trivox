@@ -1,0 +1,122 @@
+   0.06 error: XDG_RUNTIME_DIR is invalid or not set in the environment.
+   0.07 ALSA lib confmisc.c:855:(parse_card) cannot find card '0'
+   0.07 ALSA lib conf.c:5208:(_snd_config_evaluate) function snd_func_card_inum returned error: No such file or directory
+   0.07 ALSA lib confmisc.c:422:(snd_func_concat) error evaluating strings
+   0.07 ALSA lib conf.c:5208:(_snd_config_evaluate) function snd_func_concat returned error: No such file or directory
+   0.07 ALSA lib confmisc.c:1342:(snd_func_refer) error evaluating name
+   0.07 ALSA lib conf.c:5208:(_snd_config_evaluate) function snd_func_refer returned error: No such file or directory
+   0.07 ALSA lib conf.c:5731:(snd_config_expand) Evaluate error: No such file or directory
+   0.07 ALSA lib pcm.c:2721:(snd_pcm_open_noupdate) Unknown PCM default
+   0.07 [audio] no output device: ALSA: Couldn't open audio device: No such file or directory
+   0.12 GL: 4.5 (Core Profile) Mesa 25.2.8-0ubuntu0.24.04.5 / llvmpipe (LLVM 20.1.2, 256 bits) (GPU timing)
+   1.15 content: 155 textures, 152 models
+   1.15 [test] setting daycycle 0
+   1.15 [test] setting resauto 0
+   1.15 [test] setting distance 5
+   1.15 [test] setting lodkm 4
+   1.15 [test] create 42 4
+   1.17 [test] waitready 180
+   1.21 GPU light tracing on (llvmpipe (LLVM 20.1.2, 256 bits), storage buffers up to 128 MB)
+   3.22 [test] controls pc
+   3.22 [test] time 0.4
+   3.22 [test] tp 1 6 -1
+   3.22 [test] look 0 -25
+   3.22 [test] waitworld 120
+ 123.23 [test] world still busy at the wait's limit: distant terrain: 1 jobs, 471 queued, settling 0, 0 exact tiles waiting
+ 123.24 [test] world settled: 80 chunks
+ 123.24 [test] distant terrain: 5 levels to 4.0 km, 724 columns, 504 tiles (124 drawn, 303 quads), 60.3 ms per column, GPU 15.0 MB, CPU 20.9 MB, 0 columns coarser for lack of memory, light 13.8 MB in 1 pages of 32.0 MB, voxels up to 3.9 px, budget step 0, 252 columns made so far, re-lighting 0 ms a second
+ 123.24 [test] exact tiles: levels 1 to 2, 0 columns, 0 to make, 0 ms per column
+ 123.24 [test] cmd fill from -4 12 -64 to 48 12 -8 with stone
+ 123.24 [test] the command took 4.66 ms of the frame it was sent in
+ 123.24 [test] waitcmds
+ 123.24 [test] cmd fill from -4 13 -64 to 48 40 -8 with air
+ 123.24 [test] the command took 1.66 ms of the frame it was sent in
+ 123.24 [test] waitcmds
+ 123.28 [test] cmd fill from 3 13 -20 to 4 13 -20 with oak planks
+ 123.28 [test] waitcmds
+ 123.28 [test] cmd place marble at 4 14 -20
+ 123.28 [test] waitcmds
+ 123.28 [test] cmd select from 0 13 -20 to 4 14 -20
+ 123.28 [test] waitcmds
+ 123.28 [test] cmd copy selection
+ 123.28 [test] waitcmds
+ 123.28 [test] cmd paste at 2 14 -20 turned 30 copies -12
+ 123.29 [test] the command took 5.61 ms of the frame it was sent in
+ 123.29 [test] waitcmds
+ 123.33 [test] cmd paste at 22 13 -30 turned 90 copies 6
+ 123.33 [test] the command took 4.54 ms of the frame it was sent in
+ 123.33 [test] waitcmds
+ 123.38 [test] shot z_chat_pastes1.png
+ 123.59 [test] screenshot /home/user/bench/rep3/shots_paste2/z_chat_pastes1.png: ok
+ 123.59 [test] cmd paste at 10 13 -46 turned 30
+ 123.59 [test] waitcmds
+ 123.59 [test] cmd paste at 22 13 -46 sized 2
+ 123.59 [test] waitcmds
+ 123.59 [test] cmd fill from 32 13 -50 to 42 15 -40 with stone
+ 123.59 [test] waitcmds
+ 123.59 [test] cmd paste at 37 15 -45 turned 30 carved
+ 123.59 [test] the command took 3.91 ms of the frame it was sent in
+ 123.59 [test] waitcmds
+ 123.79 [test] shot z_chat_pastes.png
+ 124.02 [test] screenshot /home/user/bench/rep3/shots_paste2/z_chat_pastes.png: ok
+ 124.02 [test] cmd deselect
+ 124.02 [test] waitcmds
+ 124.02 [test] wait 2
+ 124.37 [test] fly on
+ 124.37 [test] tp 4.6667 10 0.6667
+ 124.37 [test] look 0 -42
+ 124.37 [test] waitworld 30
+ 154.41 [test] world still busy at the wait's limit: distant terrain: 1 jobs, 458 queued, settling 0, 0 exact tiles waiting
+ 154.41 [test] world settled: 88 chunks
+ 154.41 [test] distant terrain: 5 levels to 4.0 km, 724 columns, 526 tiles (4 drawn, 2 quads), 58.8 ms per column, GPU 15.7 MB, CPU 21.8 MB, 0 columns coarser for lack of memory, light 14.4 MB in 1 pages of 32.0 MB, voxels up to 3.9 px, budget step 0, 263 columns made so far, re-lighting 0 ms a second
+ 154.41 [test] exact tiles: levels 1 to 2, 0 columns, 0 to make, 0 ms per column
+ 154.41 [test] sleep 3
+ 157.42 [test] wait 3
+ 157.60 [test] shot a_overview.png
+ 157.84 [test] screenshot /home/user/bench/rep3/shots_paste2/a_overview.png: ok
+ 157.84 [test] tp 0.6667 6.3333 -3.6667
+ 157.84 [test] look 0 -20
+ 157.84 [test] waitworld 30
+ 187.89 [test] world still busy at the wait's limit: chunks or distant tiles changing (88 chunks, 810 tiles) distant terrain: 1 jobs, 318 queued, settling 0, 0 exact tiles waiting
+ 187.89 [test] world settled: 88 chunks
+ 187.89 [test] distant terrain: 5 levels to 4.0 km, 724 columns, 810 tiles (184 drawn, 617 quads), 54.7 ms per column, GPU 24.6 MB, CPU 33.7 MB, 0 columns coarser for lack of memory, light 22.2 MB in 1 pages of 32.0 MB, voxels up to 3.9 px, budget step 0, 405 columns made so far, re-lighting 0 ms a second
+ 187.89 [test] exact tiles: levels 1 to 2, 0 columns, 0 to make, 0 ms per column
+ 187.89 [test] sleep 3
+ 190.93 [test] wait 2
+ 191.13 [test] shot b_spiral.png
+ 191.33 [test] screenshot /home/user/bench/rep3/shots_paste2/b_spiral.png: ok
+ 191.33 [test] tp 5 8 -3.3333
+ 191.33 [test] look 0 -35
+ 191.33 [test] waitworld 30
+ 221.35 [test] world still busy at the wait's limit: distant terrain: 1 jobs, 42 queued, settling 0, 227 exact tiles waiting
+ 221.35 [test] world settled: 88 chunks
+ 221.35 [test] distant terrain: 5 levels to 4.0 km, 724 columns, 1106 tiles (4 drawn, 11 quads), 49.7 ms per column, GPU 31.6 MB, CPU 45.4 MB, 0 columns coarser for lack of memory, light 29.3 MB in 1 pages of 32.0 MB, voxels up to 3.9 px, budget step 0, 678 columns made so far, re-lighting 0 ms a second
+ 221.35 [test] exact tiles: levels 1 to 2, 0 columns, 227 to make, 0 ms per column
+ 221.35 [test] sleep 3
+ 224.40 [test] wait 2
+ 224.53 [test] shot c_row.png
+ 224.77 [test] screenshot /home/user/bench/rep3/shots_paste2/c_row.png: ok
+ 224.77 [test] tp 5.3333 6.6667 -12
+ 224.77 [test] look 0 -50
+ 224.77 [test] waitworld 30
+ 254.80 [test] world still busy at the wait's limit: distant terrain: 1 jobs, 0 queued, settling 0, 146 exact tiles waiting
+ 254.80 [test] world settled: 97 chunks
+ 254.80 [test] distant terrain: 5 levels to 4.0 km, 729 columns, 1152 tiles (0 drawn, 0 quads), 49.9 ms per column, GPU 32.6 MB, CPU 47.3 MB, 0 columns coarser for lack of memory, light 30.4 MB in 1 pages of 32.0 MB, voxels up to 3.9 px, budget step 0, 734 columns made so far, re-lighting 0 ms a second
+ 254.80 [test] exact tiles: levels 1 to 2, 114 columns, 146 to make, 159 ms per column
+ 254.80 [test] sleep 3
+ 257.82 [test] wait 2
+ 257.92 [test] shot d_turned_sized.png
+ 258.11 [test] screenshot /home/user/bench/rep3/shots_paste2/d_turned_sized.png: ok
+ 258.11 [test] tp 12.3333 7.3333 -12.3333
+ 258.11 [test] look 0 -60
+ 258.11 [test] waitworld 30
+ 288.13 [test] world still busy at the wait's limit: distant terrain: 1 jobs, 0 queued, settling 0, 79 exact tiles waiting
+ 288.13 [test] world settled: 99 chunks
+ 288.13 [test] distant terrain: 5 levels to 4.0 km, 732 columns, 1155 tiles (0 drawn, 0 quads), 49.8 ms per column, GPU 32.7 MB, CPU 47.4 MB, 0 columns coarser for lack of memory, light 30.4 MB in 1 pages of 32.0 MB, voxels up to 3.9 px, budget step 0, 737 columns made so far, re-lighting 0 ms a second
+ 288.13 [test] exact tiles: levels 1 to 2, 185 columns, 79 to make, 216 ms per column
+ 288.13 [test] sleep 3
+ 291.14 [test] wait 2
+ 291.25 [test] shot e_carved.png
+ 291.42 [test] screenshot /home/user/bench/rep3/shots_paste2/e_carved.png: ok
+ 291.42 [test] quit
+ 291.57 EXIT 0

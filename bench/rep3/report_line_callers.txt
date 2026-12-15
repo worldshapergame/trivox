@@ -1,0 +1,103 @@
+# To display the perf.data header info, please use --header/--header-only options.
+#
+#
+# Total Lost Samples: 0
+#
+# Samples: 4K of event 'task-clock:ppp' (time slices: 14622.146000,14625.948000)
+# Event count (approx.): 4080080076
+#
+# Overhead  Symbol                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                            IPC   [IPC Coverage]
+# ........  ................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................  ....................
+#
+    24.53%  [.] build::(anonymous namespace)::closeCracks(std::vector<build::(anonymous namespace)::CP, std::allocator<build::(anonymous namespace)::CP> >&)                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                  -      -            
+            |
+            ---build::buildCarved(Registry&, std::__cxx11::basic_string<char, std::char_traits<char>, std::allocator<char> > const&, std::__cxx11::basic_string<char, std::char_traits<char>, std::allocator<char> > const&, std::vector<build::Cut, std::allocator<build::Cut> > const&, ModelDef&, bool&, bool&) [clone .constprop.0]
+               build::carveLayer(Registry&, Layer const&, ivec3, build::Cut const&, std::__cxx11::basic_string<char, std::char_traits<char>, std::allocator<char> >*)
+
+     9.99%  [.] build::(anonymous namespace)::convexCuts(Registry&, std::vector<build::(anonymous namespace)::CP, std::allocator<build::(anonymous namespace)::CP> >&, std::vector<build::Cut, std::allocator<build::Cut> > const&, build::(anonymous namespace)::Box3 const&)                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                -      -            
+            |
+            ---build::(anonymous namespace)::carveCPs(Registry&, ModelDef const&, std::vector<build::Cut, std::allocator<build::Cut> > const&)
+               build::buildCarved(Registry&, std::__cxx11::basic_string<char, std::char_traits<char>, std::allocator<char> > const&, std::__cxx11::basic_string<char, std::char_traits<char>, std::allocator<char> > const&, std::vector<build::Cut, std::allocator<build::Cut> > const&, ModelDef&, bool&, bool&) [clone .constprop.0]
+
+     7.24%  [.] (anonymous namespace)::Builder::make(unsigned int, unsigned int, int)                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                         -      -            
+            |          
+             --6.92%--(anonymous namespace)::Builder::make(unsigned int, unsigned int, int)
+                       |          
+                        --6.45%--(anonymous namespace)::Builder::make(unsigned int, unsigned int, int)
+                                  |          
+                                   --6.04%--(anonymous namespace)::Builder::make(unsigned int, unsigned int, int)
+                                             |          
+                                              --5.69%--(anonymous namespace)::Builder::make(unsigned int, unsigned int, int)
+                                                        |          
+                                                         --5.32%--(anonymous namespace)::Builder::make(unsigned int, unsigned int, int)
+                                                                   |          
+                                                                    --4.64%--(anonymous namespace)::Builder::make(unsigned int, unsigned int, int)
+                                                                              |          
+                                                                               --3.93%--(anonymous namespace)::Builder::make(unsigned int, unsigned int, int)
+                                                                                         |          
+                                                                                          --3.24%--(anonymous namespace)::Builder::make(unsigned int, unsigned int, int)
+                                                                                                    |          
+                                                                                                     --2.55%--(anonymous namespace)::Builder::make(unsigned int, unsigned int, int)
+
+     5.08%  [.] Lighting::computePlane(LightChunk&, LightChunk::Plane const&, int, unsigned char*, unsigned char)::{lambda(int, int, vec3&, float&, int&)#1}::operator()(int, int, vec3&, float&, int&) const                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                 -      -            
+            |          
+             --4.76%--Lighting::computePlane(LightChunk&, LightChunk::Plane const&, int, unsigned char*, unsigned char)
+                       Lighting::updateDisplay(LightChunk&, unsigned int, unsigned int, int, bool) [clone .part.0]
+                       Lighting::endSlice(LightChunk&, unsigned long, unsigned int, unsigned int, int)
+                       Lighting::gpuFinish(std::shared_ptr<GpuSlice>, std::shared_ptr<GpuBatch>)
+                       std::_Function_handler<void (), Lighting::gpuGen(std::shared_ptr<GpuSlice>)::{lambda(std::shared_ptr<GpuBatch> const&)#1}::operator()(std::shared_ptr<GpuBatch> const&) const::{lambda()#1}>::_M_invoke(std::_Any_data const&)
+                       JobSystem::workerLoop()
+                       0x7ff6214ecdb4
+                       start_thread
+                       clone3
+
+     4.76%  [.] malloc                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                        -      -            
+            |          
+             --4.74%--operator new(unsigned long)
+
+     4.44%  [.] polySolid(ModelDef const&, std::vector<ModelBox, std::allocator<ModelBox> >&)::{lambda(float, float)#1}::operator()(float, float) const                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                       -      -            
+            |
+            ---Registry::finalizeModel(ModelDef&)
+               Registry::addMadeModel(ModelDef)
+
+     3.04%  [.] _int_free                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                     -      -            
+            |          
+             --2.65%--cfree@GLIBC_2.2.5
+
+     2.50%  [.] _int_malloc                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                   -      -            
+            |          
+             --2.48%--malloc
+                       operator new(unsigned long)
+
+     2.48%  [.] void build::(anonymous namespace)::split<build::(anonymous namespace)::CP&>(build::D3, double, build::(anonymous namespace)::CP&, std::vector<build::(anonymous namespace)::CP, std::allocator<build::(anonymous namespace)::CP> >&, std::vector<build::(anonymous namespace)::CP, std::allocator<build::(anonymous namespace)::CP> >&, std::vector<build::(anonymous namespace)::CP, std::allocator<build::(anonymous namespace)::CP> >&, std::vector<build::(anonymous namespace)::CP, std::allocator<build::(anonymous namespace)::CP> >&)                                                                                                                                                                                                                                                                                                                                 -      -            
+            |          
+             --2.45%--build::(anonymous namespace)::convexCuts(Registry&, std::vector<build::(anonymous namespace)::CP, std::allocator<build::(anonymous namespace)::CP> >&, std::vector<build::Cut, std::allocator<build::Cut> > const&, build::(anonymous namespace)::Box3 const&)
+                       build::(anonymous namespace)::carveCPs(Registry&, ModelDef const&, std::vector<build::Cut, std::allocator<build::Cut> > const&)
+                       build::buildCarved(Registry&, std::__cxx11::basic_string<char, std::char_traits<char>, std::allocator<char> > const&, std::__cxx11::basic_string<char, std::char_traits<char>, std::allocator<char> > const&, std::vector<build::Cut, std::allocator<build::Cut> > const&, ModelDef&, bool&, bool&) [clone .constprop.0]
+                       build::carveLayer(Registry&, Layer const&, ivec3, build::Cut const&, std::__cxx11::basic_string<char, std::char_traits<char>, std::allocator<char> >*)
+                       build::carveState(Registry&, unsigned int, ivec3, build::Cut const&, unsigned int&, std::__cxx11::basic_string<char, std::char_traits<char>, std::allocator<char> >*)
+                       build::carveWorld(Registry&, std::function<unsigned int (ivec3)> const&, build::Cut const&, ivec3, ivec3, unsigned long, std::vector<std::pair<ivec3, unsigned int>, std::allocator<std::pair<ivec3, unsigned int> > >&, std::__cxx11::basic_string<char, std::char_traits<char>, std::allocator<char> >*)
+                       BuildTool::carveCells(std::vector<build::Cut, std::allocator<build::Cut> > const&, unsigned long, std::vector<std::pair<ivec3, unsigned int>, std::allocator<std::pair<ivec3, unsigned int> > >&, std::__cxx11::basic_string<char, std::char_traits<char>, std::allocator<char> >&) const
+                       BuildTool::carveStroke(std::vector<std::pair<ivec3, unsigned int>, std::allocator<std::pair<ivec3, unsigned int> > >&, std::__cxx11::basic_string<char, std::char_traits<char>, std::allocator<char> >&, unsigned long&) const
+                       BuildTool::commit()
+                       BuildTool::pointAlong(vec3, vec3, bool)
+                       App::testStep()
+                       App::iterate()
+                       SDL_AppIterate
+                       SDL_IterateMainCallbacks
+                       SDL_EnterAppMainCallbacks_REAL
+                       __libc_start_call_main
+                       __libc_start_main@@GLIBC_2.34
+                       _start
+
+     2.31%  [.] finishShape(LayerShape&, PolyBvh const*)                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                      -      -            
+            |
+            ---Registry::shapeOf(Layer const&)
+               Registry::derive(BlockState&)
+
+     2.09%  [.] polyHeightAt(ModelPoly const&, float, float, float&)                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                          -      -            
+
+
+#
+# (Cannot load tips.txt file, please install perf!)
+#

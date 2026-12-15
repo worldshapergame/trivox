@@ -1,0 +1,214 @@
+   0.05 error: XDG_RUNTIME_DIR is invalid or not set in the environment.
+   0.07 ALSA lib confmisc.c:855:(parse_card) cannot find card '0'
+   0.07 ALSA lib conf.c:5208:(_snd_config_evaluate) function snd_func_card_inum returned error: No such file or directory
+   0.07 ALSA lib confmisc.c:422:(snd_func_concat) error evaluating strings
+   0.07 ALSA lib conf.c:5208:(_snd_config_evaluate) function snd_func_concat returned error: No such file or directory
+   0.07 ALSA lib confmisc.c:1342:(snd_func_refer) error evaluating name
+   0.07 ALSA lib conf.c:5208:(_snd_config_evaluate) function snd_func_refer returned error: No such file or directory
+   0.07 ALSA lib conf.c:5731:(snd_config_expand) Evaluate error: No such file or directory
+   0.07 ALSA lib pcm.c:2721:(snd_pcm_open_noupdate) Unknown PCM default
+   0.07 [audio] no output device: ALSA: Couldn't open audio device: No such file or directory
+   0.12 GL: 4.5 (Core Profile) Mesa 25.2.8-0ubuntu0.24.04.5 / llvmpipe (LLVM 20.1.2, 256 bits) (GPU timing)
+   1.11 content: 155 textures, 152 models
+   1.11 [test] setting daycycle 0
+   1.11 [test] setting resauto 0
+   1.11 [test] setting distance 5
+   1.11 [test] setting lodkm 4
+   1.11 [test] create 42 4
+   1.13 [test] waitready 180
+   1.18 GPU light tracing on (llvmpipe (LLVM 20.1.2, 256 bits), storage buffers up to 128 MB)
+  11.25 [test] controls pc
+  11.25 [test] fly on
+  11.25 [test] time 0.4
+  11.25 [test] tp 1 6 -1
+  11.25 [test] look 0 -25
+  11.25 [test] waitworld 120
+ 131.24 [test] world still busy at the wait's limit: distant terrain: 1 jobs, 464 queued, settling 0, 0 exact tiles waiting
+ 131.24 [test] world settled: 88 chunks
+ 131.24 [test] distant terrain: 5 levels to 4.0 km, 724 columns, 518 tiles (124 drawn, 330 quads), 53.5 ms per column, GPU 15.4 MB, CPU 21.5 MB, 0 columns coarser for lack of memory, light 14.2 MB in 1 pages of 32.0 MB, voxels up to 3.9 px, budget step 0, 259 columns made so far, re-lighting 0 ms a second
+ 131.24 [test] exact tiles: levels 1 to 2, 0 columns, 0 to make, 0 ms per column
+ 131.24 [test] item 0 full stone
+ 131.24 [test] item 1 sphere stone
+ 131.24 [test] item 2 cylinder stone
+ 131.24 [test] item 3 slab stone
+ 131.24 [test] item 4 full planks_oak
+ 131.24 [test] slot 0
+ 131.24 [test] pad reset
+ 131.24 [test] shape ball smooth equal
+ 131.24 [test] point 0.5 40 -19.5 0 -1 0
+ 131.24 [test] point: set, 1 points: 
+ 131.24 [test] point 8.5 40 -27.5 0 -1 0
+ 132.08 [test] point: set, 0 points: Ball: 565 blocks
+ 132.08 [test] shape ball smooth equal cut 0.5
+ 132.08 [test] point 12.5 40 -19.5 0 -1 0
+ 132.08 [test] point: set, 1 points: Ball: 565 blocks
+ 132.08 [test] point 20.5 40 -27.5 0 -1 0
+ 132.67 [test] point: set, 0 points: Ball: 289 blocks
+ 132.67 [test] shape prism smooth equal
+ 132.67 [test] point 24.5 40 -19.5 0 -1 0
+ 132.67 [test] point: set, 1 points: Ball: 289 blocks
+ 132.67 [test] point 32.5 40 -27.5 0 -1 0
+ 133.11 [test] point: set, 0 points: Prism: 693 blocks
+ 133.11 [test] shape prism smooth equal top 0
+ 133.11 [test] point 36.5 40 -19.5 0 -1 0
+ 133.11 [test] point: set, 1 points: Prism: 693 blocks
+ 133.11 [test] point 44.5 40 -27.5 0 -1 0
+ 133.48 [test] point: set, 0 points: Prism: 301 blocks
+ 133.48 [test] slot 4
+ 133.48 [test] shape circle smooth
+ 133.48 [test] point 48.5 40 -19.5 0 -1 0
+ 133.48 [test] point: set, 1 points: Prism: 301 blocks
+ 133.48 [test] point 56.5 40 -27.5 0 -1 0
+ 133.55 [test] point: set, 0 points: Circle: 77 blocks
+ 133.55 [test] slot 0
+ 133.55 [test] shape ball stepped equal
+ 133.55 [test] point 60.5 40 -19.5 0 -1 0
+ 133.55 [test] point: set, 1 points: Circle: 77 blocks
+ 133.55 [test] point 68.5 40 -27.5 0 -1 0
+ 133.61 [test] point: set, 0 points: Ball: 389 blocks
+ 133.61 [test] cmd fill from 0 13 -48 to 40 22 -34 with stone
+ 133.61 [test] the command took 6.81 ms of the frame it was sent in
+ 133.61 [test] waitcmds
+ 133.61 [test] shape ball smooth
+ 133.61 [test] point 2.5 40 -37.5 0 -1 0 break
+ 133.61 [test] point: set, 1 points: Ball: 389 blocks
+ 133.61 [test] point 10.5 40 -45.5 0 -1 0 break
+ 133.61 [test] point: set, 2 points: Ball: 389 blocks
+ 133.61 [test] point 26 14.5 -45.5 -1 0 0 break
+ 137.45 [test] point: set, 0 points: Ball: broke 533 blocks
+ 137.45 [test] shape prism smooth equal
+ 137.45 [test] point 14.5 40 -37.5 0 -1 0 break
+ 137.45 [test] point: set, 1 points: Ball: broke 533 blocks
+ 137.45 [test] point 20.5 40 -43.5 0 -1 0 break
+ 137.74 [test] point: set, 0 points: Prism: broke 315 blocks
+ 137.74 [test] shape ball stepped
+ 137.74 [test] point 26.5 40 -37.5 0 -1 0 break
+ 137.74 [test] point: set, 1 points: Prism: broke 315 blocks
+ 137.74 [test] point 34.5 40 -45.5 0 -1 0 break
+ 137.74 [test] point: set, 2 points: Prism: broke 315 blocks
+ 137.74 [test] point 50 14.5 -45.5 -1 0 0 break
+ 137.83 [test] point: set, 0 points: Ball: broke 389 blocks
+ 137.83 [test] cmd fill from 0 13 -90 to 40 21 -86 with stone
+ 137.83 [test] waitcmds
+ 137.83 [test] shape single carve
+ 137.83 [test] slot 1
+ 137.83 [test] pad size 48
+ 137.83 [test] carve 3.5 17.5 -75 0 0 -1
+ 137.95 [test] carve: carved: Carved 18 blocks
+ 137.95 [test] carve 7.5 17.5 -75 0 0 -1
+ 137.95 [test] carve: carved: Carved 18 blocks
+ 137.95 [test] slot 2
+ 137.95 [test] pad reset
+ 137.95 [test] pad size 32
+ 137.95 [test] carve 12.5 15.5 -75 0 0 -1
+ 137.96 [test] carve: carved: Carved 9 blocks
+ 137.96 [test] carve 12.5 18.5 -75 0 0 -1
+ 137.96 [test] carve: carved: Carved 9 blocks
+ 137.96 [test] slot 3
+ 137.96 [test] pad reset
+ 137.96 [test] pad turn 0 0 1 30
+ 137.96 [test] carve 17.5 17.5 -75 0 0 -1
+ 137.96 [test] carve: carved: Carved 3 blocks
+ 137.96 [test] carve 18.5 17.5 -75 0 0 -1
+ 137.96 [test] carve: carved: Carved 3 blocks
+ 137.96 [test] slot 1
+ 137.96 [test] pad reset
+ 137.96 [test] pad size 32
+ 137.96 [test] shape line carve
+ 137.96 [test] point 23.5 15.5 -75 0 0 -1 break
+ 137.96 [test] point: set, 1 points: Carved 3 blocks
+ 137.96 [test] point 36.5 19.5 -75 0 0 -1 break
+ 141.89 [test] point: set, 0 points: Line: carved 96 blocks
+ 141.89 [test] pad reset
+ 141.89 [test] slot 0
+ 141.89 [test] waitworld 60
+ 202.26 [test] world still busy at the wait's limit: chunks or distant tiles changing (88 chunks, 712 tiles) distant terrain: 1 jobs, 368 queued, settling 0, 0 exact tiles waiting
+ 202.27 [test] world settled: 88 chunks
+ 202.27 [test] distant terrain: 5 levels to 4.0 km, 724 columns, 712 tiles (168 drawn, 635 quads), 45.7 ms per column, GPU 21.6 MB, CPU 29.6 MB, 0 columns coarser for lack of memory, light 19.5 MB in 1 pages of 32.0 MB, voxels up to 3.9 px, budget step 0, 356 columns made so far, re-lighting 0 ms a second
+ 202.27 [test] exact tiles: levels 1 to 2, 0 columns, 0 to make, 0 ms per column
+ 202.27 [test] wait 20
+ 213.51 [test] view 4 16 -24 35 -22 30
+ 213.51 [test] wait 11
+ 221.02 [test] shot a_ball.png
+ 221.83 [test] screenshot /home/user/bench/rep3/shots_carve_pc/a_ball.png: ok
+ 221.83 [test] view 16 16 -24 35 -22 30
+ 221.83 [test] wait 11
+ 228.00 [test] shot a_dome.png
+ 228.67 [test] screenshot /home/user/bench/rep3/shots_carve_pc/a_dome.png: ok
+ 228.67 [test] view 28 16 -24 35 -22 30
+ 228.67 [test] wait 11
+ 235.29 [test] shot a_cyl.png
+ 235.92 [test] screenshot /home/user/bench/rep3/shots_carve_pc/a_cyl.png: ok
+ 235.92 [test] view 40 16 -24 35 -22 30
+ 235.92 [test] wait 11
+ 240.00 [test] shot a_cone.png
+ 240.59 [test] screenshot /home/user/bench/rep3/shots_carve_pc/a_cone.png: ok
+ 240.59 [test] view 52 13 -24 35 -40 22
+ 240.59 [test] wait 11
+ 244.12 [test] shot a_disc.png
+ 244.60 [test] screenshot /home/user/bench/rep3/shots_carve_pc/a_disc.png: ok
+ 244.60 [test] view 64 16 -24 35 -22 30
+ 244.60 [test] wait 11
+ 245.55 [test] shot a_ball_stepped.png
+ 245.87 [test] screenshot /home/user/bench/rep3/shots_carve_pc/a_ball_stepped.png: ok
+ 245.87 [test] view 10 20 -41 25 -55 34
+ 245.87 [test] wait 11
+ 251.34 [test] shot b_holes.png
+ 252.00 [test] screenshot /home/user/bench/rep3/shots_carve_pc/b_holes.png: ok
+ 252.00 [test] view 30 20 -41 25 -55 30
+ 252.00 [test] wait 11
+ 257.36 [test] shot b_stepped.png
+ 258.11 [test] screenshot /home/user/bench/rep3/shots_carve_pc/b_stepped.png: ok
+ 258.11 [test] view 10 17 -86 15 -10 26
+ 258.11 [test] wait 11
+ 261.45 [test] shot c_carve1.png
+ 261.87 [test] screenshot /home/user/bench/rep3/shots_carve_pc/c_carve1.png: ok
+ 261.87 [test] view 30 17 -86 -15 -10 26
+ 261.87 [test] wait 11
+ 265.41 [test] shot c_carve2.png
+ 265.83 [test] screenshot /home/user/bench/rep3/shots_carve_pc/c_carve2.png: ok
+ 265.83 [test] view 6.5 17 -41.5 30 -72 10
+ 265.83 [test] wait 11
+ 273.79 [test] shot d_hole_close1.png
+ 274.59 [test] screenshot /home/user/bench/rep3/shots_carve_pc/d_hole_close1.png: ok
+ 274.59 [test] view 6.5 17 -41.5 210 -60 9
+ 274.59 [test] wait 11
+ 283.78 [test] shot d_hole_close2.png
+ 284.54 [test] screenshot /home/user/bench/rep3/shots_carve_pc/d_hole_close2.png: ok
+ 284.54 [test] view 6.5 17 -45 0 -20 3.5
+ 284.54 [test] wait 11
+ 290.23 [test] shot d_well_inside.png
+ 290.69 [test] screenshot /home/user/bench/rep3/shots_carve_pc/d_well_inside.png: ok
+ 290.69 [test] view 17.5 17 -40.5 0 -65 8
+ 290.69 [test] wait 11
+ 295.36 [test] shot d_prism_close.png
+ 295.85 [test] screenshot /home/user/bench/rep3/shots_carve_pc/d_prism_close.png: ok
+ 295.85 [test] view 12.5 17 -86 0 -5 8
+ 295.85 [test] wait 11
+ 297.93 [test] shot e_cyl_close.png
+ 298.17 [test] screenshot /home/user/bench/rep3/shots_carve_pc/e_cyl_close.png: ok
+ 298.17 [test] view 5.5 17.5 -86 0 -5 8
+ 298.17 [test] wait 11
+ 300.02 [test] shot e_ball_close.png
+ 300.27 [test] screenshot /home/user/bench/rep3/shots_carve_pc/e_ball_close.png: ok
+ 300.27 [test] view 30 17.5 -86 0 -10 12
+ 300.27 [test] waitlit 60
+ 360.42 ERROR: [test] FAILED: waitlit 60 (3 in view not settled
+ 360.42   (0 0 -3) faces 4345 conv 0 stamp 1 busy 1 upload 0 sub 20/20 passes 63 cursor 205 events 0 reset -1 low 1738000 priors 0
+ 360.42   (1 0 -4) faces 1024 conv 0 stamp 1 busy 0 upload 1 sub 8/8 passes 113 cursor 0 events 0 reset -1 low 34896 priors 0
+ 360.42   (1 0 -3) faces 2078 conv 1 stamp 1 busy 0 upload 0 sub 4/32 passes 115 cursor 0 events 0 reset -1 low 752 priors 0)
+ 360.42 [test] wait 6
+ 361.72 [test] shot f_groove_close.png
+ 362.02 [test] screenshot /home/user/bench/rep3/shots_carve_pc/f_groove_close.png: ok
+ 362.02 [test] probe 0 -1 -12 4
+ 362.02 [test] probe 30 13 -86 face 4: face 1302/1775 enc 1.0844 1.1818 1.3961 a255 sub 20 passes 63 conv 0 | t0 1.1331 s3 sun 0.97 sky 1.00 | t1 1.1528 s3 sun 0.99 sky 1.00 | t2 1.3698 s3 sun 0.98 sky 1.00 | t3 1.3631 s3 sun 0.96 sky 1.00 corners 1.2020(1.00/1.00) 1.2020(1.00/1.00) 1.2207(1.00/1.00) 1.2974(1.00/1.00)
+ 362.02 [test] probe 0 -1 -12 2
+ 362.02 [test] probe 30 13 -86 face 2: no face
+ 362.02 [test] probe 0 -1 -12 3
+ 362.02 [test] probe 30 13 -86 face 3: no face
+ 362.02 [test] probe 0 0 -12 4
+ 362.02 [test] probe 30 14 -86 face 4: face 1353/1775 enc 1.0844 1.1818 1.3961 a255 sub 20 passes 63 conv 0 | t0 1.1670 s3 sun 0.98 sky 1.00 | t1 1.1687 s3 sun 0.99 sky 1.00 | t2 1.1251 s3 sun 0.96 sky 1.00 | t3 1.3202 s3 sun 0.97 sky 1.00 corners 1.2929(1.00/1.00) 1.2367(1.00/1.00) 1.2020(1.00/1.00) 1.2207(1.00/1.00)
+ 362.02 [test] probe 0 0 -12 3
+ 362.02 [test] probe 30 14 -86 face 3: no face
+ 362.02 [test] quit
+ 362.23 EXIT 1

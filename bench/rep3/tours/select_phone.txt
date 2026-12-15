@@ -1,0 +1,66 @@
+setting daycycle 0
+setting resauto 0
+setting distance 5
+setting lodkm 4
+create 42 4
+waitready 180
+controls touch
+time 0.4
+tp 1 6 -1
+look 0 -25
+waitworld 120
+item 0 full stone
+item 1 full planks_oak
+item 2 full marble
+slot 1
+pad reset
+cmd fill from -4 12 -40 to 40 12 -8 with stone
+waitcmds
+cmd fill from -4 13 -40 to 40 30 -8 with air
+waitcmds
+cmd fill from 2 13 -20 to 4 15 -18 with planks_oak
+waitcmds
+cmd fill from 3 16 -19 to 3 16 -19 with marble
+waitcmds
+mode select
+look 0 80
+wait 1
+select 2 13 -20 4 16 -18
+selact duplicate
+stamp
+waitfor 10 game.get(3, 20, -19) ~= 0 and game.get(2, 17, -20) ~= 0
+float drop
+selact copy
+selact paste
+float 12 13 -19
+stamp
+stamphow stepped
+pad turn 0 1 0 30
+float 20 13 -19
+stamp
+waitfor 10 game.get(12, 13, -19) ~= 0 and game.get(20, 13, -19) ~= 0
+float drop
+stamphow exact
+select 17 13 -22 23 17 -16
+selact erase
+waitfor 10 game.get(20, 13, -19) == 0
+look 0 -25
+select 2 13 -20 4 20 -18
+fly on
+waitworld 60
+wait 10
+view 3 16 -19 25 -25 16
+wait 11
+shot p_select.png
+selact paste
+pad turn 0 1 0 30
+float 12 13 -26
+view 12 14 -24 20 -35 16
+wait 3
+shot p_float.png
+float drop
+wheel open
+wait 4
+shot p_wheel.png
+wheel close
+quit
