@@ -1230,6 +1230,123 @@ double sheetArea(const std::vector<CP>& s) {
     for (size_t i = 1; i + 1 < p.v.size(); i++) a += length(cross(p.v[i].p - p.v[0].p, p.v[i + 1].p - p.v[0].p)) * 0.5;
   return a;
 }
+// ---- the fast way for any number of cuts
+bool surelyInside(const Cut& c, D3 u);
+bool surelyOutside(const Cut& c, D3 mid, double rho);
+// A polygon (facing the way the carved solid's surface faces there) against one more convex solid, given by its
+// planes (facing out of it), that the carved solid lies inside (in) or outside (!in): the parts of it on the carved
+// solid's surface. A part lying in one of the planes is that solid's own surface too when it faces the way that
+// surface faces for the carved solid (out of it for in, into it for !in): kept once, by the one that wins. Facing
+// the other way, the carved solid is not there (it has no thickness there, or that is cut away).
+void clipAgainst(CP p, const std::vector<Plane>& planes, bool in, bool wins, std::vector<CP>& out) {
+  for (const Plane& pl : planes) {
+    double lo = 1e300, hi = -1e300;
+    for (const CV& v : p.v) {
+      const double d = dot(pl.n, v.p) - pl.w;
+      lo = std::min(lo, d), hi = std::max(hi, d);
+    }
+    if (hi <= kEps && lo >= -kEps) {  // (in the plane)
+      const bool same = dot(p.pn, pl.n) > 0;
+      if (in) {
+        if (wins && same) continue;
+        return;
+      }
+      if (wins && !same) {
+        out.push_back(std::move(p));
+        return;
+      }
+      continue;
+    }
+    if (hi <= kEps) continue;
+    if (lo >= -kEps) {
+      if (!in) out.push_back(std::move(p));
+      return;
+    }
+    std::vector<CP> cf, cb, f, b;
+    split(pl.n, pl.w, p, cf, cb, f, b);
+    if (!in)
+      for (CP& q : f) out.push_back(std::move(q));
+    if (b.empty()) return;
+    p = std::move(b[0]);
+  }
+  if (in) out.push_back(std::move(p));
+}
+// one of the solids a carved one is made from: the block (in), or a convex cutter (kept: in; taken away: out), its
+// planes and its surface near the block (facing the way the carved solid's would)
+struct Bounding {
+  Cut c;
+  bool cutter = false, in = true;
+  double iv[3][3] = {};
+  std::vector<Plane> planes;
+  std::vector<CP> faces;
+};
+// A convex block cut by convex cutters only (taken away or kept), all at once: what is left lies inside the block,
+// inside every kept cutter and outside every one taken away, so its surface is each one's surface where it lies so
+// against all the others. Exact, and without BSP trees: a fine ball's thousands of facets cut again and again (a
+// groove of balls, a bowl broken into a groove) stay fast. False (the solid as it was) when a cutter is not convex.
+bool convexCuts(Registry& reg, std::vector<CP>& solid, const std::vector<Cut>& cuts, const Box3& near) {
+  std::vector<Bounding> xs(1);
+  for (const CP& f : solid) xs[0].planes.push_back({f.pn, f.pw});
+  xs[0].faces = solid;
+  for (const Cut& c0 : cuts) {
+    Bounding x;
+    x.c = c0;
+    roundCut(x.c);
+    Box3 cb;
+    if (cutBounds(reg, x.c, cb) && !cb.overlaps(near)) {  // (out of reach: nothing cut, or nothing kept)
+      if (x.c.keep) {
+        solid.clear();
+        return true;
+      }
+      continue;
+    }
+    if (!convexCutter(x.c, near, x.planes, x.faces)) return false;
+    x.cutter = true;
+    x.in = x.c.keep;
+    inv3(x.c.m, x.iv);
+    if (!x.in)
+      for (CP& f : x.faces) f.flip();
+    xs.push_back(std::move(x));
+  }
+  std::vector<CP> out, cur, next;
+  std::vector<D3> us;
+  for (size_t k = 0; k < xs.size(); k++)
+    for (const CP& f0 : xs[k].faces) {
+      cur.assign(1, f0);
+      for (size_t l = 0; l < xs.size() && !cur.empty(); l++) {
+        if (l == k) continue;
+        const Bounding& x = xs[l];
+        next.clear();
+        for (CP& f : cur) {
+          if (x.cutter) {  // (most polygons lie well inside a cutter or well clear of it: no clipping)
+            us.clear();
+            D3 mid;
+            for (const CV& v : f.v) {
+              us.push_back(mulm(x.iv, v.p - x.c.t));
+              mid = mid + us.back();
+            }
+            mid = mid * (1.0 / (double)us.size());
+            double rho = 0;
+            bool inside = true;
+            for (const D3& u : us) {
+              rho = std::max(rho, length(u - mid));
+              inside = inside && surelyInside(x.c, u);
+            }
+            if (inside || surelyOutside(x.c, mid, rho)) {
+              if (inside == x.in) next.push_back(std::move(f));
+              continue;
+            }
+          }
+          clipAgainst(std::move(f), x.planes, x.in, l > k, next);
+        }
+        std::swap(cur, next);
+      }
+      for (CP& f : cur) out.push_back(std::move(f));
+    }
+  solid = std::move(out);
+  return true;
+}
+
 // A model carved: its closed solid and its lone sheets (plants, panes of no thickness), and how much of each there
 // was before (volume, area)
 struct Carved {
@@ -1246,6 +1363,7 @@ Carved carveCPs(Registry& reg, const ModelDef& base, const std::vector<Cut>& cut
   Box3 near = modelBounds(base);
   near.lo = near.lo - D3(0.5, 0.5, 0.5);
   near.hi = near.hi + D3(0.5, 0.5, 0.5);
+  if (r.sheets.empty() && isConvex(r.solid) && convexCuts(reg, r.solid, cuts, near)) return r;  // (the fast way)
   for (const Cut& c0 : cuts) {
     Cut c = c0;
     roundCut(c);

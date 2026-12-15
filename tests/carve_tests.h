@@ -160,6 +160,43 @@ static void testCarve(Content& c) {
     }
   }
 
+  // ---- several cuts in one block, all at once (the fast way for convex cutters): two balls overlapping, either
+  // order; the same ball twice is the ball once; two boxes meeting face to face make one tunnel with no sheet left
+  // between them; a ball kept with a smaller one taken from it is a shell
+  {
+    auto vol = [&](const std::vector<Cut>& cuts, double* area = nullptr) {
+      const int id = reg.modelOrMake(carvedName(fullName, cuts));
+      CHECK(id >= 0);
+      if (id < 0) return -1.0;
+      const ModelDef& m = reg.model(id);
+      CHECK(closed(m.polys));
+      if (area) *area = polyArea(m.polys);
+      return polyVolume(m.polys);
+    };
+    const double r = 4.5, lens = kPi * (4 * r + 6) * (2 * r - 6) * (2 * r - 6) / 12;
+    const double both = 2 * 4.0 / 3 * kPi * r * r * r - lens, want = 4096 - both;
+    const double v1 = vol({ball(D3(5, 8, 8), r), ball(D3(11, 8, 8), r)}), v2 = vol({ball(D3(11, 8, 8), r), ball(D3(5, 8, 8), r)});
+    CHECK(v1 >= want - 0.5 && v1 < want + both * 0.06);
+    CHECK(std::fabs(v1 - v2) < 0.5);
+    double a1 = 0, a2 = 0;
+    const double once = vol({ball(D3(8, 8, 8), 6)}, &a1), twice = vol({ball(D3(8, 8, 8), 6), ball(D3(8, 8, 8), 6)}, &a2);
+    CHECK(std::fabs(once - twice) < 0.5 && std::fabs(a1 - a2) < 0.5);  // (no face kept twice, none lost)
+    auto box = [](D3 c, double h) {
+      Cut k;
+      k.kind = CutKind::Box;
+      for (int i = 0; i < 3; i++)
+        for (int j = 0; j < 3; j++) k.m[i][j] = i == j ? h : 0;
+      k.t = c;
+      return k;
+    };
+    double at = 0;
+    const double vt = vol({box(D3(4, 8, 8), 4), box(D3(12, 8, 8), 4)}, &at);
+    CHECK(std::fabs(vt - 3072) < 0.5);
+    CHECK(std::fabs(at - 1920) < 0.5);  // (the outside less the tunnel's ends, and its four walls: no sheet across it)
+    const double shell = 4.0 / 3 * kPi * (343 - 27), vs = vol({ball(D3(8, 8, 8), 7, true), ball(D3(8, 8, 8), 3)});
+    CHECK(vs > shell * 0.96 && vs < shell * 1.04);
+  }
+
   // ---- a ball cut out of a block of stone, cell by cell: the cells together lose the ball's volume, every carved
   // cell is closed, cells it misses stay and cells wholly inside go
   {

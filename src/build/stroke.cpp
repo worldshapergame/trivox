@@ -409,7 +409,7 @@ bool genBox(Gen& g, const Stroke& s, const Pts& p) {
 
 // A ball's middle, radii and cut, and the box it fills. The box holds what is left of it (its top part: the whole
 // ball is taller); with equal sides it is a true sphere as wide as the box, what is left of it standing on the box's
-// floor (a dome is half of it). Extra points: it grows about its middle (its proportions kept) until they are in.
+// floor (a dome is half of it); Break's (down) has its middle at the top of the start's cell. Extra points: it grows about its middle (its proportions kept) until they are in.
 void ballNumbers(const Stroke& s, const Pts& p, ivec3& lo, ivec3& hi, D3& c, D3& r, double& cut) {
   shapeBox(s, p, lo, hi);
   r = D3((hi.x - lo.x + 1) * 0.5, (hi.y - lo.y + 1) * 0.5, (hi.z - lo.z + 1) * 0.5);
@@ -418,6 +418,12 @@ void ballNumbers(const Stroke& s, const Pts& p, ivec3& lo, ivec3& hi, D3& c, D3&
   if (s.o.equal) {
     r.y = r.x;
     c.y = lo.y + r.y * (1 - 2 * cut);
+    if (s.down) {  // (Break: its middle at the top of the start's cell, not hanging below it touching it at a point:
+                   // on the ground a bowl, in a hillside a round hole about the level aimed at)
+      c.y = hi.y + 1.0;
+      lo.y = (int)std::floor(c.y - r.y + 2 * r.y * cut + 1e-9);
+      hi.y = (int)std::ceil(c.y + r.y - 1e-9) - 1;
+    }
   } else {
     r.y = r.y / (1 - cut);
     c.y = hi.y + 1.0 - r.y;

@@ -47,7 +47,8 @@ struct Stroke {
                           // Prism: the first places its top (it leans); Circle: the first and the two main points:
                           // a circle through three points at any tilt
   double step = 1;        // the held block's size in voxels: spots this far apart
-  bool down = false;      // equal sides: the height goes down from the start (Break: into what you aim at)
+  bool down = false;      // equal sides: the height goes down from the start (Break: into what you aim at); a
+                          // ball's middle is at the top of the start's cell (on the ground: a bowl)
 };
 
 // The moves that take the held block from cell 0 (where a tap at cell 0 would put it; its middle is at mid) to
