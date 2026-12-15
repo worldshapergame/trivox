@@ -1,0 +1,64 @@
+setting daycycle 0
+setting resauto 0
+setting distance 5
+setting lodkm 4
+create 42 4
+waitready 180
+controls touch
+time 0.4
+tp 1 6 -1
+look 0 -25
+waitworld 120
+item 0 full stone
+item 1 full planks_oak
+item 2 full marble
+slot 1
+pad reset
+cmd fill from -4 12 -64 to 48 12 -8 with stone
+waitcmds
+cmd fill from -4 13 -64 to 48 40 -8 with air
+waitcmds
+tp 10 4.3334 -10
+mode place
+shape single
+look 0 -50
+wait 2
+# ---- A: Fast on a phone: a finger held still a moment, then dragged, places along what it sweeps (a row on the
+# floor ahead), then in Break takes it away again
+power fast on
+holddrag 0.3 0.62 0.7 0.62 0.6 30
+sleep 1.5
+waitfor 10 (function() local n = 0 for x = 18, 42 do for z = -40, -29 do if game.get(x, 13, z) ~= 0 then n = n + 1 end end end return n >= 3 end)()
+shot a_fast_row.png
+mode break
+holddrag 0.3 0.62 0.7 0.62 0.6 30
+sleep 1.5
+waitfor 10 (function() local n = 0 for x = 18, 42 do for z = -40, -29 do if game.get(x, 13, z) ~= 0 then n = n + 1 end end end return n <= 1 end)()
+mode place
+power fast off
+# ---- B: survival building: a wall from 22 away to 16 away is past the limit (out of reach): crossed, faded, why
+survival on
+look 0 -25
+shape wall stepped
+point 8.5 24.5 -35.5 0 -1 0
+point 46.5 24.5 -35.5 0 -1 0
+waitworld 60
+waitlit 45
+wait 3
+shot b_over_wall.png
+shape single
+# ---- C: the Powers row (survival: Far reach and No clip dimmed), the chips beside the hotbar, the World tab
+power air on
+power replace on
+wheel open powers
+wait 4
+shot c_powers_survival.png
+wheel close
+wait 2
+shot d_chips.png
+pause world
+wait 3
+shot e_world_tab.png
+pause off
+survival off
+quit

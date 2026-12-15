@@ -1,0 +1,3 @@
+pow_pc wall 232.381406414 s, EXIT 1
+pow_phone wall 246.756232729 s, EXIT 1
+ALL DONE
