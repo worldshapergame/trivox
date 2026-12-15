@@ -457,6 +457,7 @@ void Renderer::loadProg(Prog& p, GLuint id) {
   p.uClip = glGetUniformLocation(id, "uClip");
   p.uGreedy = glGetUniformLocation(id, "uGreedy");
   p.uGhost = glGetUniformLocation(id, "uGhost");
+  p.uGhostKind = glGetUniformLocation(id, "uGhostKind");
   p.uExposure = glGetUniformLocation(id, "uExposure");
   glUseProgram(id);
   // chunk drawing unless a LOD pass sets otherwise (and puts these back)
@@ -1992,8 +1993,9 @@ void Renderer::drawCellsIcon(Draw2D& d2, Rect r, const CellList& list, const Ico
   d2.restoreState();
 }
 
-void Renderer::drawGhost(const Camera& cam, const CellList& list, ivec3 at, float alpha) {
+void Renderer::drawGhost(const Camera& cam, const CellList& list, ivec3 at, float alpha, GhostLook look, bool motion) {
   if (!reg || list.empty() || alpha <= 0) return;
+  const float t = motion ? (float)std::fmod(clock(), 3600.0) : 0.0f;
   IconMesh& m = cellsMesh(list);
   const Anchored an = anchored(cam);
   vec3 origin((float)(at.x - 16), (float)(at.y - 16), (float)(at.z - 16));
@@ -2016,15 +2018,21 @@ void Renderer::drawGhost(const Camera& cam, const CellList& list, ivec3 at, floa
     glUniform1f(p.uFogEnd, 2e6f);
     glUniform1f(p.uZMin, -1e30f);
     glUniform4f(p.uClip, 0, 0, 0, 0);
-    glUniform1f(p.uTime, (float)std::fmod(clock(), 3600.0));
+    glUniform1f(p.uTime, t);
     glUniform1i(p.uPass, pass);
     glUniform1f(p.uGhost, alpha);
+    glUniform1i(p.uGhostKind, (int)look);
   };
   glEnable(GL_DEPTH_TEST);
   glDepthFunc(GL_LEQUAL);
   glEnable(GL_BLEND);
   glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
   glEnable(GL_CULL_FACE);
+  // (what will be broken lies on the blocks it shows: drawn a little nearer, so that it is not lost in them)
+  if (look == GhostLook::Break) {
+    glEnable(GL_POLYGON_OFFSET_FILL);
+    glPolygonOffset(-1.0f, -4.0f);
+  }
   drawWith(quadProg_, 2);
   for (int i = 0; i < 3; i++)
     if (m.count[i]) { glBindVertexArray(m.vao[i]); glDrawArraysInstanced(GL_TRIANGLE_STRIP, 0, 4, m.count[i]); }
@@ -2034,9 +2042,118 @@ void Renderer::drawGhost(const Camera& cam, const CellList& list, ivec3 at, floa
     glBindVertexArray(m.triVao);
     glDrawArrays(GL_TRIANGLES, 0, m.nTris);
   }
+  glDisable(GL_POLYGON_OFFSET_FILL);
+  for (Prog* p : {&quadProg_, &triProg_}) {  // (the world's own drawing has no pattern)
+    glUseProgram(p->id);
+    glUniform1i(p->uGhostKind, 0);
+  }
   glBindVertexArray(0);
   glDisable(GL_BLEND);
   glEnable(GL_CULL_FACE);
+}
+
+void Renderer::boxSegments(vec3 a, vec3 b, std::vector<vec3>& out) {
+  vec3 c[8] = {{a.x, a.y, a.z}, {b.x, a.y, a.z}, {b.x, a.y, b.z}, {a.x, a.y, b.z},
+               {a.x, b.y, a.z}, {b.x, b.y, a.z}, {b.x, b.y, b.z}, {a.x, b.y, b.z}};
+  static const int e[24] = {0, 1, 1, 2, 2, 3, 3, 0, 4, 5, 5, 6, 6, 7, 7, 4, 0, 4, 1, 5, 2, 6, 3, 7};
+  for (int i : e) out.push_back(c[i]);
+}
+
+void Renderer::bracketSegments(vec3 a, vec3 b, std::vector<vec3>& out) {
+  vec3 len = b - a;
+  for (int i = 0; i < 8; i++) {
+    vec3 p((i & 1) ? b.x : a.x, (i & 2) ? b.y : a.y, (i & 4) ? b.z : a.z);
+    for (int k = 0; k < 3; k++) {
+      float l = std::min(3.0f, len[k] * 0.25f);
+      vec3 q = p;
+      q[k] += (((i >> k) & 1) ? -l : l);
+      out.push_back(p);
+      out.push_back(q);
+    }
+  }
+}
+
+void Renderer::drawOutline(const Camera& cam, const std::vector<vec3>& seg, OutlineLook look, float px, float alpha, bool motion,
+                           bool xray) {
+  if (seg.size() < 2 || alpha <= 0 || !lineProg) return;
+  // world units a pixel wide at a distance of 1 (fovDeg is the view's height)
+  const float perPx = 2.0f * std::tan(cam.fovDeg * PI / 360.0f) / (float)std::max(1, cam.h);
+  const float t = motion ? (float)std::fmod(clock(), 3600.0) : 0.0f;
+  // the dashes: half a voxel on, a little less off, marching along each segment; longer on very long outlines
+  // (no more than about 20000 strips)
+  float total = 0;
+  for (size_t i = 0; i + 1 < seg.size(); i += 2) total += length(seg[i + 1] - seg[i]);
+  const float period = std::max(0.9f, total / 20000.0f), on = 0.55f;
+  std::vector<vec3> pieces;  // (camera-relative, a pair a piece)
+  pieces.reserve(seg.size());
+  for (size_t i = 0; i + 1 < seg.size(); i += 2) {
+    vec3 a = seg[i] - cam.pos, b = seg[i + 1] - cam.pos;
+    if (look != OutlineLook::Dashed) {
+      pieces.push_back(a);
+      pieces.push_back(b);
+      continue;
+    }
+    float l = length(b - a);
+    if (l < 1e-5f) continue;
+    vec3 d = (b - a) / l;
+    float s0 = -std::fmod(t * 0.6f, period);  // (the pattern moves along: start a period before)
+    for (float s = s0; s < l; s += period) {
+      float x0 = std::max(0.0f, s), x1 = std::min(l, s + period * on);
+      if (x1 > x0) {
+        pieces.push_back(a + d * x0);
+        pieces.push_back(a + d * x1);
+      }
+    }
+  }
+  auto strips = [&](float w, std::vector<vec3>& tri) {
+    tri.clear();
+    tri.reserve(pieces.size() * 3);
+    for (size_t i = 0; i + 1 < pieces.size(); i += 2) {
+      vec3 a = pieces[i], b = pieces[i + 1];
+      float la = length(a), lb = length(b);
+      if (la < 0.05f || lb < 0.05f) continue;
+      // (pulled toward the eye a little, so that the faces it lies on do not cover it)
+      a = a * (1.0f - (0.03f + 0.002f * la) / la);
+      b = b * (1.0f - (0.03f + 0.002f * lb) / lb);
+      vec3 side = cross(b - a, (a + b) * 0.5f);
+      float sl = length(side);
+      if (sl < 1e-7f) continue;
+      side = side / sl;
+      vec3 wa = side * (w * 0.5f * perPx * la), wb = side * (w * 0.5f * perPx * lb);
+      vec3 p0 = a - wa, p1 = a + wa, p2 = b + wb, p3 = b - wb;
+      tri.insert(tri.end(), {p0, p1, p2, p0, p2, p3});
+    }
+  };
+  std::vector<vec3> tri;
+  glUseProgram(lineProg);
+  glUniformMatrix4fv(glGetUniformLocation(lineProg, "uViewProj"), 1, GL_FALSE, cam.viewProj.m);
+  const GLint uColor = glGetUniformLocation(lineProg, "uColor");
+  glBindVertexArray(lineVao_);
+  glBindBuffer(GL_ARRAY_BUFFER, lineVbo_);
+  glEnable(GL_BLEND);
+  glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
+  glDisable(GL_CULL_FACE);
+  auto pass = [&](float w, float r, float g, float bl, float a, bool depth) {
+    strips(w, tri);
+    if (tri.empty()) return;
+    glUniform4f(uColor, r, g, bl, a * alpha);
+    if (depth) glEnable(GL_DEPTH_TEST);
+    else glDisable(GL_DEPTH_TEST);
+    glBufferData(GL_ARRAY_BUFFER, (GLsizeiptr)(tri.size() * sizeof(vec3)), tri.data(), GL_STREAM_DRAW);
+    glDrawArrays(GL_TRIANGLES, 0, (GLsizei)tri.size());
+  };
+  const float halo = std::max(1.0f, px * 0.6f);
+  const float main = look == OutlineLook::Double ? px * 2.4f : px;
+  if (xray) pass(main, 1, 1, 1, 0.22f, false);  // (seen through what is in front, faintly)
+  glDepthMask(GL_FALSE);
+  pass(main + 2 * halo, 0.05f, 0.05f, 0.06f, 0.55f, true);  // a dark edge, so it shows on light ground too
+  pass(main, 1, 1, 1, 0.95f, true);
+  if (look == OutlineLook::Double) pass(px * 0.8f, 0.05f, 0.05f, 0.06f, 0.9f, true);  // (white, dark, white)
+  glDepthMask(GL_TRUE);
+  glEnable(GL_DEPTH_TEST);
+  glEnable(GL_CULL_FACE);
+  glDisable(GL_BLEND);
+  glBindVertexArray(0);
 }
 
 void Renderer::drawStateIcon(Draw2D& d2, Rect r, uint32_t state, float angle, float pitch, bool flat) {

@@ -50,6 +50,8 @@ struct Settings {
   float sensitivity = 1.0f;
   bool invertY = false;
   bool crouchToggle = false;
+  bool reduceMotion = false;    // build previews stand still (their patterns and dashes do not move)
+  bool othersPreviews = true;   // what the other players are about to build shows (playing together)
   // Other
   float volume = 0.8f;        // sound (0 silent .. 1)
   std::string playerName = "Player";

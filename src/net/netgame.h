@@ -174,6 +174,10 @@ class NetGame {
   double lastSend_ = 0;
   std::vector<uint8_t> pendingStart_;
   // both
+  // my ghost (what I am about to build) as last sent, and when: sent when it changes, 10 times a second at most
+  std::vector<uint8_t> ghostSent_;
+  double ghostAt_ = 0;
+  bool ghostMessage(uint8_t type, std::vector<uint8_t>& out);  // (false: nothing new to send yet)
   std::set<int> muted_;
   std::map<int, std::deque<std::string>> said_;  // each player's last lines of chat (for a report)
   void heard(int from, const std::string& line);

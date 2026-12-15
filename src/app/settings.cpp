@@ -31,6 +31,8 @@ void Settings::resetTab(int tab) {
     sensitivity = d.sensitivity;
     invertY = d.invertY;
     crouchToggle = d.crouchToggle;
+    reduceMotion = d.reduceMotion;
+    othersPreviews = d.othersPreviews;
   } else {
     volume = d.volume;
     playerName = d.playerName;
@@ -71,6 +73,8 @@ void Settings::load(const std::string& path) {
   sensitivity = (float)j["sensitivity"].num(sensitivity);
   invertY = j["invertY"].boolean(invertY);
   crouchToggle = j["crouchToggle"].boolean(crouchToggle);
+  reduceMotion = j["reduceMotion"].boolean(reduceMotion);
+  othersPreviews = j["othersPreviews"].boolean(othersPreviews);
   volume = std::clamp((float)j["volume"].num(volume), 0.0f, 1.0f);
   playerName = j["playerName"].str(playerName);
   turnServer = j["turnServer"].str(turnServer);
@@ -119,6 +123,8 @@ void Settings::save(const std::string& path) const {
   j["sensitivity"] = sensitivity;
   j["invertY"] = invertY;
   j["crouchToggle"] = crouchToggle;
+  j["reduceMotion"] = reduceMotion;
+  j["othersPreviews"] = othersPreviews;
   j["resScale"] = resScale;
   j["resAuto"] = resAuto;
   j["showStats"] = showStats;

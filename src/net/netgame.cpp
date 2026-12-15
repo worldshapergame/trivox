@@ -16,11 +16,11 @@
 
 namespace {
 // reliable messages: client -> host
-enum : uint8_t { C_HELLO = 1, C_MODREQ, C_READY, C_CHUNKREQ, C_SETS, C_CHAT, C_BODYREQ, C_MODMSG, C_BYE, C_TIME, C_CMD, C_CBLOCK };
+enum : uint8_t { C_HELLO = 1, C_MODREQ, C_READY, C_CHUNKREQ, C_SETS, C_CHAT, C_BODYREQ, C_MODMSG, C_BYE, C_TIME, C_CMD, C_CBLOCK, C_GHOST };
 // reliable messages: host -> client
 enum : uint8_t {
   H_WELCOME = 101, H_REJECT, H_MODDATA, H_START, H_CHUNK, H_SETS, H_CHAT, H_JOIN, H_LEAVE, H_TIME,
-  H_BODY, H_BODYPOS, H_BODYDEL, H_HELD, H_TOAST, H_MODMSG, H_BYE, H_FX, H_CMDOUT, H_PLAYERDO, H_CBLOCK, H_DEFS
+  H_BODY, H_BODYPOS, H_BODYDEL, H_HELD, H_TOAST, H_MODMSG, H_BYE, H_FX, H_CMDOUT, H_PLAYERDO, H_CBLOCK, H_DEFS, H_GHOST
 };
 // datagrams
 enum : uint8_t { U_PLAYER = 201, U_PLAYERS = 202 };
@@ -87,6 +87,49 @@ void putVec(ByteWriter& w, vec3 v) { w.f32(v.x); w.f32(v.y); w.f32(v.z); }
 vec3 getVec(ByteReader& r) { vec3 v; v.x = r.f32(); v.y = r.f32(); v.z = r.f32(); return v; }
 void putIvec(ByteWriter& w, ivec3 v) { w.i32(v.x); w.i32(v.y); w.i32(v.z); }
 ivec3 getIvec(ByteReader& r) { ivec3 v; v.x = r.i32(); v.y = r.i32(); v.z = r.i32(); return v; }
+
+// A ghost (what a player is about to build, Game::BuildGhost) in a message: none, or its look, its cells (4096 at
+// most; their states as the world file writes them) and its outline
+static constexpr size_t kGhostCellsMax = 4096;
+static void putGhost(ByteWriter& w, World& world, const Game::BuildGhost* g) {
+  w.u8(g ? 1 : 0);
+  if (!g) return;
+  w.u8(g->look);
+  putIvec(w, g->at);
+  w.u8(g->hasBox ? 1 : 0);
+  if (g->hasBox) {
+    putIvec(w, g->lo);
+    putIvec(w, g->hi);
+  }
+  size_t n = std::min(g->cells.size(), kGhostCellsMax);
+  w.varu(n);
+  for (size_t i = 0; i < n; i++) {
+    putIvec(w, g->cells[i].first);
+    world.writeState(w, g->cells[i].second);
+  }
+}
+static bool getGhost(ByteReader& r, World& world, Game::BuildGhost& g, bool& has) {
+  has = r.u8() != 0;
+  if (!has) return !r.err;
+  g = Game::BuildGhost();
+  g.look = r.u8();
+  if (g.look < 1 || g.look > 3) g.look = 1;
+  g.at = getIvec(r);
+  g.hasBox = r.u8() != 0;
+  if (g.hasBox) {
+    g.lo = getIvec(r);
+    g.hi = getIvec(r);
+  }
+  size_t n = (size_t)r.varu();
+  if (n > kGhostCellsMax) return false;
+  for (size_t i = 0; i < n && !r.err; i++) {
+    ivec3 p = getIvec(r);
+    uint32_t s = world.readState(r);
+    if (s && std::abs(p.x) < 64 && std::abs(p.y) < 64 && std::abs(p.z) < 64) g.cells.push_back({p, s});
+  }
+  return !r.err;
+}
+
 // a command block: its cell, then whether it has commands, and what (text, trigger, its numbers, signal, on)
 void putCmdBlock(ByteWriter& w, ivec3 p, const cmd::CmdBlock* b) {
   w.i32(p.x); w.i32(p.y); w.i32(p.z);
@@ -323,6 +366,8 @@ void NetGame::detachGame() {
   Game* g = game();
   if (!g) return;
   g->shared = false;
+  g->othersGhosts.clear();
+  ghostSent_.clear();
   g->onWorldEdit = nullptr;
   g->onSimEdits = nullptr;
   g->onBulkEdits = nullptr;
@@ -664,12 +709,31 @@ std::vector<uint8_t> NetGame::startFor(const Client& c) {
   return w.buf;
 }
 
+// my ghost for the others, when it changed (10 times a second at most)
+bool NetGame::ghostMessage(uint8_t type, std::vector<uint8_t>& out) {
+  Game* g = game();
+  double now = nowSeconds();
+  if (!g || !g->world || now - ghostAt_ < 0.1) return false;
+  ByteWriter body;
+  putGhost(body, *g->world, g->hasMyGhost ? &g->myGhost : nullptr);
+  if (body.buf == ghostSent_) return false;
+  ghostSent_ = body.buf;
+  ghostAt_ = now;
+  ByteWriter w;
+  w.u8(type);
+  if (type == H_GHOST) w.u32(0);  // (the host's own: player 0)
+  w.bytes(body.buf.data(), body.buf.size());
+  out = std::move(w.buf);
+  return true;
+}
+
 void NetGame::hostDropClient(size_t i, const std::string& why) {
   Client& c = *clients_[i];
   logInfo("[net] %s left (%s)", c.r.name.c_str(), why.c_str());
   if (c.st == Client::Ready) {
     if (game()) {
       game()->bodies.dropHolder(c.id);
+      game()->othersGhosts.erase(c.id);
       game()->addChat(c.r.name + " left");
       if (game()->cmds) game()->cmds->event("quit", c.id, ivec3(0, 0, 0), 0, "");
     }
@@ -730,6 +794,15 @@ void NetGame::hostMessage(Client& c, const std::vector<uint8_t>& m) {
         }
         if (!g->defNames.empty()) sendTo(c, defsMsg());
       }
+      for (auto& e : g->othersGhosts) {  // what the others are about to build (mine goes again on the next tick)
+        if (e.first == c.id) continue;
+        ByteWriter gw;
+        gw.u8(H_GHOST);
+        gw.u32((uint32_t)e.first);
+        putGhost(gw, *g->world, &e.second);
+        sendTo(c, gw.buf);
+      }
+      ghostSent_.clear();
       ByteWriter w;
       w.u8(H_JOIN);
       w.u32((uint32_t)c.id);
@@ -890,6 +963,19 @@ void NetGame::hostMessage(Client& c, const std::vector<uint8_t>& m) {
       break;
     }
     case C_BYE: c.bye = true; break;  // dropped below
+    case C_GHOST: {  // what they are about to build: shown here, and passed on to the others
+      Game::BuildGhost gh;
+      bool has = false;
+      if (!getGhost(r, *g->world, gh, has)) return;
+      ByteWriter w;
+      w.u8(H_GHOST);
+      w.u32((uint32_t)c.id);
+      putGhost(w, *g->world, has ? &gh : nullptr);
+      broadcast(w.buf, c.id);
+      if (has) g->othersGhosts[c.id] = std::move(gh);
+      else g->othersGhosts.erase(c.id);
+      break;
+    }
     default: break;
   }
 }
@@ -1060,6 +1146,13 @@ void NetGame::hostUpdate(float dt) {
     outEdits_.clear();
   }
   hostFlushBodies(false);
+  // what I am about to build, to everyone
+  {
+    std::vector<uint8_t> gm;
+    if (ghostMessage(H_GHOST, gm))
+      for (auto& c : clients_)
+        if (c->st == Client::Ready) sendTo(*c, gm);
+  }
   // what each player carries
   for (auto& c : clients_) {
     if (c->st != Client::Ready) continue;
@@ -1499,8 +1592,18 @@ void NetGame::clientMessage(const std::vector<uint8_t>& m) {
       g->addChat(o.name + " joined");
       break;
     }
+    case H_GHOST: {
+      int id = (int)r.u32();
+      Game::BuildGhost gh;
+      bool has = false;
+      if (!getGhost(r, *g->world, gh, has) || id == myId_) break;
+      if (has) g->othersGhosts[id] = std::move(gh);
+      else g->othersGhosts.erase(id);
+      break;
+    }
     case H_LEAVE: {
       int id = (int)r.u32();
+      g->othersGhosts.erase(id);
       for (size_t i = 0; i < others_.size(); i++)
         if (others_[i].id == id) {
           g->addChat(others_[i].name + " left");
@@ -1803,6 +1906,10 @@ void NetGame::clientUpdate(float dt) {
     writeEdits(w, myEdits_);
     sendHost(w.buf);
     myEdits_.clear();
+  }
+  {  // what I am about to build
+    std::vector<uint8_t> gm;
+    if (ghostMessage(C_GHOST, gm)) sendHost(gm);
   }
   clientChunks();
   // where I am (and where I look, for what I carry), 20 times a second

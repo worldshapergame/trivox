@@ -2009,20 +2009,59 @@ void Game::drawPadMenu(UI& ui, Rect avoid) {
   }
 }
 
-// Shortly after a turn or mirror, the block shows see-through where it would go (at the screen's middle).
+// The ghosts: mine (shortly after a turn or mirror, the block see-through where it would go, at the screen's middle;
+// with PC controls the others see it all the time, where the crosshair is), a test script's, and the other players'.
 void Game::drawGhost() {
+  hasMyGhost = false;
   double age = sessionTime - pad.shownAt;
-  if (age < 0 || age > kGhostTime || !ready || creative->open) return;
-  ToolMode m = pcControls ? (keyZ_ ? ToolMode::Inside : ToolMode::Place) : mode;
-  uint32_t item = hotbar[selected];
-  std::vector<Piece> ps;
-  ivec3 at;
-  if (!previewPlacement(player.eye(), cam.forward(), item, m, ps, at)) return;
-  Renderer::CellList list;
-  for (auto& pc : ps)
-    if (pc.n) list.push_back({pc.cell - at, reg.internLayers(pc.l, pc.n)});
-  float fade = age < kGhostTime - 0.5 ? 1.0f : (float)((kGhostTime - age) / 0.5);
-  ren.drawGhost(cam, list, at, 0.72f * fade);
+  bool shown = age >= 0 && age <= kGhostTime;
+  if (ready && !creative->open && (shown || pcControls)) {
+    ToolMode m = pcControls ? (keyZ_ ? ToolMode::Inside : ToolMode::Place) : mode;
+    std::vector<Piece> ps;
+    ivec3 at;
+    if (previewPlacement(player.eye(), cam.forward(), hotbar[selected], m, ps, at)) {
+      myGhost = BuildGhost();
+      myGhost.look = (uint8_t)Renderer::GhostLook::Place;
+      myGhost.at = at;
+      for (auto& pc : ps)
+        if (pc.n) myGhost.cells.push_back({pc.cell - at, reg.internLayers(pc.l, pc.n)});
+      hasMyGhost = !myGhost.cells.empty();
+    }
+  }
+  if (hasTestGhost) {  // (a test script's stands for a tool's: the others see it)
+    myGhost = testGhost;
+    hasMyGhost = true;
+    shown = false;
+  }
+  if (hasMyGhost && shown) {
+    float fade = age < kGhostTime - 0.5 ? 1.0f : (float)((kGhostTime - age) / 0.5);
+    drawBuildGhost(myGhost, 0.72f * fade);
+  }
+  if (hasTestGhost) drawBuildGhost(testGhost, 0.72f);
+  if (g_settings.othersPreviews)
+    for (auto& kv : othersGhosts) drawBuildGhost(kv.second, 0.5f, true);  // (fainter, and outlined: far off it shows)
+}
+
+void Game::drawBuildGhost(const BuildGhost& g, float alpha, bool outlined) {
+  const bool motion = !g_settings.reduceMotion;
+  if (!g.cells.empty()) ren.drawGhost(cam, g.cells, g.at, alpha, (Renderer::GhostLook)g.look, motion);
+  if (g.hasBox || (outlined && !g.cells.empty())) {
+    ivec3 lo = g.lo, hi = g.hi;
+    if (!g.hasBox) {
+      lo = hi = g.at + g.cells[0].first;
+      for (auto& c : g.cells) {
+        ivec3 p = g.at + c.first;
+        lo = ivec3(std::min(lo.x, p.x), std::min(lo.y, p.y), std::min(lo.z, p.z));
+        hi = ivec3(std::max(hi.x, p.x), std::max(hi.y, p.y), std::max(hi.z, p.z));
+      }
+    }
+    std::vector<vec3> L;
+    Renderer::boxSegments(lo.f(), (hi + ivec3(1, 1, 1)).f(), L);
+    Renderer::OutlineLook ol = g.look == (uint8_t)Renderer::GhostLook::Break   ? Renderer::OutlineLook::Dashed
+                               : g.look == (uint8_t)Renderer::GhostLook::Stamp ? Renderer::OutlineLook::Double
+                                                                               : Renderer::OutlineLook::Solid;
+    ren.drawOutline(cam, L, ol, outlinePx(), std::min(1.0f, alpha / 0.72f), motion);
+  }
 }
 
 // ------------------------------------------------------------------ frame
@@ -2312,7 +2351,7 @@ void Game::frame(float dt, UI& ui) {
     for (vec3& v : c) v = hb->toWorld(v) + hb->slide;  // (turned with it, where it is drawn)
     int e[24] = {0, 1, 1, 2, 2, 3, 3, 0, 4, 5, 5, 6, 6, 7, 7, 4, 0, 4, 1, 5, 2, 6, 3, 7};
     for (int i : e) L.push_back(c[i]);
-    ren.drawLines(cam, L, Color(255, 230, 120));
+    ren.drawOutline(cam, L, Renderer::OutlineLook::Solid, outlinePx(), 0.9f, !g_settings.reduceMotion);
   }
   // outline of the cell under the crosshair (PC controls)
   if (aimHit_ && !bodies.heldId()) {
@@ -2320,7 +2359,10 @@ void Game::frame(float dt, UI& ui) {
     for (int i = 0; i < 8; i++)
       for (int bit = 1; bit < 8; bit <<= 1)
         if (!(i & bit)) { L.push_back(aimC_[i]); L.push_back(aimC_[i | bit]); }  // the 12 edges
-    ren.drawLines(cam, L, Color(20, 20, 20));
+    // (thin and still where a tap places; dashed and marching where it breaks)
+    bool breaking = !pcControls && mode == ToolMode::Break;
+    ren.drawOutline(cam, L, breaking ? Renderer::OutlineLook::Dashed : Renderer::OutlineLook::Solid, outlinePx() * 0.8f,
+                    0.75f, !g_settings.reduceMotion, false);
   }
   // the selection, and what the command being typed would touch: its areas in their overlines' colours, the places
   // it names in violet (faint where something is in front of them)
@@ -2346,11 +2388,15 @@ void Game::frame(float dt, UI& ui) {
       cmdPreview_.push_back(std::move(ps));
     }
     const cmd::Session& ses = cmds->session(0);
-    if (ses.hasSel()) {
-      cmd::PreviewShape ps;
-      ps.area = cmd::PreviewShape::SELECTION;
-      cmd::boxRegion(ses.a, ses.b)->outline(ps.lines);
-      cmdPreview_.push_back(std::move(ps));
+    if (ses.hasSel()) {  // (corner brackets, and its edges faintly between them)
+      vec3 lo((float)std::min(ses.a.x, ses.b.x), (float)std::min(ses.a.y, ses.b.y), (float)std::min(ses.a.z, ses.b.z));
+      vec3 hi((float)std::max(ses.a.x, ses.b.x) + 1, (float)std::max(ses.a.y, ses.b.y) + 1, (float)std::max(ses.a.z, ses.b.z) + 1);
+      std::vector<vec3> L;
+      Renderer::boxSegments(lo, hi, L);
+      ren.drawOutline(cam, L, Renderer::OutlineLook::Solid, outlinePx() * 0.6f, 0.3f, false);
+      L.clear();
+      Renderer::bracketSegments(lo, hi, L);
+      ren.drawOutline(cam, L, Renderer::OutlineLook::Solid, outlinePx() * 1.3f, 1.0f, false);
     }
     // (where a move, copy, turn or shape puts things: light cyan)
     for (auto& ps : cmdPreview_) {
@@ -2672,6 +2718,32 @@ void Game::drawHUD(UI& ui) {
     d.rect(r, Color(0, 0, 0, 120));
     ui.labelCentered(r, a.name, Color(255, 255, 255), 0.75f);
   }
+
+  // ---------------------------------------------------------- whose ghost it is, over what the others are about to build
+  if (g_settings.othersPreviews)
+    for (auto& kv : othersGhosts) {
+      const BuildGhost& gh = kv.second;
+      const Avatar* who = nullptr;
+      for (auto& a : avatars)
+        if (a.id == kv.first) who = &a;
+      if (!who || (gh.cells.empty() && !gh.hasBox)) continue;
+      vec3 lo(1e9f, 1e9f, 1e9f), hi(-1e9f, -1e9f, -1e9f);
+      auto grow = [&](vec3 a, vec3 b) {
+        for (int k = 0; k < 3; k++) { lo[k] = std::min(lo[k], a[k]); hi[k] = std::max(hi[k], b[k]); }
+      };
+      if (gh.hasBox) grow(gh.lo.f(), (gh.hi + ivec3(1, 1, 1)).f());
+      for (auto& c : gh.cells) grow((gh.at + c.first).f(), (gh.at + c.first + ivec3(1, 1, 1)).f());
+      vec3 rel = vec3((lo.x + hi.x) * 0.5f, hi.y + 0.6f, (lo.z + hi.z) * 0.5f) - cam.pos;
+      if (length(rel) > 240) continue;
+      vec4 c = cam.viewProj * vec4(rel.x, rel.y, rel.z, 1);
+      if (c.w <= 0.1f) continue;
+      float x = (c.x / c.w * 0.5f + 0.5f) * (float)ui.fw - ui.ox, y = (0.5f - c.y / c.w * 0.5f) * (float)ui.fh - ui.oy;
+      float tw = d.textWidth(who->name, ui.fontScale * 0.6f);
+      Rect r{x - tw * 0.5f - ui.u(2), y - ui.u(9), tw + ui.u(4), ui.u(8)};
+      if (r.r() < 0 || r.x > W || r.b() < 0 || r.y > H) continue;
+      d.rect(r, Color(0, 0, 0, 90));
+      ui.labelCentered(r, who->name, Color(255, 255, 255, 220), 0.6f);
+    }
 
   // ---------------------------------------------------------- the selection's size, over its top
   if (cmds) {

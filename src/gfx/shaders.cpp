@@ -1266,6 +1266,7 @@ uniform vec3 uSunDir; uniform vec3 uSunCol; uniform vec3 uAmb;
 uniform vec3 uCamFwd; uniform float uZMin;  // translucent: nothing nearer than uZMin along the view (depth split)
 uniform vec4 uClip;          // coarse LOD tiles: nothing inside x = radius^2 (xz) and y..z (height) around the camera
 uniform float uGhost;        // > 0: a see-through preview of a block about to be placed (this much opacity)
+uniform int uGhostKind;      // the ghost's pattern: 1 place (light rising), 2 break (stripes sliding), 3 stamp (breathing)
 uniform vec4 uBodyQ;         // a turned body (see the vertex shader)
 uniform vec3 uPivot;
 #define bodyTurn(v) ((v) + 2.0 * cross(uBodyQ.xyz, cross(uBodyQ.xyz, (v)) + uBodyQ.w * (v)))
@@ -1855,6 +1856,26 @@ void main(){
   col = toneMap(col * uExposure);
   float fog = clamp((dist - uFogStart) / max(1.0, uFogEnd - uFogStart), 0.0, 1.0);
   col = mix(col, uFogColor, fog * fog);
+  // a ghost says what will happen by its pattern, never by a colour (the commands own the colours); uTime stands
+  // still with Reduce motion. In the ghost's own voxels, so the pattern goes with it.
+  if (uGhost > 0.0 && uGhostKind > 0) {
+    vec3 gq = vLocal;
+    if (uGhostKind == 1) {  // place: a soft band of light rising through it
+      float b = fract(gq.y * 0.25 - uTime * 0.35) - 0.5;
+      float g = exp(-b * b * 40.0);
+      col = mix(col, vec3(1.0), 0.3 * g);
+      alpha = min(1.0, alpha * (0.8 + 0.4 * g));
+    } else if (uGhostKind == 2) {  // break: slow diagonal stripes sliding across
+      float s = fract((gq.x + gq.y + gq.z) * 0.3 - uTime * 0.2);
+      float on = smoothstep(0.46, 0.5, s) - smoothstep(0.96, 1.0, s);
+      col = mix(col, col * 0.2, 0.65 * on);
+      alpha *= mix(0.4, 1.0, on);
+    } else {  // stamp: breathing gently
+      float br = 0.5 + 0.5 * sin(uTime * 2.0);
+      col = mix(col, vec3(1.0), 0.14 * br);
+      alpha *= 0.7 + 0.3 * br;
+    }
+  }
   oColor = vec4(col, alpha);
 }
 )";

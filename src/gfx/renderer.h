@@ -231,8 +231,22 @@ class Renderer {
   };
   static IconView fitIconView(const std::vector<vec3>& pts, float yaw, float pitch, float aspect, float margin);
   void drawCellsIcon(Draw2D& d2, Rect r, const CellList& cells, const IconView& view, const std::vector<IconLines>& lines);
+  // What a ghost (a preview of what an action will do) looks like: its pattern says what will happen, never a colour
+  // (colours belong to the commands): place, a soft light rising through it; break, slow stripes sliding across;
+  // stamp, a gentle breathing. They stand still with motion false (the settings' Reduce motion).
+  enum class GhostLook : int { Plain = 0, Place = 1, Break = 2, Stamp = 3 };
   // the same cells in the world with the block's own cell at `at`, see-through with plain light (placement ghost)
-  void drawGhost(const Camera& cam, const CellList& cells, ivec3 at, float alpha);
+  void drawGhost(const Camera& cam, const CellList& cells, ivec3 at, float alpha, GhostLook look = GhostLook::Plain,
+                 bool motion = true);
+  // Outlines of what an action touches (seg: a pair of points a segment), px pixels wide strips facing the camera (GL
+  // lines are one pixel on phones): white on a dark edge, so they show on any background, and faint where something
+  // is in front of them. Solid (place), Dashed and marching (break, carve, erase), Double (stamp).
+  enum class OutlineLook : int { Solid, Dashed, Double };
+  void drawOutline(const Camera& cam, const std::vector<vec3>& seg, OutlineLook look, float px, float alpha = 1.0f,
+                   bool motion = true, bool xray = true);
+  // the segments of a box's corners only (a selection): each edge's ends, a quarter of it (3 voxels at most)
+  static void bracketSegments(vec3 lo, vec3 hi, std::vector<vec3>& out);
+  static void boxSegments(vec3 lo, vec3 hi, std::vector<vec3>& out);  // its 12 edges
   void drawLinesVP(const mat4& viewProj, const std::vector<vec3>& pts, Color c);
   // Face light: every chunk's plain light (one value per face, corners for block faces) in `light`, which grows
   // as more chunks need it, and the finer light detail blocks of the nearest chunks in `detail`, whose fixed size
@@ -272,7 +286,7 @@ class Renderer {
   struct Prog {
     GLuint id = 0;
     GLint uViewProj, uChunkOffset, uChunkTexel, uLightBase, uLightSub, uDetailBase, uFogColor, uFogStart, uFogEnd, uPass, uFlatLight, uFlatDir, uTime, uCamWorld;
-    GLint uScale, uLodLight, uSunDir, uSunCol, uAmb, uCamFwd, uZMin, uCamRel, uSeaRel, uRuns, uGreedy, uExposure, uClip, uGhost;
+    GLint uScale, uLodLight, uSunDir, uSunCol, uAmb, uCamFwd, uZMin, uCamRel, uSeaRel, uRuns, uGreedy, uExposure, uClip, uGhost, uGhostKind;
     GLint uZenith = -1, uHorizon = -1;
     GLint uVoxCam = -1, uVoxFrac = -1, uVoxLo = -1, uVoxHi = -1, uVoxSteps = -1;
     GLint uBodyQ = -1, uPivot = -1, uDynN = -1, uDynPos = -1, uDynCol = -1, uDirBase = -1;

@@ -189,6 +189,23 @@ class Game {
     ivec3 mark{0, 0, 0};
   };
   std::vector<Avatar> avatars;       // the other players
+  // What a player is about to build or break, drawn as a ghost: its pattern and outline say what will happen
+  // (Renderer::GhostLook), and the other players see it too (net/netgame.cpp sends it when it changes)
+  struct BuildGhost {
+    uint8_t look = 1;     // Renderer::GhostLook: 1 place, 2 break, 3 stamp
+    ivec3 at{0, 0, 0};    // the cells are relative to it
+    std::vector<std::pair<ivec3, uint32_t>> cells;
+    bool hasBox = false;  // an outline around cells lo..hi (absolute)
+    ivec3 lo{0, 0, 0}, hi{0, 0, 0};
+    bool operator==(const BuildGhost& o) const {
+      return look == o.look && at == o.at && cells == o.cells && hasBox == o.hasBox && lo == o.lo && hi == o.hi;
+    }
+  };
+  BuildGhost myGhost;        // mine this frame (where a tap would put the held block, what a tool shows)
+  bool hasMyGhost = false;
+  BuildGhost testGhost;      // (test scripts: `ghost place|break|stamp ...`) shown as a tool would show it
+  bool hasTestGhost = false;
+  std::unordered_map<int, BuildGhost> othersGhosts;  // the other players' (by player id), fainter, with their names
   // apply cells that came from the network (lighting, meshes; never sent on again)
   void applyRemoteEdits(const std::vector<std::pair<ivec3, uint32_t>>& edits, std::vector<ivec3>* notReady = nullptr);
 
@@ -293,6 +310,8 @@ class Game {
   int facingFace() const;
   void drawPadPreview(UI& ui, Rect r, bool frame);
   void drawGhost();
+  void drawBuildGhost(const BuildGhost& g, float alpha, bool outlined = false);  // (outlined: around its cells too)
+  float outlinePx() const { return std::max(1.5f, (float)cam.h / 340.0f); }  // (outlines' width: pixels of the 3D view)
   Renderer::CellList padCells_;   // the held block as the pad shows it (cached)
   uint64_t padCellsKey_ = 0;
   vec3 padLo_, padHi_;

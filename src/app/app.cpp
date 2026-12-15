@@ -1029,6 +1029,10 @@ void App::drawSettings() {
     y += rowH + gap;
     ui.toggle(ui.id("s_crouch"), {list.x, y, w, rowH}, "Down arrow toggles crouch", s.crouchToggle);
     y += rowH + gap;
+    ui.toggle(ui.id("s_motion"), {list.x, y, w, rowH}, "Reduce motion (previews stand still)", s.reduceMotion);
+    y += rowH + gap;
+    ui.toggle(ui.id("s_others"), {list.x, y, w, rowH}, "Show what others are about to build", s.othersPreviews);
+    y += rowH + gap;
     ui.slider(ui.id("s_gui"), {list.x, y, w, rowH}, "Interface size", s.guiScale, 0.6f, 1.6f);
     y += rowH + gap;
   } else {
@@ -2071,6 +2075,8 @@ void App::testStep() {
       if (k == "quality") g_settings.lightQuality = (int)f(2);
       if (k == "distance") g_settings.renderDistance = (int)f(2);
       if (k == "stats") g_settings.showStats = f(2) != 0;
+      if (k == "reducemotion") g_settings.reduceMotion = f(2) != 0;
+      if (k == "otherspreviews") g_settings.othersPreviews = f(2) != 0;
       if (k == "lod") g_settings.lod = f(2) != 0;
       if (k == "lodkm") g_settings.lodKm = std::clamp((int)f(2), 1, Settings::kLodKmMax);
       if (k == "loddetail") g_settings.lodDetail = std::clamp((int)f(2), 0, 3);
@@ -2112,6 +2118,27 @@ void App::testStep() {
       if (pauseTab_ == 2) tutorials_.show(line.size() > 16 ? line.substr(16) : "");
       continue;
     }
+    if (c == "ghost" && game) {  // ghost place|break|stamp X Y Z [X2 Y2 Z2] (a box of the held block; break: what is there) | ghost off
+      std::string k = a.size() > 1 ? a[1] : "off";
+      game->hasTestGhost = k != "off";
+      if (game->hasTestGhost) {
+        Game::BuildGhost g;
+        g.look = k == "break" ? 2 : k == "stamp" ? 3 : 1;
+        ivec3 p((int)f(2), (int)f(3), (int)f(4)), q = a.size() > 7 ? ivec3((int)f(5), (int)f(6), (int)f(7)) : p;
+        g.lo = ivec3(std::min(p.x, q.x), std::min(p.y, q.y), std::min(p.z, q.z));
+        g.hi = ivec3(std::max(p.x, q.x), std::max(p.y, q.y), std::max(p.z, q.z));
+        g.at = g.lo;
+        g.hasBox = true;
+        for (int z = g.lo.z; z <= g.hi.z; z++)
+          for (int y = g.lo.y; y <= g.hi.y; y++)
+            for (int x = g.lo.x; x <= g.hi.x; x++) {
+              uint32_t s = g.look == 2 ? game->world->get(ivec3(x, y, z)) : game->hotbar[game->selected];
+              if (s) g.cells.push_back({ivec3(x, y, z) - g.at, s});
+            }
+        game->testGhost = std::move(g);
+      }
+      continue;
+    }
     if (c == "hud" && game) { game->hudHidden = a.size() > 1 && a[1] == "off"; continue; }  // hud on|off
     if (c == "controls") { pcControls_ = a.size() > 1 && a[1] == "pc"; if (game) game->pcControls = pcControls_; continue; }
     // multiplayer between two test runs: "host FILE" opens the world and writes its code to FILE, "join FILE"
@@ -2136,6 +2163,21 @@ void App::testStep() {
       }
       realWaitUntil_ = 0;
       netGame->join(strTrim(code));
+      continue;
+    }
+    if (c == "waitghost" && game) {  // waitghost LOOK [seconds]: another player's ghost of that look (1 place, 2 break, 3 stamp; 0 any) is shown here
+      int want = (int)f(1, 0);
+      bool ok = false;
+      for (auto& kv : game->othersGhosts) ok |= want == 0 || kv.second.look == want;
+      if (!ok) {
+        if (realWaitUntil_ == 0) realWaitUntil_ = SDL_GetTicks() / 1000.0 + f(2, 60);
+        if (SDL_GetTicks() / 1000.0 < realWaitUntil_) { scriptPos_--; return; }
+        logError("[test] FAILED: waitghost %d timed out", want);
+        testFailed_ = true;
+      }
+      realWaitUntil_ = 0;
+      for (auto& kv : game->othersGhosts)
+        logInfo("[test] ghost of player %d: look %d, %zu cells%s", kv.first, kv.second.look, kv.second.cells.size(), kv.second.hasBox ? ", outlined" : "");
       continue;
     }
     if (c == "netwait") {
