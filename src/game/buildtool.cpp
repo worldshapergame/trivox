@@ -60,7 +60,7 @@ const Color kWhite(255, 255, 255), kDim(255, 255, 255, 120), kBack(0, 0, 0, 140)
 // a label centred in r, in smaller type when it would not fit (a phone's narrow buttons)
 void fitLabel(UI& ui, Rect r, const std::string& t, Color c, float scale) {
   float px = ui.textPx(scale);
-  const float room = r.w - ui.u(6);  // (a little room each side: a word that fills its box edge to edge looks cut off)
+  const float room = r.w - ui.u(3);
   while (px > 1 && ui.d.textWidth(t, px) > room) px -= 1;
   ui.d.textCentered(r, t, px, c);
 }
@@ -1616,7 +1616,7 @@ void BuildTool::drawRepeats(UI& ui, Rect r, bool touch) {
       std::string ax = std::fabs(std::fabs(a.y) - 1) < 1e-9 ? "Y" : std::fabs(std::fabs(a.x) - 1) < 1e-9 ? "X" : std::fabs(std::fabs(a.z) - 1) < 1e-9 ? "Z" : "tilted";
       s = "Radial " + std::to_string(build::instances(rp)) + " about " + ax;
     }
-    const float xw = rr.h * 1.3f;
+    const float xw = rr.h;  // (its cross in a square: the words beside it get the room)
     if (toolButton(ui, ui.id("bt_r_row", i), {rr.x, rr.y, rr.w - xw - ui.u(1), rr.h}, s, repSel_ == i, 0.42f)) {
       repSel_ = repSel_ == i ? -1 : i;
       if (repSel_ >= 0) powersOpen_ = false;  // (one thing opened up at a time: the panel stays short)
@@ -1820,7 +1820,7 @@ void BuildTool::drawRepeats(UI& ui, Rect r, bool touch) {
       const int per = touch ? 2 : 3;
       // (one size of type for all six: the size the longest fits at, as fitLabel would pick it)
       float px = ui.textPx(0.42f);
-      const float room = (panel.w - 2 * pad) / per - ui.u(1) - ui.u(6);
+      const float room = (panel.w - 2 * pad) / per - ui.u(1) - ui.u(3);
       for (const Sw& s : sws)
         while (px > 1 && d.textWidth(s.label, px) > room) px -= 1;
       Rect a;
@@ -1839,7 +1839,7 @@ void BuildTool::drawRepeats(UI& ui, Rect r, bool touch) {
         const char* const ln[2] = {"Survival: 15 away, 32 a side,", "1024 blocks, 8 copies at most"};
         float lpx = ui.textPx(0.42f);
         for (const char* t : ln)
-          while (lpx > 1 && d.textWidth(t, lpx) > r1.w - ui.u(6)) lpx -= 1;
+          while (lpx > 1 && d.textWidth(t, lpx) > r1.w - ui.u(3)) lpx -= 1;
         const float th = 8 * lpx, pitch = th * 1.6f, mid = (r1.y + r2.y + r2.h) * 0.5f;
         for (int k = 0; k < 2; k++) d.textCentered({r1.x, mid + (k - 0.5f) * pitch - th * 0.5f, r1.w, th}, ln[k], lpx, kDim);
       }
