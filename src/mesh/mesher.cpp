@@ -459,16 +459,19 @@ void meshChunk(const Registry& reg, const uint32_t* cells, MeshData& out, const 
             auto q3 = [](float c) { return c > 0.38f ? 2 : c < -0.38f ? 0 : 1; };
             auto groupAt = [&](const ModelPoly& p, int i) {
               const vec3 n = p.cornerNormal(i), v = p.v[i];
-              return (q3(n.x) * 9 + q3(n.y) * 3 + q3(n.z)) * 8 + (v.x >= 8 ? 1 : 0) + (v.y >= 8 ? 2 : 0) + (v.z >= 8 ? 4 : 0);
+              // (curved and flat polygons apart: a carved block's flat face round a hole is lit as that face, not
+              // as the hole's curved inside facing the same way)
+              return ((q3(n.x) * 9 + q3(n.y) * 3 + q3(n.z)) * 8 + (v.x >= 8 ? 1 : 0) + (v.y >= 8 ? 2 : 0) + (v.z >= 8 ? 4 : 0)) * 2 +
+                     (p.smooth ? 1 : 0);
             };
             if (grouped) {
               polyShown.assign(S.polys.size(), 0);
               polyArea.assign(S.polys.size(), 0.0f);
               polyOut.assign(S.polys.size(), 0.0f);
-              groupBig.assign(27 * 8, -1);
-              groupArea.assign(27 * 8, -1.0f);
-              groupOut.assign(27 * 8, -1e30f);
-              groupLight.assign(27 * 8, -1);
+              groupBig.assign(27 * 16, -1);
+              groupArea.assign(27 * 16, -1.0f);
+              groupOut.assign(27 * 16, -1e30f);
+              groupLight.assign(27 * 16, -1);
             }
             for (size_t pi2 = 0; pi2 < S.polys.size(); pi2++) {
               const ModelPoly& p = S.polys[pi2];

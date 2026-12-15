@@ -5,6 +5,7 @@
 #include <cstdlib>
 #include <cstring>
 #include "build/stroke.h"
+#include <unordered_map>
 #include <unordered_set>
 
 namespace build {
@@ -279,6 +280,11 @@ struct Box3 {
   D3 lo, hi;
   bool overlaps(const Box3& o) const {
     return lo.x <= o.hi.x && hi.x >= o.lo.x && lo.y <= o.hi.y && hi.y >= o.lo.y && lo.z <= o.hi.z && hi.z >= o.lo.z;
+  }
+  // overlaps by more than a touch along every axis (e: how much less counts as a touch)
+  bool meets(const Box3& o, double e) const {
+    return lo.x < o.hi.x - e && hi.x > o.lo.x + e && lo.y < o.hi.y - e && hi.y > o.lo.y + e && lo.z < o.hi.z - e &&
+           hi.z > o.lo.z + e;
   }
   void grow(D3 p) {
     lo = D3(std::min(lo.x, p.x), std::min(lo.y, p.y), std::min(lo.z, p.z));
@@ -903,7 +909,74 @@ std::vector<CP> cutterSolid(Registry& reg, const Cut& c, const Box3& box) {
   return {};
 }
 
-// a model's polygons for the drawing: convex polygons into ones of 3 or 4 corners
+// Cracks: where clipping split one polygon's side and not its neighbour's (a T-junction: a flat face round a hole
+// is cut into wedges whose sides meet the hole's facets part way), the corner is not a corner of the side, and the
+// drawing (its corners rounded to its own grid) leaves a hairline there that the inside shows through. Every corner
+// lying on another polygon's side is put into that side.
+void closeCracks(std::vector<CP>& ps) {
+  constexpr double kOn = 2e-4;  // (1/16 units: how near a side a corner counts as on it)
+  constexpr double kB = 2;      // (the buckets corners are kept in: 2 units across)
+  std::vector<D3> pts;
+  std::unordered_map<long long, std::vector<int>> grid;
+  auto bucket = [](double v) { return (int)std::floor(v / kB); };
+  auto key = [](int x, int y, int z) {
+    return ((long long)(x + 4096) << 26) | ((long long)(y + 4096) << 13) | (long long)(z + 4096);
+  };
+  for (const CP& p : ps)
+    for (const CV& c : p.v) {
+      std::vector<int>& l = grid[key(bucket(c.p.x), bucket(c.p.y), bucket(c.p.z))];
+      bool dup = false;
+      for (int i : l) dup = dup || length(pts[(size_t)i] - c.p) < kOn;
+      if (!dup) {
+        l.push_back((int)pts.size());
+        pts.push_back(c.p);
+      }
+    }
+  std::vector<std::pair<double, int>> on;
+  for (CP& p : ps) {
+    const size_t k = p.v.size();
+    std::vector<CV> out;
+    bool added = false;
+    for (size_t i = 0; i < k; i++) {
+      const CV a = p.v[i], b = p.v[(i + 1) % k];
+      out.push_back(a);
+      const D3 d = b.p - a.p;
+      const double L2 = dot(d, d);
+      if (L2 < 1e-12) continue;
+      on.clear();
+      const int x0 = bucket(std::min(a.p.x, b.p.x) - kOn), x1 = bucket(std::max(a.p.x, b.p.x) + kOn);
+      const int y0 = bucket(std::min(a.p.y, b.p.y) - kOn), y1 = bucket(std::max(a.p.y, b.p.y) + kOn);
+      const int z0 = bucket(std::min(a.p.z, b.p.z) - kOn), z1 = bucket(std::max(a.p.z, b.p.z) + kOn);
+      for (int bx = x0; bx <= x1; bx++)
+        for (int by = y0; by <= y1; by++)
+          for (int bz = z0; bz <= z1; bz++) {
+            auto it = grid.find(key(bx, by, bz));
+            if (it == grid.end()) continue;
+            for (int j : it->second) {
+              const D3& q = pts[(size_t)j];
+              const double t = dot(q - a.p, d) / L2;
+              if (t <= 0 || t >= 1) continue;
+              if (length(q - (a.p + d * t)) > kOn || length(q - a.p) < kOn || length(q - b.p) < kOn) continue;
+              on.push_back({t, j});
+            }
+          }
+      if (on.empty()) continue;
+      std::sort(on.begin(), on.end());
+      const bool smooth = length(a.n) > 1e-9 && length(b.n) > 1e-9;
+      for (const auto& e : on) {
+        CV c;
+        c.p = pts[(size_t)e.second];
+        if (smooth) c.n = normalize(a.n * (1 - e.first) + b.n * e.first);
+        out.push_back(c);
+      }
+      added = true;
+    }
+    if (added) p.v = std::move(out);
+  }
+}
+
+// a model's polygons for the drawing: convex polygons into ones of 3 or 4 corners (one with a corner on a straight
+// side, as closeCracks leaves them, as triangles round its middle: a fan from a corner would leave the side whole)
 void toModelPolys(const std::vector<CP>& in, std::vector<ModelPoly>& out) {
   for (const CP& p : in) {
     const size_t k = p.v.size();
@@ -912,15 +985,15 @@ void toModelPolys(const std::vector<CP>& in, std::vector<ModelPoly>& out) {
     double area = 0;
     for (size_t i = 1; i + 1 < k; i++) area += length(cross(p.v[i].p - p.v[0].p, p.v[i + 1].p - p.v[0].p));
     if (area < 1e-7) continue;
-    auto emit = [&](std::initializer_list<size_t> ids) {
+    auto emit = [&](std::initializer_list<const CV*> cs) {
       ModelPoly q;
-      q.n = (int)ids.size();
+      q.n = (int)cs.size();
       int i = 0;
       bool smooth = false;
-      for (size_t id : ids) {
-        q.v[i] = p.v[id].p.f();
-        q.vn[i] = length(p.v[id].n) > 1e-9 ? p.v[id].n.f() : p.pn.f();
-        smooth = smooth || length(p.v[id].n) > 1e-9;
+      for (const CV* c : cs) {
+        q.v[i] = c->p.f();
+        q.vn[i] = length(c->n) > 1e-9 ? c->n.f() : p.pn.f();
+        smooth = smooth || length(c->n) > 1e-9;
         i++;
       }
       q.normal = p.pn.f();
@@ -931,13 +1004,31 @@ void toModelPolys(const std::vector<CP>& in, std::vector<ModelPoly>& out) {
       if (length(e) < 1e-6f && (q.n == 3 || length(cross(q.v[2] - q.v[0], q.v[3] - q.v[0])) < 1e-6f)) return;
       out.push_back(q);
     };
+    bool straight = false;
+    for (size_t i = 0; i < k && !straight; i++) {
+      const D3 a = p.v[(i + k - 1) % k].p, b = p.v[i].p, c = p.v[(i + 1) % k].p;
+      straight = length(cross(b - a, c - b)) <= 1e-3 * length(b - a) * length(c - b);
+    }
+    if (straight) {
+      CV mid;
+      D3 n;
+      bool smooth = true;
+      for (const CV& c : p.v) {
+        mid.p = mid.p + c.p * (1.0 / (double)k);
+        n = n + c.n;
+        smooth = smooth && length(c.n) > 1e-9;
+      }
+      if (smooth) mid.n = normalize(n);
+      for (size_t i = 0; i < k; i++) emit({&mid, &p.v[i], &p.v[(i + 1) % k]});
+      continue;
+    }
     size_t i = 1;
     while (i + 1 < k) {
       if (i + 2 < k) {
-        emit({0, i, i + 1, i + 2});
+        emit({&p.v[0], &p.v[i], &p.v[i + 1], &p.v[i + 2]});
         i += 2;
       } else {
-        emit({0, i, i + 1});
+        emit({&p.v[0], &p.v[i], &p.v[i + 1]});
         i += 1;
       }
     }
@@ -1099,24 +1190,32 @@ Box3 modelBounds(const ModelDef& m) {
   if (b.lo.x > b.hi.x) b = {D3(0, 0, 0), D3(16, 16, 16)};
   return b;
 }
+// a cutter's bounds in its own frame (false for a half space, which has none, and a model, whose bounds are its
+// model's)
+bool ownBounds(const Cut& c, Box3& own) {
+  switch (c.kind) {
+    case CutKind::Half:
+    case CutKind::Model: return false;
+    case CutKind::Ball: own = {D3(-1, std::max(-1.0, c.low), -1), D3(1, 1, 1)}; return true;
+    case CutKind::Box: own = {D3(-1, -1, -1), D3(1, 1, 1)}; return true;
+    case CutKind::Prism: {
+      double k = std::max(1.0, c.top);
+      own = {D3(-k, 0, -k), D3(k, 1, k)};
+      return true;
+    }
+  }
+  return false;
+}
 // the cut's bounds in its target frame (a half space: none)
 bool cutBounds(Registry& reg, const Cut& c, Box3& out) {
   out = Box3::none();
   Box3 own;
-  switch (c.kind) {
-    case CutKind::Half: return false;
-    case CutKind::Ball: own = {D3(-1, std::max(-1.0, c.low), -1), D3(1, 1, 1)}; break;
-    case CutKind::Box: own = {D3(-1, -1, -1), D3(1, 1, 1)}; break;
-    case CutKind::Prism: {
-      double k = std::max(1.0, c.top);
-      own = {D3(-k, 0, -k), D3(k, 1, k)};
-      break;
-    }
-    case CutKind::Model: {
-      const int id = reg.modelOrMake(c.model);
-      own = id < 0 ? Box3{D3(0, 0, 0), D3(16, 16, 16)} : modelBounds(reg.model(id));
-      break;
-    }
+  if (c.kind == CutKind::Half) return false;
+  if (c.kind == CutKind::Model) {
+    const int id = reg.modelOrMake(c.model);
+    own = id < 0 ? Box3{D3(0, 0, 0), D3(16, 16, 16)} : modelBounds(reg.model(id));
+  } else {
+    ownBounds(c, own);
   }
   for (int k = 0; k < 8; k++)
     out.grow(c.map(D3((k & 1) ? own.hi.x : own.lo.x, (k & 2) ? own.hi.y : own.lo.y, (k & 4) ? own.hi.z : own.lo.z)));
@@ -1193,6 +1292,7 @@ Carved carveCPs(Registry& reg, const ModelDef& base, const std::vector<Cut>& cut
 void carveGeometry(Registry& reg, const ModelDef& base, const std::vector<Cut>& cuts, std::vector<ModelPoly>& out) {
   out.clear();
   Carved r = carveCPs(reg, base, cuts);
+  closeCracks(r.solid);
   toModelPolys(r.solid, out);
   toModelPolys(r.sheets, out);
 }
@@ -1216,6 +1316,7 @@ static bool buildCarved(Registry& reg, const std::string& name, const std::strin
   m.fills = false;
   m.boxes.clear();
   m.polys.clear();
+  closeCracks(r.solid);
   toModelPolys(r.solid, m.polys);
   toModelPolys(r.sheets, m.polys);
   m.collision.clear();
@@ -1303,6 +1404,12 @@ int boxSide(const Cut& c, D3 lo, D3 hi) {
     mid = mid + u[k];
   }
   mid = mid * 0.125;
+  // (clear of the cutter's own bounds along one of its axes, a touch included: clear of it)
+  Box3 ub = Box3::none(), own;
+  for (const D3& q : u) ub.grow(q);
+  if (ownBounds(c, own))
+    for (int i = 0; i < 3; i++)
+      if (ub.hi[i] <= own.lo[i] + 1e-9 || ub.lo[i] >= own.hi[i] - 1e-9) return -1;
   double rho = 0;  // (the box in the own frame lies inside the ball about mid through its farthest corner)
   for (const D3& q : u) rho = std::max(rho, length(q - mid));
   if (surelyOutside(c, mid, rho)) return -1;
@@ -1359,6 +1466,25 @@ bool insideCut(Registry& reg, const Cut& c, D3 p) {
   return false;
 }
 
+namespace {
+// two models' polygons enclose the same volume and have the same area (the same solid, however it is split up)
+bool sameSolid(const std::vector<ModelPoly>& a, const std::vector<ModelPoly>& b) {
+  auto measure = [](const std::vector<ModelPoly>& ps, double& vol, double& area) {
+    vol = area = 0;
+    for (const ModelPoly& p : ps)
+      for (int i = 1; i + 1 < p.n; i++) {
+        const D3 a0(p.v[0]), a1(p.v[i]), a2(p.v[i + 1]);
+        vol += dot(a0, cross(a1, a2)) / 6;
+        area += length(cross(a1 - a0, a2 - a0)) / 2;
+      }
+  };
+  double va, aa, vb, ab;
+  measure(a, va, aa);
+  measure(b, vb, ab);
+  return std::fabs(va - vb) < 1e-2 && std::fabs(aa - ab) < 1e-2;
+}
+}  // namespace
+
 int carveLayer(Registry& reg, const Layer& l, ivec3 cell, const Cut& wc, std::string* why) {
   const ModelDef& md = reg.model(l.model);
   std::string baseName;
@@ -1407,9 +1533,11 @@ int carveLayer(Registry& reg, const Layer& l, ivec3 cell, const Cut& wc, std::st
     for (int k = 0; k < 3; k++) c.m[k][0] = 16 * e1[k], c.m[k][1] = 16 * n[k], c.m[k][2] = 16 * e2[k];
   }
   roundCut(c);
-  // what it cannot reach stays (a kept cut leaves nothing of it), what lies wholly inside it goes (or stays)
+  // what it cannot reach stays (a kept cut leaves nothing of it), what lies wholly inside it goes (or stays). A
+  // cutter that only touches the block (a cube cutter beside it, at its corner) does not reach it either: the block
+  // stays as it is, not remade as a carved copy of itself
   Box3 cb, mb = modelBounds(md);
-  if (cutBounds(reg, c, cb) && !cb.overlaps(mb)) return c.keep ? -1 : l.model;
+  if (cutBounds(reg, c, cb) && !cb.meets(mb, 1e-3)) return c.keep ? -1 : l.model;
   switch (boxSide(c, mb.lo, mb.hi)) {
     case -1: return c.keep ? -1 : l.model;
     case 1: return c.keep ? l.model : -1;
@@ -1428,6 +1556,9 @@ int carveLayer(Registry& reg, const Layer& l, ivec3 cell, const Cut& wc, std::st
   if (!buildCarved(reg, name, baseName, cuts, m, same, none)) return l.model;
   if (none) return -1;
   if (same) return l.model;
+  // (a carved block's `same` is against the block it was first carved from: a further cut that changes nothing of
+  // what is left of it keeps it as it is, not a new shape with one more cut)
+  if (cuts.size() > 1 && sameSolid(m.polys, md.polys)) return l.model;
   id = reg.addMadeModel(std::move(m));
   if (id < 0) {
     if (why) *why = "this world has no room for more carved shapes";
@@ -1435,6 +1566,42 @@ int carveLayer(Registry& reg, const Layer& l, ivec3 cell, const Cut& wc, std::st
   }
   return id;
 }
+
+namespace {
+// The base game's round blocks (data/base/models.lua) as the exact solids their facets stand for, in their 0..16
+// frame: own frame point u lands at mid + size * u. Matched by name and by their shape (a mod that swaps one for
+// something else of the same name keeps cutting with its own polygons).
+struct RoundCutter {
+  const char* name;
+  CutKind kind;
+  D3 mid, size;
+  double low, top;  // Ball: its lowest y (own frame); Prism: its top's share of the base
+  float lo[3], hi[3];  // the model's bounds, to know it is still that shape
+};
+const RoundCutter kRoundCutters[] = {
+    {"sphere", CutKind::Ball, D3(8, 8, 8), D3(8, 8, 8), -1, 1, {0, 0, 0}, {16, 16, 16}},
+    {"dome", CutKind::Ball, D3(8, 0, 8), D3(8, 8, 8), 0, 1, {0, 0, 0}, {16, 8, 16}},
+    {"cylinder", CutKind::Prism, D3(8, 0, 8), D3(8, 16, 8), -1, 1, {0, 0, 0}, {16, 16, 16}},
+    {"cone", CutKind::Prism, D3(8, 0, 8), D3(6, 16, 6), -1, 0, {2, 0, 2}, {14, 16, 14}},
+};
+const RoundCutter* roundCutter(const ModelDef& md) {
+  if (md.polys.empty() || !md.boxes.empty()) return nullptr;
+  for (const RoundCutter& r : kRoundCutters) {
+    if (md.name != r.name) continue;
+    float lo[3] = {1e9f, 1e9f, 1e9f}, hi[3] = {-1e9f, -1e9f, -1e9f};
+    for (const ModelPoly& p : md.polys)
+      for (int k = 0; k < p.n; k++)
+        for (int i = 0; i < 3; i++) {
+          lo[i] = std::min(lo[i], p.v[k][i]);
+          hi[i] = std::max(hi[i], p.v[k][i]);
+        }
+    for (int i = 0; i < 3; i++)
+      if (std::fabs(lo[i] - r.lo[i]) > 0.5f || std::fabs(hi[i] - r.hi[i]) > 0.5f) return nullptr;
+    return &r;
+  }
+  return nullptr;
+}
+}  // namespace
 
 bool layerCut(Registry& reg, const Layer& l, ivec3 cell, Cut& out) {
   const ModelDef& md = reg.model(l.model);
@@ -1446,15 +1613,27 @@ bool layerCut(Registry& reg, const Layer& l, ivec3 cell, Cut& out) {
   const bool cube = md.polys.empty() && md.boxes.size() == 1 && md.boxes[0].a[0] == 0 && md.boxes[0].a[1] == 0 &&
                     md.boxes[0].a[2] == 0 && md.boxes[0].b[0] == 16 && md.boxes[0].b[1] == 16 && md.boxes[0].b[2] == 16;
   if (!cube && md.polys.empty() && md.boxes.empty()) return false;
-  // own frame to world: a cube's [-1, 1] about its middle, else the model's 0..16
-  const double s = cube ? 0.5 : 1.0 / 16, o = cube ? 8 : 0;
-  out.kind = cube ? CutKind::Box : CutKind::Model;
-  if (!cube) out.model = md.name;
+  // own frame to the model's 0..16: a cube is a Box ([-1, 1] about its middle); the base round blocks are the exact
+  // round solids their facets stand for (so a ball block carves a round hole and a line of it a smooth groove); any
+  // other model cuts with its own polygons
+  D3 sc(1, 1, 1), oc(0, 0, 0);
+  out.kind = CutKind::Model;
+  if (cube) {
+    out.kind = CutKind::Box;
+    sc = D3(8, 8, 8), oc = D3(8, 8, 8);
+  } else if (const RoundCutter* r = roundCutter(md)) {
+    out.kind = r->kind;
+    out.low = r->low;
+    out.top = r->top;
+    sc = r->size, oc = r->mid;
+  } else {
+    out.model = md.name;
+  }
   for (int i = 0; i < 3; i++) {
     double v = A.t[i];
     for (int j = 0; j < 3; j++) {
-      out.m[i][j] = A.m[i][j] * s;
-      v += A.m[i][j] * o;
+      out.m[i][j] = A.m[i][j] * sc[j] / 16;
+      v += A.m[i][j] * oc[j];
     }
     out.t[i] = O[i] + v / 16;
   }

@@ -465,11 +465,11 @@ static void testCarve(Content& c) {
       CHECK(strokeSolid(shapeOf(Shape::Ball, {D3(0, 330, 0), D3(9, 330, 9), D3(9, 334, 9)}, {}, q), solid, hole, hollow));
       CHECK(near(kept(solid, nullptr), 2.0 / 3 * kPi * 125));
     }
-    // a dome (cut half): half a ball twice as tall as it is wide, in the 9 x 9 x 9 box
+    // a dome (cut half) from two points: half a ball as wide as the box (9 across, 4.5 tall)
     o.fill = Fill::Filled;
     o.cut = 0.5;
     CHECK(strokeSolid(shapeOf(Shape::Ball, {D3(0, 200, 0), D3(8, 200, 0)}, {}, o), solid, hole, hollow));
-    v = kept(solid, nullptr), want = 2.0 / 3 * kPi * 4.5 * 9 * 4.5;
+    v = kept(solid, nullptr), want = 2.0 / 3 * kPi * 4.5 * 4.5 * 4.5;
     std::printf("  carve: dome: %.2f of %.2f\n", v, want);
     CHECK(near(v, want));
     // a round prism (an upright elliptic cylinder 6 x 6 x 8), a cone, a square pyramid
@@ -532,6 +532,51 @@ static void testCarve(Content& c) {
       uint32_t out = 0;
       CHECK(carveState(reg, sStone, ivec3(0, 0, 0), k, out) && out);
       if (out) CHECK(std::fabs(polyVolume(reg.model(reg.state(out).l[0].model).polys) - 2048) < 1);
+      // a cube cutter that only touches a carved block (beside it, at its corner) leaves it as it is
+      if (out) {
+        Cut side, corner;
+        CHECK(layerCut(reg, reg.state(sStone).l[0], ivec3(1, 0, 0), side) &&
+              layerCut(reg, reg.state(sStone).l[0], ivec3(1, 1, 1), corner));
+        uint32_t o2 = 0, o3 = 0;
+        CHECK(!carveState(reg, out, ivec3(0, 0, 0), side, o2) && o2 == out);
+        CHECK(!carveState(reg, out, ivec3(0, 0, 0), corner, o3) && o3 == out);
+      }
+    }
+    // the base round blocks cut as the exact solids their facets stand for: a ball block a ball, a dome a half ball,
+    // a cylinder and a cone round prisms (so a line of them carves a smooth groove)
+    struct Round { const char* name; CutKind kind; double low, top; D3 in, out; };
+    const Round rounds[] = {
+        {"sphere", CutKind::Ball, -1, 1, D3(0.5, 0.95, 0.5), D3(0.95, 0.95, 0.5)},
+        {"dome", CutKind::Ball, 0, 1, D3(0.5, 0.45, 0.5), D3(0.5, 0.55, 0.5)},
+        {"cylinder", CutKind::Prism, -1, 1, D3(0.95, 0.5, 0.5), D3(0.95, 0.5, 0.95)},
+        {"cone", CutKind::Prism, -1, 0, D3(0.5, 0.9, 0.5), D3(0.8, 0.5, 0.5)},
+    };
+    for (const Round& r : rounds) {
+      const int id = reg.modelId(r.name);
+      CHECK(id >= 0);
+      if (id < 0) continue;
+      Layer l = reg.state(sStone).l[0];
+      l.model = (uint16_t)id;
+      Cut rc;
+      CHECK(layerCut(reg, l, ivec3(0, 0, 0), rc) && rc.kind == r.kind && rc.model.empty());
+      if (r.kind == CutKind::Ball) CHECK(rc.low == r.low);
+      if (r.kind == CutKind::Prism) CHECK(rc.top == r.top && rc.sides >= 64 && !rc.star);
+      CHECK(insideCut(reg, rc, r.in) && !insideCut(reg, rc, r.out));
+    }
+    {  // carving stone with a ball block where it lies leaves the cube less the ball (its facets fit inside the ball)
+      const int sphere = reg.modelId("sphere");
+      if (sphere >= 0) {
+        Layer l = reg.state(sStone).l[0];
+        l.model = (uint16_t)sphere;
+        Cut rc;
+        uint32_t out = 0;
+        CHECK(layerCut(reg, l, ivec3(0, 0, 0), rc) && carveState(reg, sStone, ivec3(0, 0, 0), rc, out) && out);
+        if (out) {
+          const double rest = polyVolume(reg.model(reg.state(out).l[0].model).polys), ball = 4.0 / 3 * kPi * 512;
+          std::printf("  carve: stone less a ball block: %.1f (exact %.1f)\n", rest, 4096 - ball);
+          CHECK(rest > 4096 - ball - 1 && rest < 4096 - ball * 0.93);
+        }
+      }
     }
   }
 }

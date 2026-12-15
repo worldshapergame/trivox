@@ -877,7 +877,7 @@ unmix stone within 10
 
 a ball of blocks (radius 5: 11 blocks across) (makes blocks). Also: `ball` or `orb`.
 
-    sphere [<what it is made of (what you hold when not given)>] [radius <radius (blocks)>] [diameter <diameter>] [size <diameter>] [of <block>] [at <place>] [pointing <which way its top points>] [turned <angle about its axis>] [tilted <angle its top leans away>] [thickness <hollow: how thick its wall is>] [replacing <what it may replace>] [hollow|open|keep|force|static]
+    sphere [<what it is made of (what you hold when not given)>] [radius <radius (blocks)>] [diameter <diameter>] [size <diameter>] [of <block>] [at <place>] [pointing <which way its top points>] [turned <angle about its axis>] [tilted <angle its top leans away>] [thickness <hollow: how thick its wall is>] [replacing <what it may replace>] [hollow|open|keep|force|stepped|static]
 
 - the words right after it: a block (what it is made of (what you hold when not given)), may be left out
 - `radius` or `r`: a number, radius (blocks) (the keyword may be left out)
@@ -894,6 +894,7 @@ a ball of blocks (radius 5: 11 blocks across) (makes blocks). Also: `ball` or `o
 - flag `open`, `no ends` or `open ends`
 - flag `keep`, `keep blocks` or `only air`
 - flag `force`
+- flag `stepped`, `blocky` or `whole blocks`
 - flag `static`, `anchored` or `pinned`
 
 ```cmd
@@ -901,15 +902,16 @@ sphere of glass radius 5
 sphere of stone 8 at there
 ball of ice radius 4 hollow
 sphere of water radius 10 hollow thickness 2
+sphere of stone radius 6 stepped
 ```
 
-a block goes where its centre is inside the shape, so shapes are made of whole blocks. Without `at` it stands on the face you look at. hollow keeps a wall one block thick (thickness N: N blocks); open leaves its ends off. keep only fills air, replacing only changes what matches
+balls, domes, cylinders, discs, cones, pyramids, prisms and turned boxes are smooth: the blocks their surface crosses are trimmed to it exactly, so a ball is round (stepped: whole blocks only, where a block's centre is inside; a shape too big to round is stepped). The others are whole blocks. Without `at` it stands on the face you look at. hollow keeps a wall one block thick (thickness N: N blocks); open leaves its ends off. keep only fills air, replacing only changes what matches
 
 ### ellipsoid
 
 a stretched ball: its three radii (makes blocks). Also: `egg` or `oval`.
 
-    ellipsoid [<what it is made of (what you hold when not given)>] [size <radii (6 4 6)>] [radius <radius (blocks)>] [of <block>] [at <place>] [pointing <which way its top points>] [turned <angle about its axis>] [tilted <angle its top leans away>] [thickness <hollow: how thick its wall is>] [replacing <what it may replace>] [hollow|open|keep|force|static]
+    ellipsoid [<what it is made of (what you hold when not given)>] [size <radii (6 4 6)>] [radius <radius (blocks)>] [of <block>] [at <place>] [pointing <which way its top points>] [turned <angle about its axis>] [tilted <angle its top leans away>] [thickness <hollow: how thick its wall is>] [replacing <what it may replace>] [hollow|open|keep|force|stepped|static]
 
 - the words right after it: a block (what it is made of (what you hold when not given)), may be left out
 - `size` or `sized`: a size, radii (6 4 6) (the keyword may be left out)
@@ -925,6 +927,7 @@ a stretched ball: its three radii (makes blocks). Also: `egg` or `oval`.
 - flag `open`, `no ends` or `open ends`
 - flag `keep`, `keep blocks` or `only air`
 - flag `force`
+- flag `stepped`, `blocky` or `whole blocks`
 - flag `static`, `anchored` or `pinned`
 
 ```cmd
@@ -932,13 +935,13 @@ ellipsoid of stone size 8 4 8
 ellipsoid of leaves size 5 7 5 at there
 ```
 
-a block goes where its centre is inside the shape, so shapes are made of whole blocks. Without `at` it stands on the face you look at. hollow keeps a wall one block thick (thickness N: N blocks); open leaves its ends off. keep only fills air, replacing only changes what matches
+balls, domes, cylinders, discs, cones, pyramids, prisms and turned boxes are smooth: the blocks their surface crosses are trimmed to it exactly, so a ball is round (stepped: whole blocks only, where a block's centre is inside; a shape too big to round is stepped). The others are whole blocks. Without `at` it stands on the face you look at. hollow keeps a wall one block thick (thickness N: N blocks); open leaves its ends off. keep only fills air, replacing only changes what matches
 
 ### dome
 
 half a ball standing on its flat side (makes blocks). Also: `hemisphere` or `half sphere`.
 
-    dome [<what it is made of (what you hold when not given)>] [radius <radius (blocks)>] [diameter <diameter>] [size <diameter>] [of <block>] [at <place>] [pointing <which way its top points>] [turned <angle about its axis>] [tilted <angle its top leans away>] [thickness <hollow: how thick its wall is>] [replacing <what it may replace>] [hollow|open|keep|force|static]
+    dome [<what it is made of (what you hold when not given)>] [radius <radius (blocks)>] [diameter <diameter>] [size <diameter>] [of <block>] [at <place>] [pointing <which way its top points>] [turned <angle about its axis>] [tilted <angle its top leans away>] [thickness <hollow: how thick its wall is>] [replacing <what it may replace>] [hollow|open|keep|force|stepped|static]
 
 - the words right after it: a block (what it is made of (what you hold when not given)), may be left out
 - `radius` or `r`: a number, radius (blocks) (the keyword may be left out)
@@ -955,6 +958,7 @@ half a ball standing on its flat side (makes blocks). Also: `hemisphere` or `hal
 - flag `open`, `no ends` or `open ends`
 - flag `keep`, `keep blocks` or `only air`
 - flag `force`
+- flag `stepped`, `blocky` or `whole blocks`
 - flag `static`, `anchored` or `pinned`
 
 ```cmd
@@ -963,13 +967,13 @@ dome of stone bricks radius 12 hollow
 dome of glass radius 6 pointing down
 ```
 
-a block goes where its centre is inside the shape, so shapes are made of whole blocks. Without `at` it stands on the face you look at. hollow keeps a wall one block thick (thickness N: N blocks); open leaves its ends off. keep only fills air, replacing only changes what matches
+balls, domes, cylinders, discs, cones, pyramids, prisms and turned boxes are smooth: the blocks their surface crosses are trimmed to it exactly, so a ball is round (stepped: whole blocks only, where a block's centre is inside; a shape too big to round is stepped). The others are whole blocks. Without `at` it stands on the face you look at. hollow keeps a wall one block thick (thickness N: N blocks); open leaves its ends off. keep only fills air, replacing only changes what matches
 
 ### cylinder
 
 a round column (tube and pipe: hollow and open) (makes blocks). Also: `tube`, `pipe`, `column`, `pillar` or `cyl`.
 
-    cylinder [<what it is made of (what you hold when not given)>] [radius <radius (blocks)>] [height <height>] [diameter <diameter>] [size <diameter and height>] [of <block>] [at <place>] [pointing <which way its top points>] [turned <angle about its axis>] [tilted <angle its top leans away>] [thickness <hollow: how thick its wall is>] [replacing <what it may replace>] [hollow|open|keep|force|static]
+    cylinder [<what it is made of (what you hold when not given)>] [radius <radius (blocks)>] [height <height>] [diameter <diameter>] [size <diameter and height>] [of <block>] [at <place>] [pointing <which way its top points>] [turned <angle about its axis>] [tilted <angle its top leans away>] [thickness <hollow: how thick its wall is>] [replacing <what it may replace>] [hollow|open|keep|force|stepped|static]
 
 - the words right after it: a block (what it is made of (what you hold when not given)), may be left out
 - `radius` or `r`: a number, radius (blocks) (the keyword may be left out)
@@ -987,6 +991,7 @@ a round column (tube and pipe: hollow and open) (makes blocks). Also: `tube`, `p
 - flag `open`, `no ends` or `open ends`
 - flag `keep`, `keep blocks` or `only air`
 - flag `force`
+- flag `stepped`, `blocky` or `whole blocks`
 - flag `static`, `anchored` or `pinned`
 
 ```cmd
@@ -996,13 +1001,13 @@ pipe of iron radius 2 height 30 pointing east
 pillar of marble radius 1 height 12
 ```
 
-a block goes where its centre is inside the shape, so shapes are made of whole blocks. Without `at` it stands on the face you look at. hollow keeps a wall one block thick (thickness N: N blocks); open leaves its ends off. keep only fills air, replacing only changes what matches
+balls, domes, cylinders, discs, cones, pyramids, prisms and turned boxes are smooth: the blocks their surface crosses are trimmed to it exactly, so a ball is round (stepped: whole blocks only, where a block's centre is inside; a shape too big to round is stepped). The others are whole blocks. Without `at` it stands on the face you look at. hollow keeps a wall one block thick (thickness N: N blocks); open leaves its ends off. keep only fills air, replacing only changes what matches
 
 ### cone
 
 a round cone, its point at the top (makes blocks). Also: `spike`.
 
-    cone [<what it is made of (what you hold when not given)>] [radius <radius (blocks)>] [height <height>] [diameter <diameter>] [size <diameter and height>] [of <block>] [at <place>] [pointing <which way its top points>] [turned <angle about its axis>] [tilted <angle its top leans away>] [thickness <hollow: how thick its wall is>] [replacing <what it may replace>] [hollow|open|keep|force|static]
+    cone [<what it is made of (what you hold when not given)>] [radius <radius (blocks)>] [height <height>] [diameter <diameter>] [size <diameter and height>] [of <block>] [at <place>] [pointing <which way its top points>] [turned <angle about its axis>] [tilted <angle its top leans away>] [thickness <hollow: how thick its wall is>] [replacing <what it may replace>] [hollow|open|keep|force|stepped|static]
 
 - the words right after it: a block (what it is made of (what you hold when not given)), may be left out
 - `radius` or `r`: a number, radius (blocks) (the keyword may be left out)
@@ -1020,6 +1025,7 @@ a round cone, its point at the top (makes blocks). Also: `spike`.
 - flag `open`, `no ends` or `open ends`
 - flag `keep`, `keep blocks` or `only air`
 - flag `force`
+- flag `stepped`, `blocky` or `whole blocks`
 - flag `static`, `anchored` or `pinned`
 
 ```cmd
@@ -1028,13 +1034,13 @@ cone of stone radius 4 height 20
 cone of ice radius 2 height 8 pointing down
 ```
 
-a block goes where its centre is inside the shape, so shapes are made of whole blocks. Without `at` it stands on the face you look at. hollow keeps a wall one block thick (thickness N: N blocks); open leaves its ends off. keep only fills air, replacing only changes what matches
+balls, domes, cylinders, discs, cones, pyramids, prisms and turned boxes are smooth: the blocks their surface crosses are trimmed to it exactly, so a ball is round (stepped: whole blocks only, where a block's centre is inside; a shape too big to round is stepped). The others are whole blocks. Without `at` it stands on the face you look at. hollow keeps a wall one block thick (thickness N: N blocks); open leaves its ends off. keep only fills air, replacing only changes what matches
 
 ### pyramid
 
 a square pyramid (steps of one block when no height is given) (makes blocks). Also: `ziggurat`.
 
-    pyramid [<what it is made of (what you hold when not given)>] [radius <radius (blocks)>] [height <height>] [size <base and height>] [of <block>] [at <place>] [pointing <which way its top points>] [turned <angle about its axis>] [tilted <angle its top leans away>] [thickness <hollow: how thick its wall is>] [replacing <what it may replace>] [hollow|open|keep|force|static]
+    pyramid [<what it is made of (what you hold when not given)>] [radius <radius (blocks)>] [height <height>] [size <base and height>] [of <block>] [at <place>] [pointing <which way its top points>] [turned <angle about its axis>] [tilted <angle its top leans away>] [thickness <hollow: how thick its wall is>] [replacing <what it may replace>] [hollow|open|keep|force|stepped|static]
 
 - the words right after it: a block (what it is made of (what you hold when not given)), may be left out
 - `radius` or `r`: a number, radius (blocks) (the keyword may be left out)
@@ -1051,6 +1057,7 @@ a square pyramid (steps of one block when no height is given) (makes blocks). Al
 - flag `open`, `no ends` or `open ends`
 - flag `keep`, `keep blocks` or `only air`
 - flag `force`
+- flag `stepped`, `blocky` or `whole blocks`
 - flag `static`, `anchored` or `pinned`
 
 ```cmd
@@ -1059,13 +1066,13 @@ pyramid of stone size 21 by 15
 pyramid of gold radius 4 hollow
 ```
 
-a block goes where its centre is inside the shape, so shapes are made of whole blocks. Without `at` it stands on the face you look at. hollow keeps a wall one block thick (thickness N: N blocks); open leaves its ends off. keep only fills air, replacing only changes what matches
+balls, domes, cylinders, discs, cones, pyramids, prisms and turned boxes are smooth: the blocks their surface crosses are trimmed to it exactly, so a ball is round (stepped: whole blocks only, where a block's centre is inside; a shape too big to round is stepped). The others are whole blocks. Without `at` it stands on the face you look at. hollow keeps a wall one block thick (thickness N: N blocks); open leaves its ends off. keep only fills air, replacing only changes what matches
 
 ### box
 
 a box of blocks, width by height by depth (makes blocks). Also: `cuboid`, `block box`, `rectangle` or `room`.
 
-    box [<what it is made of (what you hold when not given)>] [size <width height depth>] [height <height>] [width <width>] [depth <depth>] [of <block>] [at <place>] [pointing <which way its top points>] [turned <angle about its axis>] [tilted <angle its top leans away>] [thickness <hollow: how thick its wall is>] [replacing <what it may replace>] [hollow|open|keep|force|static]
+    box [<what it is made of (what you hold when not given)>] [size <width height depth>] [height <height>] [width <width>] [depth <depth>] [of <block>] [at <place>] [pointing <which way its top points>] [turned <angle about its axis>] [tilted <angle its top leans away>] [thickness <hollow: how thick its wall is>] [replacing <what it may replace>] [hollow|open|keep|force|stepped|static]
 
 - the words right after it: a block (what it is made of (what you hold when not given)), may be left out
 - `size` or `sized`: a size, width height depth (the keyword may be left out)
@@ -1083,6 +1090,7 @@ a box of blocks, width by height by depth (makes blocks). Also: `cuboid`, `block
 - flag `open`, `no ends` or `open ends`
 - flag `keep`, `keep blocks` or `only air`
 - flag `force`
+- flag `stepped`, `blocky` or `whole blocks`
 - flag `static`, `anchored` or `pinned`
 
 ```cmd
@@ -1092,13 +1100,13 @@ room of stone bricks 12x6x10 hollow
 box of glass 3 turned 45
 ```
 
-a block goes where its centre is inside the shape, so shapes are made of whole blocks. Without `at` it stands on the face you look at. hollow keeps a wall one block thick (thickness N: N blocks); open leaves its ends off. keep only fills air, replacing only changes what matches
+balls, domes, cylinders, discs, cones, pyramids, prisms and turned boxes are smooth: the blocks their surface crosses are trimmed to it exactly, so a ball is round (stepped: whole blocks only, where a block's centre is inside; a shape too big to round is stepped). The others are whole blocks. Without `at` it stands on the face you look at. hollow keeps a wall one block thick (thickness N: N blocks); open leaves its ends off. keep only fills air, replacing only changes what matches
 
 ### torus
 
 a ring: its radius, and how thick the ring is (makes blocks). Also: `ring`, `donut` or `doughnut`.
 
-    torus [<what it is made of (what you hold when not given)>] [radius <radius (blocks)>] [tube <the ring's own radius>] [of <block>] [at <place>] [pointing <which way its top points>] [turned <angle about its axis>] [tilted <angle its top leans away>] [thickness <hollow: how thick its wall is>] [replacing <what it may replace>] [hollow|open|keep|force|static]
+    torus [<what it is made of (what you hold when not given)>] [radius <radius (blocks)>] [tube <the ring's own radius>] [of <block>] [at <place>] [pointing <which way its top points>] [turned <angle about its axis>] [tilted <angle its top leans away>] [thickness <hollow: how thick its wall is>] [replacing <what it may replace>] [hollow|open|keep|force|stepped|static]
 
 - the words right after it: a block (what it is made of (what you hold when not given)), may be left out
 - `radius` or `r`: a number, radius (blocks) (the keyword may be left out)
@@ -1114,6 +1122,7 @@ a ring: its radius, and how thick the ring is (makes blocks). Also: `ring`, `don
 - flag `open`, `no ends` or `open ends`
 - flag `keep`, `keep blocks` or `only air`
 - flag `force`
+- flag `stepped`, `blocky` or `whole blocks`
 - flag `static`, `anchored` or `pinned`
 
 ```cmd
@@ -1122,13 +1131,13 @@ ring of gold radius 6 pointing north
 donut of ice radius 8 tube 3 hollow
 ```
 
-a block goes where its centre is inside the shape, so shapes are made of whole blocks. Without `at` it stands on the face you look at. hollow keeps a wall one block thick (thickness N: N blocks); open leaves its ends off. keep only fills air, replacing only changes what matches
+balls, domes, cylinders, discs, cones, pyramids, prisms and turned boxes are smooth: the blocks their surface crosses are trimmed to it exactly, so a ball is round (stepped: whole blocks only, where a block's centre is inside; a shape too big to round is stepped). The others are whole blocks. Without `at` it stands on the face you look at. hollow keeps a wall one block thick (thickness N: N blocks); open leaves its ends off. keep only fills air, replacing only changes what matches
 
 ### disc
 
 a flat round floor, one block thick (or as high as you say) (makes blocks). Also: `disk`, `circle` or `round floor`.
 
-    disc [<what it is made of (what you hold when not given)>] [radius <radius (blocks)>] [height <height>] [diameter <diameter>] [of <block>] [at <place>] [pointing <which way its top points>] [turned <angle about its axis>] [tilted <angle its top leans away>] [thickness <hollow: how thick its wall is>] [replacing <what it may replace>] [hollow|open|keep|force|static]
+    disc [<what it is made of (what you hold when not given)>] [radius <radius (blocks)>] [height <height>] [diameter <diameter>] [of <block>] [at <place>] [pointing <which way its top points>] [turned <angle about its axis>] [tilted <angle its top leans away>] [thickness <hollow: how thick its wall is>] [replacing <what it may replace>] [hollow|open|keep|force|stepped|static]
 
 - the words right after it: a block (what it is made of (what you hold when not given)), may be left out
 - `radius` or `r`: a number, radius (blocks) (the keyword may be left out)
@@ -1145,6 +1154,7 @@ a flat round floor, one block thick (or as high as you say) (makes blocks). Also
 - flag `open`, `no ends` or `open ends`
 - flag `keep`, `keep blocks` or `only air`
 - flag `force`
+- flag `stepped`, `blocky` or `whole blocks`
 - flag `static`, `anchored` or `pinned`
 
 ```cmd
@@ -1154,13 +1164,13 @@ circle of stone radius 10 hollow
 disc of glass radius 5 pointing north
 ```
 
-a block goes where its centre is inside the shape, so shapes are made of whole blocks. Without `at` it stands on the face you look at. hollow keeps a wall one block thick (thickness N: N blocks); open leaves its ends off. keep only fills air, replacing only changes what matches
+balls, domes, cylinders, discs, cones, pyramids, prisms and turned boxes are smooth: the blocks their surface crosses are trimmed to it exactly, so a ball is round (stepped: whole blocks only, where a block's centre is inside; a shape too big to round is stepped). The others are whole blocks. Without `at` it stands on the face you look at. hollow keeps a wall one block thick (thickness N: N blocks); open leaves its ends off. keep only fills air, replacing only changes what matches
 
 ### arch
 
 a round arch you can walk through (makes blocks). Also: `archway` or `gate`.
 
-    arch [<what it is made of (what you hold when not given)>] [size <width height depth>] [height <height>] [width <width>] [depth <depth>] [band <how thick the arch is>] [of <block>] [at <place>] [pointing <which way its top points>] [turned <angle about its axis>] [tilted <angle its top leans away>] [thickness <hollow: how thick its wall is>] [replacing <what it may replace>] [hollow|open|keep|force|static]
+    arch [<what it is made of (what you hold when not given)>] [size <width height depth>] [height <height>] [width <width>] [depth <depth>] [band <how thick the arch is>] [of <block>] [at <place>] [pointing <which way its top points>] [turned <angle about its axis>] [tilted <angle its top leans away>] [thickness <hollow: how thick its wall is>] [replacing <what it may replace>] [hollow|open|keep|force|stepped|static]
 
 - the words right after it: a block (what it is made of (what you hold when not given)), may be left out
 - `size` or `sized`: a size, width height depth (the keyword may be left out)
@@ -1179,6 +1189,7 @@ a round arch you can walk through (makes blocks). Also: `archway` or `gate`.
 - flag `open`, `no ends` or `open ends`
 - flag `keep`, `keep blocks` or `only air`
 - flag `force`
+- flag `stepped`, `blocky` or `whole blocks`
 - flag `static`, `anchored` or `pinned`
 
 ```cmd
@@ -1187,13 +1198,13 @@ arch of stone 7 by 6 by 2
 archway of planks width 5 height 6 turned 90
 ```
 
-a block goes where its centre is inside the shape, so shapes are made of whole blocks. Without `at` it stands on the face you look at. hollow keeps a wall one block thick (thickness N: N blocks); open leaves its ends off. keep only fills air, replacing only changes what matches
+balls, domes, cylinders, discs, cones, pyramids, prisms and turned boxes are smooth: the blocks their surface crosses are trimmed to it exactly, so a ball is round (stepped: whole blocks only, where a block's centre is inside; a shape too big to round is stepped). The others are whole blocks. Without `at` it stands on the face you look at. hollow keeps a wall one block thick (thickness N: N blocks); open leaves its ends off. keep only fills air, replacing only changes what matches
 
 ### helix
 
 a spiral going up round an axis (makes blocks). Also: `spiral`, `coil` or `corkscrew`.
 
-    helix [<what it is made of (what you hold when not given)>] [radius <radius (blocks)>] [height <height>] [turns <how many times round>] [tube <how thick>] [of <block>] [at <place>] [pointing <which way its top points>] [turned <angle about its axis>] [tilted <angle its top leans away>] [thickness <hollow: how thick its wall is>] [replacing <what it may replace>] [hollow|open|keep|force|static]
+    helix [<what it is made of (what you hold when not given)>] [radius <radius (blocks)>] [height <height>] [turns <how many times round>] [tube <how thick>] [of <block>] [at <place>] [pointing <which way its top points>] [turned <angle about its axis>] [tilted <angle its top leans away>] [thickness <hollow: how thick its wall is>] [replacing <what it may replace>] [hollow|open|keep|force|stepped|static]
 
 - the words right after it: a block (what it is made of (what you hold when not given)), may be left out
 - `radius` or `r`: a number, radius (blocks) (the keyword may be left out)
@@ -1211,6 +1222,7 @@ a spiral going up round an axis (makes blocks). Also: `spiral`, `coil` or `corks
 - flag `open`, `no ends` or `open ends`
 - flag `keep`, `keep blocks` or `only air`
 - flag `force`
+- flag `stepped`, `blocky` or `whole blocks`
 - flag `static`, `anchored` or `pinned`
 
 ```cmd
@@ -1219,13 +1231,13 @@ spiral of glowstone radius 6 height 30
 coil of copper radius 2 height 10 turns 5
 ```
 
-a block goes where its centre is inside the shape, so shapes are made of whole blocks. Without `at` it stands on the face you look at. hollow keeps a wall one block thick (thickness N: N blocks); open leaves its ends off. keep only fills air, replacing only changes what matches
+balls, domes, cylinders, discs, cones, pyramids, prisms and turned boxes are smooth: the blocks their surface crosses are trimmed to it exactly, so a ball is round (stepped: whole blocks only, where a block's centre is inside; a shape too big to round is stepped). The others are whole blocks. Without `at` it stands on the face you look at. hollow keeps a wall one block thick (thickness N: N blocks); open leaves its ends off. keep only fills air, replacing only changes what matches
 
 ### ramp
 
 a solid slope rising away from you (makes blocks). Also: `slope` or `wedge`.
 
-    ramp [<what it is made of (what you hold when not given)>] [height <height>] [size <width height length>] [width <width>] [depth <length>] [of <block>] [at <place>] [pointing <which way its top points>] [turned <angle about its axis>] [tilted <angle its top leans away>] [thickness <hollow: how thick its wall is>] [replacing <what it may replace>] [hollow|open|keep|force|static]
+    ramp [<what it is made of (what you hold when not given)>] [height <height>] [size <width height length>] [width <width>] [depth <length>] [of <block>] [at <place>] [pointing <which way its top points>] [turned <angle about its axis>] [tilted <angle its top leans away>] [thickness <hollow: how thick its wall is>] [replacing <what it may replace>] [hollow|open|keep|force|stepped|static]
 
 - the words right after it: a block (what it is made of (what you hold when not given)), may be left out
 - `height`, `high` or `tall`: a number, height
@@ -1243,6 +1255,7 @@ a solid slope rising away from you (makes blocks). Also: `slope` or `wedge`.
 - flag `open`, `no ends` or `open ends`
 - flag `keep`, `keep blocks` or `only air`
 - flag `force`
+- flag `stepped`, `blocky` or `whole blocks`
 - flag `static`, `anchored` or `pinned`
 
 ```cmd
@@ -1251,13 +1264,13 @@ slope of grass 5 by 3 by 12
 ramp of planks height 5 turned 90
 ```
 
-a block goes where its centre is inside the shape, so shapes are made of whole blocks. Without `at` it stands on the face you look at. hollow keeps a wall one block thick (thickness N: N blocks); open leaves its ends off. keep only fills air, replacing only changes what matches
+balls, domes, cylinders, discs, cones, pyramids, prisms and turned boxes are smooth: the blocks their surface crosses are trimmed to it exactly, so a ball is round (stepped: whole blocks only, where a block's centre is inside; a shape too big to round is stepped). The others are whole blocks. Without `at` it stands on the face you look at. hollow keeps a wall one block thick (thickness N: N blocks); open leaves its ends off. keep only fills air, replacing only changes what matches
 
 ### staircase
 
 solid steps going up away from you (makes blocks). Also: `stairway`, `steps` or `stair steps`.
 
-    staircase [<what it is made of (what you hold when not given)>] [height <height>] [width <width>] [tread <how deep each step is>] [of <block>] [at <place>] [pointing <which way its top points>] [turned <angle about its axis>] [tilted <angle its top leans away>] [thickness <hollow: how thick its wall is>] [replacing <what it may replace>] [hollow|open|keep|force|static]
+    staircase [<what it is made of (what you hold when not given)>] [height <height>] [width <width>] [tread <how deep each step is>] [of <block>] [at <place>] [pointing <which way its top points>] [turned <angle about its axis>] [tilted <angle its top leans away>] [thickness <hollow: how thick its wall is>] [replacing <what it may replace>] [hollow|open|keep|force|stepped|static]
 
 - the words right after it: a block (what it is made of (what you hold when not given)), may be left out
 - `height`, `high` or `tall`: a number, height
@@ -1274,6 +1287,7 @@ solid steps going up away from you (makes blocks). Also: `stairway`, `steps` or 
 - flag `open`, `no ends` or `open ends`
 - flag `keep`, `keep blocks` or `only air`
 - flag `force`
+- flag `stepped`, `blocky` or `whole blocks`
 - flag `static`, `anchored` or `pinned`
 
 ```cmd
@@ -1282,13 +1296,13 @@ steps of planks height 5 tread 2
 staircase of stone bricks height 10 turned 90
 ```
 
-a block goes where its centre is inside the shape, so shapes are made of whole blocks. Without `at` it stands on the face you look at. hollow keeps a wall one block thick (thickness N: N blocks); open leaves its ends off. keep only fills air, replacing only changes what matches
+balls, domes, cylinders, discs, cones, pyramids, prisms and turned boxes are smooth: the blocks their surface crosses are trimmed to it exactly, so a ball is round (stepped: whole blocks only, where a block's centre is inside; a shape too big to round is stepped). The others are whole blocks. Without `at` it stands on the face you look at. hollow keeps a wall one block thick (thickness N: N blocks); open leaves its ends off. keep only fills air, replacing only changes what matches
 
 ### prism
 
 a column with flat sides (6 when not given) (makes blocks). Also: `hexagon`, `octagon` or `polygon`.
 
-    prism [<what it is made of (what you hold when not given)>] [radius <radius (blocks)>] [height <height>] [sides <how many sides>] [of <block>] [at <place>] [pointing <which way its top points>] [turned <angle about its axis>] [tilted <angle its top leans away>] [thickness <hollow: how thick its wall is>] [replacing <what it may replace>] [hollow|open|keep|force|static]
+    prism [<what it is made of (what you hold when not given)>] [radius <radius (blocks)>] [height <height>] [sides <how many sides>] [of <block>] [at <place>] [pointing <which way its top points>] [turned <angle about its axis>] [tilted <angle its top leans away>] [thickness <hollow: how thick its wall is>] [replacing <what it may replace>] [hollow|open|keep|force|stepped|static]
 
 - the words right after it: a block (what it is made of (what you hold when not given)), may be left out
 - `radius` or `r`: a number, radius (blocks) (the keyword may be left out)
@@ -1305,6 +1319,7 @@ a column with flat sides (6 when not given) (makes blocks). Also: `hexagon`, `oc
 - flag `open`, `no ends` or `open ends`
 - flag `keep`, `keep blocks` or `only air`
 - flag `force`
+- flag `stepped`, `blocky` or `whole blocks`
 - flag `static`, `anchored` or `pinned`
 
 ```cmd
@@ -1313,13 +1328,13 @@ prism of glass radius 4 height 10 sides 8
 hexagon of basalt radius 3 height 2
 ```
 
-a block goes where its centre is inside the shape, so shapes are made of whole blocks. Without `at` it stands on the face you look at. hollow keeps a wall one block thick (thickness N: N blocks); open leaves its ends off. keep only fills air, replacing only changes what matches
+balls, domes, cylinders, discs, cones, pyramids, prisms and turned boxes are smooth: the blocks their surface crosses are trimmed to it exactly, so a ball is round (stepped: whole blocks only, where a block's centre is inside; a shape too big to round is stepped). The others are whole blocks. Without `at` it stands on the face you look at. hollow keeps a wall one block thick (thickness N: N blocks); open leaves its ends off. keep only fills air, replacing only changes what matches
 
 ### write
 
 letters of the game's font made of blocks, standing up, read from where you are (makes blocks). Also: `text`, `letters` or `sign text`.
 
-    write [<what it is made of (what you hold when not given)>] text <"what it says"> [scale <how big (1: 8 blocks tall)>] [depth <how thick>] [of <block>] [at <place>] [pointing <which way its top points>] [turned <angle about its axis>] [tilted <angle its top leans away>] [thickness <hollow: how thick its wall is>] [replacing <what it may replace>] [hollow|open|keep|force|static]
+    write [<what it is made of (what you hold when not given)>] text <"what it says"> [scale <how big (1: 8 blocks tall)>] [depth <how thick>] [of <block>] [at <place>] [pointing <which way its top points>] [turned <angle about its axis>] [tilted <angle its top leans away>] [thickness <hollow: how thick its wall is>] [replacing <what it may replace>] [hollow|open|keep|force|stepped|static]
 
 - the words right after it: a block (what it is made of (what you hold when not given)), may be left out
 - `text`, `saying` or `the words`: some text, "what it says" (needed) (the keyword may be left out)
@@ -1336,6 +1351,7 @@ letters of the game's font made of blocks, standing up, read from where you are 
 - flag `open`, `no ends` or `open ends`
 - flag `keep`, `keep blocks` or `only air`
 - flag `force`
+- flag `stepped`, `blocky` or `whole blocks`
 - flag `static`, `anchored` or `pinned`
 
 ```cmd
@@ -1344,7 +1360,249 @@ write "TRIVOX" with gold at there scale 2
 write "Welcome" with glowstone depth 2 turned 90
 ```
 
-a block goes where its centre is inside the shape, so shapes are made of whole blocks. Without `at` it stands on the face you look at. hollow keeps a wall one block thick (thickness N: N blocks); open leaves its ends off. keep only fills air, replacing only changes what matches
+balls, domes, cylinders, discs, cones, pyramids, prisms and turned boxes are smooth: the blocks their surface crosses are trimmed to it exactly, so a ball is round (stepped: whole blocks only, where a block's centre is inside; a shape too big to round is stepped). The others are whole blocks. Without `at` it stands on the face you look at. hollow keeps a wall one block thick (thickness N: N blocks); open leaves its ends off. keep only fills air, replacing only changes what matches
+
+### carve sphere
+
+carves a ball out of what is there (into what you look at, or at a place) (removes or replaces blocks). Also: `carve ball` or `carve orb`.
+
+    carve sphere [radius <radius (blocks)>] [diameter <diameter>] [size <diameter>] [at <place>] [pointing <which way it goes in>] [turned <angle about its axis>] [tilted <angle its top leans away>] [only <what it may carve>] [stepped|force]
+
+- `radius` or `r`: a number, radius (blocks) (the keyword may be left out)
+- `diameter`, `across` or `wide`: a number, diameter
+- `size` or `sized`: a size, diameter
+- `at`, `on`, `centered on`, `centred on`, `around` or `into`: a place, place (the keyword may be left out)
+- `pointing`, `along`, `lying` or `axis`: an axis, which way it goes in
+- `turned` or `rotated`: an angle, angle about its axis
+- `tilted` or `tipped`: an angle, angle its top leans away
+- `only`, `only carving` or `replacing`: what blocks, what it may carve
+- flag `stepped`, `blocky` or `whole blocks`
+- flag `force`
+
+```cmd
+carve sphere radius 3
+carve sphere radius 5 at there
+carve ball radius 2 at ~ ~-3 ~ stepped
+```
+
+smooth: the blocks its surface crosses are carved to it exactly, whatever their shape, so the hole is round (stepped: whole blocks whose centre is inside). Without `at` it goes into the block you look at, through the face you look at. only takes out only blocks that match
+
+### carve ellipsoid
+
+carves a stretched ball out of what is there (removes or replaces blocks). Also: `carve egg` or `carve oval`.
+
+    carve ellipsoid [size <radii (6 4 6)>] [radius <radius (blocks)>] [at <place>] [pointing <which way it goes in>] [turned <angle about its axis>] [tilted <angle its top leans away>] [only <what it may carve>] [stepped|force]
+
+- `size` or `sized`: a size, radii (6 4 6) (the keyword may be left out)
+- `radius` or `r`: a number, radius (blocks) (the keyword may be left out)
+- `at`, `on`, `centered on`, `centred on`, `around` or `into`: a place, place (the keyword may be left out)
+- `pointing`, `along`, `lying` or `axis`: an axis, which way it goes in
+- `turned` or `rotated`: an angle, angle about its axis
+- `tilted` or `tipped`: an angle, angle its top leans away
+- `only`, `only carving` or `replacing`: what blocks, what it may carve
+- flag `stepped`, `blocky` or `whole blocks`
+- flag `force`
+
+```cmd
+carve ellipsoid size 6 3 6
+carve egg size 2 4 2 at there
+```
+
+smooth: the blocks its surface crosses are carved to it exactly, whatever their shape, so the hole is round (stepped: whole blocks whose centre is inside). Without `at` it goes into the block you look at, through the face you look at. only takes out only blocks that match
+
+### carve dome
+
+carves a dome into what you look at (a niche in a wall, a hollow under a hill) (removes or replaces blocks). Also: `carve hemisphere` or `carve half sphere`.
+
+    carve dome [radius <radius (blocks)>] [diameter <diameter>] [size <diameter>] [at <place>] [pointing <which way it goes in>] [turned <angle about its axis>] [tilted <angle its top leans away>] [only <what it may carve>] [stepped|force]
+
+- `radius` or `r`: a number, radius (blocks) (the keyword may be left out)
+- `diameter`, `across` or `wide`: a number, diameter
+- `size` or `sized`: a size, diameter
+- `at`, `on`, `centered on`, `centred on`, `around` or `into`: a place, place (the keyword may be left out)
+- `pointing`, `along`, `lying` or `axis`: an axis, which way it goes in
+- `turned` or `rotated`: an angle, angle about its axis
+- `tilted` or `tipped`: an angle, angle its top leans away
+- `only`, `only carving` or `replacing`: what blocks, what it may carve
+- flag `stepped`, `blocky` or `whole blocks`
+- flag `force`
+
+```cmd
+carve dome radius 3
+carve dome radius 6 at there pointing up
+```
+
+smooth: the blocks its surface crosses are carved to it exactly, whatever their shape, so the hole is round (stepped: whole blocks whose centre is inside). Without `at` it goes into the block you look at, through the face you look at. only takes out only blocks that match
+
+### carve cylinder
+
+carves a round hole into what you look at (a well, a tunnel) (removes or replaces blocks). Also: `carve tube`, `carve pipe`, `carve column`, `carve pillar`, `carve cyl`, `carve tunnel`, `carve well` or `carve shaft`.
+
+    carve cylinder [radius <radius (blocks)>] [height <height>] [diameter <diameter>] [size <diameter and height>] [at <place>] [pointing <which way it goes in>] [turned <angle about its axis>] [tilted <angle its top leans away>] [only <what it may carve>] [stepped|force]
+
+- `radius` or `r`: a number, radius (blocks) (the keyword may be left out)
+- `height`, `high` or `tall`: a number, height
+- `diameter`, `across` or `wide`: a number, diameter
+- `size` or `sized`: a size, diameter and height
+- `at`, `on`, `centered on`, `centred on`, `around` or `into`: a place, place (the keyword may be left out)
+- `pointing`, `along`, `lying` or `axis`: an axis, which way it goes in
+- `turned` or `rotated`: an angle, angle about its axis
+- `tilted` or `tipped`: an angle, angle its top leans away
+- `only`, `only carving` or `replacing`: what blocks, what it may carve
+- flag `stepped`, `blocky` or `whole blocks`
+- flag `force`
+
+```cmd
+carve cylinder radius 1 height 12
+carve tunnel radius 2 height 20 at there pointing north
+carve well radius 2 height 10
+```
+
+smooth: the blocks its surface crosses are carved to it exactly, whatever their shape, so the hole is round (stepped: whole blocks whose centre is inside). Without `at` it goes into the block you look at, through the face you look at. only takes out only blocks that match
+
+### carve cone
+
+carves a cone-shaped hole into what you look at (removes or replaces blocks). Also: `carve spike`.
+
+    carve cone [radius <radius (blocks)>] [height <height>] [diameter <diameter>] [size <diameter and height>] [at <place>] [pointing <which way it goes in>] [turned <angle about its axis>] [tilted <angle its top leans away>] [only <what it may carve>] [stepped|force]
+
+- `radius` or `r`: a number, radius (blocks) (the keyword may be left out)
+- `height`, `high` or `tall`: a number, height
+- `diameter`, `across` or `wide`: a number, diameter
+- `size` or `sized`: a size, diameter and height
+- `at`, `on`, `centered on`, `centred on`, `around` or `into`: a place, place (the keyword may be left out)
+- `pointing`, `along`, `lying` or `axis`: an axis, which way it goes in
+- `turned` or `rotated`: an angle, angle about its axis
+- `tilted` or `tipped`: an angle, angle its top leans away
+- `only`, `only carving` or `replacing`: what blocks, what it may carve
+- flag `stepped`, `blocky` or `whole blocks`
+- flag `force`
+
+```cmd
+carve cone radius 3 height 6
+carve cone radius 4 height 8 at there pointing down
+```
+
+smooth: the blocks its surface crosses are carved to it exactly, whatever their shape, so the hole is round (stepped: whole blocks whose centre is inside). Without `at` it goes into the block you look at, through the face you look at. only takes out only blocks that match
+
+### carve pyramid
+
+carves a pyramid-shaped hole into what you look at (removes or replaces blocks). Also: `carve ziggurat`.
+
+    carve pyramid [radius <radius (blocks)>] [height <height>] [size <base and height>] [at <place>] [pointing <which way it goes in>] [turned <angle about its axis>] [tilted <angle its top leans away>] [only <what it may carve>] [stepped|force]
+
+- `radius` or `r`: a number, radius (blocks) (the keyword may be left out)
+- `height`, `high` or `tall`: a number, height
+- `size` or `sized`: a size, base and height
+- `at`, `on`, `centered on`, `centred on`, `around` or `into`: a place, place (the keyword may be left out)
+- `pointing`, `along`, `lying` or `axis`: an axis, which way it goes in
+- `turned` or `rotated`: an angle, angle about its axis
+- `tilted` or `tipped`: an angle, angle its top leans away
+- `only`, `only carving` or `replacing`: what blocks, what it may carve
+- flag `stepped`, `blocky` or `whole blocks`
+- flag `force`
+
+```cmd
+carve pyramid radius 3
+```
+
+smooth: the blocks its surface crosses are carved to it exactly, whatever their shape, so the hole is round (stepped: whole blocks whose centre is inside). Without `at` it goes into the block you look at, through the face you look at. only takes out only blocks that match
+
+### carve box
+
+carves a box out (turned or tilted: trimmed exactly) (removes or replaces blocks). Also: `carve cuboid`, `carve block box`, `carve rectangle` or `carve room`.
+
+    carve box [size <width height depth>] [height <height>] [width <width>] [depth <depth>] [at <place>] [pointing <which way it goes in>] [turned <angle about its axis>] [tilted <angle its top leans away>] [only <what it may carve>] [stepped|force]
+
+- `size` or `sized`: a size, width height depth (the keyword may be left out)
+- `height`, `high` or `tall`: a number, height
+- `width` or `wide`: a number, width
+- `depth` or `deep`: a number, depth
+- `at`, `on`, `centered on`, `centred on`, `around` or `into`: a place, place (the keyword may be left out)
+- `pointing`, `along`, `lying` or `axis`: an axis, which way it goes in
+- `turned` or `rotated`: an angle, angle about its axis
+- `tilted` or `tipped`: an angle, angle its top leans away
+- `only`, `only carving` or `replacing`: what blocks, what it may carve
+- flag `stepped`, `blocky` or `whole blocks`
+- flag `force`
+
+```cmd
+carve box 3 by 4 by 6
+carve box 5 by 3 by 5 at there turned 30
+```
+
+smooth: the blocks its surface crosses are carved to it exactly, whatever their shape, so the hole is round (stepped: whole blocks whose centre is inside). Without `at` it goes into the block you look at, through the face you look at. only takes out only blocks that match
+
+### carve disc
+
+carves a round slot, one block deep (removes or replaces blocks). Also: `carve disk`, `carve circle` or `carve round floor`.
+
+    carve disc [radius <radius (blocks)>] [height <height>] [diameter <diameter>] [at <place>] [pointing <which way it goes in>] [turned <angle about its axis>] [tilted <angle its top leans away>] [only <what it may carve>] [stepped|force]
+
+- `radius` or `r`: a number, radius (blocks) (the keyword may be left out)
+- `height`, `high` or `tall`: a number, height
+- `diameter`, `across` or `wide`: a number, diameter
+- `at`, `on`, `centered on`, `centred on`, `around` or `into`: a place, place (the keyword may be left out)
+- `pointing`, `along`, `lying` or `axis`: an axis, which way it goes in
+- `turned` or `rotated`: an angle, angle about its axis
+- `tilted` or `tipped`: an angle, angle its top leans away
+- `only`, `only carving` or `replacing`: what blocks, what it may carve
+- flag `stepped`, `blocky` or `whole blocks`
+- flag `force`
+
+```cmd
+carve disc radius 3
+```
+
+smooth: the blocks its surface crosses are carved to it exactly, whatever their shape, so the hole is round (stepped: whole blocks whose centre is inside). Without `at` it goes into the block you look at, through the face you look at. only takes out only blocks that match
+
+### carve prism
+
+carves a hole with flat sides (6 when not given) (removes or replaces blocks). Also: `carve hexagon`, `carve octagon` or `carve polygon`.
+
+    carve prism [radius <radius (blocks)>] [height <height>] [sides <how many sides>] [at <place>] [pointing <which way it goes in>] [turned <angle about its axis>] [tilted <angle its top leans away>] [only <what it may carve>] [stepped|force]
+
+- `radius` or `r`: a number, radius (blocks) (the keyword may be left out)
+- `height`, `high` or `tall`: a number, height
+- `sides` or `sided`: a number, how many sides
+- `at`, `on`, `centered on`, `centred on`, `around` or `into`: a place, place (the keyword may be left out)
+- `pointing`, `along`, `lying` or `axis`: an axis, which way it goes in
+- `turned` or `rotated`: an angle, angle about its axis
+- `tilted` or `tipped`: an angle, angle its top leans away
+- `only`, `only carving` or `replacing`: what blocks, what it may carve
+- flag `stepped`, `blocky` or `whole blocks`
+- flag `force`
+
+```cmd
+carve prism radius 2 height 6 sides 8
+```
+
+smooth: the blocks its surface crosses are carved to it exactly, whatever their shape, so the hole is round (stepped: whole blocks whose centre is inside). Without `at` it goes into the block you look at, through the face you look at. only takes out only blocks that match
+
+### carve with
+
+carves the shape of a block (any model, turned and sized as you say) out of what is there (removes or replaces blocks). Also: `carve using` or `carve out with`.
+
+    carve with <the block whose shape cuts> [at <place (its middle)>] [turned <angle about the up axis>] [tilted <angle its top leans away from you>] [rolled <angle about the way you look>] [sized <how many times as big (across, up, along)>] [only <what it may carve>] [stepped|force]
+
+- the words right after it: a block (the block whose shape cuts), needed
+- `at`, `on`, `centered on`, `centred on`, `around` or `into`: a place, place (its middle) (the keyword may be left out)
+- `turned` or `rotated`: an angle, angle about the up axis
+- `tilted` or `tipped`: an angle, angle its top leans away from you
+- `rolled` or `rolling`: an angle, angle about the way you look
+- `sized`, `scaled` or `times`: a size, how many times as big (across, up, along)
+- `only`, `only carving` or `replacing`: what blocks, what it may carve
+- flag `stepped`, `blocky` or `whole blocks`
+- flag `force`
+
+```cmd
+carve with sphere stone at there
+carve with sphere stone at there sized 3
+carve with slab stone at there tilted 30
+carve with cylinder stone at there sized 2 6 2 tilted 90
+```
+
+the block's exact shape is cut out of every block it reaches, whatever their shape (stepped: whole blocks whose centre is inside). Without `at` its middle is in the block you look at
 
 ### line
 
