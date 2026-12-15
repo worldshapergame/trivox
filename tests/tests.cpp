@@ -9630,6 +9630,8 @@ int main(int argc, char** argv) {
     testTruder();
   } else if (c.ok && only && std::string(only) == "carve") {  // (carved models: any block cut by any solid)
     testCarve(c);
+  } else if (only && std::string(only) == "select") {  // (Select: joined blocks, sides, a floating copy's moves)
+    testSelect();
   } else if (c.ok && only && std::string(only) == "buildundo") {  // (undo by hand: one step per action, per player)
     testBuildUndo(c, tmp);
   } else if (c.ok && only && std::string(only) == "climb") {  // (ladders: climbing them, the houses' ladders)
@@ -9691,6 +9693,7 @@ int main(int argc, char** argv) {
     testStrokes(c);
     testTruder();
     testCarve(c);
+    testSelect();
     testBuildUndo(c, tmp);
     testSlopes(c);
     testCommands(c, tmp);

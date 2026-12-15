@@ -1,6 +1,8 @@
 // ---------------------------------------------------------------- the build tools' core (src/build/shaper.h)
 // Moves, stamps (exact and stepped), repeats, copies and the survival limits. Included by tests.cpp (it uses
 // Content, CHECK and the helpers there).
+#include <algorithm>
+#include "build/select.h"
 #include "build/shaper.h"
 #include "cmd/transform.h"
 
@@ -363,4 +365,69 @@ static void testBuildUndo(Content& c, const std::string& tmp) {
   for (int i = 0; i < 120; i++) hand(0, {{ivec3(20 + i % 10, y1, 20 + i / 10), stone}});
   CHECK(host.session(0).undo.size() == host.undoMax);
   std::printf("buildundo: steps kept %zu\n", host.session(0).undo.size());
+}
+
+// Select's core (src/build/select.h): joined blocks, a box's sides under a ray, dragging along a line, and a floating
+// copy's moves (+N ends exactly on the ghost, -N is the same step again and again, smear's count)
+static void testSelect() {
+  using namespace build;
+  using buildtest::sameMove;
+  // ---- the blocks joined to one: an L of 5 and one apart
+  {
+    const std::vector<ivec3> L = {{0, 0, 0}, {1, 0, 0}, {2, 0, 0}, {2, 1, 0}, {2, 2, 0}, {5, 5, 5}};
+    auto same = [&](ivec3 c) { return std::find(L.begin(), L.end(), c) != L.end(); };
+    std::vector<ivec3> out;
+    CHECK(connectedCells(same, ivec3(0, 0, 0), 100, out));
+    CHECK(out.size() == 5 && out[0] == ivec3(0, 0, 0));
+    CHECK(std::find(out.begin(), out.end(), ivec3(5, 5, 5)) == out.end());
+    CHECK(!connectedCells(same, ivec3(0, 0, 0), 3, out) && out.size() == 3);
+    CHECK(connectedCells(same, ivec3(9, 9, 9), 100, out) && out.empty());
+    ivec3 lo(0, 0, 0), hi(1, 1, 1);
+    growBox(lo, hi, ivec3(-2, 4, 1));
+    CHECK(lo == ivec3(-2, 0, 0) && hi == ivec3(1, 4, 1));
+  }
+  // ---- a box's sides (cells 0..1: space 0..2)
+  {
+    const ivec3 lo(0, 0, 0), hi(1, 1, 1);
+    double at = -1;
+    CHECK(boxSideHit(lo, hi, D3(-5, 1, 1), D3(1, 0, 0), 100, &at) == 1 && std::fabs(at - 5) < 1e-9);  // (its -x side)
+    CHECK(boxSideHit(lo, hi, D3(1, 10, 1), D3(0, -1, 0), 100, &at) == 2 && std::fabs(at - 8) < 1e-9);  // (its top)
+    CHECK(boxSideHit(lo, hi, D3(1, 1, 9), D3(0, 0, -1), 100) == 4);
+    CHECK(boxSideHit(lo, hi, D3(-5, 1, 1), D3(1, 0, 0), 4) == -1);   // (too far)
+    CHECK(boxSideHit(lo, hi, D3(1, 1, 1), D3(1, 0, 0), 100) == -1);  // (from inside)
+    CHECK(boxSideHit(lo, hi, D3(-5, 7, 1), D3(1, 0, 0), 100) == -1); // (past it)
+  }
+  // ---- along a line: the upright through 0, seen along -x from 3 up
+  {
+    double s = 0;
+    CHECK(alongLine(D3(0, 0, 0), D3(0, 1, 0), D3(5, 3, 0), D3(-1, 0, 0), s) && std::fabs(s - 3) < 1e-9);
+    CHECK(!alongLine(D3(0, 0, 0), D3(0, 1, 0), D3(5, 3, 0), D3(0, 1, 0), s));  // (along it)
+    CHECK(!alongLine(D3(0, 0, 0), D3(0, 1, 0), D3(5, 3, 0), D3(1, 0, 0), s));  // (behind the eye)
+  }
+  // ---- a floating copy's moves
+  {
+    const double I[3][3] = {{1, 0, 0}, {0, 1, 0}, {0, 0, 1}};
+    const Move tw = Move::turnAbout(D3(), D3(0, 1, 0), 30);
+    const Move from = anchorMove(ivec3(0, 0, 0), I, 1);
+    const Move to = anchorMove(ivec3(10, 2, -3), tw.R, 1.5);
+    // the anchor cell's bottom middle stays put whatever the turn and size
+    CHECK(length(to.apply(D3(0.5, 0, 0.5)) - D3(10.5, 2, -2.5)) < 1e-9);
+    CHECK(length(from.apply(D3(0.5, 0, 0.5)) - D3(0.5, 0, 0.5)) < 1e-9);
+    for (int n : {-1, 0, 1}) {
+      std::vector<Move> m = floatMoves(from, to, n, false);
+      CHECK(m.size() == 1 && sameMove(m[0], to));
+    }
+    std::vector<Move> plus = floatMoves(from, to, 4, false);
+    CHECK(plus.size() == 4 && sameMove(plus.back(), to));  // (+N: the last is the ghost)
+    const Move way = from.inverse().then(to);
+    std::vector<Move> minus = floatMoves(from, to, -3, false);
+    CHECK(minus.size() == 3 && sameMove(minus[0], to));    // (-N: the first is the ghost...)
+    for (size_t k = 0; k + 1 < minus.size(); k++) CHECK(sameMove(minus[k + 1], minus[k].then(way), 1e-6));  // (...then the same step)
+    // smear: a copy at every voxel of the way (no turn: 7 cells along x, 7 copies, the last on the ghost)
+    const Move to7 = anchorMove(ivec3(7, 0, 0), I, 1);
+    std::vector<Move> sm = floatMoves(from, to7, 1, true);
+    CHECK(sm.size() == 7 && sameMove(sm.back(), to7));
+    CHECK(floatMoves(from, anchorMove(ivec3(1000, 0, 0), I, 1), 1, true).size() == (size_t)kSmearMax);
+  }
+  std::printf("select: ok\n");
 }

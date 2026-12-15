@@ -177,6 +177,8 @@ int copyOrCut(Exec& ex, const Stmt& st, bool cut) {
       o.error = "there is nothing there to copy";
       return;
     }
+    clip->hasFrom = true;
+    clip->from = anchor;
     host->session(session).clip = clip;
   };
   op->done = [host, tell, session, cut](EditOp& o) {

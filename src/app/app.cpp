@@ -1774,7 +1774,7 @@ void App::testStep() {
     if (c == "mode" && game) {
       std::string m = a.size() > 1 ? a[1] : "place";
       game->mode = m == "break" ? ToolMode::Break : m == "inside" ? ToolMode::Inside : m == "grab" ? ToolMode::Grab
-                   : m == "tweak" ? ToolMode::Tweak : ToolMode::Place;
+                   : m == "tweak" ? ToolMode::Tweak : m == "select" ? ToolMode::Select : ToolMode::Place;
       continue;
     }
     if (c == "tweak" && game) {  // tweak X Y Z: the panel of the block at that cell (blocks); tweak close
@@ -2277,6 +2277,76 @@ void App::testStep() {
       t.randomSlots = 0;
       for (size_t i = 2; i < a.size(); i++)
         if (int s = atoi(a[i].c_str()); s >= 0 && s < 9) t.randomSlots |= (uint16_t)(1u << s);
+      continue;
+    }
+    // Select (mode select): "select X Y Z X Y Z" (its corners), "select none", "select connected X Y Z DX DY DZ" (the
+    // blocks of one kind joined to the one that ray hits); "selact NAME" (copy cut paste duplicate move stack smear
+    // erase fill replace mirror extrude clear, as the bar's buttons); the floating copy: "float X Y Z" (its anchor, its
+    // bottom middle, pinned there), "float drop", "slide DX DY DZ N" (N cells along a way), "copies N", "stamp";
+    // "stamphow exact|stepped|loose|carve", "overwrite all|solid|air"
+    if (c == "select" && game) {
+      BuildTool& t = *game->tool;
+      const std::string k = a.size() > 1 ? a[1] : "";
+      bool ok = true;
+      if (k == "none") t.selectNone();
+      else if (k == "connected") ok = t.selectConnected(vec3(f(2), f(3), f(4)), vec3(f(5), f(6), f(7)));
+      else t.select(ivec3((int)f(1), (int)f(2), (int)f(3)), ivec3((int)f(4), (int)f(5), (int)f(6)));
+      ivec3 lo(0, 0, 0), hi(0, 0, 0);
+      const bool has = t.selection(lo, hi);
+      logInfo("[test] select %s: %s, box %d %d %d .. %d %d %d, %zu joined: %s", k.c_str(), ok && has ? "selected" : "none", lo.x, lo.y,
+              lo.z, hi.x, hi.y, hi.z, t.selMaskSize(), t.lastReport.c_str());
+      continue;
+    }
+    if (c == "selact" && game) {
+      BuildTool& t = *game->tool;
+      const std::string k = a.size() > 1 ? a[1] : "";
+      int which = -1;
+      for (int i = 0; i < BuildTool::kSelActs; i++) {
+        std::string w = BuildTool::selActName((BuildTool::SelAct)i);
+        for (char& ch : w) ch = (char)std::tolower((unsigned char)ch);
+        if (w == k) which = i;
+      }
+      if (which < 0) {
+        logError("[test] FAILED: selact %s: no such action", k.c_str());
+        testFailed_ = true;
+        continue;
+      }
+      const bool ok = t.selAction((BuildTool::SelAct)which);
+      logInfo("[test] selact %s: %s, floating %d: %s", k.c_str(), ok ? "done" : "not done", t.floating() ? 1 : 0, t.lastReport.c_str());
+      continue;
+    }
+    if (c == "float" && game) {
+      BuildTool& t = *game->tool;
+      bool ok = true;
+      if (a.size() > 1 && a[1] == "drop") t.dropFloat();
+      else ok = t.floatAt(ivec3((int)f(1), (int)f(2), (int)f(3)));
+      logInfo("[test] float: %s, floating %d", ok ? "done" : "not done", t.floating() ? 1 : 0);
+      continue;
+    }
+    if (c == "slide" && game) {
+      const bool ok = game->tool->slideFloat(ivec3((int)f(1), (int)f(2), (int)f(3)), (int)f(4, 1));
+      logInfo("[test] slide: %s", ok ? "moved" : "not moved");
+      continue;
+    }
+    if (c == "copies" && game) {
+      game->tool->setFloatCopies((int)f(1, 1));
+      logInfo("[test] copies: %d", game->tool->floatCopies());
+      continue;
+    }
+    if (c == "stamp" && game) {
+      const bool ok = game->tool->stampFloat();
+      logInfo("[test] stamp: %s, floating %d: %s", ok ? "stamped" : "nothing", game->tool->floating() ? 1 : 0, game->tool->lastReport.c_str());
+      continue;
+    }
+    if (c == "stamphow" && game) {
+      const std::string k = a.size() > 1 ? a[1] : "exact";
+      game->tool->stampHow = k == "stepped" ? BuildTool::StampHow::Stepped : k == "loose" ? BuildTool::StampHow::Loose
+                             : k == "carve"  ? BuildTool::StampHow::Carve : BuildTool::StampHow::Exact;
+      continue;
+    }
+    if (c == "overwrite" && game) {
+      const std::string k = a.size() > 1 ? a[1] : "all";
+      game->tool->overwrite = k == "solid" ? BuildTool::Overwrite::Solid : k == "air" ? BuildTool::Overwrite::Air : BuildTool::Overwrite::All;
       continue;
     }
     if (c == "breakray" && game) {  // breakray X Y Z DX DY DZ [whole]: a tap of Break along that ray (whole: held)

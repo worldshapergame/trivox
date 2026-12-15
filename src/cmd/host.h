@@ -256,6 +256,8 @@ struct Clipboard {
   ivec3 lo{0, 0, 0}, hi{0, 0, 0};                 // their bounds (relative)
   int64_t blocks = 0;                             // not air
   std::string what;
+  bool hasFrom = false;                           // where it was copied: the anchor's cell then (a floating copy's
+  ivec3 from{0, 0, 0};                            // copies spread from there)
 };
 
 struct Session {

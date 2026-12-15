@@ -102,6 +102,8 @@ class NetGame {
     Remote r;
     std::deque<ivec3> chunkReqs;
     uint32_t heldSent = 0;
+    bool selSeen = false;  // the last selection their ghost carried (Select)
+    ivec3 selLo{0, 0, 0}, selHi{0, 0, 0};
     struct ModSend { std::vector<uint8_t> zip; std::string id; size_t off = 0; };
     std::deque<ModSend> modSends;
   };

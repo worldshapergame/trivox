@@ -90,6 +90,7 @@ int BuildTool::need() const { return build::shapePoints(shape, opts); }
 
 bool BuildTool::active() const {
   if (!g_.ready || !g_.world) return false;
+  if (g_.mode == ToolMode::Select) return selectMode();  // (Select: its own; no shapes)
   if (shaping()) return g_.pcControls || g_.mode == ToolMode::Place || g_.mode == ToolMode::Break;
   return carve && (g_.pcControls || g_.mode == ToolMode::Break);  // (Single: carving taps; Place as ever)
 }
@@ -119,6 +120,13 @@ void BuildTool::cancel() {
 bool BuildTool::escape() {
   if (wheelOpen_) { openWheel(false); return true; }
   if (picking()) { cancelPick(); report("Points dropped", false); return true; }
+  if (selectMode()) {  // the floating copy, a side being dragged, then the selection
+    if (fl_.on) { dropFloat(); report("Done", false); return true; }
+    if (drag_ >= 0) { drag_ = -1; return true; }
+    ivec3 lo, hi;
+    if (selLive_ || selection(lo, hi)) { selectNone(); report("Selection dropped", false); return true; }
+    return false;
+  }
   if (stripOpen_) { stripOpen_ = false; return true; }
   if (armExtra_) { armExtra_ = false; return true; }
   if (drawing()) { cancel(); report("Dropped", false); return true; }
@@ -854,6 +862,7 @@ bool BuildTool::mouse(bool lc, bool rc, bool l, bool r) {
     if ((lc || rc) && g_.ready && g_.world) pickAt(g_.player.eye(), g_.cam.forward());
     return true;
   }
+  if (selectMode()) return selMouse(lc, rc, l, r);
   if (!active()) return false;
   const vec3 o = g_.player.eye(), d = g_.cam.forward();
   const double now = g_.sessionTime;
@@ -904,6 +913,7 @@ bool BuildTool::mouse(bool lc, bool rc, bool l, bool r) {
 }
 
 bool BuildTool::wheel(float dy, bool ctrl) {
+  if (selectMode()) return g_.pcControls && selWheel(dy, ctrl);
   if (!active() || !g_.pcControls) return false;
   const int s = dy > 0 ? 1 : dy < 0 ? -1 : 0;
   if (!s) return false;
@@ -940,6 +950,7 @@ bool BuildTool::keyDown(int key, bool repeat) {
     if (!repeat && !endPick()) report("Aim at " + std::to_string(std::max(1, pickNeed() - (int)pickPoints().size())) + " more", false);
     return true;
   }
+  if (selectMode()) return selKey(key, repeat);
   if (!active() || !drawing()) return false;
   if (key == SDLK_X) {
     if (!repeat) {
@@ -960,13 +971,14 @@ void BuildTool::keyUp(int key) {
   wheelHeldAlt_ = false;
   if (g_.sessionTime - altDownAt_ < kAltTap) {  // a tap: Single and the last shape
     openWheel(false);
+    if (selectMode()) return;
     setShape(shape == Shape::Single ? lastShape : Shape::Single);
     report(build::shapeName(shape));
     return;
   }
   const int pickIt = wheelHover_;
   openWheel(false);
-  if (pickIt >= 0) setShape((Shape)pickIt);
+  if (pickIt >= 0 && !selectMode()) setShape((Shape)pickIt);  // (Select's wheel has no shapes)
 }
 
 // ------------------------------------------------------------------ phone
@@ -976,6 +988,7 @@ bool BuildTool::pointer(Pointer& p, vec3 dir) {
     if (p.released && !p.moved) pickAt(g_.player.eye(), dir);
     return !p.moved;
   }
+  if (selectMode()) return selPointer(p, dir);
   if (!active()) return false;
   const vec3 eye = g_.player.eye();
   const bool place = g_.mode == ToolMode::Place;
@@ -1053,6 +1066,15 @@ bool BuildTool::moveHandle(int k, vec3 dir) {
 // ------------------------------------------------------------------ each frame
 void BuildTool::update() {
   Game& g = g_;
+  if (selectMode()) {  // (a shape being drawn when Select came: dropped)
+    if (drawing()) cancel();
+    ghostKey_ = 0;
+    updateSelect();
+    return;
+  }
+  if (fl_.on) dropFloat();  // (left Select: its floating copy and live corner go)
+  selLive_ = false;
+  drag_ = -1;
   if (drawing() && (!active() || (!g.pcControls && breaking_ != (g.mode == ToolMode::Break)))) cancel();
   if (!active()) {
     ghost_.clear();
@@ -1180,6 +1202,7 @@ void BuildTool::update() {
 }
 
 bool BuildTool::ghostCells(uint8_t& look, ivec3& at, Cells& cells, bool& hasBox, ivec3& lo, ivec3& hi) const {
+  if (selectMode()) return selGhost(look, at, cells, hasBox, lo, hi);
   if (!active() || (ghost_.empty() && !ghostCut_)) return false;
   const bool carveAim = shape == Shape::Single && carving();
   if (shape != Shape::Face && !drawing() && !carveAim) return false;
@@ -1364,6 +1387,16 @@ void BuildTool::drawWheel(UI& ui, bool touch) {
   ui.hit(bg, ui.full());
   if (Pointer* p = ui.owned(bg); p && p->released && !p->moved) {  // (a tap beside everything closes it)
     openWheel(false);
+    return;
+  }
+  if (selectMode()) {  // Select's wheel: its actions and how a stamp lands in the middle, the repeats on the right
+    wheelHover_ = -1;
+    ui.labelCentered({0, ui.u(10), W, ui.u(12)}, "Select", kWhite, 0.75f);
+    const float rw = std::min(ui.u(150), W * 0.3f), rx = W - rw - ui.u(8);
+    if (rw > ui.u(60)) drawRepeats(ui, Rect{rx, ui.u(8), rw, H - ui.u(16)}, touch);
+    const float x0 = ui.u(8), x1 = rw > ui.u(60) ? rx - ui.u(8) : W - ui.u(8);
+    const float bw = std::min(ui.u(420), x1 - x0), bh = 3 * ui.u(26) + 2 * ui.u(2);
+    drawSelectBar(ui, Rect{x0 + (x1 - x0 - bw) * 0.5f, H * 0.5f - bh * 0.5f, bw, bh}, false);
     return;
   }
   const float cx = W * 0.5f, cy = H * 0.5f;
@@ -1746,6 +1779,10 @@ void BuildTool::drawHUD(UI& ui, Rect padArea, Rect modeBtn, bool touch) {
       d.line(vec2(xb.cx() - k, xb.cy() + k), vec2(xb.cx() + k, xb.cy() - k), t, kWhite);
     }
     if (rp.kind == build::Repeat::Array && toolButton(ui, ui.id("bt_pick_ok"), ok, "Done", have >= 2)) endPick();
+    return;
+  }
+  if (selectMode()) {
+    drawSelect(ui, padArea, touch);
     return;
   }
   if (!active()) return;

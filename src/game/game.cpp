@@ -29,7 +29,7 @@
 
 namespace {
 constexpr float REACH = Game::kReach;
-const char* kModeNames[kToolModes] = {"Place", "Break", "Inside", "Grab", "Tweak"};
+const char* kModeNames[kToolModes] = {"Place", "Break", "Inside", "Grab", "Tweak", "Select"};
 
 int horizontalFaceToward(vec3 d) {  // face index of the dominant horizontal axis of d
   if (std::fabs(d.x) > std::fabs(d.z)) return d.x > 0 ? 0 : 1;
@@ -1346,6 +1346,7 @@ bool Game::placeAt(vec3 o, vec3 d, uint32_t item, ToolMode m) {
       if (wh.hit) { bodies.grabWorld(wh.cell, std::max(4.0f, wh.t)); return true; }
       return false;
     }
+    case ToolMode::Select: return false;  // (the build tools' Select takes its taps and clicks)
   }
   return false;
 }
@@ -1405,6 +1406,7 @@ void Game::keyDown(int key, bool repeat) {
     case SDLK_E: if (!repeat) creative->toggle(); break;
     case SDLK_F: if (!repeat) grabTap_ = true; break;
     case SDLK_Q: if (!repeat) mode = (ToolMode)(((int)mode + 1) % kToolModes); break;
+    case SDLK_B: if (!repeat) mode = mode == ToolMode::Select ? modeBeforeSelect : ToolMode::Select; break;  // (Select and back)
     case SDLK_I:  // the panel of the block under the crosshair (a command block's commands, or what any block is)
       if (!repeat && ready) {
         RayHit h = world->raycast(player.eye(), cam.forward(), REACH);
@@ -2087,7 +2089,7 @@ void Game::drawGhost() {
   hasMyGhost = false;
   double age = sessionTime - pad.shownAt;
   bool shown = age >= 0 && age <= kGhostTime;
-  if (ready && !creative->open && (shown || pcControls)) {
+  if (ready && !creative->open && (shown || pcControls) && mode != ToolMode::Select) {
     ToolMode m = pcControls ? (keyZ_ ? ToolMode::Inside : ToolMode::Place) : mode;
     std::vector<Piece> ps;
     ivec3 at;
@@ -2134,9 +2136,23 @@ void Game::drawGhost() {
     hasMyGhost = true;
     shown = false;
   }
+  // and the selection (Select): the others see its corners
+  ivec3 sLo, sHi;
+  const bool selecting = tool && ready && mode == ToolMode::Select && tool->selection(sLo, sHi);
+  if (selecting && !hasMyGhost) {
+    myGhost = BuildGhost();
+    myGhost.at = sLo;
+    hasMyGhost = true;
+    shown = false;
+  }
   if (hasMyGhost) {
     if (repeating) myGhost.repeats = tool->repeats;
     else myGhost.repeats.clear();
+    myGhost.hasSel = selecting;
+    if (selecting) {
+      myGhost.selLo = sLo;
+      myGhost.selHi = sHi;
+    }
   }
   if (hasMyGhost && shown) {
     float fade = age < kGhostTime - 0.5 ? 1.0f : (float)((kGhostTime - age) / 0.5);
@@ -2195,6 +2211,11 @@ void Game::drawBuildGhost(const BuildGhost& g, float alpha, bool outlined) {
     ren.drawOutline(cam, L, ol, outlinePx(), std::min(1.0f, alpha / 0.72f), motion);
   }
   if (outlined && !g.repeats.empty()) drawRepeatGuides(g.repeats, 0.45f);  // (another player's: fainter)
+  if (outlined && g.hasSel) {  // (another player's selection: its corners)
+    std::vector<vec3> L;
+    Renderer::bracketSegments(g.selLo.f(), (g.selHi + ivec3(1, 1, 1)).f(), L);
+    ren.drawOutline(cam, L, Renderer::OutlineLook::Solid, outlinePx(), 0.6f, false);
+  }
 }
 
 // ------------------------------------------------------------------ frame
@@ -2322,6 +2343,7 @@ void Game::frame(float dt, UI& ui) {
     g_audio.listener(cam.pos, length(right) > 0.5f ? right : vec3(std::cos(cam.yaw), 0, std::sin(cam.yaw)));
   }
   mouseActions();
+  if (mode != ToolMode::Select) modeBeforeSelect = mode;  // (B goes back to it)
   if (tool) tool->update();  // (a shape's live point, Face held, its ghost)
 
   // simulation
@@ -2685,6 +2707,16 @@ void Game::drawHUD(UI& ui) {
           }
           break;
         }
+        case 5: {  // select: a box's four corners
+          const float q = k * 0.55f;
+          for (int sx = -1; sx <= 1; sx += 2)
+            for (int sy = -1; sy <= 1; sy += 2) {
+              vec2 p(cx + sx * k, cy + sy * k);
+              d.line(p, p - vec2(sx * q, 0), t * 1.2f, c);
+              d.line(p, p - vec2(0, sy * q), t * 1.2f, c);
+            }
+          break;
+        }
       }
     };
     WidgetId mid = ui.id("mode_btn");
@@ -2769,7 +2801,8 @@ void Game::drawHUD(UI& ui) {
 
   // ---------------------------------------------------------- rotation pad (Place and Inside) and its settings
   {
-    bool placing = pcControls || mode == ToolMode::Place || mode == ToolMode::Inside || bodies.heldId();
+    bool placing = pcControls || mode == ToolMode::Place || mode == ToolMode::Inside || bodies.heldId() ||
+                   (mode == ToolMode::Select && tool && tool->floating());  // (it turns, mirrors and sizes a floating copy)
     if (!placing || creative->open || !ready) padMenu = false;
     if (placing && !creative->open && ready && !(touchHud && modeMenu)) {
       if (pcControls) {
@@ -2870,12 +2903,13 @@ void Game::drawHUD(UI& ui) {
       const Avatar* who = nullptr;
       for (auto& a : avatars)
         if (a.id == kv.first) who = &a;
-      if (!who || (gh.cells.empty() && !gh.hasBox)) continue;
+      if (!who || (gh.cells.empty() && !gh.hasBox && !gh.hasSel)) continue;
       vec3 lo(1e9f, 1e9f, 1e9f), hi(-1e9f, -1e9f, -1e9f);
       auto grow = [&](vec3 a, vec3 b) {
         for (int k = 0; k < 3; k++) { lo[k] = std::min(lo[k], a[k]); hi[k] = std::max(hi[k], b[k]); }
       };
       if (gh.hasBox) grow(gh.lo.f(), (gh.hi + ivec3(1, 1, 1)).f());
+      if (gh.hasSel && gh.cells.empty() && !gh.hasBox) grow(gh.selLo.f(), (gh.selHi + ivec3(1, 1, 1)).f());
       for (auto& c : gh.cells) grow((gh.at + c.first).f(), (gh.at + c.first + ivec3(1, 1, 1)).f());
       vec3 rel = vec3((lo.x + hi.x) * 0.5f, hi.y + 0.6f, (lo.z + hi.z) * 0.5f) - cam.pos;
       if (length(rel) > 240) continue;

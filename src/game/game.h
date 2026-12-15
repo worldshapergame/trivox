@@ -36,8 +36,9 @@ bool markersOnly(const Registry& reg, uint32_t s);
 class GameCmdEnv;
 namespace cmd { class CommandHost; struct PreviewShape; }
 
-enum class ToolMode : int { Place = 0, Break = 1, Inside = 2, Grab = 3, Tweak = 4 };
-constexpr int kToolModes = 5;
+// Select: an area and what is done with it (the build tools' Select; see game/buildtool.h)
+enum class ToolMode : int { Place = 0, Break = 1, Inside = 2, Grab = 3, Tweak = 4, Select = 5 };
+constexpr int kToolModes = 6;
 
 struct Toast { std::string text; double until; };
 // kind: -1 chat, 0 a command's information, 1 done, 2 error, 3 warning, 4 a command as typed
@@ -164,6 +165,7 @@ class Game {
   uint32_t hotbar[9] = {};
   int selected = 0;
   ToolMode mode = ToolMode::Place;
+  ToolMode modeBeforeSelect = ToolMode::Place;  // (B goes back to it)
   bool modeMenu = false;
   bool ready = false;           // spawn area generated
   double sessionTime = 0;
@@ -215,6 +217,8 @@ class Game {
     bool hasBox = false;  // an outline around cells lo..hi (absolute)
     ivec3 lo{0, 0, 0}, hi{0, 0, 0};
     std::vector<build::Repeat> repeats;  // the build tools' repeats on (their planes, axes and copies show as guides)
+    bool hasSel = false;  // a selection (Select): corner brackets around selLo..selHi (absolute)
+    ivec3 selLo{0, 0, 0}, selHi{0, 0, 0};
   };
   BuildGhost myGhost;        // mine this frame (where a tap would put the held block, what a tool shows)
   bool hasMyGhost = false;

@@ -92,6 +92,7 @@ ivec3 getIvec(ByteReader& r) { ivec3 v; v.x = r.i32(); v.y = r.i32(); v.z = r.i3
 // most; their states as the world file writes them), its outline and the build tools' repeats on (for their guides)
 static constexpr size_t kGhostCellsMax = 4096;
 static constexpr size_t kGhostRepeatsMax = 4, kGhostPathMax = 32;
+static constexpr int64_t kGhostSelMax = 1 << 20;  // (a selection's side, at most: brackets drawn for anything sane)
 static void putD3(ByteWriter& w, build::D3 v) { w.f32((float)v.x); w.f32((float)v.y); w.f32((float)v.z); }
 static build::D3 getD3(ByteReader& r, bool& bad) {
   build::D3 v;
@@ -173,6 +174,11 @@ static void putGhost(ByteWriter& w, World& world, const Game::BuildGhost* g) {
     world.writeState(w, g->cells[i].second);
   }
   putRepeats(w, g->repeats);
+  w.u8(g->hasSel ? 1 : 0);  // (Select: their selection, as corner brackets)
+  if (g->hasSel) {
+    putIvec(w, g->selLo);
+    putIvec(w, g->selHi);
+  }
 }
 static bool getGhost(ByteReader& r, World& world, Game::BuildGhost& g, bool& has) {
   has = r.u8() != 0;
@@ -194,6 +200,13 @@ static bool getGhost(ByteReader& r, World& world, Game::BuildGhost& g, bool& has
     if (s && std::abs(p.x) < 64 && std::abs(p.y) < 64 && std::abs(p.z) < 64) g.cells.push_back({p, s});
   }
   if (r.err || !getRepeats(r, g.repeats)) return false;
+  g.hasSel = r.u8() != 0;
+  if (g.hasSel) {
+    g.selLo = getIvec(r);
+    g.selHi = getIvec(r);
+    for (int k = 0; k < 3; k++)
+      if (g.selHi[k] < g.selLo[k] || (int64_t)g.selHi[k] - g.selLo[k] > kGhostSelMax) g.hasSel = false;
+  }
   return !r.err;
 }
 
@@ -1039,6 +1052,19 @@ void NetGame::hostMessage(Client& c, const std::vector<uint8_t>& m) {
       w.u32((uint32_t)c.id);
       putGhost(w, *g->world, has ? &gh : nullptr);
       broadcast(w.buf, c.id);
+      // their Select tool's selection is theirs for commands too (when it changed: a command may have set another)
+      const bool sel = has && gh.hasSel;
+      if (g->cmds && sel && (!c.selSeen || gh.selLo != c.selLo || gh.selHi != c.selHi)) {
+        cmd::Session& s = g->cmds->session(c.id);
+        s.a = gh.selLo;
+        s.b = gh.selHi;
+        s.hasA = s.hasB = true;
+      }
+      c.selSeen = sel;
+      if (sel) {
+        c.selLo = gh.selLo;
+        c.selHi = gh.selHi;
+      }
       if (has) g->othersGhosts[c.id] = std::move(gh);
       else g->othersGhosts.erase(c.id);
       break;

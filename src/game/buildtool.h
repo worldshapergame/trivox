@@ -23,8 +23,24 @@
 // show in the world as fine drifting lines; the others see them too. Random takes each spot's block (a shape's
 // spots, each tap) from the hotbar slots ticked, at random or in turn.
 //
+// Select (a mode of its own; PC: B, or Q round the modes): an area, the same corners as commands' `selection`, and
+// what is done with it (Axiom's builder tool; see buildselect.cpp). PC: the left button sets the first corner (the
+// second follows the crosshair until the right button sets it), Ctrl+left takes the blocks of one kind joined to the
+// one aimed at, and holding the left button on a side of the box drags that side (turn the view); X takes the block
+// aimed at into it. Ctrl+C copy, Ctrl+X cut, Ctrl+V paste, Ctrl+D duplicate, Delete erases, Enter stamps, Esc drops
+// the floating copy, then the selection; the rest is in the Build wheel (Left Alt). Phone: a tap sets a corner (the
+// first, then the second), a double tap the blocks of one kind joined to it, the handles on the box's sides drag
+// them, and the bar over the hotbar does the rest.
+// A floating copy (Paste, Duplicate, Move, Stack, Smear) is a ghost the rotation pad turns, mirrors and sizes. PC: it
+// follows the crosshair until the left button pins it (held on it: drags it by a side), the wheel slides it along
+// the way you look (Shift: by its own length), Ctrl+wheel sets its copies, the right button or Enter stamps it. Phone:
+// drag it over what it rests on (a tap puts it where tapped), pinch to size it, twist to turn it, the tick stamps it.
+// It stays for more stamps until Done (Esc). Copies: +N spreads N copies from where it was copied up to the ghost,
+// sharing out its turn and size; -N repeats the ghost's whole move N times (spirals, coiling stairs).
+//
 // What it changes is one undo step, whoever does it. Its ghost is the player's (the others see it too).
 #include <cstdint>
+#include <memory>
 #include <string>
 #include <vector>
 #include "build/carve.h"
@@ -32,10 +48,12 @@
 #include "build/stroke.h"
 #include "build/truder.h"
 #include "core/math.h"
+#include "game/placepad.h"
 #include "ui/ui.h"
 #include "world/world.h"
 
 class Game;
+namespace cmd { struct Clipboard; }
 
 // The repeats' guides in the world, as pairs of points (segments): a mirror's planes as fine grids, a radial's axis
 // and its slices, an array's copies along their way; t (seconds) drifts the lines (motion) so they read as guides
@@ -125,6 +143,35 @@ class BuildTool {
   int pickNeed() const;           // points the one being set needs (an Array: at least)
   const std::vector<build::D3>& pickPoints() const { return pickPts_; }
 
+  // ---- Select
+  enum class SelAct : uint8_t { Copy, Cut, Paste, Duplicate, Move, Stack, Smear, Erase, Fill, Replace, Mirror, Extrude, Clear };
+  static constexpr int kSelActs = 13;
+  static const char* selActName(SelAct a);
+  // how a floating copy lands: every block with its exact turn, size and offset; a block per cell; as one loose body
+  // that rests on what is under it; or cut out of what is there (its exact shape)
+  enum class StampHow : uint8_t { Exact, Stepped, Loose, Carve };
+  // what it overwrites: everything (its air clears what is there), only solid blocks, only air
+  enum class Overwrite : uint8_t { All, Solid, Air };
+  static const char* stampHowName(StampHow h);
+  static const char* overwriteName(Overwrite o);
+  StampHow stampHow = StampHow::Exact;
+  Overwrite overwrite = Overwrite::All;
+  bool selectMode() const;                       // Select is the mode (and the world is ready)
+  bool selection(ivec3& lo, ivec3& hi) const;    // the selection's box (false: none)
+  void select(ivec3 a, ivec3 b);                 // its corners (commands' selection too)
+  void selectNone();
+  bool selCorner(vec3 o, vec3 dir, bool second);  // a corner at the block the ray hits (the first, or the second)
+  bool selectConnected(vec3 o, vec3 dir);         // the blocks of one kind joined to the one the ray hits
+  size_t selMaskSize() const { return mask_.size(); }  // (a connected selection's blocks; 0: the whole box)
+  bool selAction(SelAct a);
+  bool floating() const { return fl_.on; }
+  bool floatAt(ivec3 at);   // the floating copy's anchor (its bottom middle) at a cell, pinned there
+  bool stampFloat();        // the floating copy put into the world (it stays for more, unless it was a Move)
+  void dropFloat();
+  int floatCopies() const { return fl_.copies; }
+  void setFloatCopies(int n);  // (never 0 or -1: both are the ghost alone, as 1 is)
+  bool slideFloat(ivec3 way, int steps);  // pinned, and moved that many cells along a way
+
   // ---- tests (tour verbs) and the HUD's buttons
   // a point set as a click (PC) or a tap (phone) would set it, aimed along a ray from o
   bool pointAlong(vec3 o, vec3 dir, bool place);
@@ -212,6 +259,68 @@ class BuildTool {
   std::vector<build::D3> pickPts_;
   int repSel_ = -1;
   bool aimCell(ivec3& c) const;  // what the crosshair (the screen's middle) aims at, else where the player stands
+  // Select
+  struct Floating {
+    bool on = false;
+    std::shared_ptr<const cmd::Clipboard> clip;
+    ivec3 at{0, 0, 0};        // where its anchor cell is (the clipboard's cell 0 0 0: its bottom middle)
+    bool pinned = false;      // (PC) false: it follows the crosshair
+    int copies = 1;
+    bool smear = false;       // a copy at every voxel from where it was to the ghost
+    bool moving = false;      // Move: the blocks it came from go when it lands (and then it ends)
+    std::vector<ivec3> fromCells;
+    int you[3][3] = {{1, 0, 0}, {0, 1, 0}, {0, 0, 1}};  // the pad's frame when it started (your right, up, back: columns)
+    PlacePad padWas;          // the pad before it (it starts straight; given back after)
+  } fl_;
+  bool selLive_ = false;      // (PC) the first corner set: the second follows the crosshair
+  int tapStage_ = 0;          // (phone) 1: the next tap sets the second corner
+  double lastTapAt_ = -1;     // (phone) a second tap on the same block soon after: a double tap
+  ivec3 lastTapCell_{0, 0, 0};
+  std::vector<ivec3> mask_;   // a connected selection: just these cells of its box
+  ivec3 maskLo_{0, 0, 0}, maskHi_{0, 0, 0};
+  int drag_ = -1;             // a side being dragged: of the selection (0..5), of the floating copy (6..11)
+  bool dragMoved_ = false;    // (PC) it moved: let go without moving, it was a click
+  double dragStart_ = 0;
+  ivec3 dragLo0_{0, 0, 0}, dragHi0_{0, 0, 0}, dragAt0_{0, 0, 0};
+  build::D3 dragP_, dragN_;
+  double dragS0_ = 0;
+  int64_t dragPtr_ = -1;      // (phone) the finger dragging the floating copy over the world
+  // (phone) two fingers on the floating copy: a pinch sizes it, a twist turns it
+  std::vector<std::pair<int64_t, vec2>> fingers_;
+  bool pinching_ = false;
+  float pinDist0_ = 1, pinAng0_ = 0;
+  int pinSize0_ = 16, pinTurns_ = 0;
+  Rect floatRect_{0, 0, 0, 0};  // where the floating copy was on the screen last frame (UI units)
+  bool floatRectOk_ = false;
+  // its ghost: a sample of its blocks (the copy itself when small) stamped where it is
+  uint64_t floatKey_ = 0;
+  const void* sampleOf_ = nullptr;
+  std::vector<std::pair<ivec3, uint32_t>> sample_;
+  size_t sampleBudget_ = 0;
+  ivec3 floatGhostAt_{0, 0, 0};
+  void selCells(std::vector<ivec3>& out) const;  // the selection's cells (the mask, or every cell of the box)
+  bool copySel(bool cut, bool quiet = false);  // the selection to the clipboard (cut: and taken away, one undo step)
+  bool editSel(SelAct a);  // Erase, Fill, Replace
+  bool mirrorSel();
+  bool extrudeSel();
+  bool startFloat(bool atSelection, ivec3 shiftBy, int copies, bool smear, bool moving);
+  void floatTurn(double R[3][3], double& size) const;
+  void floatBox(ivec3& lo, ivec3& hi) const;  // the ghost's box (one copy), relative to its anchor
+  ivec3 floatAnchor(const RayHit& h) const;   // its anchor resting on what was hit
+  std::vector<build::Move> floatMovesNow() const;
+  void updateSelect();
+  bool selGhost(uint8_t& look, ivec3& at, std::vector<std::pair<ivec3, uint32_t>>& cells, bool& hasBox, ivec3& lo, ivec3& hi) const;
+  bool selMouse(bool lc, bool rc, bool l, bool r);
+  bool selKey(int key, bool repeat);
+  bool selWheel(float dy, bool ctrl);
+  bool selPointer(Pointer& p, vec3 dir);
+  void startDrag(int side, bool floatCopy, vec3 o, vec3 dir);
+  void dragTo(vec3 o, vec3 dir);
+  void endDrag();
+  ivec3 lookAxis() const;  // the way you look most (one of the six)
+  std::string selSizeText() const;
+  void drawSelect(UI& ui, Rect padArea, bool touch);
+  void drawSelectBar(UI& ui, Rect r, bool touch);
   void drawRepeats(UI& ui, Rect r, bool touch);
   void drawWheel(UI& ui, bool touch);
   void drawShapeIcon(UI& ui, Rect r, build::Shape s, Color c) const;
