@@ -89,8 +89,73 @@ void putIvec(ByteWriter& w, ivec3 v) { w.i32(v.x); w.i32(v.y); w.i32(v.z); }
 ivec3 getIvec(ByteReader& r) { ivec3 v; v.x = r.i32(); v.y = r.i32(); v.z = r.i32(); return v; }
 
 // A ghost (what a player is about to build, Game::BuildGhost) in a message: none, or its look, its cells (4096 at
-// most; their states as the world file writes them) and its outline
+// most; their states as the world file writes them), its outline and the build tools' repeats on (for their guides)
 static constexpr size_t kGhostCellsMax = 4096;
+static constexpr size_t kGhostRepeatsMax = 4, kGhostPathMax = 32;
+static void putD3(ByteWriter& w, build::D3 v) { w.f32((float)v.x); w.f32((float)v.y); w.f32((float)v.z); }
+static build::D3 getD3(ByteReader& r, bool& bad) {
+  build::D3 v;
+  for (int i = 0; i < 3; i++) {
+    float f = r.f32();
+    if (!std::isfinite(f) || std::fabs(f) > 1e8f) bad = true;
+    else v[i] = f;
+  }
+  return v;
+}
+static void putRepeats(ByteWriter& w, const std::vector<build::Repeat>& reps) {
+  size_t n = std::min(reps.size(), kGhostRepeatsMax);
+  w.u8((uint8_t)n);
+  for (size_t i = 0; i < n; i++) {
+    const build::Repeat& rp = reps[i];
+    w.u8(rp.kind);
+    putD3(w, rp.point);
+    w.u8((uint8_t)std::clamp(rp.planes, 0, 3));
+    for (int k = 0; k < 3; k++) putD3(w, rp.normal[k]);
+    w.u16((uint16_t)std::clamp(rp.count, 1, build::kMaxRepeatCount));
+    for (int a = 0; a < 3; a++)
+      for (int c = 0; c < 3; c++) w.f32((float)rp.step.R[a][c]);
+    w.f32((float)rp.step.size);
+    putD3(w, rp.step.pivot);
+    putD3(w, rp.step.shift);
+    size_t np = std::min(rp.path.size(), kGhostPathMax);
+    w.u8((uint8_t)np);
+    for (size_t k = 0; k < np; k++) putD3(w, rp.path[k]);
+    w.u8(rp.follow ? 1 : 0);
+  }
+}
+static bool getRepeats(ByteReader& r, std::vector<build::Repeat>& reps) {
+  reps.clear();
+  size_t n = r.u8();
+  if (n > kGhostRepeatsMax) return false;
+  bool bad = false;
+  for (size_t i = 0; i < n && !r.err; i++) {
+    build::Repeat rp;
+    uint8_t kind = r.u8();
+    if (kind > build::Repeat::Radial) return false;
+    rp.kind = (build::Repeat::Kind)kind;
+    rp.point = getD3(r, bad);
+    rp.planes = std::min<int>(r.u8(), 3);
+    for (int k = 0; k < 3; k++) rp.normal[k] = getD3(r, bad);
+    rp.count = std::clamp<int>(r.u16(), 1, build::kMaxRepeatCount);
+    for (int a = 0; a < 3; a++)
+      for (int c = 0; c < 3; c++) {
+        float f = r.f32();
+        if (!std::isfinite(f) || std::fabs(f) > 2) bad = true;
+        else rp.step.R[a][c] = f;
+      }
+    float sz = r.f32();
+    if (!std::isfinite(sz) || sz <= 0 || sz > 64) bad = true;
+    else rp.step.size = sz;
+    rp.step.pivot = getD3(r, bad);
+    rp.step.shift = getD3(r, bad);
+    size_t np = r.u8();
+    if (np > kGhostPathMax) return false;
+    for (size_t k = 0; k < np; k++) rp.path.push_back(getD3(r, bad));
+    rp.follow = r.u8() != 0;
+    reps.push_back(rp);
+  }
+  return !bad && !r.err;
+}
 static void putGhost(ByteWriter& w, World& world, const Game::BuildGhost* g) {
   w.u8(g ? 1 : 0);
   if (!g) return;
@@ -107,6 +172,7 @@ static void putGhost(ByteWriter& w, World& world, const Game::BuildGhost* g) {
     putIvec(w, g->cells[i].first);
     world.writeState(w, g->cells[i].second);
   }
+  putRepeats(w, g->repeats);
 }
 static bool getGhost(ByteReader& r, World& world, Game::BuildGhost& g, bool& has) {
   has = r.u8() != 0;
@@ -127,6 +193,7 @@ static bool getGhost(ByteReader& r, World& world, Game::BuildGhost& g, bool& has
     uint32_t s = world.readState(r);
     if (s && std::abs(p.x) < 64 && std::abs(p.y) < 64 && std::abs(p.z) < 64) g.cells.push_back({p, s});
   }
+  if (r.err || !getRepeats(r, g.repeats)) return false;
   return !r.err;
 }
 

@@ -1735,7 +1735,8 @@ void App::testStep() {
       const vec3 o(f(1), f(2), f(3)), dv(f(4), f(5), f(6));
       const bool inside = a.size() > 7 && a[7] == "inside";
       game->toasts.clear();
-      const bool ok = game->placeAt(o, dv, game->hotbar[game->selected], inside ? ToolMode::Inside : ToolMode::Place);
+      const bool ok = game->placeAt(o, dv, inside ? game->hotbar[game->selected] : game->tool->nextTapItem(), inside ? ToolMode::Inside : ToolMode::Place);
+      if (ok && !inside) game->tool->tapDone();  // (Random: the next pick)
       const RayHit h = game->world->raycast(o, normalize(dv), 8.0f);
       logInfo("[test] tapray %s: %s (hit %d %d %d face %d%s%s)", line.c_str() + 7, ok ? "placed" : "not placed", h.cell.x, h.cell.y,
               h.cell.z, h.face, game->toasts.empty() ? "" : ": ", game->toasts.empty() ? "" : game->toasts.back().text.c_str());
@@ -2207,6 +2208,83 @@ void App::testStep() {
       continue;
     }
     if (c == "extra" && game) { game->tool->addExtra(ivec3((int)f(1), (int)f(2), (int)f(3))); continue; }
+    // the build tools' repeats (cells' middles; "edge": their far corners): "repeat clear|on|off"; "repeat mirror X Y Z
+    // [x] [y] [z] [edge]" (planes across those axes, x when none named); "repeat mirror3 X1 Y1 Z1 X2 Y2 Z2 X3 Y3 Z3" (one
+    // plane through three cells); "repeat array X Y Z COUNT DX DY DZ [turn DEG]" (each copy DX DY DZ on, turned DEG more
+    // about the upright through X Y Z); "repeat path COUNT follow|straight X Y Z X Y Z ..." (spread along the curve
+    // through those cells); "repeat radial X Y Z SLICES [x|y|z] [edge]"; and Random from the hotbar: "random off",
+    // "random any|turn SLOT..." (slots 0 to 8)
+    if (c == "repeat" && game) {
+      BuildTool& t = *game->tool;
+      const std::string k = a.size() > 1 ? a[1] : "";
+      auto cellMid = [&](size_t i) { return build::D3(std::floor(f(i)) + 0.5, std::floor(f(i + 1)) + 0.5, std::floor(f(i + 2)) + 0.5); };
+      bool edge = false;
+      for (size_t i = 2; i < a.size(); i++) edge = edge || a[i] == "edge";
+      build::Repeat r;
+      bool add = true;
+      if (k == "clear") { t.repeats.clear(); add = false; }
+      else if (k == "on" || k == "off") { t.repeatsOn = k == "on"; add = false; }
+      else if (k == "mirror") {
+        r.kind = build::Repeat::Mirror;
+        r.point = cellMid(2) + (edge ? build::D3(0.5, 0.5, 0.5) : build::D3());
+        r.planes = 0;
+        for (size_t i = 5; i < a.size(); i++)
+          if ((a[i] == "x" || a[i] == "y" || a[i] == "z") && r.planes < 3)
+            r.normal[r.planes++] = build::D3(a[i] == "x", a[i] == "y", a[i] == "z");
+        if (!r.planes) r.normal[r.planes++] = build::D3(1, 0, 0);
+      } else if (k == "mirror3") {
+        r.kind = build::Repeat::Mirror;
+        const build::D3 p0 = cellMid(2), p1 = cellMid(5), p2 = cellMid(8);
+        r.point = p0;
+        r.planes = 1;
+        r.normal[0] = build::normalize(build::cross(p1 - p0, p2 - p0));
+      } else if (k == "array") {
+        r.kind = build::Repeat::Array;
+        r.point = cellMid(2);
+        r.count = (int)f(5);
+        const double turn = a.size() > 10 && a[9] == "turn" ? f(10) : 0.0;
+        r.step = BuildTool::arrayStep(r.point, build::D3(f(6), f(7), f(8)), turn);
+      } else if (k == "path") {
+        r.kind = build::Repeat::Array;
+        r.count = (int)f(2);
+        r.follow = !(a.size() > 3 && a[3] == "straight");
+        for (size_t i = 4; i + 2 < a.size(); i += 3) r.path.push_back(cellMid(i));
+        if (!r.path.empty()) r.point = r.path[0];
+      } else if (k == "radial") {
+        r.kind = build::Repeat::Radial;
+        r.point = cellMid(2) + (edge ? build::D3(0.5, 0.5, 0.5) : build::D3());
+        r.count = (int)f(5);
+        const std::string ax = a.size() > 6 ? a[6] : "y";
+        r.normal[0] = build::D3(ax == "x", ax == "y" || (ax != "x" && ax != "z"), ax == "z");
+      } else {
+        logError("[test] FAILED: repeat %s: no such repeat", k.c_str());
+        testFailed_ = true;
+        continue;
+      }
+      if (add) {
+        t.repeats.push_back(r);
+        t.repeatsOn = true;
+        t.selectRepeat((int)t.repeats.size() - 1);
+      }
+      logInfo("[test] repeat %s: %zu repeats, %zu copies", k.c_str(), t.repeats.size(), t.repeatCount());
+      continue;
+    }
+    if (c == "random" && game) {
+      BuildTool& t = *game->tool;
+      const std::string k = a.size() > 1 ? a[1] : "off";
+      t.randomOn = k != "off";
+      t.randomInTurn = k == "turn";
+      t.randomSlots = 0;
+      for (size_t i = 2; i < a.size(); i++)
+        if (int s = atoi(a[i].c_str()); s >= 0 && s < 9) t.randomSlots |= (uint16_t)(1u << s);
+      continue;
+    }
+    if (c == "breakray" && game) {  // breakray X Y Z DX DY DZ [whole]: a tap of Break along that ray (whole: held)
+      const vec3 o(f(1), f(2), f(3)), dv(f(4), f(5), f(6));
+      const bool ok = game->breakAt(o, dv, a.size() > 7 && a[7] == "whole");
+      logInfo("[test] breakray: %s", ok ? "broke" : "nothing");
+      continue;
+    }
     if (c == "build" && game) {
       const bool ok = game->tool->finish();
       logInfo("[test] build: %s: %s", ok ? "built" : "nothing", game->tool->lastReport.c_str());

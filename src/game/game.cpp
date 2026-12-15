@@ -1295,12 +1295,17 @@ bool Game::placeAt(vec3 o, vec3 d, uint32_t item, ToolMode m) {
       std::vector<Piece> ps = placement(item, wt, t);
       for (const Piece& pc : ps)
         if (pc.n) {
-          if (framedKind(reg, pc.l[0]) == Twin::Framed) return placeFramed(pc.l[0], t, wt, d);
+          if (framedKind(reg, pc.l[0]) == Twin::Framed) {
+            const bool ok = placeFramed(pc.l[0], t, wt, d);
+            if (ok && tool) tool->repeatFramed(item, t, wt, d);  // (the build tools' repeats: again at each)
+            return ok;
+          }
           break;
         }
       uint32_t cur = world->get(t);
       if (!replaceable(reg, cur) && !archMayReplace(reg, cur, item) && !markersOnly(reg, cur)) return false;
       if (!placePieces(ps, false, pad.fixed)) return false;
+      if (tool) tool->repeatPlace(ps, item, t);
       buildArches(t);
       if (const BlockState& ps = reg.state(item); ps.n && reg.model(ps.l[0].model).colPart == (uint8_t)ColPart::Builder)
         buildColumns(t);
@@ -1312,7 +1317,10 @@ bool Game::placeAt(vec3 o, vec3 d, uint32_t item, ToolMode m) {
     case ToolMode::Break: {
       if (onBody) return bodies.breakCell(bh);
       if (!wh.hit) return false;
-      return breakLayer(wh.cell, wh.layer, false);
+      const uint32_t was = world->get(wh.cell);
+      if (!breakLayer(wh.cell, wh.layer, false)) return false;
+      if (tool) tool->repeatBreak(wh.cell, was, wh.layer, false);
+      return true;
     }
     case ToolMode::Inside: {
       if (!item) return false;
@@ -1350,7 +1358,10 @@ bool Game::breakAt(vec3 o, vec3 d, bool whole) {
   BodyHit bh = bodies.raycast(o, d, wh.hit ? wh.t : REACH);
   if (bh.hit && (!wh.hit || bh.t < wh.t)) return bodies.breakBlock(bh);
   if (!wh.hit) return false;
-  return breakLayer(wh.cell, wh.layer, true);
+  const uint32_t was = world->get(wh.cell);
+  if (!breakLayer(wh.cell, wh.layer, true)) return false;
+  if (tool) tool->repeatBreak(wh.cell, was, wh.layer, true);
+  return true;
 }
 
 bool Game::aimsAtBigBlock(vec3 o, vec3 d) {
@@ -1376,7 +1387,8 @@ bool Game::aimsAtBigBlock(vec3 o, vec3 d) {
 void Game::tapAt(float sx, float sy) {
   if (!ready) return;
   vec3 dir = cam.rayDir(sx, sy);
-  placeAt(player.eye(), dir, hotbar[selected], mode);
+  const uint32_t item = tool && mode == ToolMode::Place ? tool->nextTapItem() : hotbar[selected];  // (Random's pick)
+  if (placeAt(player.eye(), dir, item, mode) && tool && mode == ToolMode::Place) tool->tapDone();
 }
 
 // ------------------------------------------------------------------ input
@@ -1497,7 +1509,8 @@ void Game::mouseActions() {
       if (rmbPendingCmd_) {
         if (!rmb_) {
           rmbPendingCmd_ = false;
-          placeAt(o, d, hotbar[selected], keyZ_ ? ToolMode::Inside : ToolMode::Place);
+          if (placeAt(o, d, tool ? tool->nextTapItem() : hotbar[selected], keyZ_ ? ToolMode::Inside : ToolMode::Place) && tool)
+            tool->tapDone();
           rmbNext_ = sessionTime + kFirst;
         } else if (sessionTime - rmbDownAt_ >= kBreakHold) {
           rmbPendingCmd_ = false;
@@ -1506,7 +1519,8 @@ void Game::mouseActions() {
         }
       } else if (!rmbHeldOpen_ && (rmbClick_ || (rmb_ && sessionTime >= rmbNext_))) {
         rmbNext_ = sessionTime + (rmbClick_ ? kFirst : kRepeat);
-        placeAt(o, d, hotbar[selected], keyZ_ ? ToolMode::Inside : ToolMode::Place);
+        if (placeAt(o, d, tool ? tool->nextTapItem() : hotbar[selected], keyZ_ ? ToolMode::Inside : ToolMode::Place) && tool)
+          tool->tapDone();  // (Random: the next pick)
       }
     }
     if (mmbClick_) {
@@ -1555,7 +1569,7 @@ void Game::wheel(float dy) {
 void Game::handleWorldPointers(UI& ui, WidgetId worldId) {
   holdRingK_ = -1;
   float sens = 0.0042f * g_settings.sensitivity * (360.0f / std::max(1.0f, (float)std::min(ui.sw, ui.sh))) * 2.2f;
-  const bool shaping = tool && tool->active();
+  const bool shaping = tool && (tool->active() || tool->picking());  // (or a repeat's points being set)
   for (auto& p : ui.pointers()) {
     if (p.justPressed || p.owner != worldId) continue;
     // the build tools: holding then dragging draws a shape, taps set its points (and are no taps here)
@@ -2077,12 +2091,13 @@ void Game::drawGhost() {
     ToolMode m = pcControls ? (keyZ_ ? ToolMode::Inside : ToolMode::Place) : mode;
     std::vector<Piece> ps;
     ivec3 at;
-    if (previewPlacement(player.eye(), cam.forward(), hotbar[selected], m, ps, at)) {
+    if (previewPlacement(player.eye(), cam.forward(), tool && m == ToolMode::Place ? tool->nextTapItem() : hotbar[selected], m, ps, at)) {
       myGhost = BuildGhost();
       myGhost.look = (uint8_t)Renderer::GhostLook::Place;
       myGhost.at = at;
       for (auto& pc : ps)
         if (pc.n) myGhost.cells.push_back({pc.cell - at, reg.internLayers(pc.l, pc.n)});
+      if (tool && m == ToolMode::Place) tool->repeatGhost(at, myGhost.cells);  // (and its copies by the repeats)
       hasMyGhost = !myGhost.cells.empty();
     }
   }
@@ -2111,6 +2126,18 @@ void Game::drawGhost() {
     hasMyGhost = true;
     shown = false;
   }
+  // the repeats go with it (the others see their guides; with nothing else to show, a ghost of them alone)
+  const bool repeating = tool && ready && tool->repeating();
+  if (repeating && !hasMyGhost) {
+    myGhost = BuildGhost();
+    myGhost.at = ivec3((int)std::floor(player.pos.x), (int)std::floor(player.pos.y), (int)std::floor(player.pos.z));
+    hasMyGhost = true;
+    shown = false;
+  }
+  if (hasMyGhost) {
+    if (repeating) myGhost.repeats = tool->repeats;
+    else myGhost.repeats.clear();
+  }
   if (hasMyGhost && shown) {
     float fade = age < kGhostTime - 0.5 ? 1.0f : (float)((kGhostTime - age) / 0.5);
     drawBuildGhost(myGhost, 0.72f * fade);
@@ -2119,6 +2146,14 @@ void Game::drawGhost() {
   if (hasTestGhost) drawBuildGhost(testGhost, 0.72f);
   if (g_settings.othersPreviews)
     for (auto& kv : othersGhosts) drawBuildGhost(kv.second, 0.5f, true);  // (fainter, and outlined: far off it shows)
+  if (repeating && !creative->open) drawRepeatGuides(tool->repeats, 0.8f);
+}
+
+// the repeats' planes, axes and copies: fine lines, drifting slowly (still when Reduce motion is on)
+void Game::drawRepeatGuides(const std::vector<build::Repeat>& reps, float alpha) {
+  std::vector<vec3> seg;
+  repeatGuides(reps, sessionTime, !g_settings.reduceMotion, seg);
+  if (!seg.empty()) ren.drawOutline(cam, seg, Renderer::OutlineLook::Solid, outlinePx() * 0.5f, alpha, !g_settings.reduceMotion);
 }
 
 void Game::drawBuildGhost(const BuildGhost& g, float alpha, bool outlined) {
@@ -2159,6 +2194,7 @@ void Game::drawBuildGhost(const BuildGhost& g, float alpha, bool outlined) {
                                                                                : Renderer::OutlineLook::Solid;
     ren.drawOutline(cam, L, ol, outlinePx(), std::min(1.0f, alpha / 0.72f), motion);
   }
+  if (outlined && !g.repeats.empty()) drawRepeatGuides(g.repeats, 0.45f);  // (another player's: fainter)
 }
 
 // ------------------------------------------------------------------ frame

@@ -18,6 +18,7 @@
 #include "game/blast.h"
 #include "game/effects.h"
 #include "build/place.h"
+#include "build/shaper.h"
 #include "ui/cmdedit.h"
 #include "cmd/cmdblocks.h"
 
@@ -213,9 +214,7 @@ class Game {
     std::vector<std::pair<ivec3, uint32_t>> cells;
     bool hasBox = false;  // an outline around cells lo..hi (absolute)
     ivec3 lo{0, 0, 0}, hi{0, 0, 0};
-    bool operator==(const BuildGhost& o) const {
-      return look == o.look && at == o.at && cells == o.cells && hasBox == o.hasBox && lo == o.lo && hi == o.hi;
-    }
+    std::vector<build::Repeat> repeats;  // the build tools' repeats on (their planes, axes and copies show as guides)
   };
   BuildGhost myGhost;        // mine this frame (where a tap would put the held block, what a tool shows)
   bool hasMyGhost = false;
@@ -328,6 +327,7 @@ class Game {
   void drawPadPreview(UI& ui, Rect r, bool frame);
   void drawGhost();
   void drawBuildGhost(const BuildGhost& g, float alpha, bool outlined = false);  // (outlined: around its cells too)
+  void drawRepeatGuides(const std::vector<build::Repeat>& reps, float alpha);
   float outlinePx() const { return std::max(1.5f, (float)cam.h / 340.0f); }  // (outlines' width: pixels of the 3D view)
   Renderer::CellList padCells_;   // the held block as the pad shows it (cached)
   uint64_t padCellsKey_ = 0;

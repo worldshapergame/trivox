@@ -50,25 +50,6 @@ constexpr int64_t kTestMax = 24'000'000;  // grid cells a shape's bounds may hol
 ivec3 rnd(D3 p) { return ivec3((int)std::lround(p.x), (int)std::lround(p.y), (int)std::lround(p.z)); }
 D3 dv(ivec3 c) { return D3(c.x, c.y, c.z); }
 
-void identity3(double R[3][3]) {
-  for (int i = 0; i < 3; i++)
-    for (int j = 0; j < 3; j++) R[i][j] = i == j ? 1.0 : 0.0;
-}
-// the smallest turn taking unit a to unit b
-void turnFromTo(D3 a, D3 b, double R[3][3]) {
-  D3 k = cross(a, b);
-  double s2 = dot(k, k), c = dot(a, b);
-  identity3(R);
-  if (s2 < 1e-24) return;  // (the same way: no turn; laid along an axis, a line never needs a half turn)
-  double K[3][3] = {{0, -k.z, k.y}, {k.z, 0, -k.x}, {-k.y, k.x, 0}};
-  double f = (1 - c) / s2;
-  for (int i = 0; i < 3; i++)
-    for (int j = 0; j < 3; j++) {
-      double kk = 0;
-      for (int m = 0; m < 3; m++) kk += K[i][m] * K[m][j];
-      R[i][j] += K[i][j] + kk * f;
-    }
-}
 void snapTurn(double R[3][3]) {
   for (int i = 0; i < 3; i++)
     for (int j = 0; j < 3; j++)
@@ -92,63 +73,6 @@ double segDist(double px, double pz, double ax, double az, double bx, double bz)
   double t = l2 > 0 ? std::clamp(((px - ax) * dx + (pz - az) * dz) / l2, 0.0, 1.0) : 0.0;
   double ex = ax + dx * t - px, ez = az + dz * t - pz;
   return std::sqrt(ex * ex + ez * ez);
-}
-
-// Catmull-Rom through the points (uniform; the ends continue straight), sampled at most `spacing` apart
-std::vector<D3> curveThrough(const std::vector<D3>& p, double spacing) {
-  std::vector<D3> out;
-  if (p.empty()) return out;
-  out.push_back(p[0]);
-  for (size_t i = 0; i + 1 < p.size(); i++) {
-    D3 p1 = p[i], p2 = p[i + 1];
-    D3 p0 = i ? p[i - 1] : p1 * 2 - p2;
-    D3 p3 = i + 2 < p.size() ? p[i + 2] : p2 * 2 - p1;
-    // (a curve bows out: sample by a generous guess at its length)
-    double len = length(p2 - p1) + 0.5 * (length(p1 - p0) + length(p3 - p2)) * 0.25;
-    int m = std::max(1, (int)std::ceil(len / spacing));
-    for (int k = 1; k <= m; k++) {
-      double t = (double)k / m, t2 = t * t, t3 = t2 * t;
-      D3 c = (p1 * 2 + (p2 - p0) * t + (p0 * 2 - p1 * 5 + p2 * 4 - p3) * t2 + (p1 * 3 - p0 - p2 * 3 + p3) * t3) * 0.5;
-      out.push_back(c);
-    }
-  }
-  return out;
-}
-// points along a polyline every `gap` or less of its length (both ends in), with the way it goes there
-void alongPolyline(const std::vector<D3>& line, double gap, std::vector<D3>& at, std::vector<D3>& way) {
-  at.clear();
-  way.clear();
-  if (line.empty()) return;
-  std::vector<double> acc(line.size(), 0.0);
-  for (size_t i = 1; i < line.size(); i++) acc[i] = acc[i - 1] + length(line[i] - line[i - 1]);
-  double L = acc.back();
-  auto dirAt = [&](size_t seg) {
-    // the segment's way (a zero-length one: its neighbours')
-    for (size_t k = seg; k + 1 < line.size(); k++)
-      if (length(line[k + 1] - line[k]) > 1e-9) return normalize(line[k + 1] - line[k]);
-    for (size_t k = seg; k > 0; k--)
-      if (length(line[k] - line[k - 1]) > 1e-9) return normalize(line[k] - line[k - 1]);
-    return D3(1, 0, 0);
-  };
-  if (L < 1e-9) {
-    at.push_back(line[0]);
-    way.push_back(dirAt(0));
-    return;
-  }
-  int n = (int)std::ceil(L / gap - 1e-9) + 1;
-  size_t seg = 0;
-  for (int i = 0; i < n; i++) {
-    double s = L * i / (n - 1);
-    while (seg + 2 < line.size() && acc[seg + 1] < s) seg++;
-    double sl = acc[seg + 1] - acc[seg];
-    double f = sl > 1e-12 ? std::clamp((s - acc[seg]) / sl, 0.0, 1.0) : 0.0;
-    at.push_back(line[seg] + (line[seg + 1] - line[seg]) * f);
-    // the way: the chord across a little of the curve around it (a sampled curve's corners smoothed)
-    D3 w = dirAt(seg);
-    if (seg > 0 && f < 0.5) w = normalize(w + dirAt(seg - 1) * (0.5 - f));
-    if (seg + 2 < line.size() && f > 0.5) w = normalize(w + dirAt(seg + 1) * (f - 0.5));
-    way.push_back(w);
-  }
 }
 
 // One spot of a stroke: where the held block's cell goes (grid units of the stroke's lattice: whole numbers when

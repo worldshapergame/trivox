@@ -87,6 +87,15 @@ void moveLayer(Registry& reg, ivec3 cell, const Layer& l, bool fixed, const Move
 // is inside it), sorted by cell
 void merge(Registry& reg, std::vector<Placed>& in, Cells& out, Report* rep = nullptr);
 
+// ---------------------------------------------------------------- curves
+// the smallest turn taking unit a to unit b (opposite ways: none)
+void turnFromTo(D3 a, D3 b, double R[3][3]);
+// Catmull-Rom through the points (uniform; parabolic ends: three points on a circle make a round arc), sampled at most
+// `spacing` apart
+std::vector<D3> curveThrough(const std::vector<D3>& p, double spacing);
+// points along a polyline every `gap` or less of its length (both ends in), with the way it goes there
+void alongPolyline(const std::vector<D3>& line, double gap, std::vector<D3>& at, std::vector<D3>& way);
+
 // ---------------------------------------------------------------- repeats
 // Patterns on top of every action (Effortless's patterns, Axiom's symmetry): each move of what is done is repeated
 // by each repeat of the chain in turn.
@@ -97,8 +106,18 @@ struct Repeat {
   int planes = 1;
   int count = 2;     // array: copies, the first included; radial: slices
   Move step;         // array: from one copy to the next
+  // array along a curve: with 2 points or more, the copies are spread evenly along the smooth curve through them
+  // (the first stays where it is: the curve starts at path[0]), each turned with the curve when follow (else only
+  // moved)
+  std::vector<D3> path;
+  bool follow = true;
 };
+constexpr int kMaxRepeatCount = 64;  // an array's copies, a radial's slices
+// how many of what is done one repeat makes (the first is it, as it is)
+int instances(const Repeat& r);
 std::vector<Move> expand(const std::vector<Repeat>& chain, std::vector<Move> moves);
+// The moves of `count` copies spread along the smooth curve through `path` (the first: none)
+std::vector<Move> pathMoves(const std::vector<D3>& path, int count, bool follow);
 // Copies of a ghost (WorldShaper's signed count, never 0): +n spreads n copies up to the ghost, each with its share
 // of the ghost's turn and size, so a row twists and tapers (the last is the ghost); -n repeats the ghost's whole
 // move n times, each from where the last ended (spirals, coiling stairs; the first is the ghost)

@@ -92,6 +92,32 @@ static void testShaper(Content& c) {
     arr.step = Move::by(D3(0, 2, 0));
     auto am = expand({arr}, {Move::by(D3(1, 0, 0))});
     CHECK(am.size() == 5 && length(am[4].apply(D3()) - D3(1, 8, 0)) < 1e-9);
+    CHECK(instances(mir) == 4 && instances(rad) == 4 && instances(arr) == 5);
+    arr.count = 1000;  // (an array's copies and a radial's slices: 64 at most)
+    CHECK(instances(arr) == kMaxRepeatCount && expand({arr}, {Move()}).size() == (size_t)kMaxRepeatCount);
+    // an array along a curve: spread evenly from its start to its end, the first where it is; straight along two
+    // points (no turn), turning with a bend (a quarter circle's end turned a quarter)
+    Repeat pa;
+    pa.kind = Repeat::Array;
+    pa.count = 5;
+    pa.path = {D3(0, 0, 0), D3(8, 0, 0)};
+    auto pm = expand({pa}, {Move()});
+    CHECK(pm.size() == 5 && sameMove(pm[0], Move()));
+    for (int i = 0; i < 5; i++) CHECK(length(pm[(size_t)i].apply(D3(0, 0, 0)) - D3(2.0 * i, 0, 0)) < 1e-9);
+    CHECK(length(pm[4].apply(D3(0, 3, 0)) - D3(8, 3, 0)) < 1e-9);  // (only moved)
+    pa.path.clear();
+    for (int i = 0; i <= 8; i++) {
+      const double a = 3.14159265358979323846 / 2 * i / 8;
+      pa.path.push_back(D3(10 * std::sin(a), 0, 10 - 10 * std::cos(a)));
+    }
+    pa.count = 3;
+    auto qm = expand({pa}, {Move()});
+    CHECK(qm.size() == 3 && length(qm[2].apply(D3(0, 0, 0)) - D3(10, 0, 10)) < 1e-6);
+    CHECK(length(qm[1].apply(D3(0, 0, 0)) - D3(10 * std::sin(3.14159265358979323846 / 4), 0, 10 - 10 * std::cos(3.14159265358979323846 / 4))) < 0.05);
+    const D3 way = normalize(qm[2].turn(D3(1, 0, 0)));  // (the start's way, +x, turned to the end's, +z)
+    CHECK(length(way - D3(0, 0, 1)) < 0.08 && !qm[2].mirrors());
+    pa.follow = false;
+    CHECK(length(expand({pa}, {Move()})[2].turn(D3(1, 0, 0)) - D3(1, 0, 0)) < 1e-9);
   }
 
   // ---- stamps on the grid: the same as the commands' quarter turns and mirrors (exact either way)

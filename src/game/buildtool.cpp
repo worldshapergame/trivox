@@ -3,7 +3,9 @@
 #include <algorithm>
 #include <climits>
 #include <cmath>
+#include <cstdio>
 #include <cstring>
+#include <unordered_set>
 #include "arch/framed.h"
 #include "arch/ladderfit.h"
 #include "cmd/host.h"
@@ -109,6 +111,7 @@ void BuildTool::cancel() {
 
 bool BuildTool::escape() {
   if (wheelOpen_) { openWheel(false); return true; }
+  if (picking()) { cancelPick(); report("Points dropped", false); return true; }
   if (stripOpen_) { stripOpen_ = false; return true; }
   if (armExtra_) { armExtra_ = false; return true; }
   if (drawing()) { cancel(); report("Dropped", false); return true; }
@@ -298,22 +301,18 @@ bool BuildTool::finish() {
 // ------------------------------------------------------------------ what it makes
 // the held block as a tap at the start would place it, moved to cell (0, 0, 0) (what build::strokeMoves moves), and
 // its middle
-void BuildTool::heldSource(Cells& src, D3& mid) const {
-  src.clear();
-  mid = D3(0.5, 0.5, 0.5);
-  const uint32_t item = held();
-  if (!item || pts_.empty()) return;
-  const ivec3 a = pts_[0];
-  auto ps = g_.placement(item, hitA_, a);
-  ivec3 lo(INT_MAX, INT_MAX, INT_MAX), hi(INT_MIN, INT_MIN, INT_MIN);
-  for (auto& pc : ps)
-    if (pc.n) {
-      ivec3 c = pc.cell - a;
-      src.push_back({c, g_.reg.internLayers(pc.l, pc.n)});
-      lo = ivec3(std::min(lo.x, c.x), std::min(lo.y, c.y), std::min(lo.z, c.z));
-      hi = ivec3(std::max(hi.x, c.x), std::max(hi.y, c.y), std::max(hi.z, c.z));
-    }
-  if (!src.empty()) mid = D3((lo.x + hi.x + 1) * 0.5, (lo.y + hi.y + 1) * 0.5, (lo.z + hi.z + 1) * 0.5);
+void BuildTool::heldSource(Cells& src, D3& mid) const { sourceOf(held(), src, mid); }
+
+// the stroke's moves done again by the repeats (spot i of the stroke at moves i, i + spots, i + 2 spots...)
+bool BuildTool::repeated(std::vector<build::Move>& mv, size_t cap, std::string& why) const {
+  if (!repeating() || mv.empty()) return true;
+  const size_t n = repeatCount();
+  if (n > cap || mv.size() * n > cap) {
+    why = "too many copies (" + std::to_string(cap) + " blocks at most)";
+    return false;
+  }
+  mv = build::expand(repeats, std::move(mv));
+  return true;
 }
 
 bool BuildTool::workOut(bool withLive, size_t cap, Cells& out, std::string& why, size_t& blocks) const {
@@ -322,8 +321,13 @@ bool BuildTool::workOut(bool withLive, size_t cap, Cells& out, std::string& why,
   build::Stroke st = stroke(withLive);
   if (st.pts.empty()) return false;
   if (breaking_ && !carving()) {
-    std::vector<ivec3> cells;
-    if (!build::strokeCells(st, cap, cells, &why)) return false;
+    std::vector<ivec3> cells0, cells;
+    if (!build::strokeCells(st, cap, cells0, &why)) return false;
+    if (repeating() && cells0.size() * repeatCount() > cap) {
+      why = "too many copies (" + std::to_string(cap) + " blocks at most)";
+      return false;
+    }
+    repeatCells(cells0, cells);
     for (ivec3 c : cells) {
       uint32_t s = g_.world->get(c);
       if (s && (!replaceable(g_.reg, s) || softPlant(g_.reg, s))) out.push_back({c, s});
@@ -340,7 +344,10 @@ bool BuildTool::workOut(bool withLive, size_t cap, Cells& out, std::string& why,
   }
   std::vector<build::Move> mv;
   if (!build::strokeMoves(st, mid, cap, mv, &why)) return false;
-  build::stamp(g_.reg, src, mv, build::How::Exact, out);  // (Carve: the cutters, where they cut)
+  const size_t spots = mv.size();
+  if (!repeated(mv, cap, why)) return false;
+  if (breaking_) build::stamp(g_.reg, src, mv, build::How::Exact, out);  // (Carve: the cutters, where they cut)
+  else stampSpots(mv, spots, out);  // (Random: each spot's own block)
   blocks = mv.size();
   return true;
 }
@@ -488,6 +495,7 @@ bool BuildTool::carveStroke(Cells& out, std::string& why, size_t& blocks) const 
   }
   std::vector<build::Move> mv;
   if (!build::strokeMoves(st, mid, kActionCap, mv, &why)) return false;
+  if (!repeated(mv, kActionCap, why)) return false;
   std::vector<build::Cut> cuts;
   cutters(src, mv, cuts);
   if (cuts.empty()) {
@@ -537,7 +545,11 @@ bool BuildTool::carveAt(vec3 o, vec3 dir) {
   for (auto& pc : g.placement(item, h, h.cell))
     if (pc.n) src.push_back({pc.cell, g.reg.internLayers(pc.l, pc.n)});
   std::vector<build::Cut> cuts;
-  cutters(src, {build::Move()}, cuts);
+  if (repeatCount() > kActionCap) {
+    report("Too many copies");
+    return false;
+  }
+  cutters(src, repeatMoves(), cuts);
   if (cuts.empty()) {
     report("That block has no shape to carve with");
     return false;
@@ -585,10 +597,28 @@ bool BuildTool::commit() {
   bool hollow = false;
   const bool carved = (breaking_ && carving()) || exactSolid(solid, hole, hollow);
   bool ok;
+  if (carved && !(breaking_ && carving()) && repeatCount() > 1024) {
+    report("Too many copies of a round shape (1024 at most)");
+    cancel();
+    return false;
+  }
   if (breaking_ && carving()) ok = carveStroke(cells, why, blocks);
-  else if (carved && breaking_) ok = carveCells({solid}, kActionCap, cells, why);
-  else if (carved) ok = smoothPlace(solid, hole, hollow, cells, why);
-  else ok = workOut(false, kActionCap, cells, why, blocks);
+  else if (carved && breaking_) {  // (the round solid cut out, and at every repeat)
+    std::vector<build::Cut> cuts;
+    for (const build::Move& m : repeatMoves()) cuts.push_back(m.identity() ? solid : build::movedCut(solid, m));
+    ok = carveCells(cuts, kActionCap, cells, why);
+  } else if (carved) {
+    ok = smoothPlace(solid, hole, hollow, cells, why);
+    if (ok && repeating() && !cells.empty()) {  // (its trimmed blocks, at every repeat)
+      Cells all;
+      build::stamp(g.reg, cells, repeatMoves(), build::How::Exact, all);
+      if (all.size() > kActionCap) {
+        ok = false;
+        why = "more than " + std::to_string(kActionCap) + " blocks";
+      }
+      cells = std::move(all);
+    }
+  } else ok = workOut(false, kActionCap, cells, why, blocks);
   if (carved && !(breaking_ && carving())) blocks = cells.size();
   if (!ok || (carved && cells.empty())) {
     report(why.empty() ? (breaking_ ? "Nothing to break there" : "Nothing to build there") : why);
@@ -650,6 +680,7 @@ bool BuildTool::commit() {
       g.cmds->event(breaking_ ? "break" : "place", 0, sets[0].first, breaking_ ? (carved ? old0 : cells[0].second) : sets[0].second, "");
   }
   lastCount = n;
+  if (!breaking_ && randomOn && n) randomSeed_ = (randomSeed_ ^ 0x2545F4914F6CDD1Dull) * 0x9E3779B97F4A7C15ull + 1;  // (the next differs)
   // blocks, not cells: a turned block's pieces cross several cells (when some cells were left out, the blocks in
   // the same share)
   size_t nb = breaking_ || cells.empty() ? n : n == cells.size() ? blocks : std::max<size_t>(1, (blocks * n + cells.size() / 2) / cells.size());
@@ -670,7 +701,7 @@ bool BuildTool::commitFramed() {
   std::vector<build::Move> mv;
   std::string why;
   const D3 mid(0.5, 0.5, 0.5);
-  if (!build::strokeMoves(st, mid, kFramedCap, mv, &why)) {
+  if (!build::strokeMoves(st, mid, kFramedCap, mv, &why) || !repeated(mv, kFramedCap, why)) {
     report(why.empty() ? "Nothing to build there" : why);
     cancel();
     return false;
@@ -765,8 +796,35 @@ bool BuildTool::faceAction(vec3 o, vec3 dir, bool place) {
       if (g_mods && !g_mods->lua.place(c, s)) continue;
       sets.push_back({c, s});
     }
+    if (repeating() && !sets.empty()) {  // (pushed again at every repeat, as far as there is room)
+      if (sets.size() * repeatCount() > kActionCap) {
+        report("Too many copies");
+        return false;
+      }
+      std::vector<build::Move> mv = repeatMoves();
+      mv.erase(mv.begin());
+      Cells more;
+      build::stamp(g.reg, sets, mv, build::How::Exact, more);
+      std::unordered_set<ivec3, IVec3Hash> mine;
+      for (auto& e : sets) mine.insert(e.first);
+      for (auto& e : more) {
+        if (mine.count(e.first) || (!face.overwrite && !replaceable(g.reg, g.world->get(e.first)))) continue;
+        boxes.clear();
+        cellCollision(g.reg, e.second, e.first.f(), boxes);
+        bool inside = false;
+        for (auto& bx : boxes) inside = inside || bx.overlaps(pb);
+        if (inside) {
+          inYou++;
+          continue;
+        }
+        if (g_mods && !g_mods->lua.place(e.first, e.second)) continue;
+        sets.push_back(e);
+      }
+    }
   } else {
-    for (ivec3 c : build::pullIn(r, part, face.depth)) {
+    std::vector<ivec3> pulled;
+    repeatCells(build::pullIn(r, part, face.depth), pulled);
+    for (ivec3 c : pulled) {
       uint32_t cur = g.world->get(c);
       if (!cur || (replaceable(g.reg, cur) && !softPlant(g.reg, cur))) continue;
       if (g_mods && !g_mods->lua.breakBlock(c, cur)) continue;
@@ -785,6 +843,10 @@ bool BuildTool::faceAction(vec3 o, vec3 dir, bool place) {
 
 // ------------------------------------------------------------------ PC
 bool BuildTool::mouse(bool lc, bool rc, bool l, bool r) {
+  if (picking()) {  // (a repeat's points: a click sets one where the crosshair aims)
+    if ((lc || rc) && g_.ready && g_.world) pickAt(g_.player.eye(), g_.cam.forward());
+    return true;
+  }
   if (!active()) return false;
   const vec3 o = g_.player.eye(), d = g_.cam.forward();
   const double now = g_.sessionTime;
@@ -867,6 +929,10 @@ bool BuildTool::keyDown(int key, bool repeat) {
     }
     return true;
   }
+  if (picking() && (key == SDLK_RETURN || key == SDLK_KP_ENTER)) {
+    if (!repeat && !endPick()) report("Aim at " + std::to_string(std::max(1, pickNeed() - (int)pickPoints().size())) + " more", false);
+    return true;
+  }
   if (!active() || !drawing()) return false;
   if (key == SDLK_X) {
     if (!repeat) {
@@ -898,7 +964,12 @@ void BuildTool::keyUp(int key) {
 
 // ------------------------------------------------------------------ phone
 bool BuildTool::pointer(Pointer& p, vec3 dir) {
-  if (!active() || g_.pcControls) return false;
+  if (g_.pcControls) return false;
+  if (picking()) {  // (a repeat's points: a tap sets one; drags look around)
+    if (p.released && !p.moved) pickAt(g_.player.eye(), dir);
+    return !p.moved;
+  }
+  if (!active()) return false;
   const vec3 eye = g_.player.eye();
   const bool place = g_.mode == ToolMode::Place;
   if (shape == Shape::Single) {  // (Carve, in Break: a tap carves; drags look around)
@@ -992,6 +1063,25 @@ void BuildTool::update() {
   add((uint64_t)shape + 1);
   add(carve); add(opts.smooth); add((uint64_t)opts.fill); add(opts.thick); add(opts.equal); add(bitsOf(opts.cut)); add(opts.sides);
   add(bitsOf(opts.top)); add(opts.star);
+  add(repeating());
+  if (repeating()) {
+    auto addd = [&](D3 v) { add(bitsOf(v.x)); add(bitsOf(v.y)); add(bitsOf(v.z)); };
+    for (const build::Repeat& rp : repeats) {
+      add((uint64_t)rp.kind + 1); add((uint64_t)rp.planes); add((uint64_t)rp.count); add(rp.follow);
+      addd(rp.point);
+      for (const D3& n : rp.normal) addd(n);
+      for (auto& row : rp.step.R)
+        for (double v : row) add(bitsOf(v));
+      add(bitsOf(rp.step.size)); addd(rp.step.pivot); addd(rp.step.shift);
+      add(rp.path.size());
+      for (const D3& q : rp.path) addd(q);
+    }
+  }
+  add(randomOn);
+  if (randomOn) {
+    add(randomInTurn); add(randomSlots); add(randomSeed_);
+    for (uint32_t h : g.hotbar) add(h);
+  }
   add(breaking_); add(pending_); add(pts_.size()); add(extra_.size());
   for (ivec3 p : pts_) addv(p);
   for (ivec3 p : extra_) addv(p);
@@ -1315,20 +1405,273 @@ void BuildTool::drawWheel(UI& ui, bool touch) {
   // left: its options
   const float lw = std::min(ui.u(150), cx - R - r - ui.u(18));
   if (lw > ui.u(60)) drawOptions(ui, Rect{cx - R - r - ui.u(10) - lw, ui.u(8), lw, H - ui.u(16)});
-  // right: undo, redo; (phone) close; (PC) how it closes
-  const float rx = cx + R + r + ui.u(10), rw = std::min(ui.u(90), W - rx - ui.u(8));
-  if (rw > ui.u(40)) {
-    float bh = ui.u(22), y = cy - bh * 1.6f;
-    if (toolButton(ui, ui.id("bt_w_undo"), {rx, y, rw, bh}, "Undo")) g_.undoHand(false);
-    y += bh + ui.u(4);
-    if (toolButton(ui, ui.id("bt_w_redo"), {rx, y, rw, bh}, "Redo")) g_.undoHand(true);
-    y += bh + ui.u(4);
-    if (touch) {
-      if (toolButton(ui, ui.id("bt_w_close"), {rx, y, rw, bh}, "Close")) openWheel(false);
-    } else {
-      ui.paragraph(rx, y + ui.u(2), rw, "Let go of Alt over a shape to pick it", kDim, 0.45f);
+  // right: undo, redo, (phone) close; the repeats and Random
+  const float rx = cx + R + r + ui.u(10), rw = std::min(ui.u(150), W - rx - ui.u(8));
+  if (rw > ui.u(60)) drawRepeats(ui, Rect{rx, ui.u(8), rw, H - ui.u(16)}, touch);
+}
+
+// The wheel's right panel: Undo and Redo, the repeats (one row each, the one chosen opened up: its settings), new
+// ones, and Random from the hotbar
+void BuildTool::drawRepeats(UI& ui, Rect r, bool touch) {
+  using build::Repeat;
+  auto& d = ui.d;
+  const float rh = ui.u(16), gap = ui.u(2), pad = ui.u(4);
+  auto rowsOf = [&](const Repeat& rp) {
+    switch (rp.kind) {
+      case Repeat::Mirror: return 3;
+      case Repeat::Array: return rp.path.size() >= 2 ? 3 : 6;
+      case Repeat::Radial: return 4;
+    }
+    return 0;
+  };
+  int rows = 1 + (int)repeats.size() + (repeats.empty() ? 0 : 1) + ((int)repeats.size() < kMaxRepeats ? 1 : 0) + 1;
+  if (repSel_ >= 0 && repSel_ < (int)repeats.size()) rows += rowsOf(repeats[repSel_]);
+  if (randomOn) rows += 2;
+  if (!touch) rows++;
+  Rect panel{r.x, r.y, r.w, pad * 2 + rows * (rh + gap)};
+  panel.y = std::max(r.y, r.cy() - panel.h * 0.5f);
+  d.rect(panel, Color(0, 0, 0, 160));
+  d.rectOutline(panel, std::max(1.0f, ui.s * 0.5f), kDim);
+  float y = panel.y + pad;
+  auto row = [&]() {
+    Rect rr{panel.x + pad, y, panel.w - 2 * pad, rh};
+    y += rh + gap;
+    return rr;
+  };
+  auto seg = [&](Rect rr, const std::vector<std::string>& names, int cur, const char* idn, int salt = 0) {
+    int got = -1;
+    float w = rr.w / names.size();
+    for (size_t i = 0; i < names.size(); i++) {
+      Rect bb{rr.x + i * w, rr.y, w - ui.u(1), rr.h};
+      if (toolButton(ui, ui.id(idn, salt * 16 + (int)i), bb, names[i], (int)i == cur, 0.42f)) got = (int)i;
+    }
+    return got;
+  };
+  auto stepper = [&](Rect rr, const std::string& text, const char* idn, int salt) {
+    float bw = rr.h * 1.3f;
+    int got = 0;
+    if (toolButton(ui, ui.id(idn, salt * 2), {rr.x, rr.y, bw, rr.h}, "-")) got = -1;
+    if (toolButton(ui, ui.id(idn, salt * 2 + 1), {rr.r() - bw, rr.y, bw, rr.h}, "+")) got = 1;
+    ui.labelCentered({rr.x + bw, rr.y, rr.w - 2 * bw, rr.h}, text, kWhite, 0.42f);
+    return got;
+  };
+  auto num = [](double v) {
+    char t[32];
+    std::snprintf(t, sizeof t, std::fabs(v - std::round(v)) < 1e-6 ? "%.0f" : "%.1f", v);
+    return std::string(t);
+  };
+  bool changed = false;
+  // Undo, Redo, (phone) Close
+  {
+    Rect rr = row();
+    std::vector<std::string> names = {"Undo", "Redo"};
+    if (touch) names.push_back("Close");
+    int k = seg(rr, names, -1, "bt_r_undo");
+    if (k == 0) g_.undoHand(false);
+    if (k == 1) g_.undoHand(true);
+    if (k == 2) {
+      openWheel(false);
+      return;
     }
   }
+  if (!repeats.empty()) {
+    Rect rr = row();
+    if (toolButton(ui, ui.id("bt_r_on"), rr, std::string("Repeats: ") + (repeatsOn ? "on" : "off") + "  (" + std::to_string(repeatCount()) + ")", repeatsOn, 0.42f)) {
+      repeatsOn = !repeatsOn;
+      changed = true;
+    }
+  }
+  for (int i = 0; i < (int)repeats.size(); i++) {
+    Repeat& rp = repeats[i];
+    Rect rr = row();
+    // its summary (tap: open it up), and a cross to drop it
+    std::string s;
+    if (rp.kind == Repeat::Mirror) {
+      bool tilted = false;
+      std::string ax;
+      for (int k = 0; k < rp.planes; k++) {
+        const build::D3 n = rp.normal[k];
+        if (std::fabs(std::fabs(n.x) - 1) < 1e-9) ax += "X";
+        else if (std::fabs(std::fabs(n.y) - 1) < 1e-9) ax += "Y";
+        else if (std::fabs(std::fabs(n.z) - 1) < 1e-9) ax += "Z";
+        else tilted = true;
+      }
+      s = "Mirror " + (tilted ? std::string("tilted") : ax);
+    } else if (rp.kind == Repeat::Array) {
+      s = "Array " + std::to_string(build::instances(rp));
+      if (rp.path.size() >= 2) s += " on a curve";
+      else {
+        build::D3 gp;
+        double tn;
+        arrayParts(rp, gp, tn);
+        s += "  " + num(gp.x) + "," + num(gp.y) + "," + num(gp.z);
+        if (tn != 0) s += " " + num(tn) + "\xC2\xB0";
+      }
+    } else {
+      const build::D3 a = rp.normal[0];
+      std::string ax = std::fabs(std::fabs(a.y) - 1) < 1e-9 ? "Y" : std::fabs(std::fabs(a.x) - 1) < 1e-9 ? "X" : std::fabs(std::fabs(a.z) - 1) < 1e-9 ? "Z" : "tilted";
+      s = "Radial " + std::to_string(build::instances(rp)) + " about " + ax;
+    }
+    const float xw = rr.h * 1.3f;
+    if (toolButton(ui, ui.id("bt_r_row", i), {rr.x, rr.y, rr.w - xw - ui.u(1), rr.h}, s, repSel_ == i, 0.42f)) repSel_ = repSel_ == i ? -1 : i;
+    Rect xb{rr.r() - xw, rr.y, xw, rr.h};
+    if (toolButton(ui, ui.id("bt_r_x", i), xb, "")) {
+      removeRepeat(i);
+      return;
+    }
+    {
+      float k = rr.h * 0.2f, t = std::max(1.2f, ui.s * 0.9f);
+      d.line(vec2(xb.cx() - k, xb.cy() - k), vec2(xb.cx() + k, xb.cy() + k), t, kWhite);
+      d.line(vec2(xb.cx() - k, xb.cy() + k), vec2(xb.cx() + k, xb.cy() - k), t, kWhite);
+    }
+    if (repSel_ != i) continue;
+    // ---- its settings
+    const bool edge = std::fabs(rp.point.x - std::floor(rp.point.x)) < 1e-6;
+    auto here = [&]() {  // (the point to what is aimed at, as it was: a middle or an edge)
+      ivec3 c;
+      aimCell(c);
+      rp.point = build::D3(c) + (edge ? build::D3(1, 1, 1) : build::D3(0.5, 0.5, 0.5));
+      changed = true;
+    };
+    auto middleEdge = [&]() {
+      int k = seg(row(), {"Middle", "Edge"}, edge ? 1 : 0, "bt_r_edge", i);
+      if (k == 1 && !edge) rp.point = build::D3(std::floor(rp.point.x) + 1, std::floor(rp.point.y) + 1, std::floor(rp.point.z) + 1);
+      if (k == 0 && edge) rp.point = rp.point - build::D3(0.5, 0.5, 0.5);
+      changed = changed || k >= 0;
+    };
+    if (rp.kind == Repeat::Mirror) {
+      bool on[3] = {false, false, false};
+      for (int k = 0; k < rp.planes; k++)
+        for (int a = 0; a < 3; a++)
+          if (std::fabs(std::fabs(rp.normal[k][a]) - 1) < 1e-9) on[a] = true;
+      Rect ar = row();
+      const float w3 = ar.w / 3;
+      for (int a = 0; a < 3; a++) {
+        const char* nm[3] = {"X", "Y", "Z"};
+        if (toolButton(ui, ui.id("bt_r_max", i * 4 + a), {ar.x + a * w3, ar.y, w3 - ui.u(1), ar.h}, nm[a], on[a], 0.42f)) {
+          bool next[3] = {on[0], on[1], on[2]};
+          next[a] = !next[a];
+          if (next[0] || next[1] || next[2]) {  // (one plane at least)
+            rp.planes = 0;
+            for (int q = 0; q < 3; q++)
+              if (next[q]) rp.normal[rp.planes++] = build::D3(q == 0, q == 1, q == 2);
+            changed = true;
+          }
+        }
+      }
+      middleEdge();
+      int k = seg(row(), {"Here", "3 points"}, -1, "bt_r_mpick", i);
+      if (k == 0) here();
+      if (k == 1) {
+        startPick(i);
+        return;
+      }
+    } else if (rp.kind == Repeat::Array) {
+      if (int s2 = stepper(row(), "Copies " + std::to_string(build::instances(rp)), "bt_r_count", i)) {
+        rp.count = std::clamp(rp.count + s2, 2, build::kMaxRepeatCount);
+        changed = true;
+      }
+      if (rp.path.size() >= 2) {
+        int k = seg(row(), {"Follow", "Straight"}, rp.follow ? 0 : 1, "bt_r_follow", i);
+        if (k >= 0) {
+          rp.follow = k == 0;
+          changed = true;
+        }
+        k = seg(row(), {"New curve", "No curve"}, -1, "bt_r_curve", i);
+        if (k == 0) {
+          startPick(i);
+          return;
+        }
+        if (k == 1) {
+          rp.path.clear();
+          changed = true;
+        }
+      } else {
+        build::D3 gp;
+        double tn;
+        arrayParts(rp, gp, tn);
+        const char* nm[3] = {"X", "Y", "Z"};
+        for (int a = 0; a < 3; a++)
+          if (int s2 = stepper(row(), std::string("Gap ") + nm[a] + " " + num(gp[a]), "bt_r_gap", i * 4 + a)) {
+            gp[a] = std::clamp(gp[a] + s2, -64.0, 64.0);
+            rp.step = arrayStep(rp.point, gp, tn);
+            changed = true;
+          }
+        if (int s2 = stepper(row(), "Turn " + num(tn) + "\xC2\xB0", "bt_r_turn", i)) {
+          tn = std::clamp(std::round(tn / 15) * 15 + s2 * 15, -180.0, 180.0);
+          rp.step = arrayStep(rp.point, gp, tn);
+          changed = true;
+        }
+        int k = seg(row(), {"Here", "Curve"}, -1, "bt_r_apick", i);
+        if (k == 0) {
+          here();
+          rp.step = arrayStep(rp.point, gp, tn);
+        }
+        if (k == 1) {
+          startPick(i);
+          return;
+        }
+      }
+    } else {  // Radial
+      if (int s2 = stepper(row(), "Slices " + std::to_string(build::instances(rp)), "bt_r_slices", i)) {
+        rp.count = std::clamp(rp.count + s2, 2, build::kMaxRepeatCount);
+        changed = true;
+      }
+      const build::D3 a = rp.normal[0];
+      int cur = std::fabs(std::fabs(a.y) - 1) < 1e-9 ? 0 : std::fabs(std::fabs(a.x) - 1) < 1e-9 ? 1 : std::fabs(std::fabs(a.z) - 1) < 1e-9 ? 2 : -1;
+      int k = seg(row(), {"Y", "X", "Z"}, cur, "bt_r_axis", i);
+      if (k >= 0) {
+        rp.normal[0] = k == 0 ? build::D3(0, 1, 0) : k == 1 ? build::D3(1, 0, 0) : build::D3(0, 0, 1);
+        changed = true;
+      }
+      middleEdge();
+      k = seg(row(), {"Here", "2 points"}, -1, "bt_r_rpick", i);
+      if (k == 0) here();
+      if (k == 1) {
+        startPick(i);
+        return;
+      }
+    }
+  }
+  if ((int)repeats.size() < kMaxRepeats) {
+    int k = seg(row(), {"+ Mirror", "+ Array", "+ Radial"}, -1, "bt_r_add");
+    if (k >= 0) {
+      addRepeat((Repeat::Kind)k);
+      return;
+    }
+  }
+  // Random from the hotbar
+  {
+    Rect rr = row();
+    if (toolButton(ui, ui.id("bt_r_rand"), rr, std::string("Random blocks: ") + (randomOn ? "on" : "off"), randomOn, 0.42f)) {
+      randomOn = !randomOn;
+      if (randomOn && !randomSlots)  // (first time: every slot with a block in it)
+        for (int i = 0; i < 9; i++)
+          if (g_.hotbar[i]) randomSlots |= (uint16_t)(1u << i);
+      changed = true;
+    }
+  }
+  if (randomOn) {
+    int k = seg(row(), {"Mixed", "In turn"}, randomInTurn ? 1 : 0, "bt_r_rmode");
+    if (k >= 0) {
+      randomInTurn = k == 1;
+      changed = true;
+    }
+    Rect rr = row();
+    const float w9 = rr.w / 9;
+    for (int i = 0; i < 9; i++) {
+      Rect bb{rr.x + i * w9, rr.y, w9 - ui.u(1), rr.h};
+      const bool on = randomSlots >> i & 1;
+      if (toolButton(ui, ui.id("bt_r_slot", i), bb, "", on)) {
+        randomSlots ^= (uint16_t)(1u << i);
+        changed = true;
+      }
+      if (g_.hotbar[i]) g_.ren.drawStateIcon(d, bb.shrink(ui.u(1.5f)), g_.hotbar[i], 0.6f, 0.5f);
+      if (!on) d.rect(bb, Color(0, 0, 0, 120));  // (not ticked: dimmed)
+    }
+  }
+  if (!touch) ui.paragraph(panel.x + pad, y, panel.w - 2 * pad, "Let go of Alt over a shape to pick it", kDim, 0.42f);
+  if (changed) ghostKey_ = 0;
 }
 
 void BuildTool::drawHUD(UI& ui, Rect padArea, Rect modeBtn, bool touch) {
@@ -1365,6 +1708,38 @@ void BuildTool::drawHUD(UI& ui, Rect padArea, Rect modeBtn, bool touch) {
       for (auto& p : ui.pointers())  // (a touch anywhere else closes it)
         if (p.justPressed && !grid.contains(p.sx, p.sy) && !chip.contains(p.sx, p.sy)) stripOpen_ = false;
     }
+  }
+  // ---- a repeat's points being set: those set, what to do, (phone) Done and a cross above the pad
+  if (picking()) {
+    for (const D3& q : pickPts_) {
+      vec2 sp;
+      if (!toScreen(ui, q.f(), sp)) continue;
+      d.circle(sp.x, sp.y, ui.u(5), Color(0, 0, 0, 170), 20);
+      d.circle(sp.x, sp.y, ui.u(4), kWhite, 20);
+    }
+    const build::Repeat& rp = repeats[pickRep_];
+    const int have = (int)pickPts_.size(), left = pickNeed() - have;
+    std::string what = rp.kind == build::Repeat::Mirror   ? "Mirror: aim at 3 points of its plane"
+                       : rp.kind == build::Repeat::Radial ? "Radial: aim at 2 points of its axis"
+                                                          : "Array: aim along the way the copies go";
+    what += left > 0 ? "  (" + std::to_string(left) + " left)" : "  (" + std::to_string(have) + " set)";
+    tag(ui, W * 0.5f, touch ? ui.u(40) : H * 0.5f + ui.u(26), what, 0.5f);
+    if (!touch) {
+      tag(ui, W * 0.5f, H * 0.5f + ui.u(40), rp.kind == build::Repeat::Array ? "Click: a point   Enter: done   Esc: cancel" : "Click: a point   Esc: cancel", 0.45f);
+      return;
+    }
+    const float bh = ui.u(26), gap = ui.u(4), rw = std::max(padArea.w, ui.u(132));
+    Rect row{padArea.r() - rw, padArea.y - bh - ui.u(6), rw, bh};
+    const float bw = (row.w - gap) / 2;
+    Rect xb{row.x, row.y, bw, bh}, ok{xb.r() + gap, row.y, bw, bh};
+    if (toolButton(ui, ui.id("bt_pick_x"), xb, "")) cancelPick();
+    {
+      float k = bh * 0.22f, t = std::max(1.5f, ui.s * 1.1f);
+      d.line(vec2(xb.cx() - k, xb.cy() - k), vec2(xb.cx() + k, xb.cy() + k), t, kWhite);
+      d.line(vec2(xb.cx() - k, xb.cy() + k), vec2(xb.cx() + k, xb.cy() - k), t, kWhite);
+    }
+    if (rp.kind == build::Repeat::Array && toolButton(ui, ui.id("bt_pick_ok"), ok, "Done", have >= 2)) endPick();
+    return;
   }
   if (!active()) return;
   // ---- the points: handles on a phone (drag them; the arrows step the one touched last), dots on a PC

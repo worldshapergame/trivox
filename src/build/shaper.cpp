@@ -389,7 +389,132 @@ void stamp(Registry& reg, const Cells& src, const std::vector<Move>& moves, How 
   merge(reg, placed, out, rep);
 }
 
+// ---------------------------------------------------------------- curves
+// the smallest turn taking unit a to unit b
+void turnFromTo(D3 a, D3 b, double R[3][3]) {
+  D3 k = cross(a, b);
+  double s2 = dot(k, k), c = dot(a, b);
+  for (int i = 0; i < 3; i++)
+    for (int j = 0; j < 3; j++) R[i][j] = i == j ? 1.0 : 0.0;
+  if (s2 < 1e-24) return;  // (the same way: no turn; laid along an axis, a line never needs a half turn)
+  double K[3][3] = {{0, -k.z, k.y}, {k.z, 0, -k.x}, {-k.y, k.x, 0}};
+  double f = (1 - c) / s2;
+  for (int i = 0; i < 3; i++)
+    for (int j = 0; j < 3; j++) {
+      double kk = 0;
+      for (int m = 0; m < 3; m++) kk += K[i][m] * K[m][j];
+      R[i][j] += K[i][j] + kk * f;
+    }
+}
+// Catmull-Rom through the points (uniform; at the ends it goes on as the parabola through the last three points
+// would, so three points on a circle make a round arc, not straight ends with a bend between; two: a straight
+// line), sampled at most `spacing` apart
+std::vector<D3> curveThrough(const std::vector<D3>& p, double spacing) {
+  std::vector<D3> out;
+  if (p.empty()) return out;
+  out.push_back(p[0]);
+  for (size_t i = 0; i + 1 < p.size(); i++) {
+    D3 p1 = p[i], p2 = p[i + 1];
+    D3 p0 = i ? p[i - 1] : i + 2 < p.size() ? p1 * 3 - p2 * 3 + p[i + 2] : p1 * 2 - p2;
+    D3 p3 = i + 2 < p.size() ? p[i + 2] : i ? p2 * 3 - p1 * 3 + p[i - 1] : p2 * 2 - p1;
+    // (a curve bows out: sample by a generous guess at its length)
+    double len = length(p2 - p1) + 0.5 * (length(p1 - p0) + length(p3 - p2)) * 0.25;
+    int m = std::max(1, (int)std::ceil(len / spacing));
+    for (int k = 1; k <= m; k++) {
+      double t = (double)k / m, t2 = t * t, t3 = t2 * t;
+      D3 c = (p1 * 2 + (p2 - p0) * t + (p0 * 2 - p1 * 5 + p2 * 4 - p3) * t2 + (p1 * 3 - p0 - p2 * 3 + p3) * t3) * 0.5;
+      out.push_back(c);
+    }
+  }
+  return out;
+}
+// points along a polyline every `gap` or less of its length (both ends in), with the way it goes there
+void alongPolyline(const std::vector<D3>& line, double gap, std::vector<D3>& at, std::vector<D3>& way) {
+  at.clear();
+  way.clear();
+  if (line.empty()) return;
+  std::vector<double> acc(line.size(), 0.0);
+  for (size_t i = 1; i < line.size(); i++) acc[i] = acc[i - 1] + length(line[i] - line[i - 1]);
+  double L = acc.back();
+  auto dirAt = [&](size_t seg) {
+    // the segment's way (a zero-length one: its neighbours')
+    for (size_t k = seg; k + 1 < line.size(); k++)
+      if (length(line[k + 1] - line[k]) > 1e-9) return normalize(line[k + 1] - line[k]);
+    for (size_t k = seg; k > 0; k--)
+      if (length(line[k] - line[k - 1]) > 1e-9) return normalize(line[k] - line[k - 1]);
+    return D3(1, 0, 0);
+  };
+  if (L < 1e-9) {
+    at.push_back(line[0]);
+    way.push_back(dirAt(0));
+    return;
+  }
+  int n = (int)std::ceil(L / gap - 1e-9) + 1;
+  size_t seg = 0;
+  for (int i = 0; i < n; i++) {
+    double s = L * i / (n - 1);
+    while (seg + 2 < line.size() && acc[seg + 1] < s) seg++;
+    double sl = acc[seg + 1] - acc[seg];
+    double f = sl > 1e-12 ? std::clamp((s - acc[seg]) / sl, 0.0, 1.0) : 0.0;
+    at.push_back(line[seg] + (line[seg + 1] - line[seg]) * f);
+    // the way: the chord across a little of the curve around it (a sampled curve's corners smoothed)
+    D3 w = dirAt(seg);
+    if (seg > 0 && f < 0.5) w = normalize(w + dirAt(seg - 1) * (0.5 - f));
+    if (seg + 2 < line.size() && f > 0.5) w = normalize(w + dirAt(seg + 1) * (f - 0.5));
+    way.push_back(w);
+  }
+}
+
 // ---------------------------------------------------------------- repeats
+int instances(const Repeat& r) {
+  switch (r.kind) {
+    case Repeat::Mirror: return 1 << std::clamp(r.planes, 0, 3);
+    case Repeat::Array:
+    case Repeat::Radial: return std::clamp(r.count, 1, kMaxRepeatCount);
+  }
+  return 1;
+}
+
+std::vector<Move> pathMoves(const std::vector<D3>& path, int count, bool follow) {
+  std::vector<Move> out;
+  count = std::max(1, count);
+  out.push_back(Move());
+  if (path.size() < 2 || count == 1) return out;
+  const std::vector<D3> line = path.size() > 2 ? curveThrough(path, 0.1) : path;
+  std::vector<double> acc(line.size(), 0.0);
+  for (size_t i = 1; i < line.size(); i++) acc[i] = acc[i - 1] + length(line[i] - line[i - 1]);
+  const double L = acc.back();
+  // the way at a point of the line: its segment's, blended with the next one's past its middle
+  auto wayAt = [&](size_t seg, double f) {
+    auto dir = [&](size_t k) {
+      for (size_t j = k; j + 1 < line.size(); j++)
+        if (length(line[j + 1] - line[j]) > 1e-9) return normalize(line[j + 1] - line[j]);
+      for (size_t j = std::min(k, line.size() - 1); j > 0; j--)
+        if (length(line[j] - line[j - 1]) > 1e-9) return normalize(line[j] - line[j - 1]);
+      return D3(1, 0, 0);
+    };
+    D3 w = dir(seg);
+    if (seg > 0 && f < 0.5) w = normalize(w + dir(seg - 1) * (0.5 - f));
+    if (seg + 2 < line.size() && f > 0.5) w = normalize(w + dir(seg + 1) * (f - 0.5));
+    return w;
+  };
+  const D3 w0 = wayAt(0, 0);
+  size_t seg = 0;
+  for (int i = 1; i < count; i++) {
+    const double s = L * i / (count - 1);
+    while (seg + 2 < line.size() && acc[seg + 1] < s) seg++;
+    const double sl = acc[seg + 1] - acc[seg];
+    const double f = sl > 1e-12 ? std::clamp((s - acc[seg]) / sl, 0.0, 1.0) : 0.0;
+    const D3 at = line[seg] + (line[seg + 1] - line[seg]) * f;
+    Move m;
+    m.pivot = line[0];
+    m.shift = at - line[0];
+    if (follow) turnFromTo(w0, wayAt(seg, f), m.R);
+    out.push_back(m);
+  }
+  return out;
+}
+
 std::vector<Move> expand(const std::vector<Repeat>& chain, std::vector<Move> moves) {
   for (const Repeat& r : chain) {
     std::vector<Move> inst;  // each repeat's instances (the first is "as it is")
@@ -404,15 +529,19 @@ std::vector<Move> expand(const std::vector<Repeat>& chain, std::vector<Move> mov
         break;
       }
       case Repeat::Array: {
+        if (r.path.size() >= 2) {
+          inst = pathMoves(r.path, std::clamp(r.count, 1, kMaxRepeatCount), r.follow);
+          break;
+        }
         Move cur;
-        for (int i = 0; i < std::max(1, r.count); i++) {
+        for (int i = 0; i < std::clamp(r.count, 1, kMaxRepeatCount); i++) {
           inst.push_back(cur);
           cur = cur.then(r.step);
         }
         break;
       }
       case Repeat::Radial: {
-        int n = std::max(1, r.count);
+        int n = std::clamp(r.count, 1, kMaxRepeatCount);
         for (int i = 0; i < n; i++) inst.push_back(Move::turnAbout(r.point, r.normal[0], 360.0 * i / n));
         break;
       }

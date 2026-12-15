@@ -16,11 +16,19 @@
 // once (PC: the left button, held: again and again); shapes carve along their spots. Smooth Ball, Prism and Circle are
 // exact either way: Place trims their edge blocks to the round solid, Break cuts it out.
 //
+// Repeats (the wheel's right panel): what each action does (a tap, a shape, Face, a carve) is done again by every
+// repeat in turn, 4 at most: Mirror (up to three planes through a point, or one through three points at any tilt),
+// Array (copies a step apart, each turned a little more if asked, or spread along a smooth curve through points,
+// turning with it) and Radial (slices round an axis, upright or through two points). Their planes, axes and copies
+// show in the world as fine drifting lines; the others see them too. Random takes each spot's block (a shape's
+// spots, each tap) from the hotbar slots ticked, at random or in turn.
+//
 // What it changes is one undo step, whoever does it. Its ghost is the player's (the others see it too).
 #include <cstdint>
 #include <string>
 #include <vector>
 #include "build/carve.h"
+#include "build/place.h"
 #include "build/stroke.h"
 #include "build/truder.h"
 #include "core/math.h"
@@ -28,6 +36,10 @@
 #include "world/world.h"
 
 class Game;
+
+// The repeats' guides in the world, as pairs of points (segments): a mirror's planes as fine grids, a radial's axis
+// and its slices, an array's copies along their way; t (seconds) drifts the lines (motion) so they read as guides
+void repeatGuides(const std::vector<build::Repeat>& reps, double t, bool motion, std::vector<vec3>& seg);
 
 class BuildTool {
  public:
@@ -74,6 +86,44 @@ class BuildTool {
                   ivec3& hi) const;
   // the wheel, the chip and strip, handles, tick and cross, sizes (padArea: where the pad is, or would be)
   void drawHUD(UI& ui, Rect padArea, Rect modeBtn, bool touch);
+
+  // ---- Repeats
+  static constexpr int kMaxRepeats = 4;
+  std::vector<build::Repeat> repeats;
+  bool repeatsOn = true;  // (all of them off at once, kept)
+  bool repeating() const { return repeatsOn && !repeats.empty(); }
+  // the moves the repeats make of what is done (the first: none, it as it is); just that one when none are on
+  std::vector<build::Move> repeatMoves() const;
+  size_t repeatCount() const;  // how many that is (without working them out)
+  // a new repeat where the player aims (a mirror across the way they look, an array of 3 along it, 4 slices about
+  // the upright through what they aim at); false: there are 4 already
+  bool addRepeat(build::Repeat::Kind k);
+  void removeRepeat(int i);
+  void selectRepeat(int i) { repSel_ = i; }  // (the one the wheel's panel shows opened up)
+  // an array's step: a gap, and a turn about the upright through its point (each copy turned that much more)
+  static build::Move arrayStep(build::D3 point, build::D3 gap, double turnDeg);
+  static void arrayParts(const build::Repeat& r, build::D3& gap, double& turnDeg);
+  // ---- Random from the hotbar
+  bool randomOn = false, randomInTurn = false;
+  uint16_t randomSlots = 0;  // (bit i: hotbar slot i is ticked)
+  // the block the next tap puts down (the held one, or Random's pick); tapDone: a tap placed it (the next pick)
+  uint32_t nextTapItem() const;
+  void tapDone();
+  // ---- a tap's change done again by the repeats (Game::placeAt and breakAt call these in the tap's undo step)
+  void repeatPlace(const std::vector<BuildPiece>& ps, uint32_t item, ivec3 target);
+  void repeatFramed(uint32_t item, ivec3 target, const RayHit& wh, vec3 dir);
+  void repeatBreak(ivec3 cell, uint32_t was, int layer, bool whole);  // (was: the cell before the tap broke it)
+  // the held block's ghost (cells relative to at) with the repeats' copies added
+  void repeatGhost(ivec3 at, std::vector<std::pair<ivec3, uint32_t>>& cells) const;
+  // ---- setting a repeat's points (Mirror: 3, a tilted plane; Radial: 2, its axis; Array: 2 or more, its curve):
+  // the next clicks or taps set them
+  bool picking() const { return pickRep_ >= 0; }
+  void startPick(int rep);
+  bool pickAt(vec3 o, vec3 dir);  // a point where the ray hits (the block's middle)
+  bool endPick();                 // done (an Array's curve: once it has 2); false: not enough yet
+  void cancelPick();
+  int pickNeed() const;           // points the one being set needs (an Array: at least)
+  const std::vector<build::D3>& pickPoints() const { return pickPts_; }
 
   // ---- tests (tour verbs) and the HUD's buttons
   // a point set as a click (PC) or a tap (phone) would set it, aimed along a ray from o
@@ -123,6 +173,8 @@ class BuildTool {
   build::Stroke stroke(bool withLive) const;
   bool pick(vec3 o, vec3 dir, int which, ivec3& out, bool forPlace) const;
   void heldSource(std::vector<std::pair<ivec3, uint32_t>>& src, build::D3& mid) const;
+  // the stroke's moves, done again by the repeats; false (why): more than cap
+  bool repeated(std::vector<build::Move>& mv, size_t cap, std::string& why) const;
   bool workOut(bool withLive, size_t cap, std::vector<std::pair<ivec3, uint32_t>>& out, std::string& why,
                size_t& blocks) const;
   bool commit();
@@ -145,6 +197,22 @@ class BuildTool {
   bool faceRegion(vec3 o, vec3 dir, build::FaceRegion& r, std::vector<ivec3>& part, RayHit& h) const;
   bool moveHandle(int k, vec3 dir);
   ivec3* handlePoint(int k);
+  // Random
+  uint32_t spotItem(size_t i) const;  // a shape's spot i (the held one without Random)
+  std::vector<uint32_t> randomItems() const;  // the ticked slots' blocks
+  uint64_t randomSeed_ = 0x9E3779B97F4A7C15ull;  // (a new one after each shape: the next one differs)
+  uint32_t tapTurn_ = 0;
+  // the held block (or Random's picks) at the moves: spot i of the stroke at moves i, i + spots, i + 2 spots...
+  void stampSpots(const std::vector<build::Move>& mv, size_t spots, std::vector<std::pair<ivec3, uint32_t>>& out) const;
+  void sourceOf(uint32_t item, std::vector<std::pair<ivec3, uint32_t>>& src, build::D3& mid) const;
+  // cells moved by the repeats (their middles), the first as they are
+  void repeatCells(const std::vector<ivec3>& in, std::vector<ivec3>& out) const;
+  // Repeats: setting points, the one chosen in the panel
+  int pickRep_ = -1;
+  std::vector<build::D3> pickPts_;
+  int repSel_ = -1;
+  bool aimCell(ivec3& c) const;  // what the crosshair (the screen's middle) aims at, else where the player stands
+  void drawRepeats(UI& ui, Rect r, bool touch);
   void drawWheel(UI& ui, bool touch);
   void drawShapeIcon(UI& ui, Rect r, build::Shape s, Color c) const;
   void drawOptions(UI& ui, Rect r);
