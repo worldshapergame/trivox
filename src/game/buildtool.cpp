@@ -57,6 +57,13 @@ std::string lower(std::string s) {
 }
 const Color kWhite(255, 255, 255), kDim(255, 255, 255, 120), kBack(0, 0, 0, 140);
 
+// a label centred in r, in smaller type when it would not fit (a phone's narrow buttons)
+void fitLabel(UI& ui, Rect r, const std::string& t, Color c, float scale) {
+  float px = ui.textPx(scale);
+  const float room = r.w - ui.u(3);
+  while (px > 1 && ui.d.textWidth(t, px) > room) px -= 1;
+  ui.d.textCentered(r, t, px, c);
+}
 // a button in the tools' own look: neutral, a white outline (brighter when on or held), a word or two
 bool toolButton(UI& ui, WidgetId id, Rect r, const std::string& text, bool on = false, float scale = 0.5f) {
   ui.hit(id, r);
@@ -64,7 +71,7 @@ bool toolButton(UI& ui, WidgetId id, Rect r, const std::string& text, bool on = 
   auto& d = ui.d;
   d.rect(r, on ? Color(255, 255, 255, 64) : kBack);
   d.rectOutline(r, std::max(1.0f, ui.s * (on ? 1.0f : 0.6f)), Color(255, 255, 255, on || p ? 235 : 110));
-  if (!text.empty()) ui.labelCentered(r, text, kWhite, scale);
+  if (!text.empty()) fitLabel(ui, r, text, kWhite, scale);
   return p && p->released && r.contains(p->x, p->y);
 }
 // a short text on a dark backing, centred on x, its top at y

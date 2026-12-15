@@ -909,7 +909,7 @@ static void plainShape(const ModelDef& m, int rot, LayerShape& S) {
   for (const ModelPoly& p : m.polys) {
     ModelPoly q;
     q.n = p.n;
-    for (int i = 0; i < p.n; i++) q.v[i] = rotatePoint16(rot, p.v[i]);
+    for (int i = 0; i < p.n; i++) q.v[i] = rot ? rotatePoint16(rot, p.v[i]) : p.v[i];  // (unturned: exactly the model's)
     auto turn = [&](vec3 n) {
       return vec3(O.m[0][0] * n.x + O.m[0][1] * n.y + O.m[0][2] * n.z, O.m[1][0] * n.x + O.m[1][1] * n.y + O.m[1][2] * n.z,
                   O.m[2][0] * n.x + O.m[2][1] * n.y + O.m[2][2] * n.z);
@@ -1237,7 +1237,8 @@ static void xformShape(const ModelDef& m, int rot, const Xform& x, LayerShape& S
   if (S.cube) S.boxes[0].open = 0;
 }
 
-static void finishShape(LayerShape& S) {
+// (same: the model's own polygon tree, when the shape's polygons are exactly the model's)
+static void finishShape(LayerShape& S, const PolyBvh* same = nullptr) {
   S.lo = vec3(16, 16, 16);
   S.hi = vec3(0, 0, 0);
   auto add = [&](vec3 p) {
@@ -1249,7 +1250,8 @@ static void finishShape(LayerShape& S) {
   bool solid = false;
   for (uint64_t w : S.occ) solid = solid || w;
   S.empty = S.boxes.empty() && S.polys.empty() && !solid;
-  buildPolyBvh(S.polys, S.bvh);
+  if (same) S.bvh = *same;
+  else buildPolyBvh(S.polys, S.bvh);
   if (S.hi.x < S.lo.x) { S.lo = vec3(0, 0, 0); S.hi = vec3(16, 16, 16); }
   // seal: on each side, what lies on it (as corners across the side, to 1/64), compared with the opposite side
   {
@@ -1301,12 +1303,18 @@ const LayerShape& Registry::shapeOf(const Layer& l) {
   auto it = shapes_.find(key);
   if (it != shapes_.end()) return *it->second;
   auto S = std::make_unique<LayerShape>();
+  const PolyBvh* same = nullptr;
   if (l.model < models_.size()) {
     const ModelDef& m = models_[l.model];
     if (l.xf == 0) plainShape(m, l.rot % 24, *S);
     else xformShape(m, l.rot % 24, xform(l.xf), *S);
+    // (unturned and untransformed: the model's polygons as they are, so its tree, built once when it was made, serves;
+    // a carved block's thousands of polygons are not sorted twice)
+    if (l.xf == 0 && l.rot % 24 == 0 && S->polys.size() == m.polys.size() &&
+        (m.bvh.empty() ? m.polys.size() <= PolyBvh::kMinItems : m.bvh.order.size() == m.polys.size()))
+      same = &m.bvh;
   }
-  finishShape(*S);
+  finishShape(*S, same);
   const LayerShape& r = *S;
   shapes_.emplace(key, std::move(S));
   return r;
