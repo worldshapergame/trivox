@@ -60,7 +60,7 @@ const Color kWhite(255, 255, 255), kDim(255, 255, 255, 120), kBack(0, 0, 0, 140)
 // a label centred in r, in smaller type when it would not fit (a phone's narrow buttons)
 void fitLabel(UI& ui, Rect r, const std::string& t, Color c, float scale) {
   float px = ui.textPx(scale);
-  const float room = r.w - ui.u(3);
+  const float room = r.w - ui.u(6);  // (a little room each side: a word that fills its box edge to edge looks cut off)
   while (px > 1 && ui.d.textWidth(t, px) > room) px -= 1;
   ui.d.textCentered(r, t, px, c);
 }
