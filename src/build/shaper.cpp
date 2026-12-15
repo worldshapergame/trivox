@@ -593,6 +593,25 @@ void ActionSize::add(ivec3 c) {
     }
   cells++;
 }
+double cellReach(vec3 eye, ivec3 c) {
+  double s = 0;
+  for (int i = 0; i < 3; i++) {
+    const double q = std::clamp((double)eye[i], (double)c[i], (double)c[i] + 1.0) - (double)eye[i];
+    s += q * q;
+  }
+  return std::sqrt(s);
+}
+
+ActionSize measure(const std::vector<std::pair<ivec3, uint32_t>>& cells, vec3 eye, int copies) {
+  ActionSize a;
+  a.copies = copies;
+  for (auto& e : cells) {
+    a.add(e.first);
+    a.farthest = std::max(a.farthest, cellReach(eye, e.first));
+  }
+  return a;
+}
+
 std::string check(const Limits& L, const ActionSize& a) {
   auto num = [](double v) { return std::to_string((long long)std::llround(v)); };
   if (a.farthest > L.reach + 1e-6) return "out of reach: " + num(L.reach) + " voxels at most";

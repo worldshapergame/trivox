@@ -27,6 +27,7 @@ class Player {
   float yaw = 0, pitch = 0;
   bool flying = false, crouching = false, onGround = false, inLiquid = false;
   bool crouchToggle = false;  // setting: down arrow toggles crouch instead of hold
+  bool noClip = true;  // flying passes through everything (the power No clip; off in survival building)
   // a ladder (a block whose model's use is "climb"): nearLadder, the player touches one; climbing, holds it. Holding,
   // there is no gravity: the up and down arrows, or walking into it, move along it, and the feet go no higher than
   // its top, where a step to the floor beside it gets off. Off the ground beside a ladder, the player holds it;

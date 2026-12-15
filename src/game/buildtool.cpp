@@ -114,6 +114,7 @@ void BuildTool::cancel() {
   ghost_.clear();
   ghostKey_ = 0;
   ghostCut_ = false;
+  ghostOver_ = false;
   ghostBlocks_ = 0;
 }
 
@@ -138,6 +139,18 @@ void BuildTool::openWheel(bool on) {
   wheelHeldAlt_ = false;
   wheelHover_ = -1;
   stripOpen_ = false;
+}
+
+std::string BuildTool::limitWhy(const Cells& cells, size_t copies) const {
+  if (!g_.buildSurvival) return "";
+  return g_.checkAction(cells, g_.player.eye(), (int)std::min<size_t>(copies, 1u << 30));
+}
+
+bool BuildTool::allowed(const Cells& cells, size_t copies) {
+  const std::string why = limitWhy(cells, copies);
+  if (why.empty()) return true;
+  report("Survival: " + why);
+  return false;
 }
 
 void BuildTool::report(const std::string& s, bool toast) {
@@ -175,8 +188,10 @@ bool BuildTool::pick(vec3 o, vec3 dir, int which, ivec3& out, bool forPlace) con
   const World& w = *g_.world;
   const Registry& reg = g_.reg;
   dir = normalize(dir);
-  const float reach = Game::kReach;
+  const float reach = g_.reach();
   RayHit h = g_.world->raycast(o, dir, reach);
+  RayHit air;  // (Air place: a point in the air)
+  if (forPlace && g_.airHit(o, dir, h.hit ? h.t : 1e9f, air)) h = air;
   auto target = [&](const RayHit& hh) {
     if (!forPlace) return hh.cell;
     bool intoPlant = softPlant(reg, w.get(hh.cell)) && !softPlant(reg, held());
@@ -258,7 +273,9 @@ void BuildTool::startAt(vec3 o, vec3 dir, bool place) {
     report("Aim at a block to start", false);
     return;
   }
-  hitA_ = g_.world->raycast(o, dir, Game::kReach);
+  hitA_ = g_.world->raycast(o, dir, g_.reach());
+  RayHit air;
+  if (place && g_.airHit(o, dir, hitA_.hit ? hitA_.t : 1e9f, air)) hitA_ = air;
   dirA_ = dir;
   pts_.push_back(a);
 }
@@ -530,9 +547,9 @@ bool BuildTool::carveAt(vec3 o, vec3 dir) {
     report("Hold a block to carve with");
     return false;
   }
-  RayHit h = g.world->raycast(o, dir, Game::kReach);
+  RayHit h = g.world->raycast(o, dir, g_.reach());
   // a loose or carried body nearer than the world: carved in its own space (the host carves it: it is everyone's)
-  BodyHit bh = g.bodies.raycast(o, dir, h.hit ? h.t : Game::kReach);
+  BodyHit bh = g.bodies.raycast(o, dir, h.hit ? h.t : g_.reach());
   if (bh.hit && (!h.hit || bh.t < h.t)) {
     RayHit as;
     as.hit = true;
@@ -580,6 +597,7 @@ bool BuildTool::carveAt(vec3 o, vec3 dir) {
     if (!e.second && g_mods && !g_mods->lua.breakBlock(e.first, g.world->get(e.first))) continue;
     sets.push_back(e);
   }
+  if (!allowed(sets, repeatCount())) return false;
   size_t n = 0;
   {
     Game::HandScope hand(g);
@@ -670,6 +688,10 @@ bool BuildTool::commit() {
     if (g_mods && !g_mods->lua.place(e.first, s)) continue;
     sets.push_back({e.first, s});
   }
+  if (!allowed(sets, repeatCount())) {
+    cancel();
+    return false;
+  }
   size_t n = 0;
   {
     Game::HandScope hand(g);
@@ -722,6 +744,14 @@ bool BuildTool::commitFramed() {
     return false;
   }
   const ivec3 a = pts_[0];
+  if (g.buildSurvival) {  // (its spots, a cell each: the group each builds stays near it)
+    Cells spots;
+    for (const build::Move& m : mv) spots.push_back({floorv(m.apply(mid)), held()});
+    if (!allowed(spots, repeatCount())) {
+      cancel();
+      return false;
+    }
+  }
   size_t placed = 0;
   {
     Game::HandScope hand(g);
@@ -752,7 +782,7 @@ bool BuildTool::commitFramed() {
 
 // ------------------------------------------------------------------ Face
 bool BuildTool::faceRegion(vec3 o, vec3 dir, build::FaceRegion& r, std::vector<ivec3>& part, RayHit& h) const {
-  h = g_.world->raycast(o, normalize(dir), Game::kReach);
+  h = g_.world->raycast(o, normalize(dir), g_.reach());
   if (!h.hit) return false;
   const Registry& reg = g_.reg;
   const World& w = *g_.world;
@@ -846,6 +876,7 @@ bool BuildTool::faceAction(vec3 o, vec3 dir, bool place) {
       sets.push_back({c, 0});
     }
   }
+  if (!allowed(sets, repeatCount())) return false;
   const size_t n = g.buildEdit(sets, place ? "push face" : "pull face");
   lastCount = n;
   std::string s = std::string(place ? "Pushed " : "Pulled ") + std::to_string(n) + (n == 1 ? " block" : " blocks");
@@ -1053,7 +1084,7 @@ bool BuildTool::moveHandle(int k, vec3 dir) {
   } else {
     if (std::fabs(dir.y) < 1e-4f) return false;
     float t = (p->y + 0.5f - o.y) / dir.y;
-    if (t <= 0 || t > Game::kReach * 2) return false;
+    if (t <= 0 || t > g_.reach() * 2) return false;
     vec3 q = o + dir * t;
     c = ivec3((int)std::floor(q.x), p->y, (int)std::floor(q.z));
   }
@@ -1078,6 +1109,7 @@ void BuildTool::update() {
   if (drawing() && (!active() || (!g.pcControls && breaking_ != (g.mode == ToolMode::Break)))) cancel();
   if (!active()) {
     ghost_.clear();
+    ghostOver_ = false;
     return;
   }
   const vec3 eye = g.player.eye(), fwd = g.cam.forward();
@@ -1090,6 +1122,8 @@ void BuildTool::update() {
   auto add = [&](uint64_t v) { key = (key ^ v) * 1099511628211ull; };
   auto addv = [&](ivec3 v) { add((uint32_t)v.x); add((uint32_t)v.y); add((uint32_t)v.z); };
   add((uint64_t)shape + 1);
+  add(g.buildSurvival);  // (survival: how far it is from the eye counts)
+  if (g.buildSurvival) addv(ivec3((int)std::floor(eye.x * 2), (int)std::floor(eye.y * 2), (int)std::floor(eye.z * 2)));
   add(carve); add(opts.smooth); add((uint64_t)opts.fill); add(opts.thick); add(opts.equal); add(bitsOf(opts.cut)); add(opts.sides);
   add(bitsOf(opts.top)); add(opts.star);
   add(repeating());
@@ -1124,7 +1158,7 @@ void BuildTool::update() {
   RayHit fh;
   const bool faceAim = shape == Shape::Face && g.pcControls && g.wantsMouseCapture();
   if (faceAim) {
-    fh = g.world->raycast(eye, fwd, Game::kReach);
+    fh = g.world->raycast(eye, fwd, g_.reach());
     add(fh.hit);
     addv(fh.cell);
     add(fh.face);
@@ -1133,7 +1167,7 @@ void BuildTool::update() {
   RayHit ch;
   const bool carveAim = shape == Shape::Single && carving() && g.pcControls && g.wantsMouseCapture();
   if (carveAim) {
-    ch = g.world->raycast(eye, fwd, Game::kReach);
+    ch = g.world->raycast(eye, fwd, g_.reach());
     add(ch.hit);
     addv(ch.cell);
     add(ch.face);
@@ -1143,6 +1177,7 @@ void BuildTool::update() {
   ghost_.clear();
   ghostOk_ = false;
   ghostCut_ = false;
+  ghostOver_ = false;
   ghostWhy_.clear();
   ghostBlocks_ = 0;
   Cells all;
@@ -1171,6 +1206,27 @@ void BuildTool::update() {
   } else if (drawing()) {
     ghostOk_ = workOut(true, kGhostCap, all, ghostWhy_, ghostBlocks_);
     near = D3(hasLive_ ? live_ : pts_.back());
+  }
+  if (g.buildSurvival && drawing() && (ghostOk_ || all.empty())) {  // (past a limit: why, and the crossed look)
+    Cells pts = all;
+    if (pts.empty()) {  // (too big to work out: its points say how big)
+      for (ivec3 p : pts_) pts.push_back({p, 1});
+      for (ivec3 p : extra_) pts.push_back({p, 1});
+      if (hasLive_) pts.push_back({live_, 1});
+    }
+    const std::string why = limitWhy(pts, repeatCount());
+    if (!why.empty()) {
+      ghostOver_ = true;
+      ghostOk_ = false;
+      ghostWhy_ = why;
+    }
+  } else if (g.buildSurvival && !all.empty() && (faceAim || carveAim)) {
+    const std::string why = limitWhy(all, repeatCount());
+    if (!why.empty()) {
+      ghostOver_ = true;
+      ghostOk_ = false;
+      ghostWhy_ = why;
+    }
   }
   if (all.empty() && !(drawing() && !ghostOk_)) return;
   // its bounds (when it is too big to work out while drawing: the points')
@@ -1211,7 +1267,7 @@ bool BuildTool::ghostCells(uint8_t& look, ivec3& at, Cells& cells, bool& hasBox,
   cells.clear();
   cells.reserve(ghost_.size());
   for (auto& e : ghost_) cells.push_back({e.first - at, e.second});
-  hasBox = ghostCut_;
+  hasBox = ghostCut_ || ghostOver_;
   lo = ghostLo_;
   hi = ghostHi_;
   return true;
@@ -1467,6 +1523,7 @@ void BuildTool::drawRepeats(UI& ui, Rect r, bool touch) {
   int rows = 1 + (int)repeats.size() + (repeats.empty() ? 0 : 1) + ((int)repeats.size() < kMaxRepeats ? 1 : 0) + 1;
   if (repSel_ >= 0 && repSel_ < (int)repeats.size()) rows += rowsOf(repeats[repSel_]);
   if (randomOn) rows += 2;
+  rows += 1 + (powersOpen_ ? 2 + (g_.powers.air ? 1 : 0) + (g_.buildSurvival ? 1 : 0) : 0);  // (Powers)
   if (!touch) rows++;
   Rect panel{r.x, r.y, r.w, pad * 2 + rows * (rh + gap)};
   panel.y = std::max(r.y, r.cy() - panel.h * 0.5f);
@@ -1553,7 +1610,10 @@ void BuildTool::drawRepeats(UI& ui, Rect r, bool touch) {
       s = "Radial " + std::to_string(build::instances(rp)) + " about " + ax;
     }
     const float xw = rr.h * 1.3f;
-    if (toolButton(ui, ui.id("bt_r_row", i), {rr.x, rr.y, rr.w - xw - ui.u(1), rr.h}, s, repSel_ == i, 0.42f)) repSel_ = repSel_ == i ? -1 : i;
+    if (toolButton(ui, ui.id("bt_r_row", i), {rr.x, rr.y, rr.w - xw - ui.u(1), rr.h}, s, repSel_ == i, 0.42f)) {
+      repSel_ = repSel_ == i ? -1 : i;
+      if (repSel_ >= 0) powersOpen_ = false;  // (one thing opened up at a time: the panel stays short)
+    }
     Rect xb{rr.r() - xw, rr.y, xw, rr.h};
     if (toolButton(ui, ui.id("bt_r_x", i), xb, "")) {
       removeRepeat(i);
@@ -1708,6 +1768,51 @@ void BuildTool::drawRepeats(UI& ui, Rect r, bool touch) {
       }
       if (g_.hotbar[i]) g_.ren.drawStateIcon(d, bb.shrink(ui.u(1.5f)), g_.hotbar[i], 0.6f, 0.5f);
       if (!on) d.rect(bb, Color(0, 0, 0, 120));  // (not ticked: dimmed)
+    }
+  }
+  // Powers (Axiom's switches): a row that opens up. Survival building has all but Far reach and No clip.
+  {
+    Game::Powers& pw = g_.powers;
+    const bool surv = g_.buildSurvival;
+    std::string on;
+    auto name = [&](bool v, const char* n) {
+      if (v) on += (on.empty() ? "" : ", ") + std::string(n);
+    };
+    name(pw.air, "Air");
+    name(pw.replace, "Replace");
+    name(pw.fast, "Fast");
+    name(g_.pad.fixed, "Static");
+    name(pw.farReach && !surv, "Far reach");
+    if (toolButton(ui, ui.id("bt_p_row"), row(), "Powers: " + (on.empty() ? std::string("none") : on), powersOpen_, 0.42f)) {
+      powersOpen_ = !powersOpen_;
+      if (powersOpen_) repSel_ = -1;
+    }
+    if (powersOpen_) {
+      auto sw = [&](Rect bb, const char* idn, const char* label, bool& v, bool may) {
+        if (toolButton(ui, ui.id(idn), bb, label, v && may, 0.42f)) {
+          if (!may) report(std::string(label) + " is not in survival building");
+          else {
+            v = !v;
+            changed = true;
+          }
+        }
+        if (!may) d.rect(bb, Color(0, 0, 0, 130));  // (dimmed)
+      };
+      Rect a = row();
+      float w3 = a.w / 3;
+      sw({a.x, a.y, w3 - ui.u(1), a.h}, "bt_p_air", "Air", pw.air, true);
+      sw({a.x + w3, a.y, w3 - ui.u(1), a.h}, "bt_p_rep", "Replace", pw.replace, true);
+      sw({a.x + 2 * w3, a.y, w3 - ui.u(1), a.h}, "bt_p_fast", "Fast", pw.fast, true);
+      a = row();
+      sw({a.x, a.y, w3 - ui.u(1), a.h}, "bt_p_static", "Static", g_.pad.fixed, true);
+      sw({a.x + w3, a.y, w3 - ui.u(1), a.h}, "bt_p_far", "Far reach", pw.farReach, !surv);
+      sw({a.x + 2 * w3, a.y, w3 - ui.u(1), a.h}, "bt_p_clip", "No clip", pw.noClip, !surv);
+      if (pw.air)
+        if (int s2 = stepper(row(), "Air distance " + num(std::round(g_.airDistance())), "bt_p_dist", 0)) {
+          pw.airDist = std::clamp(pw.airDist + s2 * 3, 3, 48);
+          changed = true;
+        }
+      if (surv) fitLabel(ui, row(), "Survival: 15 away, 32 a side, 1024 blocks, 8 copies", kDim, 0.42f);
     }
   }
   if (!touch) ui.paragraph(panel.x + pad, y, panel.w - 2 * pad, "Let go of Alt over a shape to pick it", kDim, 0.42f);

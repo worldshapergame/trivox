@@ -119,7 +119,7 @@ size_t BuildTool::repeatCount() const {
 
 bool BuildTool::aimCell(ivec3& c) const {
   if (!g_.world) return false;
-  RayHit h = g_.world->raycast(g_.player.eye(), g_.cam.forward(), Game::kReach);
+  RayHit h = g_.world->raycast(g_.player.eye(), g_.cam.forward(), g_.reach());
   if (h.hit) c = h.cell;
   else c = ivec3((int)std::floor(g_.player.pos.x), (int)std::floor(g_.player.pos.y), (int)std::floor(g_.player.pos.z));
   return h.hit;
@@ -274,13 +274,19 @@ void BuildTool::stampSpots(const std::vector<Move>& mv, size_t spots, Cells& out
 }
 
 // ------------------------------------------------------------------ a tap's change, again
+// (survival building: a tap's copies are as many as the limit lets an action have, and each within reach)
+size_t BuildTool::tapCopiesMax() const {
+  const build::Limits L = g_.limits();
+  return L.maxCopies > 0 ? std::min(kTapCopies, (size_t)L.maxCopies) : kTapCopies;
+}
+
 void BuildTool::repeatPlace(const std::vector<BuildPiece>& ps, uint32_t item, ivec3 target) {
   if (!repeating()) return;
   Game& g = g_;
   Registry& reg = g.reg;
   const std::vector<Move> mv = repeatMoves();
-  if (mv.size() > kTapCopies) {
-    report("Too many copies: " + std::to_string(kTapCopies) + " at most");
+  if (mv.size() > tapCopiesMax()) {
+    report((g.buildSurvival ? "Survival: " : "Too many copies: ") + std::to_string(tapCopiesMax()) + " copies at most");
     return;
   }
   Cells src;
@@ -299,7 +305,7 @@ void BuildTool::repeatPlace(const std::vector<BuildPiece>& ps, uint32_t item, iv
   for (size_t i = 1; i < mv.size(); i++) {  // (each copy as a tap there would place it: all of it, or none)
     Cells out;
     build::stamp(reg, src, mv[i], build::How::Exact, out);
-    bool ok = !out.empty();
+    bool ok = !out.empty() && (!g.buildSurvival || g.checkAction(out, g.player.eye()).empty());
     for (auto& e : out) ok = ok && replaceable(reg, g.world->get(e.first));
     if (!ok || !g.commitPlace(out, g.pad.fixed)) continue;
     const ivec3 t = floorv(mv[i].apply(mid(target)));
@@ -314,11 +320,12 @@ void BuildTool::repeatFramed(uint32_t item, ivec3 target, const RayHit& wh, vec3
   if (!repeating()) return;
   Game& g = g_;
   const std::vector<Move> mv = repeatMoves();
-  if (mv.size() > kTapCopies) return;
+  if (mv.size() > tapCopiesMax()) return;
   for (size_t i = 1; i < mv.size(); i++) {
     const Move& m = mv[i];
     const ivec3 t = floorv(m.apply(mid(target)));
     if (!replaceable(g.reg, g.world->get(t))) continue;
+    if (g.buildSurvival && Game::cellReach(g.player.eye(), t) > g.reach()) continue;
     RayHit h = wh;
     h.cell = floorv(m.apply(mid(wh.cell)));
     h.point = m.apply(D3(wh.point)).f();
@@ -341,7 +348,7 @@ void BuildTool::repeatBreak(ivec3 cell, uint32_t was, int layer, bool whole) {
   Game& g = g_;
   const Registry& reg = g.reg;
   const std::vector<Move> mv = repeatMoves();
-  if (mv.size() > kTapCopies) return;
+  if (mv.size() > tapCopiesMax()) return;
   // (copied: breaking interns new states, and a reference into the registry would not last)
   const BlockState& ws = reg.state(was);
   const bool hasL = layer >= 0 && layer < ws.n;
@@ -350,6 +357,7 @@ void BuildTool::repeatBreak(ivec3 cell, uint32_t was, int layer, bool whole) {
   for (size_t i = 1; i < mv.size(); i++) {
     const ivec3 c = floorv(mv[i].apply(mid(cell)));
     if (!done.insert(c).second) continue;
+    if (g.buildSurvival && Game::cellReach(g.player.eye(), c) > g.reach()) continue;
     const BlockState& cs = reg.state(g.world->get(c));
     if (!cs.n) continue;
     // the layer that is the copy of the one broken: the same model, else the same stuff, else a cell's only one
@@ -367,7 +375,7 @@ void BuildTool::repeatBreak(ivec3 cell, uint32_t was, int layer, bool whole) {
 void BuildTool::repeatGhost(ivec3 at, Cells& cells) const {
   if (!repeating() || cells.empty()) return;
   const std::vector<Move> mv = repeatMoves();
-  if (mv.size() > kTapCopies) return;
+  if (mv.size() > tapCopiesMax()) return;
   Cells src, out;
   for (auto& e : cells) src.push_back({e.first + at, e.second});
   build::stamp(g_.reg, src, std::vector<Move>(mv.begin() + 1, mv.end()), build::How::Exact, out);
@@ -403,7 +411,7 @@ void BuildTool::cancelPick() {
 
 bool BuildTool::pickAt(vec3 o, vec3 dir) {
   if (!picking()) return false;
-  RayHit h = g_.world->raycast(o, normalize(dir), Game::kReach);
+  RayHit h = g_.world->raycast(o, normalize(dir), g_.reach());
   if (!h.hit) {
     report("Aim at a block", false);
     return false;

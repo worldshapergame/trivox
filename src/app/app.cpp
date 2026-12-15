@@ -1206,7 +1206,7 @@ void App::drawWorldTab(Rect area) {
   const bool wide = area.w > area.h * 1.25f;
   const float pad = ui.u(8);
   // the dial: as big as fits, on the left when the screen is wide, on top otherwise
-  float dial = wide ? std::min(area.h - pad * 2, area.w * 0.5f - pad * 2) : std::min(area.w - pad * 2, area.h - ui.u(150));
+  float dial = wide ? std::min(area.h - pad * 2, area.w * 0.5f - pad * 2) : std::min(area.w - pad * 2, area.h - ui.u(182));
   dial = std::clamp(dial, ui.u(90), ui.u(260));
   Rect dr = wide ? Rect{area.cx() - dial - pad, area.y + (area.h - dial) * 0.5f - pad, dial, dial}
                  : Rect{area.cx() - dial * 0.5f, area.y, dial, dial};
@@ -1214,7 +1214,7 @@ void App::drawWorldTab(Rect area) {
   // the controls: beside the dial or under it
   float cw = ui.u(200), ch = ui.u(26);
   float cx = wide ? area.cx() + pad : area.cx() - cw * 0.5f;
-  float cy = wide ? area.y + area.h * 0.5f - ui.u(84) : dr.b() + pad;
+  float cy = wide ? area.y + area.h * 0.5f - ui.u(100) : dr.b() + pad;
   int mins = (int)std::floor(w.time * 24 * 60 + 0.5) % (24 * 60);
   ui.labelCentered({cx, cy, cw, ui.u(16)}, strFormat("%02d:%02d", mins / 60, mins % 60), ui.theme.text, 1.5f);
   cy += ui.u(20);
@@ -1229,6 +1229,19 @@ void App::drawWorldTab(Rect area) {
   cy += ch + ui.u(6);
   bool cyc = w.timeCycle;
   if (ui.toggle(ui.id("w_cycle"), {cx, cy, cw, ch}, "Time passes", cyc)) { w.timeCycle = cyc; changed = true; }
+  cy += ch + ui.u(6);
+  // survival building (the rule): every build tool, limited in reach. The host's (or a lone player's) to switch.
+  const bool visitor = netGame && netGame->role == NetGame::Role::Client;
+  bool surv = game->buildSurvival;
+  if (!visitor && game->cmds) {
+    if (ui.toggle(ui.id("w_surv"), {cx, cy, cw, ch}, "Survival building", surv)) {
+      game->cmds->setRule("survival building", surv);
+      game->toast(surv ? "Survival building: 15 voxels away, 32 a side, 1024 blocks and 8 copies at once"
+                       : "Creative building: no limits");
+    }
+  } else
+    ui.labelCentered({cx, cy, cw, ch}, surv ? "Building: survival (the host's)" : "Building: creative (the host's)",
+                     ui.theme.textDim);
   cy += ch + ui.u(10);
   if (ui.button(ui.id("w_resume"), {cx, cy, cw, ch}, "Resume", true, true)) game->paused = false;
   if (changed && game->onClockChanged) game->onClockChanged();
@@ -2347,6 +2360,40 @@ void App::testStep() {
     if (c == "overwrite" && game) {
       const std::string k = a.size() > 1 ? a[1] : "all";
       game->tool->overwrite = k == "solid" ? BuildTool::Overwrite::Solid : k == "air" ? BuildTool::Overwrite::Air : BuildTool::Overwrite::All;
+      continue;
+    }
+    if (c == "power" && game) {  // power air|replace|fast|static|far|noclip on|off: a Build wheel power
+      const std::string k = a.size() > 1 ? a[1] : "", v = a.size() > 2 ? a[2] : "on";
+      const bool on = v != "off";
+      Game::Powers& pw = game->powers;
+      if (k == "air") pw.air = on;
+      else if (k == "replace") pw.replace = on;
+      else if (k == "fast") pw.fast = on;
+      else if (k == "static") game->pad.fixed = on;
+      else if (k == "far") pw.farReach = on;
+      else if (k == "noclip") pw.noClip = on;
+      logInfo("[test] power %s %s: reach %.1f, air %d (%.1f), replace %d, fast %d, far %d, noclip %d", k.c_str(), on ? "on" : "off",
+              game->reach(), pw.air ? 1 : 0, game->airDistance(), pw.replace ? 1 : 0, pw.fast ? 1 : 0, pw.farReach ? 1 : 0,
+              pw.noClip ? 1 : 0);
+      continue;
+    }
+    if (c == "airdist" && game) {  // airdist N: Air place's distance (voxels)
+      game->powers.airDist = std::clamp((int)f(1, 9), 3, 48);
+      logInfo("[test] airdist: %.1f", game->airDistance());
+      continue;
+    }
+    if (c == "survival" && game && game->cmds) {  // survival on|off: survival building (the rule)
+      game->cmds->setRule("survival building", !(a.size() > 1 && a[1] == "off"));
+      logInfo("[test] survival: %s, reach %.1f", game->buildSurvival ? "on" : "off", game->reach());
+      continue;
+    }
+    if (c == "fastsweep" && game) {  // fastsweep X Y Z DX DY DZ DX DY DZ N place|break: Fast, a held button swept
+      const vec3 o(f(1), f(2), f(3)), d0(f(4), f(5), f(6)), d1(f(7), f(8), f(9));
+      const bool place = !(a.size() > 11 && a[11] == "break");
+      game->toasts.clear();
+      const int n = game->fastSweep(o, normalize(d0), normalize(d1), (int)f(10, 16), place);
+      logInfo("[test] fastsweep: %d %s%s%s", n, place ? "placed" : "broken", game->toasts.empty() ? "" : ": ",
+              game->toasts.empty() ? "" : game->toasts.back().text.c_str());
       continue;
     }
     if (c == "breakray" && game) {  // breakray X Y Z DX DY DZ [whole]: a tap of Break along that ray (whole: held)

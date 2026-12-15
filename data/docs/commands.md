@@ -2348,7 +2348,7 @@ stop all tasks
 
 ### rule
 
-turns a rule of the world on or off (sand falls, liquids flow, gas rises, fire burns, explosives, command blocks, time passes) (changes no blocks). Also: `gamerule` or `set rule`.
+turns a rule of the world on or off (sand falls, liquids flow, gas rises, fire burns, explosives, command blocks, time passes, survival building) (changes no blocks). Also: `gamerule` or `set rule`.
 
     rule <rule and on/off>
 
@@ -2363,6 +2363,22 @@ rule time passes
 ```
 
 Rules are saved with the world. A rule alone says whether it is on.
+
+### building
+
+survival or creative building: in survival every build tool is there, limited in reach (15 voxels away, 32 a side, 1024 blocks and 8 copies at once) (changes no blocks). Also: `set building` or `building mode`.
+
+    building [<survival or creative>]
+
+- the words right after it: some text (survival or creative), may be left out
+
+```cmd
+building survival
+building creative
+building
+```
+
+The same as rule survival building on|off, and the World tab's switch. It is the world's: saved with it, and in a shared game the host's, who checks everyone's building.
 
 ### rules
 
@@ -3537,6 +3553,7 @@ Kinds: house, tower, ruin, well, stilt hut. Styles: village, nordic, desert, mou
 - `explosives` (also `explosions`, `explosives go off` or `tnt`): fire, lava and blasts set explosives off (on in a new world)
 - `command blocks` (also `command blocks run` or `blocks run`): command blocks run on their own (every, near, on signal...) (on in a new world)
 - `time passes` (also `daylight cycle`, `day cycle` or `time`): the sun and the moon move (time stop does the same) (on in a new world)
+- `survival building` (also `survival` or `building survival`): the build tools are limited in reach: 15 voxels away, 32 a side, 1024 blocks and 8 copies at once (off in a new world)
 
 ## Textures
 

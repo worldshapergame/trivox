@@ -5,6 +5,7 @@
 #include <string>
 #include <deque>
 #include <unordered_map>
+#include <unordered_set>
 #include <functional>
 #include "world/world.h"
 #include "phys/bodies.h"
@@ -93,6 +94,35 @@ class Game {
   // the build tools inside Place and Break: shapes, Face, the Build wheel
   std::unique_ptr<BuildTool> tool;
   static constexpr float kReach = 96.0f;  // voxels (32 m): taps reach far, this is creative mode
+  // ---- Powers: the Build wheel's switches (Axiom's Left-Alt ones). Static is the pad's own (pad.fixed).
+  struct Powers {
+    bool air = false;       // Air place: with nothing nearer, a tap (or a shape's point) goes airDist from the eye
+    int airDist = 9;        // (3 m; 3 to 48)
+    bool replace = false;   // Place swaps the block aimed at instead of placing against it
+    bool fast = false;      // a held button acts again wherever the aim moves (phone: hold, then drag)
+    bool farReach = false;  // 256 voxels instead of 96
+    bool noClip = true;     // flying passes through blocks (off: flying bumps into them)
+  } powers;
+  // Survival building (the rule "survival building"; the World tab; `building survival`): every tool and power is
+  // there, only limited in reach (build::Limits::survivalReach: 15 voxels away, 32 a side, 1024 blocks and 8 copies
+  // an action, a 32-voxel selection; no Far reach or No clip). A visitor learns it from the host, who checks it.
+  bool buildSurvival = false;
+  build::Limits limits() const {
+    build::Limits L = buildSurvival ? build::Limits::survivalReach() : build::Limits::creative();
+    if (!buildSurvival) L.reach = powers.farReach ? build::kFarReach : kReach;
+    return L;
+  }
+  float reach() const { return (float)limits().reach; }  // how far the hand reaches (voxels from the eye)
+  // Air place's distance as it is now (survival: within reach)
+  float airDistance() const { return std::min((float)powers.airDist, reach() - 0.5f); }
+  // how far a cell is for the hand: from the eye to its nearest point (a ray's hit is on it: what a tap reaches is in
+  // reach)
+  static float cellReach(vec3 eye, ivec3 c) { return (float)build::cellReach(eye, c); }
+  // The limits' check of an action changing `sets` (cells; with `copies` copies and repeats multiplied together):
+  // "" when allowed, else why not. Its reach is measured from `eye` to the nearest point of each cell (slack: that
+  // many voxels more).
+  std::string checkAction(const std::vector<std::pair<ivec3, uint32_t>>& sets, vec3 eye, int copies = 1,
+                          float slack = 0) const;
   double handAt = -1e9;  // (sessionTime) when an action here last changed the world by hand
   // what a command did to a player (the host tells a visitor's game, which does it to its player)
   struct PlayerDo {
@@ -219,6 +249,7 @@ class Game {
     std::vector<build::Repeat> repeats;  // the build tools' repeats on (their planes, axes and copies show as guides)
     bool hasSel = false;  // a selection (Select): corner brackets around selLo..selHi (absolute)
     ivec3 selLo{0, 0, 0}, selHi{0, 0, 0};
+    bool over = false;    // past a survival limit (mine only): faded, its box crossed
   };
   BuildGhost myGhost;        // mine this frame (where a tap would put the held block, what a tool shows)
   bool hasMyGhost = false;
@@ -234,6 +265,12 @@ class Game {
 
   // actions
   bool placeAt(vec3 origin, vec3 dir, uint32_t item, ToolMode m);
+  // Air place (a power): with nothing nearer than its distance (nearest: what the ray hit first), the ray stops in
+  // the air there, as if on the face of the cell before it toward the eye. false: off, or something is nearer.
+  bool airHit(vec3 o, vec3 d, float nearest, RayHit& out) const;
+  bool replacing(uint32_t item) const;  // Replace is on and takes this block (not a framed builder: its group places it)
+  // (tests) Fast: a held button swept from d0 to d1 in steps, from o; what it did (places or breaks)
+  int fastSweep(vec3 o, vec3 d0, vec3 d1, int steps, bool place);
   // breaks what the ray hits: one voxel's worth (a bigger block loses just the piece in that cell), or with whole the
   // whole block (what holding does)
   bool breakAt(vec3 origin, vec3 dir, bool whole);
@@ -357,6 +394,12 @@ class Game {
   bool rmbHeldOpen_ = false;
   bool tweakUnfocus_ = false;
   double lmbNext_ = 0, rmbNext_ = 0;   // held buttons repeat
+  // Fast (a power): what a held button or finger placed or broke since it went down (never built on or dug through:
+  // it acts again only where the aim moves to), and the touch sweeping (held still kFastHold first)
+  std::unordered_set<ivec3, IVec3Hash> fastDone_;
+  int64_t fastPointer_ = -1;
+  static constexpr double kFastHold = 0.3;
+  bool fastAct(vec3 o, vec3 d, bool place);
   bool mouseGrab_ = false;             // carrying with the middle button: dropped when it is let go
   bool aimHit_ = false;                // the cell under the crosshair (outlined)
   bool aimWorld_ = false;              // ...a cell of the world (not a body's)

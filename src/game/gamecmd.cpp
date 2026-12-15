@@ -250,6 +250,10 @@ void GameCmdEnv::ruleChanged(const std::string& name, bool on) {
   else if (name == "gas rises") g_.sim->setStill(Physics::Gas, !on);
   else if (name == "fire burns") g_.sim->setStill(Physics::Fire, !on);
   else if (name == "explosives") g_.blasts.enabled = on;
+  else if (name == "survival building") {
+    g_.buildSurvival = on;
+    if (g_.onClockChanged) g_.onClockChanged();  // (a shared game: everyone learns it with the clock, at once)
+  }
 }
 
 // Explosives set off by a command: one spark for each joined group (a blast takes every explosive voxel joined to

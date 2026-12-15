@@ -900,6 +900,38 @@ void NetGame::hostMessage(Client& c, const std::vector<uint8_t>& m) {
     }
     case C_SETS: {
       auto edits = readEdits(r);
+      // survival building: one frame of a visitor's changes is checked here, leniently (their game checks each action
+      // exactly; this is the backstop): what they did is within reach of where they were a moment ago, and with what
+      // builds itself after it (arches, columns) no more than twice the limits. Past them none of it is taken, and
+      // their game gets the cells back.
+      if (g->buildSurvival && c.r.hasState && !edits.empty()) {
+        const vec3 eye = c.r.pos + vec3(0, Player::STAND_EYE, 0);
+        build::ActionSize a = build::measure(edits, eye, 1);
+        a.farthest = 1e30;
+        for (auto& e : edits) a.farthest = std::min(a.farthest, build::cellReach(eye, e.first));
+        build::Limits L = g->limits();
+        L.reach += 6;
+        L.maxSide *= 2;
+        L.maxCells *= 2;
+        const std::string why = build::check(L, a);
+        if (!why.empty()) {
+          std::vector<std::pair<ivec3, uint32_t>> back;
+          for (auto& e : edits)
+            if (g->world->chunkStage(chunkOf(e.first)) == ChunkStage::Ready) back.push_back({e.first, g->world->get(e.first)});
+          if (!back.empty()) {
+            ByteWriter w;
+            w.u8(H_SETS);
+            writeEdits(w, back);
+            sendTo(c, w.buf);
+          }
+          ByteWriter t;
+          t.u8(H_TOAST);
+          t.str("Survival: " + why);
+          sendTo(c, t.buf);
+          logInfo("[net] survival: %d cells from player %d refused (%s)", (int)edits.size(), c.id, why.c_str());
+          break;
+        }
+      }
       int told = 0;
       // what one message of a visitor's changes is one step of their undo (a visitor sends a frame's edits at once:
       // one tap, or one build action)
@@ -1289,6 +1321,7 @@ void NetGame::hostUpdate(float dt) {
     ByteWriter w;
     w.u8(H_TIME);
     putClock(w, *g->world);
+    w.u8(g->buildSurvival ? 1 : 0);  // (and the world's building: survival or creative)
     broadcast(w.buf);
   }
   // keep the chunks around every player loaded here (their edits, sand and bodies happen on this device)
@@ -1728,6 +1761,11 @@ void NetGame::clientMessage(const std::vector<uint8_t>& m) {
         g->world->time = t;
         g->world->day = d;
         g->world->timeCycle = cyc;
+        if (r.pos < r.n) {  // (survival building: the host's; it checks what visitors build)
+          const bool surv = (r.u8() & 1) != 0;
+          if (surv != g->buildSurvival) g->toast(surv ? "Building: survival (limited in reach)" : "Building: creative");
+          g->buildSurvival = surv;
+        }
       }
       break;
     }

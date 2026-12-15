@@ -226,7 +226,7 @@ void BuildTool::selectNone() {
 
 bool BuildTool::selCorner(vec3 o, vec3 dir, bool second) {
   if (!g_.world || !g_.cmds) return false;
-  RayHit h = g_.world->raycast(o, normalize(dir), Game::kReach);
+  RayHit h = g_.world->raycast(o, normalize(dir), g_.reach());
   if (!h.hit) {
     report("Aim at a block", false);
     return false;
@@ -248,7 +248,7 @@ bool BuildTool::selectConnected(vec3 o, vec3 dir) {
   if (!g_.world || !g_.cmds) return false;
   const World& w = *g_.world;
   const Registry& reg = g_.reg;
-  RayHit h = w.raycast(o, normalize(dir), Game::kReach);
+  RayHit h = w.raycast(o, normalize(dir), g_.reach());
   const uint32_t s0 = h.hit ? w.get(h.cell) : 0;
   if (!s0 || replaceable(reg, s0) || !reg.state(s0).n) {
     report("Aim at a block", false);
@@ -343,6 +343,7 @@ bool BuildTool::copySel(bool cut, bool quiet) {
   clip->from = anchor;
   g.cmds->session(0).clip = clip;
   size_t n = 0;
+  if (cut && !allowed(sets, 1)) return false;
   if (cut) {
     Game::HandScope hand(g);
     n = g.buildEdit(sets, "cut");
@@ -450,7 +451,7 @@ bool BuildTool::startFloat(bool atSelection, ivec3 shiftBy, int copies, bool sme
     fl_.at = (clip->hasFrom ? clip->from : ivec3(0, 0, 0)) + shiftBy;
     fl_.pinned = true;
   } else {
-    RayHit h = g.world->raycast(g.player.eye(), f, Game::kReach);
+    RayHit h = g.world->raycast(g.player.eye(), f, g_.reach());
     if (h.hit) fl_.at = floatAnchor(h);
     else fl_.at = floorv(D3(g.player.eye() + f * 6.0f));
     fl_.pinned = !g.pcControls;  // (PC: it follows the crosshair until a click pins it)
@@ -653,6 +654,11 @@ bool BuildTool::stampFloat() {
     report("That would change more than " + std::to_string(kSelCap) + " blocks");
     return false;
   }
+  if (g.buildSurvival) {
+    Cells all = sets;
+    all.insert(all.end(), body.begin(), body.end());
+    if (!allowed(all, mv.size())) return false;
+  }
   const std::string label = fl_.moving ? "move" : how == StampHow::Carve ? "carve with a copy" : "stamp";
   size_t n = 0;
   {
@@ -727,6 +733,7 @@ bool BuildTool::editSel(SelAct a) {
     sets.push_back({c, item});
   }
   const std::string what = a == SelAct::Erase ? "erase" : (a == SelAct::Fill ? "fill with " : "replace with ") + blockName(g.reg, item);
+  if (!allowed(sets, 1)) return false;
   size_t n = 0;
   {
     Game::HandScope hand(g);
@@ -792,6 +799,7 @@ bool BuildTool::mirrorSel() {
     if (s && g_mods && !g_mods->lua.place(c, s)) continue;
     sets.push_back({c, s});
   }
+  if (!allowed(sets, 1)) return false;
   size_t n = 0;
   {
     Game::HandScope hand(g);
@@ -861,6 +869,7 @@ bool BuildTool::extrudeSel() {
     if (g_mods && !g_mods->lua.place(t, s)) continue;
     sets.push_back({t, s});
   }
+  if (!allowed(sets, 1)) return false;
   size_t done = 0;
   {
     Game::HandScope hand(g);
@@ -890,8 +899,22 @@ bool BuildTool::selAction(SelAct a) {
   ivec3 lo, hi;
   const bool has = selection(lo, hi);
   auto need = [&] {
-    if (!has) report("Select something first");
-    return has;
+    if (!has) {
+      report("Select something first");
+      return false;
+    }
+    if (g_.buildSurvival) {  // (survival building: a selection of 32 voxels a side at most)
+      build::ActionSize as;
+      as.selecting = true;
+      as.selLo = lo;
+      as.selHi = hi;
+      const std::string why = build::check(g_.limits(), as);
+      if (!why.empty()) {
+        report("Survival: " + why);
+        return false;
+      }
+    }
+    return true;
   };
   switch (a) {
     case SelAct::Copy: return need() && copySel(false);
@@ -998,8 +1021,8 @@ bool BuildTool::selMouse(bool lc, bool rc, bool l, bool r) {
     return true;
   }
   RayHit h;
-  if (lc) h = g.world->raycast(o, d, Game::kReach);
-  const double reach = h.hit ? h.t + 0.01 : Game::kReach;
+  if (lc) h = g.world->raycast(o, d, g_.reach());
+  const double reach = h.hit ? h.t + 0.01 : g_.reach();
   if (fl_.on) {
     if (lc) {  // on the copy (pinned): drag it by a side; else pin it, or let it follow again
       const int side = fl_.pinned ? build::boxSideHit(fl_.at + ghostLo_, fl_.at + ghostHi_, D3(o), D3(d), reach) : -1;
@@ -1082,7 +1105,7 @@ bool BuildTool::selKey(int key, bool repeat) {
     }
     case SDLK_X: {  // the block aimed at, taken into the box
       if (repeat) return true;
-      RayHit h = g.world->raycast(g.player.eye(), g.cam.forward(), Game::kReach);
+      RayHit h = g.world->raycast(g.player.eye(), g.cam.forward(), g_.reach());
       if (!h.hit) return true;
       ivec3 lo, hi;
       if (selection(lo, hi)) {
@@ -1144,7 +1167,7 @@ bool BuildTool::selPointer(Pointer& p, vec3 dir) {
   }
   if (fl_.on) {
     auto putAt = [&](vec3 d) {
-      RayHit h = g.world->raycast(eye, normalize(d), Game::kReach);
+      RayHit h = g.world->raycast(eye, normalize(d), g_.reach());
       if (h.hit) floatAt(floatAnchor(h));
     };
     if (dragPtr_ == p.id) {  // dragged over what it rests on
@@ -1163,7 +1186,7 @@ bool BuildTool::selPointer(Pointer& p, vec3 dir) {
     return false;  // (drags beside it look around)
   }
   if (!p.released || p.moved) return false;
-  RayHit h = g.world->raycast(eye, normalize(dir), Game::kReach);
+  RayHit h = g.world->raycast(eye, normalize(dir), g_.reach());
   if (!h.hit) return true;
   const double now = nowSeconds();
   if (now - lastTapAt_ < kDoubleTap && h.cell == lastTapCell_) {  // a double tap: the joined blocks
@@ -1192,7 +1215,7 @@ void BuildTool::updateSelect() {
     if (!g.pcControls || !s.hasA) {
       selLive_ = false;
     } else if (aiming) {
-      RayHit h = g.world->raycast(eye, fwd, Game::kReach);
+      RayHit h = g.world->raycast(eye, fwd, g_.reach());
       if (h.hit && (!s.hasB || h.cell != s.b)) {
         s.b = h.cell;
         s.hasB = true;
@@ -1206,11 +1229,12 @@ void BuildTool::updateSelect() {
       ghostOk_ = ghostCut_ = false;
       ghostBlocks_ = 0;
     }
+    ghostOver_ = false;
     floatKey_ = 0;
     return;
   }
   if (!fl_.pinned && aiming && drag_ < 0) {  // (PC) it follows the crosshair
-    RayHit h = g.world->raycast(eye, fwd, Game::kReach);
+    RayHit h = g.world->raycast(eye, fwd, g_.reach());
     if (h.hit) fl_.at = floatAnchor(h);
   }
   // the ghost: a sample of its blocks at every copy, relative to its anchor (worked out again when what it is made
@@ -1219,6 +1243,28 @@ void BuildTool::updateSelect() {
   std::vector<Move> rel;
   rel.reserve(mv.size());
   for (const Move& m : mv) rel.push_back(m.then(Move::by(-D3(fl_.at))));
+  // (survival building) past a limit: why, and the crossed look; checked every frame, as it moves
+  auto overCheck = [&](size_t copies) {
+    ghostOver_ = false;
+    if (!g.buildSurvival || !fl_.clip) return;
+    if (!copies) {  // (too many copies to work out: past the limit too)
+      ghostOver_ = true;
+      ghostWhy_ = std::to_string(g.limits().maxCopies) + " copies at most";
+      return;
+    }
+    build::ActionSize as;
+    as.copies = (int)std::min<size_t>(copies, 1u << 30);
+    as.cells = fl_.clip->blocks * (int64_t)copies;
+    as.any = true;
+    as.lo = fl_.at + ghostLo_;
+    as.hi = fl_.at + ghostHi_;
+    for (auto& e : ghost_) as.farthest = std::max(as.farthest, (double)Game::cellReach(eye, fl_.at + e.first));
+    const std::string why = build::check(g.limits(), as);
+    if (!why.empty()) {
+      ghostOver_ = true;
+      ghostWhy_ = why;
+    }
+  };
   uint64_t key = 1469598103934665603ull;
   auto add = [&](uint64_t v) { key = (key ^ v) * 1099511628211ull; };
   add((uint64_t)(uintptr_t)fl_.clip.get());
@@ -1230,7 +1276,10 @@ void BuildTool::updateSelect() {
     add(bitsOf(m.size));
     for (int i = 0; i < 3; i++) add(bitsOf(m.pivot[i])), add(bitsOf(m.shift[i]));
   }
-  if (key == floatKey_) return;
+  if (key == floatKey_) {
+    overCheck(rel.size());
+    return;
+  }
   floatKey_ = key;
   ghost_.clear();
   ghostWhy_.clear();
@@ -1240,6 +1289,7 @@ void BuildTool::updateSelect() {
     ghostWhy_ = "too many copies";
     floatBox(ghostLo_, ghostHi_);
     ghostBlocks_ = 0;
+    overCheck(0);
     return;
   }
   if (sampleOf_ != fl_.clip.get()) {
@@ -1266,6 +1316,7 @@ void BuildTool::updateSelect() {
   ghostBlocks_ = (size_t)fl_.clip->blocks * rel.size();
   ghostOk_ = true;
   floatGhostAt_ = fl_.at;
+  overCheck(rel.size());
 }
 
 bool BuildTool::selGhost(uint8_t& look, ivec3& at, Cells& cells, bool& hasBox, ivec3& lo, ivec3& hi) const {
@@ -1286,7 +1337,8 @@ std::string BuildTool::selSizeText() const {
     std::string t = sizeText(hi - lo + ivec3(1, 1, 1));
     if (fl_.smear) t += "  smear";
     else if (fl_.copies != 1) t += "  " + count(fl_.copies, "copy", "copies");
-    if (ghostOk_) t += "  " + count((int64_t)ghostBlocks_, "block", "blocks");
+    if (ghostOver_) t += "  " + ghostWhy_;
+    else if (ghostOk_) t += "  " + count((int64_t)ghostBlocks_, "block", "blocks");
     else if (!ghostWhy_.empty()) t += "  " + ghostWhy_;
     return t;
   }

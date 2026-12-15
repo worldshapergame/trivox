@@ -184,8 +184,9 @@ void Player::update(float dt, const PlayerInput& in, World& w, Bodies* bodies) {
   }
 
   vec3 d = vel * dt;
-  // flying passes through everything: terrain, blocks, liquids and rigid bodies (nothing is pushed)
-  if (flying) {
+  // flying passes through everything: terrain, blocks, liquids and rigid bodies (nothing is pushed); without No
+  // clip it bumps into them as walking does
+  if (flying && noClip) {
     pos += d;
     onGround = false;
     eyeSmooth = std::max(0.0f, eyeSmooth - std::max(eyeSmooth * 12.0f, 3.0f) * dt);

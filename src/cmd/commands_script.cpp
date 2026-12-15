@@ -23,6 +23,8 @@ const std::vector<RuleDef>& ruleList() {
         {"explosives|explosions|explosives go off|tnt", "fire, lava and blasts set explosives off", true, {}},
         {"command blocks|command blocks run|blocks run", "command blocks run on their own (every, near, on signal...)", true, {}},
         {"time passes|daylight cycle|day cycle|time", "the sun and the moon move (time stop does the same)", true, {}},
+        {"survival building|survival|building survival",
+         "the build tools are limited in reach: 15 voxels away, 32 a side, 1024 blocks and 8 copies at once", false, {}},
     };
     for (auto& r : v) r.nameList = splitKeys(r.names);
     return v;
@@ -357,6 +359,28 @@ bool boolOf(const std::string& w, bool& v) {
   return false;
 }
 
+// building survival|creative: the rule survival building, in words
+int runBuilding(Exec& ex, const Stmt& st) {
+  const char* rn = "survival building";
+  if (!st.object) {
+    ex.out(ex.host.rule(rn) ? "Building: survival (15 voxels away, 32 a side, 1024 blocks and 8 copies at once)"
+                            : "Building: creative (no limits)", 0);
+    return RES_OK;
+  }
+  std::string text;
+  if (!ex.text(st.object, text)) return ex.fail("building survival|creative"), RES_ERR;
+  const std::string w = normName(text);
+  bool surv;
+  if (w == "survival" || w == "limited" || w == "survival mode") surv = true;
+  else if (w == "creative" || w == "unlimited" || w == "creative mode") surv = false;
+  else return ex.fail("building survival|creative (not `" + w + "`)"), RES_ERR;
+  ex.host.setRule(rn, surv);
+  ex.out(surv ? "Building: survival. Every tool is there, limited in reach: 15 voxels away, 32 a side, 1024 blocks "
+                "and 8 copies at once"
+              : "Building: creative (no limits)", 1);
+  return RES_OK;
+}
+
 int runRule(Exec& ex, const Stmt& st) {
   std::string text;
   if (!st.object || !ex.text(st.object, text)) return ex.fail("rule <name> on|off (rules lists them)"), RES_ERR;
@@ -539,13 +563,27 @@ void addScriptCommands(std::vector<CmdDef>& out) {
     c.names = "rule|gamerule|set rule";
     c.group = "Player & world";
     c.help = "turns a rule of the world on or off (sand falls, liquids flow, gas rises, fire burns, explosives, command "
-             "blocks, time passes)";
+             "blocks, time passes, survival building)";
     c.object = K_TEXT;
     c.objectRequired = true;
     c.objectHelp = "rule and on/off";
     c.examples = {"rule fire burns off", "rule liquids flow off", "rule explosives off", "rule sand falls on", "rule time passes"};
     c.more = "Rules are saved with the world. A rule alone says whether it is on.";
     c.run = runRule;
+    add(c);
+  }
+  {
+    CmdDef c;
+    c.names = "building|set building|building mode";
+    c.group = "Player & world";
+    c.help = "survival or creative building: in survival every build tool is there, limited in reach (15 voxels away, "
+             "32 a side, 1024 blocks and 8 copies at once)";
+    c.object = K_TEXT;
+    c.objectHelp = "survival or creative";
+    c.examples = {"building survival", "building creative", "building"};
+    c.more = "The same as rule survival building on|off, and the World tab's switch. It is the world's: saved with it, "
+             "and in a shared game the host's, who checks everyone's building.";
+    c.run = runBuilding;
     add(c);
   }
   {

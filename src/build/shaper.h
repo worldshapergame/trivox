@@ -152,5 +152,10 @@ struct ActionSize {
 };
 // "" when allowed; else why not, in a few words ("32 voxels at most")
 std::string check(const Limits& L, const ActionSize& a);
+// how far a cell is for the hand: from the eye to its nearest point (a ray's hit lies on the cell it hits, so what a
+// tap reaches is within reach)
+double cellReach(vec3 eye, ivec3 c);
+// the size of an action changing these cells, seen from the eye, with that many copies
+ActionSize measure(const std::vector<std::pair<ivec3, uint32_t>>& cells, vec3 eye, int copies);
 
 }  // namespace build

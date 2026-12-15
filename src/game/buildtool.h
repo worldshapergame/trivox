@@ -182,6 +182,7 @@ class BuildTool {
   std::string lastReport;  // what the last action did ("Wall: 40 blocks"), or why it did nothing
   size_t lastCount = 0;    // cells it changed
   size_t ghostBlocks() const { return ghostBlocks_; }
+  bool ghostOver() const { return ghostOver_; }  // (survival building) past a limit: faded, its box crossed
   const std::vector<ivec3>& points() const { return pts_; }
 
  private:
@@ -214,6 +215,13 @@ class BuildTool {
   bool ghostOk_ = false, ghostCut_ = false;  // (cut: more than it shows)
   std::string ghostWhy_;
   size_t ghostBlocks_ = 0;
+  bool ghostOver_ = false;
+  bool powersOpen_ = false;  // the wheel's Powers row opened up
+  // survival building: "" when an action changing these cells (copies: the copies and repeats, multiplied) is
+  // within the limits, else why not; allowed says it (and is false) when not
+  std::string limitWhy(const std::vector<std::pair<ivec3, uint32_t>>& cells, size_t copies) const;
+  bool allowed(const std::vector<std::pair<ivec3, uint32_t>>& cells, size_t copies);
+  size_t tapCopiesMax() const;  // copies of one tap the repeats make at most (survival: the limit's)
 
   uint32_t held() const;
   int need() const;

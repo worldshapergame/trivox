@@ -28,7 +28,6 @@
 #include "sim/sim.h"
 
 namespace {
-constexpr float REACH = Game::kReach;
 const char* kModeNames[kToolModes] = {"Place", "Break", "Inside", "Grab", "Tweak", "Select"};
 
 int horizontalFaceToward(vec3 d) {  // face index of the dominant horizontal axis of d
@@ -958,6 +957,13 @@ void Game::undoHand(bool redo) {
 
 size_t Game::buildEdit(const std::vector<std::pair<ivec3, uint32_t>>& sets, const std::string& label) {
   if (!world || sets.empty()) return 0;
+  if (buildSurvival) {  // (the tools check first and say why; this holds for anything that comes this way)
+    const std::string why = checkAction(sets, player.eye(), 1, 0.5f);
+    if (!why.empty()) {
+      toast("Survival: " + why);
+      return 0;
+    }
+  }
   HandScope hand(*this);
   if (!label.empty()) hand_.label = label;
   size_t n = 0;
@@ -991,6 +997,83 @@ size_t Game::buildEdit(const std::vector<std::pair<ivec3, uint32_t>>& sets, cons
   if (!plain.empty()) lighting.onBlocksChanged(plain);
   if (!glow.empty()) lighting.onBlocksChanged(glow, 28.0f);
   return done.size();
+}
+
+// ------------------------------------------------------------------ powers and survival building
+std::string Game::checkAction(const std::vector<std::pair<ivec3, uint32_t>>& sets, vec3 eye, int copies, float slack) const {
+  const build::ActionSize a = build::measure(sets, eye, copies);
+  build::Limits L = limits();
+  L.reach += slack;
+  return build::check(L, a);
+}
+
+bool Game::replacing(uint32_t item) const {
+  if (!powers.replace) return false;
+  const BlockState& is = reg.state(item);
+  return !(is.n && framedKind(reg, is.l[0]) == Twin::Framed);  // (a framed builder goes where its group says)
+}
+
+bool Game::airHit(vec3 o, vec3 d, float nearest, RayHit& out) const {
+  if (!powers.air) return false;
+  const float dist = airDistance();
+  if (nearest <= dist || dist < 1.0f) return false;
+  d = normalize(d);
+  const vec3 p = o + d * dist;
+  const ivec3 t((int)std::floor(p.x), (int)std::floor(p.y), (int)std::floor(p.z));
+  int f = 0;  // (the face of the cell before it that looks most toward the eye)
+  for (int k = 1; k < 6; k++)
+    if (-dot(DIRS[k].f(), d) > -dot(DIRS[f].f(), d)) f = k;
+  out = RayHit();
+  out.hit = true;
+  out.face = f;
+  out.cell = t - DIRS[f];
+  out.layer = 0;
+  out.point = t.f() + vec3(0.5f, 0.5f, 0.5f) - DIRS[f].f() * 0.5f;
+  out.t = dist;
+  out.boundaryFace = true;
+  return true;
+}
+
+// Fast: placing or breaking again wherever the aim moves while the button or finger is held. Never on what this hold
+// did: a block it placed is not built on (that would stack toward the eye), a hole it dug not dug through.
+bool Game::fastAct(vec3 o, vec3 d, bool place) {
+  if (!world || !ready) return false;
+  d = normalize(d);
+  RayHit wh = world->raycast(o, d, reach());
+  BodyHit bh = bodies.raycast(o, d, wh.hit ? wh.t : reach());
+  if (bh.hit && (!wh.hit || bh.t < wh.t)) return false;  // (loose bodies: taps only)
+  if (place) {
+    const uint32_t item = tool ? tool->nextTapItem() : hotbar[selected];
+    if (!item) return false;
+    RayHit air;
+    ivec3 t;
+    if (airHit(o, d, wh.hit ? wh.t : 1e9f, air)) t = air.cell + DIRS[air.face];
+    else {
+      if (!wh.hit || fastDone_.count(wh.cell)) return false;
+      const bool intoPlant = softPlant(reg, world->get(wh.cell)) && !softPlant(reg, item);
+      t = replacing(item) || intoPlant ? wh.cell : wh.cell + DIRS[wh.face];
+    }
+    if (fastDone_.count(t)) return false;
+    fastDone_.insert(t);
+    const bool ok = placeAt(o, d, item, ToolMode::Place);
+    if (ok && tool) tool->tapDone();
+    return ok;
+  }
+  if (!wh.hit || fastDone_.count(wh.cell) || fastDone_.count(wh.cell + DIRS[wh.face])) return false;
+  fastDone_.insert(wh.cell);
+  return breakAt(o, d, false);
+}
+
+int Game::fastSweep(vec3 o, vec3 d0, vec3 d1, int steps, bool place) {
+  fastDone_.clear();
+  int n = 0;
+  steps = std::clamp(steps, 1, 4096);
+  for (int k = 0; k <= steps; k++) {
+    const float t = (float)k / (float)steps;
+    n += fastAct(o, d0 * (1 - t) + d1 * t, place) ? 1 : 0;
+  }
+  fastDone_.clear();
+  return n;
 }
 
 // A builder of a self-building arch just placed: its group built into the arch it makes (see arch/archfit.h), unless
@@ -1234,16 +1317,19 @@ bool Game::previewPlacement(vec3 o, vec3 d, uint32_t item, ToolMode m, std::vect
   out.clear();
   if (!item || !world || (m != ToolMode::Place && m != ToolMode::Inside)) return false;
   d = normalize(d);
-  RayHit wh = world->raycast(o, d, REACH);
-  BodyHit bh = bodies.raycast(o, d, wh.hit ? wh.t : REACH);
-  if (!wh.hit || (bh.hit && bh.t < wh.t)) return false;
+  RayHit wh = world->raycast(o, d, reach());
+  BodyHit bh = bodies.raycast(o, d, wh.hit ? wh.t : reach());
+  RayHit air;
+  const bool inAir = m == ToolMode::Place && airHit(o, d, std::min(wh.hit ? wh.t : 1e9f, bh.hit ? bh.t : 1e9f), air);
+  if (inAir) wh = air;
+  else if (!wh.hit || (bh.hit && bh.t < wh.t)) return false;
   if (m == ToolMode::Inside) {
     at = wh.cell;
     out = placement(item, wh, at);
     return !out.empty();
   }
-  bool intoPlant = softPlant(reg, world->get(wh.cell)) && !softPlant(reg, item);
-  at = intoPlant ? wh.cell : wh.cell + DIRS[wh.face];
+  bool intoPlant = !inAir && softPlant(reg, world->get(wh.cell)) && !softPlant(reg, item);
+  at = intoPlant || (replacing(item) && !inAir) ? wh.cell : wh.cell + DIRS[wh.face];
   RayHit wt = wh;
   if (intoPlant) wt.face = 2;
   out = placement(item, wt, at);
@@ -1268,9 +1354,15 @@ bool Game::previewPlacement(vec3 o, vec3 d, uint32_t item, ToolMode m, std::vect
 bool Game::placeAt(vec3 o, vec3 d, uint32_t item, ToolMode m) {
   HandScope hand(*this);  // (all it changes is one undo step)
   d = normalize(d);
-  RayHit wh = world->raycast(o, d, REACH);
-  BodyHit bh = bodies.raycast(o, d, wh.hit ? wh.t : REACH);
+  RayHit wh = world->raycast(o, d, reach());
+  BodyHit bh = bodies.raycast(o, d, wh.hit ? wh.t : reach());
   bool onBody = bh.hit && (!wh.hit || bh.t < wh.t);
+  RayHit air;  // (Air place: nothing nearer than its distance)
+  const bool inAir = m == ToolMode::Place && item && airHit(o, d, std::min(wh.hit ? wh.t : 1e9f, bh.hit ? bh.t : 1e9f), air);
+  if (inAir) {
+    wh = air;
+    onBody = false;
+  }
   RayHit asWorld;  // body hits expressed as a RayHit for orientation rules
   if (onBody) {
     asWorld.hit = true;
@@ -1287,8 +1379,18 @@ bool Game::placeAt(vec3 o, vec3 d, uint32_t item, ToolMode m) {
         return s && bodies.place(bh, s);
       }
       if (!wh.hit) return false;
-      if (thicken(wh, item)) return true;
-      bool intoPlant = softPlant(reg, world->get(wh.cell)) && !softPlant(reg, item);
+      if (replacing(item) && !inAir) {  // (Replace: what is aimed at goes, the held block takes its cell)
+        std::vector<Piece> ps = placement(item, wh, wh.cell);
+        if (ps.empty() || !ps[0].n) return false;
+        const uint32_t was = world->get(wh.cell);
+        if (!breakLayer(wh.cell, wh.layer, true)) return false;
+        if (tool) tool->repeatBreak(wh.cell, was, wh.layer, true);
+        if (!placePieces(ps, false, pad.fixed)) return true;  // (broken: the undo puts it back)
+        if (tool) tool->repeatPlace(ps, item, wh.cell);
+        return true;
+      }
+      if (!inAir && thicken(wh, item)) return true;
+      bool intoPlant = !inAir && softPlant(reg, world->get(wh.cell)) && !softPlant(reg, item);
       ivec3 t = intoPlant ? wh.cell : wh.cell + DIRS[wh.face];
       RayHit wt = wh;
       if (intoPlant) wt.face = 2;  // orient as if placed on the ground the plant stands on
@@ -1355,8 +1457,8 @@ bool Game::breakAt(vec3 o, vec3 d, bool whole) {
   HandScope hand(*this);
   if (!whole) return placeAt(o, d, 0, ToolMode::Break);
   d = normalize(d);
-  RayHit wh = world->raycast(o, d, REACH);
-  BodyHit bh = bodies.raycast(o, d, wh.hit ? wh.t : REACH);
+  RayHit wh = world->raycast(o, d, reach());
+  BodyHit bh = bodies.raycast(o, d, wh.hit ? wh.t : reach());
   if (bh.hit && (!wh.hit || bh.t < wh.t)) return bodies.breakBlock(bh);
   if (!wh.hit) return false;
   const uint32_t was = world->get(wh.cell);
@@ -1367,8 +1469,8 @@ bool Game::breakAt(vec3 o, vec3 d, bool whole) {
 
 bool Game::aimsAtBigBlock(vec3 o, vec3 d) {
   d = normalize(d);
-  RayHit wh = world->raycast(o, d, REACH);
-  BodyHit bh = bodies.raycast(o, d, wh.hit ? wh.t : REACH);
+  RayHit wh = world->raycast(o, d, reach());
+  BodyHit bh = bodies.raycast(o, d, wh.hit ? wh.t : reach());
   uint32_t s = 0;
   int layer = 0;
   if (bh.hit && (!wh.hit || bh.t < wh.t)) {
@@ -1409,7 +1511,7 @@ void Game::keyDown(int key, bool repeat) {
     case SDLK_B: if (!repeat) mode = mode == ToolMode::Select ? modeBeforeSelect : ToolMode::Select; break;  // (Select and back)
     case SDLK_I:  // the panel of the block under the crosshair (a command block's commands, or what any block is)
       if (!repeat && ready) {
-        RayHit h = world->raycast(player.eye(), cam.forward(), REACH);
+        RayHit h = world->raycast(player.eye(), cam.forward(), reach());
         if (h.hit) openTweak(h.cell);
       }
       break;
@@ -1491,6 +1593,9 @@ void Game::mouseActions() {
           breakAt(o, d, true);
           lmbNext_ = sessionTime + kFirst;
         }
+      } else if (powers.fast && (lmbClick_ || lmb_)) {  // (Fast: again wherever the aim moves)
+        if (lmbClick_) fastDone_.clear();
+        fastAct(o, d, false);
       } else if (lmbClick_ || (lmb_ && sessionTime >= lmbNext_)) {
         bool repeat = !lmbClick_;
         lmbNext_ = sessionTime + (lmbClick_ ? kFirst : kRepeat);
@@ -1498,8 +1603,8 @@ void Game::mouseActions() {
       }
       // a command block: a click places when the button is let go, holding opens its panel
       if (rmbClick_ && cmds) {
-        RayHit h = world->raycast(o, d, REACH);
-        BodyHit bh = bodies.raycast(o, d, h.hit ? h.t : REACH);
+        RayHit h = world->raycast(o, d, reach());
+        BodyHit bh = bodies.raycast(o, d, h.hit ? h.t : reach());
         if (h.hit && !(bh.hit && bh.t < h.t) && cmds->blocks.isBlock(world->get(h.cell))) {
           rmbPendingCmd_ = true;
           rmbDownAt_ = sessionTime;
@@ -1519,6 +1624,9 @@ void Game::mouseActions() {
           rmbHeldOpen_ = true;  // (the button still held does not place when the panel closes)
           openTweak(rmbCell_);
         }
+      } else if (!rmbHeldOpen_ && powers.fast && !keyZ_ && (rmbClick_ || rmb_)) {
+        if (rmbClick_) fastDone_.clear();
+        fastAct(o, d, true);
       } else if (!rmbHeldOpen_ && (rmbClick_ || (rmb_ && sessionTime >= rmbNext_))) {
         rmbNext_ = sessionTime + (rmbClick_ ? kFirst : kRepeat);
         if (placeAt(o, d, tool ? tool->nextTapItem() : hotbar[selected], keyZ_ ? ToolMode::Inside : ToolMode::Place) && tool)
@@ -1542,8 +1650,8 @@ void Game::mouseActions() {
   aimWorld_ = false;
   if (active) {
     vec3 o = player.eye(), d = cam.forward();
-    RayHit wh = world->raycast(o, d, REACH);
-    BodyHit bh = bodies.raycast(o, d, wh.hit ? wh.t : REACH);
+    RayHit wh = world->raycast(o, d, reach());
+    BodyHit bh = bodies.raycast(o, d, wh.hit ? wh.t : reach());
     const float g = 0.004f;  // (just outside the cell)
     if (bh.hit && (!wh.hit || bh.t < wh.t)) {
       if (Body* b = bodies.find(bh.body)) {
@@ -1572,17 +1680,40 @@ void Game::handleWorldPointers(UI& ui, WidgetId worldId) {
   holdRingK_ = -1;
   float sens = 0.0042f * g_settings.sensitivity * (360.0f / std::max(1.0f, (float)std::min(ui.sw, ui.sh))) * 2.2f;
   const bool shaping = tool && (tool->active() || tool->picking());  // (or a repeat's points being set)
+  if (fastPointer_ >= 0) {  // (a sweeping finger that went away without a release)
+    bool there = false;
+    for (auto& p : ui.pointers()) there = there || p.id == fastPointer_;
+    if (!there) fastPointer_ = -1;
+  }
   for (auto& p : ui.pointers()) {
     if (p.justPressed || p.owner != worldId) continue;
     // the build tools: holding then dragging draws a shape, taps set its points (and are no taps here)
     if (shaping && ready && tool->pointer(p, cam.rayDir(p.x + ui.ox, p.y + ui.oy))) continue;
+    // Fast (a power): held still a moment, then dragged, a finger places or breaks along what it sweeps over
+    if (powers.fast && ready && !shaping && (mode == ToolMode::Place || mode == ToolMode::Break)) {
+      if (fastPointer_ != p.id && fastPointer_ < 0 && !p.moved && !p.released) {
+        const double held = nowSeconds() - p.startTime;
+        if (held >= kFastHold) {
+          fastPointer_ = p.id;
+          fastDone_.clear();
+        } else if (held > 0.1) {
+          holdRingK_ = (float)((held - 0.1) / (kFastHold - 0.1));
+          holdRingAt_ = vec2(p.x, p.y);
+        }
+      }
+      if (fastPointer_ == p.id) {
+        fastAct(player.eye(), cam.rayDir(p.x + ui.ox, p.y + ui.oy), mode == ToolMode::Place);
+        if (p.released) fastPointer_ = -1;
+        continue;  // (no looking around, and its release is no tap)
+      }
+    }
     if (p.moved) {
       player.yaw += p.dx * sens;
       player.pitch -= p.dy * sens * (g_settings.invertY ? -1.0f : 1.0f);
       player.pitch = clampf(player.pitch, -1.55f, 1.55f);
     }
     // Break: holding still breaks the whole block (a bigger one with all its pieces); a tap one voxel's worth
-    if (mode == ToolMode::Break && ready && !shaping && !p.released && !p.moved && holdBrokePointer_ != p.id) {
+    if (mode == ToolMode::Break && ready && !shaping && !powers.fast && !p.released && !p.moved && holdBrokePointer_ != p.id) {
       double held = nowSeconds() - p.startTime;
       if (held >= kBreakHold) {
         holdBrokePointer_ = p.id;
@@ -2106,6 +2237,7 @@ void Game::drawGhost() {
   BuildGhost toolGhost;
   const bool hasTool = tool && !creative->open &&
                        tool->ghostCells(toolGhost.look, toolGhost.at, toolGhost.cells, toolGhost.hasBox, toolGhost.lo, toolGhost.hi);
+  if (hasTool) toolGhost.over = tool->ghostOver();
   if (hasTool) {  // (a shape being drawn, Face's push: shown whole here; the others get what is near its live point)
     myGhost = toolGhost;
     myGhost.cells.clear();
@@ -2146,6 +2278,7 @@ void Game::drawGhost() {
     shown = false;
   }
   if (hasMyGhost) {
+    myGhost.over = false;  // (the others see it as it is)
     if (repeating) myGhost.repeats = tool->repeats;
     else myGhost.repeats.clear();
     myGhost.hasSel = selecting;
@@ -2174,12 +2307,13 @@ void Game::drawRepeatGuides(const std::vector<build::Repeat>& reps, float alpha)
 
 void Game::drawBuildGhost(const BuildGhost& g, float alpha, bool outlined) {
   const bool motion = !g_settings.reduceMotion;
+  const float cellAlpha = g.over ? alpha * 0.4f : alpha;  // (past a survival limit: faded, its box crossed)
   if (!g.cells.empty()) {
     // (a ghost is drawn in tiles 32 cells across, each about its own anchor: the nearest 24, as the drawer keeps 32)
     auto tileOf = [](ivec3 c) { return ivec3((c.x + 16) >> 5, (c.y + 16) >> 5, (c.z + 16) >> 5); };
     bool one = true;
     for (auto& c : g.cells) one = one && tileOf(c.first) == ivec3(0, 0, 0);
-    if (one) ren.drawGhost(cam, g.cells, g.at, alpha, (Renderer::GhostLook)g.look, motion);
+    if (one) ren.drawGhost(cam, g.cells, g.at, cellAlpha, (Renderer::GhostLook)g.look, motion);
     else {
       std::unordered_map<ivec3, Renderer::CellList, IVec3Hash> tiles;
       for (auto& c : g.cells) {
@@ -2190,10 +2324,10 @@ void Game::drawBuildGhost(const BuildGhost& g, float alpha, bool outlined) {
       for (auto& kv : tiles) order.push_back({length((g.at + kv.first * 32).f() - cam.pos), kv.first});
       std::sort(order.begin(), order.end(), [](const auto& a, const auto& b) { return a.first < b.first; });
       if (order.size() > 24) order.resize(24);
-      for (auto& o : order) ren.drawGhost(cam, tiles[o.second], g.at + o.second * 32, alpha, (Renderer::GhostLook)g.look, motion);
+      for (auto& o : order) ren.drawGhost(cam, tiles[o.second], g.at + o.second * 32, cellAlpha, (Renderer::GhostLook)g.look, motion);
     }
   }
-  if (g.hasBox || (outlined && !g.cells.empty())) {
+  if (g.hasBox || ((outlined || g.over) && !g.cells.empty())) {
     ivec3 lo = g.lo, hi = g.hi;
     if (!g.hasBox) {
       lo = hi = g.at + g.cells[0].first;
@@ -2205,6 +2339,14 @@ void Game::drawBuildGhost(const BuildGhost& g, float alpha, bool outlined) {
     }
     std::vector<vec3> L;
     Renderer::boxSegments(lo.f(), (hi + ivec3(1, 1, 1)).f(), L);
+    if (g.over) {  // (crossed: its four long diagonals)
+      const vec3 a = lo.f(), c = (hi + ivec3(1, 1, 1)).f();
+      for (int k = 0; k < 4; k++) {
+        const bool x = (k & 1) != 0, z = (k & 2) != 0;
+        L.push_back(vec3(x ? c.x : a.x, a.y, z ? c.z : a.z));
+        L.push_back(vec3(x ? a.x : c.x, c.y, z ? a.z : c.z));
+      }
+    }
     Renderer::OutlineLook ol = g.look == (uint8_t)Renderer::GhostLook::Break   ? Renderer::OutlineLook::Dashed
                                : g.look == (uint8_t)Renderer::GhostLook::Stamp ? Renderer::OutlineLook::Double
                                                                                : Renderer::OutlineLook::Solid;
@@ -2312,6 +2454,7 @@ void Game::frame(float dt, UI& ui) {
     in.downTapped = (arrowDown_ && !arrowDownPrev_) || keyDownTap_;
     in.grab = grabTap_;
     player.crouchToggle = g_settings.crouchToggle;
+    player.noClip = powers.noClip && limits().noClip;  // (survival building: flying bumps into things)
     player.update(dt, in, *world, &bodies);
   }
   arrowUpPrev_ = arrowUp_;
@@ -2848,6 +2991,30 @@ void Game::drawHUD(UI& ui) {
       Rect tr{x0 + selected * slot + slot * 0.5f - tw * 0.5f, y0 - ui.u(2) - ui.u(11), tw, ui.u(9)};
       d.rect(tr, Color(40, 90, 150, 220));
       d.text(std::round(tr.x + ui.u(3)), std::round(tr.cy() - 4 * px), tag, px, Color(255, 255, 255));
+    }
+    // the powers on (the Build wheel's) and survival building: small chips right of the hotbar (wrapping upward, clear
+    // of the arrows on a phone)
+    {
+      std::vector<std::string> chips;
+      if (buildSurvival) chips.push_back("SURVIVAL");
+      if (powers.air) chips.push_back("AIR " + std::to_string((int)std::lround(airDistance())));
+      if (powers.replace) chips.push_back("REPLACE");
+      if (powers.fast) chips.push_back("FAST");
+      if (powers.farReach && !buildSurvival) chips.push_back("FAR REACH");
+      const float px = ui.textPx(0.5f), left = x0 + total + ui.u(6), right = pcControls ? W - ui.u(8) : W - ui.u(64);
+      float cx = left, cy = y0 + slot * 0.5f - ui.u(5);
+      for (auto& c : chips) {
+        const float tw = d.textWidth(c, px) + ui.u(6);
+        if (cx + tw > right && cx > left) {
+          cx = left;
+          cy -= ui.u(12);
+        }
+        Rect tr{cx, cy, tw, ui.u(10)};
+        d.rect(tr, Color(0, 0, 0, 150));
+        d.rectOutline(tr, std::max(1.0f, s * 0.6f), Color(255, 255, 255, 170));
+        d.text(std::round(tr.x + ui.u(3)), std::round(tr.cy() - 4 * px), c, px, Color(255, 255, 255));
+        cx += tw + ui.u(3);
+      }
     }
     Rect cb{x0 + 9 * slot + ui.u(4), y0, slot, slot};
     if (!pcControls) {

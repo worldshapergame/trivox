@@ -273,6 +273,21 @@ static void testShaper(Content& c) {
     b.selHi = ivec3(32, 0, 0);
     CHECK(!check(S, b).empty());
     CHECK(C.farReach && C.noClip && !S.farReach && !S.noClip && !S.airAnywhere);
+    // reach is to a cell's nearest point (a ray's hit lies on the cell it hits: what a tap reaches is in reach)
+    const vec3 eye(0.5f, 0.5f, 0.5f);
+    CHECK(std::fabs(cellReach(eye, ivec3(15, 0, 0)) - 14.5) < 1e-6 && cellReach(eye, ivec3(0, 0, 0)) == 0);
+    CHECK(std::fabs(cellReach(eye, ivec3(-3, 4, 0)) - std::sqrt(2.5 * 2.5 + 3.5 * 3.5)) < 1e-6);
+    std::vector<std::pair<ivec3, uint32_t>> cs = {{ivec3(15, 0, 0), 1}, {ivec3(-15, 0, 0), 1}};
+    ActionSize m = measure(cs, eye, 3);
+    CHECK(m.cells == 2 && m.copies == 3 && std::fabs(m.farthest - 14.5) < 1e-6 && m.lo == ivec3(-15, 0, 0) &&
+          m.hi == ivec3(15, 0, 0));
+    CHECK(check(S, m).empty());  // (31 a side, 14.5 away)
+    cs.push_back({ivec3(16, 0, 0), 1});
+    m = measure(cs, eye, 3);
+    CHECK(check(S, m) == "out of reach: 15 voxels at most" && check(C, m).empty());
+    m = measure(cs, eye, 9);
+    m.farthest = 0;
+    CHECK(check(S, m) == "8 copies at most");
   }
 }
 
