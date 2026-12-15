@@ -1,0 +1,30 @@
+  42.13%  carveCPs
+  13.72%  closeCracks
+  10.34%  void split<CP>
+  6.11%  Bsp::clip const
+  3.92%  CP& std::vector<CP, std::allocator<CP> >::emplace_back<CP> [clone .isra.0]
+  3.37%  Builder::make
+  2.67%  malloc
+  2.01%  _int_free
+  1.18%  _int_malloc
+  1.12%  std::vector<CP, std::allocator<CP> >::~vector
+  1.06%  polySolid::{lambda#1}::operator const
+  0.92%  cfree@GLIBC_2.2.5
+  0.62%  Bsp::build
+  0.62%  clipConvex
+  0.53%  finishShape
+  0.50%  std::vector<int, std::allocator<int> >::_M_default_append
+  0.48%  polyHeightAt
+  0.45%  toModelPolys::{lambda#1}::operator const [clone .isra.0]
+  0.44%  rectMask
+  0.43%  void split<CP&>
+  0.41%  unlink_chunk.isra.0
+  0.35%  toModelPolys
+  0.32%  Bsp::invert
+  0.32%  ballFaces::{lambda#1}::operator const [clone .isra.0]
+  0.31%  _int_free_merge_chunk
+  0.30%  operator new
+  0.25%  carveLayer
+  0.24%  operator delete
+  0.23%  surfaceContacts
+  0.23%  __tan_fma

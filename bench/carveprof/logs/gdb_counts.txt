@@ -1,0 +1,10 @@
+== ball: 1086 events
+carveCPs calls 362; cuts per call: {1: 362}; sum of cuts 362
+isConvex calls 362; faces min 6 median 6 p90 6 max 6; sum faces^2 = 1.3e+04
+csgSubtract calls 0 (sizes readable in 0)
+closeCracks calls 362
+== line: 2002 events
+carveCPs calls 364; cuts per call: {1: 132, 2: 88, 3: 73, 4: 55, 5: 16}; sum of cuts 827
+isConvex calls 827; faces min 6 median 194 p90 2633 max 7638; sum faces^2 = 2.06e+09
+csgSubtract calls 447 (sizes readable in 0)
+closeCracks calls 364

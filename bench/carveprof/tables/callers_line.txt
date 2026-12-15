@@ -1,0 +1,12 @@
+    42.13%  [.] carveCPs                                                                                                                                                                                                              
+42.13% carveCPs;buildCarved [clone .constprop.0];carveLayer;carveState;carveWorld;BuildTool::carveCells const;BuildTool::carveStroke const
+    13.72%  [.] closeCracks                                                                                                                                                                                                           
+13.72% closeCracks;buildCarved [clone .constprop.0];carveLayer;carveState;carveWorld;BuildTool::carveCells const;BuildTool::carveStroke const
+    10.34%  [.] void split<CP>                                                                                                                                                                                                        
+5.35% void split<CP>;Bsp::clip const;Bsp::clipTo;csgSubtract;carveCPs;buildCarved [clone .constprop.0];carveLayer
+4.64% void split<CP>;Bsp::build;csgSubtract;carveCPs;buildCarved [clone .constprop.0];carveLayer;carveState
+     6.11%  [.] Bsp::clip const                                                                                                                                                                                                       
+6.10% Bsp::clip const;Bsp::clipTo;csgSubtract;carveCPs;buildCarved [clone .constprop.0];carveLayer;carveState
+     3.92%  [.] CP& std::vector<CP, std::allocator<CP> >::emplace_back<CP> [clone .isra.0]                                                                                                                                            
+     3.37%  [.] Builder::make                                                                                                                                                                                                         
+     2.67%  [.] malloc                                                                                                                                                                                                                

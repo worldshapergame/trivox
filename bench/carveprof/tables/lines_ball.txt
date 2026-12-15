@@ -1,0 +1,118 @@
+== main thread 12632: 2454 samples (1 ms each)
+-- self by innermost source function (inlined frames resolved)
+ 14.47%  closeCracks
+  9.13%  [libc.so.6]
+  6.07%  walk<polySolid::<lambda>::<lambda>, polySolid::<lambda>::<lambda> >  (inlined in polySolid::{lambda#1}::operator const)
+  4.89%  polyHeightAt
+  3.50%  rectMask
+  3.34%  Builder::make
+  3.34%  dot  (inlined in closeCracks)
+  3.30%  [[kernel.kallsyms]]
+  3.18%  D3::operator- const  (inlined in closeCracks)
+  3.14%  vec3::operator+ const  (inlined in Builder::make)
+  2.81%  PalettedStorage::encode
+  2.04%  [libm.so.6]
+  1.96%  __unguarded_partition<__gnu_cxx::__normal_iterator<unsigned int*, std::vector<unsigned int> >, __gnu_cxx::__ops::_Iter_comp_iter<Builder::make::<lambda> > >  (inlined in Builder::make)
+  1.55%  vec3::operator* const  (inlined in Builder::make)
+  1.43%  surfaceContacts
+  1.30%  PalettedStorage::writeIdx  (inlined in PalettedStorage::encode)
+  1.26%  std::vector<vec3, std::allocator<vec3> >::operator[] const  (inlined in Builder::make)
+  1.26%  operator  (inlined in closeCracks)
+  1.22%  [libstdc++.so.6.0.33]
+  1.06%  vec3::operator[]  (inlined in Builder::make)
+  0.98%  operator  (inlined in Builder::make)
+  0.94%  void split<CP&>
+  0.90%  finishShape
+  0.77%  operator<__gnu_cxx::__normal_iterator<unsigned int*, std::vector<unsigned int> >, __gnu_cxx::__normal_iterator<unsigned int*, std::vector<unsigned int> > >  (inlined in Builder::make)
+  0.69%  std::vector<PolyBvh::Node, std::allocator<PolyBvh::Node> >::operator[] const  (inlined in polySolid::{lambda#1}::operator const)
+  0.69%  float const& std::max<float>  (inlined in Builder::make)
+  0.65%  rotatePoint16
+  0.65%  ??
+  0.61%  toModelPolys::{lambda#1}::operator const [clone .isra.0]
+  0.61%  decltype  std::construct_at<ModelPoly, ModelPoly>  (inlined in toModelPolys::{lambda#1}::operator const [clone .isra.0])
+-- self by source line
+  6.32%  src/build/carve.cpp:957  closeCracks
+  6.23%  src/build/carve.cpp:959  closeCracks
+  5.30%  src/world/polybvh.cpp:10  mid
+  4.36%  src/world/polybvh.cpp:39  Builder::make
+  2.89%  src/world/polybvh.h:48  walk<polySolid::<lambda>::<lambda>, polySolid::<lambda>::<lambda> >
+  2.04%  src/world/polybvh.cpp:40  operator
+  1.59%  src/build/carve.cpp:958  closeCracks
+  1.47%  src/build/carve.cpp:626  ballFaces::{lambda#1}::operator const [clone .isra.0]
+  1.34%  src/build/carve.cpp:929  closeCracks
+  1.30%  src/build/carve.cpp:955  closeCracks
+  1.30%  src/world/registry.cpp:686  rectMask
+  0.98%  src/world/polybvh.h:47  walk<polySolid::<lambda>::<lambda>, polySolid::<lambda>::<lambda> >
+  0.98%  src/build/carve.cpp:921  operator
+  0.94%  src/build/carve.cpp:927  closeCracks
+  0.86%  /usr/include/c++/13/bits/hashtable.h:1964  closeCracks
+  0.86%  src/world/registry.cpp:685  rectMask
+  0.86%  src/build/carve.cpp:1005  toModelPolys::{lambda#1}::operator const [clone .isra.0]
+  0.81%  src/world/registry.cpp:346  polyHeightAt
+  0.81%  src/world/registry.cpp:341  polyHeightAt
+  0.81%  src/world/chunk.h:46  PalettedStorage::writeIdx
+  0.73%  src/world/polybvh.cpp:22  Builder::make
+  0.73%  src/world/registry.cpp:343  polyHeightAt
+  0.73%  /usr/include/c++/13/bits/hashtable.h:1964  PalettedStorage::encode
+  0.69%  src/world/polybvh.h:45  walk<polySolid::<lambda>::<lambda>, polySolid::<lambda>::<lambda> >
+  0.69%  src/world/registry.cpp:339  polyHeightAt
+
+== all threads: 2991 samples (1 ms each)
+-- self by innermost source function (inlined frames resolved)
+ 11.87%  closeCracks
+  9.36%  Lighting::computePlane::{lambda#1}::operator const
+  7.52%  [libc.so.6]
+  4.98%  walk<polySolid::<lambda>::<lambda>, polySolid::<lambda>::<lambda> >  (inlined in polySolid::{lambda#1}::operator const)
+  4.01%  polyHeightAt
+  2.88%  rectMask
+  2.77%  [[kernel.kallsyms]]
+  2.74%  Builder::make
+  2.74%  dot  (inlined in closeCracks)
+  2.61%  D3::operator- const  (inlined in closeCracks)
+  2.57%  vec3::operator+ const  (inlined in Builder::make)
+  2.31%  PalettedStorage::encode
+  2.27%  Lighting::computePlane
+  2.07%  [libm.so.6]
+  2.01%  float const& std::min<float>  (inlined in Lighting::computePlane::{lambda#1}::operator const)
+  1.60%  __unguarded_partition<__gnu_cxx::__normal_iterator<unsigned int*, std::vector<unsigned int> >, __gnu_cxx::__ops::_Iter_comp_iter<Builder::make::<lambda> > >  (inlined in Builder::make)
+  1.27%  vec3::operator* const  (inlined in Builder::make)
+  1.17%  surfaceContacts
+  1.07%  PalettedStorage::writeIdx  (inlined in PalettedStorage::encode)
+  1.04%  std::vector<vec3, std::allocator<vec3> >::operator[] const  (inlined in Builder::make)
+  1.04%  operator  (inlined in closeCracks)
+  1.00%  [libstdc++.so.6.0.33]
+  0.87%  vec3::operator[]  (inlined in Builder::make)
+  0.80%  operator  (inlined in Builder::make)
+  0.77%  void split<CP&>
+  0.74%  finishShape
+  0.70%  operator  (inlined in Lighting::computePlane::{lambda#1}::operator const)
+  0.70%  ??
+  0.64%  operator<__gnu_cxx::__normal_iterator<unsigned int*, std::vector<unsigned int> >, __gnu_cxx::__normal_iterator<unsigned int*, std::vector<unsigned int> > >  (inlined in Builder::make)
+  0.60%  vec3::operator+=  (inlined in Lighting::computePlane)
+-- self by source line
+  5.35%  src/light/lighting.cpp:2068  Lighting::computePlane::{lambda#1}::operator const
+  5.18%  src/build/carve.cpp:957  closeCracks
+  5.12%  src/build/carve.cpp:959  closeCracks
+  4.35%  src/world/polybvh.cpp:10  mid
+  3.58%  src/world/polybvh.cpp:39  Builder::make
+  2.37%  src/world/polybvh.h:48  walk<polySolid::<lambda>::<lambda>, polySolid::<lambda>::<lambda> >
+  1.67%  src/world/polybvh.cpp:40  operator
+  1.44%  src/light/lighting.cpp:2065  Lighting::computePlane::{lambda#1}::operator const
+  1.30%  src/build/carve.cpp:958  closeCracks
+  1.20%  src/build/carve.cpp:626  ballFaces::{lambda#1}::operator const [clone .isra.0]
+  1.17%  src/light/lighting.cpp:387  Lighting::computePlane::{lambda#1}::operator const
+  1.10%  src/build/carve.cpp:929  closeCracks
+  1.07%  src/build/carve.cpp:955  closeCracks
+  1.07%  src/light/lighting.cpp:2124  Lighting::computePlane
+  1.07%  src/world/registry.cpp:686  rectMask
+  0.80%  src/world/polybvh.h:47  walk<polySolid::<lambda>::<lambda>, polySolid::<lambda>::<lambda> >
+  0.80%  src/build/carve.cpp:921  operator
+  0.77%  src/build/carve.cpp:927  closeCracks
+  0.70%  src/light/lighting.cpp:2060  Lighting::computePlane::{lambda#1}::operator const
+  0.70%  /usr/include/c++/13/bits/hashtable.h:1964  closeCracks
+  0.70%  src/world/registry.cpp:685  rectMask
+  0.70%  src/build/carve.cpp:1005  toModelPolys::{lambda#1}::operator const [clone .isra.0]
+  0.70%  ??:0  ??
+  0.67%  src/light/lighting.cpp:2059  Lighting::computePlane::{lambda#1}::operator const
+  0.67%  src/world/registry.cpp:346  polyHeightAt
+

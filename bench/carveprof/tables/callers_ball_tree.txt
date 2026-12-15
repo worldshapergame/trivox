@@ -1,0 +1,36 @@
+main-thread samples: 2454
+carveState                   inclusive  93.9% (2305 ms)
+       93.9%  <- carveWorld <- BuildTool::carveCells const
+carveLayer                   inclusive  67.5% (1657 ms)
+       67.5%  <- carveState <- carveWorld
+buildCarved                  inclusive  43.2% (1059 ms)
+       43.2%  <- carveLayer <- carveState
+carveCPs                     inclusive  11.9% (293 ms)
+       11.9%  <- buildCarved [clone .constprop.0] <- carveLayer
+closeCracks                  inclusive  26.2% (644 ms)
+       26.2%  <- buildCarved [clone .constprop.0] <- carveLayer
+        0.0%  <- carveLayer <- carveState
+toModelPolys                 inclusive   4.4% (109 ms)
+        4.4%  <- buildCarved [clone .constprop.0] <- carveLayer
+Registry::intern             inclusive  26.4% (647 ms)
+       26.4%  <- Registry::internLayers <- carveState
+Registry::addMadeModel       inclusive  23.9% (587 ms)
+       23.9%  <- carveLayer <- carveState
+Registry::finalizeModel      inclusive  23.8% (584 ms)
+       23.8%  <- Registry::addMadeModel <- carveLayer
+buildPolyBvh                 inclusive  17.1% (420 ms)
+        8.8%  <- finishShape <- Registry::shapeOf
+        8.4%  <- Registry::finalizeModel <- Registry::addMadeModel
+polySolid::{lambda#1}::operator const inclusive  14.1% (346 ms)
+       14.1%  <- Registry::finalizeModel <- Registry::addMadeModel
+finishShape                  inclusive  16.0% (393 ms)
+       16.0%  <- Registry::shapeOf <- Registry::derive
+plainShape                   inclusive   8.9% (219 ms)
+        8.9%  <- Registry::shapeOf <- Registry::derive
+Game::buildEdit              inclusive   6.0% (148 ms)
+        6.0%  <- BuildTool::commit <- BuildTool::pointAlong
+World::set                   inclusive   5.9% (145 ms)
+        5.9%  <- Game::buildEdit <- BuildTool::commit
+ballFaces                    inclusive   5.9% (144 ms)
+        5.9%  <- carveCPs <- buildCarved [clone .constprop.0]
+csgSubtract                  inclusive   0.0% (0 ms)

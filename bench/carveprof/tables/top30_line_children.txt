@@ -1,0 +1,31 @@
+main-thread samples: 16770 (1 ms each)
+  incl%    self%   symbol
+ 99.99%    0.00%   BuildTool::commit
+ 99.98%    0.00%   BuildTool::carveStroke const
+ 99.97%    0.00%   BuildTool::carveCells const
+ 99.97%    0.01%   carveWorld
+ 99.96%    0.00%   carveState
+ 95.45%    0.25%   carveLayer
+ 91.29%    0.00%   buildCarved [clone .constprop.0]
+ 75.63%   42.13%   carveCPs
+ 29.53%    0.01%   csgSubtract
+ 19.15%    0.01%   Bsp::clipTo
+ 18.20%    6.11%   Bsp::clip const
+ 14.08%   13.72%   closeCracks
+ 11.77%   10.34%   void split<CP>
+  8.87%    0.62%   Bsp::build
+  7.16%    3.92%   CP& std::vector<CP, std::allocator<CP> >::emplace_back<CP> [clone .isra.0]
+  4.72%    0.30%   operator new
+  4.46%    2.67%   malloc
+  4.38%    0.00%   Registry::shapeOf
+  4.38%    0.01%   Registry::intern
+  4.38%    0.00%   Registry::internLayers
+  4.37%    0.00%   Registry::derive
+  3.71%    0.00%   Registry::addMadeModel
+  3.69%    0.10%   Registry::finalizeModel
+  3.60%    0.17%   buildPolyBvh
+  3.40%    0.01%   PolyBvh::build
+  3.38%    3.37%   Builder::make
+  3.20%    0.92%   cfree@GLIBC_2.2.5
+  2.93%    0.53%   finishShape
+  2.52%    2.01%   _int_free

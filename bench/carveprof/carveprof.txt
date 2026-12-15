@@ -1,0 +1,33 @@
+setting daycycle 0
+setting resauto 0
+setting distance 5
+setting lodkm 4
+create 42 4
+waitready 180
+controls pc
+time 0.4
+tp 1 6 -1
+look 0 -25
+waitworld 120
+item 0 full stone
+item 1 sphere stone
+slot 0
+pad reset
+cmd fill from 0 13 -48 to 40 22 -34 with stone
+waitcmds
+shape ball smooth
+point 2.5 40 -37.5 0 -1 0 break
+point 10.5 40 -45.5 0 -1 0 break
+point 26 14.5 -45.5 -1 0 0 break
+cmd fill from 0 13 -90 to 40 21 -86 with stone
+waitcmds
+slot 1
+pad reset
+pad size 32
+shape line carve
+point 23.5 15.5 -75 0 0 -1 break
+point 36.5 19.5 -75 0 0 -1 break
+pad reset
+slot 0
+wait 4
+quit

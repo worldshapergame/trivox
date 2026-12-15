@@ -1,0 +1,43 @@
+[test] setting daycycle 0
+[test] setting resauto 0
+[test] setting distance 5
+[test] setting lodkm 4
+[test] create 42 4
+[test] waitready 180
+[test] controls pc
+[test] time 0.4
+[test] tp 1 6 -1
+[test] look 0 -25
+[test] waitworld 120
+[test] world still busy at the wait's limit: distant terrain: 1 jobs, 608 queued, settling 0, 0 exact tiles waiting
+[test] world settled: 88 chunks
+[test] distant terrain: 5 levels to 4.0 km, 724 columns, 230 tiles (68 drawn, 118 quads), 283.3 ms per column, GPU 6.4 MB, CPU 9.5 MB, 0 columns coarser for lack of memory, light 6.3 MB in 1 pages of 32.0 MB, voxels up to 3.9 px, budget step 0, 115 columns made so far, re-lighting 0 ms a second
+[test] exact tiles: levels 1 to 2, 0 columns, 0 to make, 0 ms per column
+[test] item 0 full stone
+[test] item 1 sphere stone
+[test] slot 0
+[test] pad reset
+[test] cmd fill from 0 13 -48 to 40 22 -34 with stone
+[test] the command took 2.84 ms of the frame it was sent in
+[test] waitcmds
+[test] shape ball smooth
+[test] point 2.5 40 -37.5 0 -1 0 break
+[test] point: set, 1 points: 
+[test] point 10.5 40 -45.5 0 -1 0 break
+[test] point: set, 2 points: 
+[test] point 26 14.5 -45.5 -1 0 0 break
+[test] point: set, 0 points: Ball: broke 565 blocks
+[test] cmd fill from 0 13 -90 to 40 21 -86 with stone
+[test] waitcmds
+[test] slot 1
+[test] pad reset
+[test] pad size 32
+[test] shape line carve
+[test] point 23.5 15.5 -75 0 0 -1 break
+[test] point: set, 1 points: Ball: broke 565 blocks
+[test] point 36.5 19.5 -75 0 0 -1 break
+[test] point: set, 0 points: Line: carved 96 blocks
+[test] pad reset
+[test] slot 0
+[test] wait 4
+[test] quit

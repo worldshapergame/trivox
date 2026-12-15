@@ -1,0 +1,30 @@
+  25.91%  closeCracks
+  16.53%  Builder::make
+  8.93%  polySolid::{lambda#1}::operator const
+  5.07%  polyHeightAt
+  4.28%  PalettedStorage::encode
+  3.57%  rectMask
+  3.07%  finishShape
+  2.99%  malloc
+  2.49%  _int_free
+  1.95%  surfaceContacts
+  1.74%  toModelPolys::{lambda#1}::operator const [clone .isra.0]
+  1.70%  ballFaces::{lambda#1}::operator const [clone .isra.0]
+  1.62%  void split<CP&>
+  1.41%  clipConvex
+  1.08%  toModelPolys
+  1.04%  ballFaces
+  1.00%  std::vector<ModelPoly, std::allocator<ModelPoly> >::push_back
+  0.96%  cfree@GLIBC_2.2.5
+  0.87%  PalettedStorage::decode const
+  0.83%  rotatePoint16
+  0.75%  operator new
+  0.66%  __tan_fma
+  0.66%  buildPolyBvh
+  0.62%  Registry::finalizeModel
+  0.62%  __ieee754_acos_fma
+  0.58%  [k] clear_page_erms
+  0.58%  unlink_chunk.isra.0
+  0.50%  [k] exc_page_fault
+  0.37%  plainShape
+  0.29%  __memmove_avx512_unaligned_erms

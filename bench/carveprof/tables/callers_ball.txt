@@ -1,0 +1,12 @@
+    20.86%  [.] closeCracks                                                                                                                                                                                                           
+20.83% closeCracks;buildCarved [clone .constprop.0];carveLayer;carveState;carveWorld;BuildTool::carveCells const;BuildTool::commit
+    13.31%  [.] Builder::make                                                                                                                                                                                                         
+6.12% Builder::make;Builder::make;Builder::make;Builder::make;Builder::make;Builder::make;Builder::make
+     7.19%  [.] polySolid::{lambda#1}::operator const                                                                                                                                                                                 
+7.19% polySolid::{lambda#1}::operator const;Registry::finalizeModel;Registry::addMadeModel;carveLayer;carveState;carveWorld;BuildTool::carveCells const
+     4.08%  [.] polyHeightAt                                                                                                                                                                                                          
+3.74% polyHeightAt;polySolid::{lambda#1}::operator const;Registry::finalizeModel;Registry::addMadeModel;carveLayer;carveState;carveWorld
+     3.44%  [.] PalettedStorage::encode                                                                                                                                                                                               
+3.44% PalettedStorage::encode;World::set;Game::buildEdit;BuildTool::commit;BuildTool::pointAlong;App::testStep;App::iterate
+     2.88%  [.] rectMask                                                                                                                                                                                                              
+2.88% rectMask;plainShape;Registry::shapeOf;Registry::derive;Registry::intern;Registry::internLayers;carveState

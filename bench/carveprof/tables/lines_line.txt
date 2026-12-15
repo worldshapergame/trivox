@@ -1,0 +1,118 @@
+== main thread 12632: 16770 samples (1 ms each)
+-- self by innermost source function (inlined frames resolved)
+ 23.17%  dot  (inlined in carveCPs)
+ 17.75%  isConvex  (inlined in carveCPs)
+  7.90%  [libc.so.6]
+  7.32%  closeCracks
+  6.99%  void split<CP>
+  3.95%  Bsp::clip const
+  2.42%  D3::operator- const  (inlined in closeCracks)
+  2.22%  dot  (inlined in closeCracks)
+  2.02%  dot  (inlined in void split<CP>)
+  1.45%  CP  (inlined in CP& std::vector<CP, std::allocator<CP> >::emplace_back<CP> [clone .isra.0])
+  1.41%  CP& std::vector<CP, std::allocator<CP> >::emplace_back<CP> [clone .isra.0]
+  1.20%  carveCPs
+  1.12%  std::vector<CP, std::allocator<CP> >::~vector
+  1.08%  [[kernel.kallsyms]]
+  0.94%  _Vector_impl_data  (inlined in Bsp::clip const)
+  0.78%  [libstdc++.so.6.0.33]
+  0.76%  walk<polySolid::<lambda>::<lambda>, polySolid::<lambda>::<lambda> >  (inlined in operator)
+  0.69%  vec3::operator+ const  (inlined in Builder::make)
+  0.64%  Builder::make
+  0.63%  operator[]  (inlined in Bsp::clip const)
+  0.61%  Bsp::build
+  0.54%  _Vector_impl_data  (inlined in CP& std::vector<CP, std::allocator<CP> >::emplace_back<CP> [clone .isra.0])
+  0.47%  polyHeightAt
+  0.46%  __unguarded_partition<__gnu_cxx::__normal_iterator<unsigned int*, std::vector<unsigned int> >, __gnu_cxx::__ops::_Iter_comp_iter<Builder::make::<lambda> > >  (inlined in Builder::make)
+  0.46%  operator  (inlined in closeCracks)
+  0.45%  size  (inlined in void split<CP>)
+  0.44%  rectMask
+  0.43%  ??
+  0.42%  [libm.so.6]
+  0.40%  std::vector<int, std::allocator<int> >::_M_default_append
+-- self by source line
+ 35.13%  src/build/carve.cpp:553  isConvex
+  6.06%  src/build/carve.cpp:552  isConvex
+  4.87%  src/build/carve.cpp:957  closeCracks
+  3.03%  src/build/carve.cpp:111  void split<CP>
+  2.83%  src/build/carve.cpp:212  Bsp::clip const
+  2.68%  src/build/carve.cpp:110  void split<CP>
+  2.33%  src/build/carve.cpp:959  closeCracks
+  2.22%  src/build/carve.cpp:63  CP
+  1.68%  src/build/carve.cpp:929  closeCracks
+  1.29%  src/build/carve.cpp:958  closeCracks
+  1.17%  src/world/polybvh.cpp:10  mid
+  1.16%  src/build/carve.cpp:105  void split<CP>
+  1.13%  src/build/carve.cpp:955  closeCracks
+  1.04%  src/world/polybvh.cpp:39  Builder::make
+  0.78%  src/build/carve.cpp:113  void split<CP>
+  0.74%  src/build/carve.cpp:210  Bsp::clip const
+  0.71%  src/build/carve.cpp:207  Bsp::clip const
+  0.69%  src/build/carve.cpp:108  void split<CP>
+  0.63%  src/build/carve.cpp:551  isConvex
+  0.60%  src/build/carve.cpp:109  void split<CP>
+  0.52%  /usr/include/c++/13/bits/stl_vector.h:738  std::vector<CP, std::allocator<CP> >::~vector
+  0.49%  src/build/carve.cpp:213  Bsp::clip const
+  0.47%  src/build/carve.cpp:209  Bsp::clip const
+  0.45%  /usr/include/c++/13/bits/vector.tcc:111  CP& std::vector<CP, std::allocator<CP> >::emplace_back<CP> [clone .isra.0]
+  0.43%  ??:0  ??
+
+== all threads: 16770 samples (1 ms each)
+-- self by innermost source function (inlined frames resolved)
+ 23.17%  dot  (inlined in carveCPs)
+ 17.75%  isConvex  (inlined in carveCPs)
+  7.90%  [libc.so.6]
+  7.32%  closeCracks
+  6.99%  void split<CP>
+  3.95%  Bsp::clip const
+  2.42%  D3::operator- const  (inlined in closeCracks)
+  2.22%  dot  (inlined in closeCracks)
+  2.02%  dot  (inlined in void split<CP>)
+  1.45%  CP  (inlined in CP& std::vector<CP, std::allocator<CP> >::emplace_back<CP> [clone .isra.0])
+  1.41%  CP& std::vector<CP, std::allocator<CP> >::emplace_back<CP> [clone .isra.0]
+  1.20%  carveCPs
+  1.12%  std::vector<CP, std::allocator<CP> >::~vector
+  1.08%  [[kernel.kallsyms]]
+  0.94%  _Vector_impl_data  (inlined in Bsp::clip const)
+  0.78%  [libstdc++.so.6.0.33]
+  0.76%  walk<polySolid::<lambda>::<lambda>, polySolid::<lambda>::<lambda> >  (inlined in operator)
+  0.69%  vec3::operator+ const  (inlined in Builder::make)
+  0.64%  Builder::make
+  0.63%  operator[]  (inlined in Bsp::clip const)
+  0.61%  Bsp::build
+  0.54%  _Vector_impl_data  (inlined in CP& std::vector<CP, std::allocator<CP> >::emplace_back<CP> [clone .isra.0])
+  0.47%  polyHeightAt
+  0.46%  __unguarded_partition<__gnu_cxx::__normal_iterator<unsigned int*, std::vector<unsigned int> >, __gnu_cxx::__ops::_Iter_comp_iter<Builder::make::<lambda> > >  (inlined in Builder::make)
+  0.46%  operator  (inlined in closeCracks)
+  0.45%  size  (inlined in void split<CP>)
+  0.44%  rectMask
+  0.43%  ??
+  0.42%  [libm.so.6]
+  0.40%  std::vector<int, std::allocator<int> >::_M_default_append
+-- self by source line
+ 35.13%  src/build/carve.cpp:553  isConvex
+  6.06%  src/build/carve.cpp:552  isConvex
+  4.87%  src/build/carve.cpp:957  closeCracks
+  3.03%  src/build/carve.cpp:111  void split<CP>
+  2.83%  src/build/carve.cpp:212  Bsp::clip const
+  2.68%  src/build/carve.cpp:110  void split<CP>
+  2.33%  src/build/carve.cpp:959  closeCracks
+  2.22%  src/build/carve.cpp:63  CP
+  1.68%  src/build/carve.cpp:929  closeCracks
+  1.29%  src/build/carve.cpp:958  closeCracks
+  1.17%  src/world/polybvh.cpp:10  mid
+  1.16%  src/build/carve.cpp:105  void split<CP>
+  1.13%  src/build/carve.cpp:955  closeCracks
+  1.04%  src/world/polybvh.cpp:39  Builder::make
+  0.78%  src/build/carve.cpp:113  void split<CP>
+  0.74%  src/build/carve.cpp:210  Bsp::clip const
+  0.71%  src/build/carve.cpp:207  Bsp::clip const
+  0.69%  src/build/carve.cpp:108  void split<CP>
+  0.63%  src/build/carve.cpp:551  isConvex
+  0.60%  src/build/carve.cpp:109  void split<CP>
+  0.52%  /usr/include/c++/13/bits/stl_vector.h:738  std::vector<CP, std::allocator<CP> >::~vector
+  0.49%  src/build/carve.cpp:213  Bsp::clip const
+  0.47%  src/build/carve.cpp:209  Bsp::clip const
+  0.45%  /usr/include/c++/13/bits/vector.tcc:111  CP& std::vector<CP, std::allocator<CP> >::emplace_back<CP> [clone .isra.0]
+  0.43%  ??:0  ??
+
